@@ -174,6 +174,7 @@ public final class CraftStationAction implements IExecutionStep {
     private final Ae2WindowCache terminal = new Ae2WindowCache();
     private int aeSyncTicks;
     private boolean terminalUnavailable;
+    private boolean refreshAfterCraft;
     private int cleanupGridRetries;
     private boolean needsStorageSpace;
     private String failureReason = "";
@@ -738,7 +739,8 @@ public final class CraftStationAction implements IExecutionStep {
 
                 if (beginPickup(slots, grid, out) == null) return Status.RUNNING;
                 if (aeGrid()) {
-                    // CRAFT_ITEM may replenish the matrix out of ME storage.
+                    // AE2 may refill the crafting grid from the network. Never plan against its old counts.
+                    refreshAfterCraft = true;
                     StationRegistry.get().invalidateAe2Transfer(station.pos);
                     if (!UnifiedStorageBridge.craftOne(open, slots.craftResultSlot))
                         throw new ClickReceipts.Hold("AE2 合成请求未确认，请核对合成格和光标");
@@ -782,6 +784,9 @@ public final class CraftStationAction implements IExecutionStep {
                     if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(Slot::getHasStack))
                         throw new ClickReceipts.Hold("结束合成前检测到余料或槽位变化，请核对合成格");
                 }
+                // AE2 只在网络物品变化时推送增量。确认成品和余料都已收回后，在同一终端等列表稳定，
+                // 即使本次全由背包供料、没有新的库存包，也能重新盘点。超时、断电或换窗均不恢复旧值。
+                if (refreshAfterCraft && !terminal.observe(mc, open, station.pos)) return Status.RUNNING;
                 if (station != null && (!keepOpenOnDone || !failureReason.isEmpty()))
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 return failureReason.isEmpty() ? Status.DONE : Status.FAILED;

@@ -281,6 +281,7 @@ public final class RtsDevE2EHarness {
         TinRotorCheck checkTinRotor = null;
         boolean checkEnderIo = false;
         boolean checkAe2Workbench = false;
+        boolean checkAe2Search = false;
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
         boolean checkSteamRecovery = false;
@@ -318,7 +319,8 @@ public final class RtsDevE2EHarness {
                     copperMode = "smeltery_copper_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     smelteryMode = true;
-                } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
+                } else if ("ae2_workbench_e2e".equalsIgnoreCase(content) || "ae2_search_e2e".equalsIgnoreCase(content)) {
+                    checkAe2Search = "ae2_search_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
                 } else if ("inventory_return_e2e".equalsIgnoreCase(content) || "cursor_suite_e2e".equalsIgnoreCase(content)) {
@@ -430,7 +432,7 @@ public final class RtsDevE2EHarness {
         harness.tinRotor = checkTinRotor;
         if (copperMode) harness.copperCheck = new SmelteryCopperCheck();
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
-        if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
+        if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E(checkAe2Search);
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E(refillSteam);
         if (checkSteamRecovery) harness.steamRecovery = new SteamRecoveryE2E();

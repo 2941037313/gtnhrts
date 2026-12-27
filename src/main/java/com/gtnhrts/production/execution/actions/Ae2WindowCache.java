@@ -21,6 +21,7 @@ public final class Ae2WindowCache {
     private Object wireless;
     private long before, published;
     private boolean invalidated;
+    private Ae2Snapshot verifiedView;
 
     boolean published() {
         return published > 0 && !invalidated;
@@ -33,6 +34,7 @@ public final class Ae2WindowCache {
         wireless = null;
         number = ticks = preflightTicks = 0;
         before = published = 0;
+        verifiedView = null;
         invalidated = false;
     }
 
@@ -82,6 +84,14 @@ public final class Ae2WindowCache {
 
     /** Return true when the caller may close the window. A timeout never implies an empty network. */
     public boolean observe(Minecraft mc, Container window, BlockPos3 pos) {
+        return observe(mc, window, pos, false);
+    }
+
+    public void observeManual(Minecraft mc, Container window, BlockPos3 pos) {
+        observe(mc, window, pos, true);
+    }
+
+    private boolean observe(Minecraft mc, Container window, BlockPos3 pos, boolean manual) {
         if (!matches(mc, window, pos)) {
             invalidate(pos, "WINDOW_CHANGED");
             return true;
@@ -96,8 +106,15 @@ public final class Ae2WindowCache {
                 return true;
             }
         }
+        // 玩家可能只搜索一眼就关闭终端。底层物品和流体与上次盘点完全一致时，保留原记录，
+        // 但仍等分包稳定才允许发布。取放回执、失电或任何数量变化均不能走这条路径。
+        if (manual && before == 0 && published == 0 && !invalidated && sample.available()
+                && (sample == verifiedView || StationRegistry.get().matchesObservedAe2(pos, window, sample))) {
+            verifiedView = sample;
+            return false;
+        }
         if (!invalidated && ((published != 0 && sample.inventoryRevision() != published)
-                || (published == 0 && (sample.available() || ticks >= 10)))) {
+                || (published == 0 && (verifiedView != null || sample.available() || ticks >= 10)))) {
             // First packet of a new type list, power lost or the view was detached.
             StationRegistry.get().invalidateAe2Snapshot(pos);
             invalidated = true;

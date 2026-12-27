@@ -3496,7 +3496,7 @@ public final class TaskManager {
                 BlockPos3 targetPos = UnifiedStorageBridge.openedTerminal(mc, open, lastLookedStoragePos);
                 if (targetPos != null) {
                     manualWindow = open;
-                    manualMe.observe(mc, open, targetPos);
+                    manualMe.observeManual(mc, open, targetPos);
                     wasManualStorageOpen = true;
                 }
             } else {

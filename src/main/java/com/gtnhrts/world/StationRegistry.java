@@ -2798,8 +2798,20 @@ public final class StationRegistry {
         return true;
     }
 
+    /** 手动短暂打开同一个终端时，只验证原记录，不能用尚未收齐的库存分包发布新库存。 */
+    public boolean matchesObservedAe2(BlockPos3 pos, Container open, UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        if (pos == null || storageFreeSlots.getOrDefault(pos, -1) != 9999 || !storageContents.containsKey(pos))
+            return false;
+        return readNetwork(pos, open, snapshot, true);
+    }
+
     /** Revalidate ownership at publication. The revision is tied to this particular GUI update. */
     public boolean recordSyncedAe2(BlockPos3 pos, Container open, UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        return readNetwork(pos, open, snapshot, false);
+    }
+
+    private boolean readNetwork(BlockPos3 pos, Container open, UnifiedStorageBridge.Ae2Snapshot snapshot,
+                                boolean compareOnly) {
         Minecraft mc = Minecraft.getMinecraft();
         if (pos == null || snapshot == null || !snapshot.available()
                 || !pos.equals(UnifiedStorageBridge.openedTerminal(mc, open, null))
@@ -2811,17 +2823,24 @@ public final class StationRegistry {
         TileEntity tile = wireless ? null : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
         if (wireless) {
             Object link = UnifiedStorageBridge.openedWirelessLink(open);
-            if (link == null) return false;
-            checkWirelessLink(link);
+            if (link == null || compareOnly && !Objects.equals(wirelessLink, link)) return false;
+            if (!compareOnly) checkWirelessLink(link);
         } else if (!UnifiedStorageBridge.isAe2TerminalOrChest(tile)) return false;
+        if (compareOnly) {
+            if (!wireless && (!wiredHosts.containsKey(pos) || wiredHosts.get(pos).get() != tile
+                    || ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos))) return false;
+            if (observedAe2Grids.get(pos) != UnifiedStorageBridge.clientGrid(open)
+                    || !ae2Fluids(pos).equals(live.fluids())) return false;
+        }
 
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
         for (var entry : live.entries()) {
             addStackAndContainedFluid(counts, entry.template, entry.count);
-            if (entry.count > 0) rememberPartial(partial, entry.template);
+            if (!compareOnly && entry.count > 0) rememberPartial(partial, entry.template);
         }
         mergeNetworkFluids(counts, live.fluids());
+        if (compareOnly) return ItemKey.sameObservedStock(counts, storageContents.get(pos));
         if (!wireless) {
             VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
             if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
