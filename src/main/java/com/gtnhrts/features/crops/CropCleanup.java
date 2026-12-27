@@ -4,7 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState;
 import com.gtnhrts.mixin.early.MixinPlayerControllerMP;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.navigation.control.NavigationInputBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.world.BlockPos3;

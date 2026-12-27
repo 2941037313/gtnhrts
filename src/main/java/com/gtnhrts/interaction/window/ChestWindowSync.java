@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.window;
 
 import java.lang.ref.WeakReference;
 import net.minecraft.inventory.Container;

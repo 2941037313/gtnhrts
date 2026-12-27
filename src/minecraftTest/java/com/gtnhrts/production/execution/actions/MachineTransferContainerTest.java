@@ -2,7 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;

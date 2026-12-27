@@ -9,7 +9,7 @@ import appeng.util.item.AEFluidStack;
 import appeng.util.item.AEFluidStackType;
 import com.gtnhrts.compat.UnifiedStorageBridge.FluidExchange;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;

@@ -1,0 +1,192 @@
+package com.gtnhrts.interaction.session;
+
+import com.gtnhrts.interaction.IInteractionSession;
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.InteractionResult;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.open.IBlockOpener;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
+import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.Container;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ContainerInteractionSessionTest {
+    private static final BlockPos3 CHEST_POS = new BlockPos3(1, 64, 2);
+    private static final ItemKey IRON = ItemKey.of("minecraft:iron_ingot");
+
+    private static Container fakeWindow() {
+        Container c = new Container() {
+            @Override
+            public boolean canInteractWith(EntityPlayer player) { return true; }
+        };
+        c.windowId = 7;
+        return c;
+    }
+
+    private static final class StubOpener implements IBlockOpener {
+        int ticksUntilDone = 1;
+        Container opened;
+        InteractionFailure failCode;
+        String failMsg = "";
+        boolean canceled;
+
+        @Override
+        public Status tick(Minecraft mc) {
+            if (--ticksUntilDone > 0) return Status.RUNNING;
+            return failCode != null ? Status.FAILED : Status.OPENED;
+        }
+
+        @Override public Container openedContainer(Minecraft mc) { return opened; }
+        @Override public InteractionFailure failure() { return failCode; }
+        @Override public String failureDetail() { return failMsg; }
+        @Override public String statusText() { return "opening"; }
+        @Override public void cancel(Minecraft mc) { canceled = true; }
+    }
+
+    private static final class StubRuntime implements ContainerInteractionSession.RuntimeBridge {
+        boolean windowValid = true;
+        boolean waitingSync = false;
+        boolean unsettledReceipts = false;
+        boolean cursorHasItem = false;
+        boolean closedCalled = false;
+
+        @Override public boolean isWindowStillValid(Minecraft mc, Container expected) { return windowValid; }
+        @Override public boolean isWaitingWindowSync(Container window) { return waitingSync; }
+        @Override public boolean hasUnsettledReceipts() { return unsettledReceipts; }
+        @Override public boolean hasCursorItem(Minecraft mc) { return cursorHasItem; }
+        @Override public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) { return true; }
+        @Override public void closeWindowSafely(Minecraft mc) { closedCalled = true; }
+    }
+
+    @Test
+    void fullHappyPathProgressesThroughAllSixPhasesAndClosesWindow() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        runtime.waitingSync = true;
+        boolean[] readyCalled = {false};
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override
+            public void onWindowReady(Minecraft mc, Container window, GuiClickDriver clicks) {
+                readyCalled[0] = true;
+            }
+
+            @Override
+            public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) {
+                return StepState.COMPLETE;
+            }
+
+            @Override
+            public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+                return InteractionResult.success(targetPos).took(IRON, 16).build();
+            }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        assertEquals(ContainerInteractionSession.Phase.OPENING, session.phase());
+
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertEquals(ContainerInteractionSession.Phase.WAITING_SYNC, session.phase());
+
+        // Still syncing for 1 tick
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertEquals(ContainerInteractionSession.Phase.WAITING_SYNC, session.phase());
+
+        // Sync finishes -> OPERATING
+        runtime.waitingSync = false;
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertTrue(readyCalled[0]);
+        assertEquals(ContainerInteractionSession.Phase.OPERATING, session.phase());
+
+        // Script completes -> SETTLING_RECEIPTS
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertEquals(ContainerInteractionSession.Phase.SETTLING_RECEIPTS, session.phase());
+
+        // Receipts clear -> CLOSING
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null));
+        assertEquals(ContainerInteractionSession.Phase.CLOSING, session.phase());
+
+        // Window closes -> FINISHED
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null));
+        assertTrue(runtime.closedCalled);
+        assertNotNull(session.result());
+        assertTrue(session.result().isOk());
+        assertEquals(16, session.result().itemsTakenFromTarget().get(IRON));
+    }
+
+    @Test
+    void receiptHoldTransitionsCleanlyToReceiptUncertainWithoutClosingWindow() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override
+            public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) {
+                throw new ClickReceipts.Hold("服务器重同步后槽位不符");
+            }
+
+            @Override
+            public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+                throw new AssertionError("Should not build success result");
+            }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null); // OPENING -> WAITING_SYNC
+        session.tick(null); // WAITING_SYNC -> OPERATING
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null));
+        assertFalse(session.result().isOk());
+        assertEquals(InteractionFailure.RECEIPT_UNCERTAIN, session.result().failure());
+        assertTrue(session.result().failure().requiresManualCheck());
+        assertFalse(runtime.closedCalled, "Must not auto-close window when receipt is uncertain");
+    }
+
+    @Test
+    void cursorItemLeftAfterSettlingReportsCursorStuckAndKeepsWindowOpen() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        runtime.cursorHasItem = true;
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) { return StepState.COMPLETE; }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) { return InteractionResult.success(targetPos).build(); }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+        session.tick(null); // -> WAITING_SYNC
+        session.tick(null); // -> OPERATING
+        session.tick(null); // -> SETTLING_RECEIPTS
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null));
+        assertEquals(InteractionFailure.CURSOR_STUCK, session.result().failure());
+        assertFalse(runtime.closedCalled);
+    }
+
+    @Test
+    void windowSyncTimeoutFailsWithRetryableOpenTimeout() {
+        var opener = new StubOpener();
+        opener.opened = fakeWindow();
+        var runtime = new StubRuntime();
+        runtime.waitingSync = true;
+
+        ContainerInteractionScript script = new ContainerInteractionScript() {
+            @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) { return StepState.COMPLETE; }
+            @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) { return InteractionResult.success(targetPos).build(); }
+        };
+
+        var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 2, 10);
+        session.tick(null); // OPENING -> WAITING_SYNC
+        assertEquals(IInteractionSession.State.RUNNING, session.tick(null)); // tick 1
+        assertEquals(IInteractionSession.State.FINISHED, session.tick(null)); // tick 2 -> timeout
+        assertEquals(InteractionFailure.OPEN_TIMEOUT, session.result().failure());
+        assertTrue(session.result().failure().retryable());
+        assertTrue(runtime.closedCalled);
+    }
+}

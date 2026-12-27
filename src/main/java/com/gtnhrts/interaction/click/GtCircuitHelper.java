@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.value.sync.IntSyncValue;

@@ -1,9 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.CursorReturn;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.CursorReturn;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;

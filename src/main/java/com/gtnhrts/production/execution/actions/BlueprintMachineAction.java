@@ -5,7 +5,7 @@ import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;

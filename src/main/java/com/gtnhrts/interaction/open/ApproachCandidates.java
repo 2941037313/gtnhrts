@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.actions;
+package com.gtnhrts.interaction.open;
 
 import com.gtnhrts.world.BlockPos3;
 
@@ -7,20 +7,20 @@ import java.util.List;
 import java.util.Set;
 
 /** 复合目标寻路失败才排除整组。走到其中一格却点不到时，其他格仍值得试。 */
-final class ApproachCandidates {
+public final class ApproachCandidates {
     private final Set<BlockPos3> remaining;
     private List<BlockPos3> active;
     private static final int BATCH = 24;
 
-    ApproachCandidates(List<BlockPos3> ranked, List<BlockPos3> preferred) {
+    public ApproachCandidates(List<BlockPos3> ranked, List<BlockPos3> preferred) {
         remaining = new LinkedHashSet<>(ranked);
         active = preferred.stream().filter(remaining::contains).distinct().toList();
         if (active.isEmpty()) active = remaining.stream().limit(BATCH).toList();
     }
 
-    List<BlockPos3> current() { return active; }
+    public List<BlockPos3> current() { return active; }
 
-    List<BlockPos3> advance(BlockPos3 attempted, boolean noPath) {
+    public List<BlockPos3> advance(BlockPos3 attempted, boolean noPath) {
         if (noPath) {
             remaining.removeAll(active);
         } else {

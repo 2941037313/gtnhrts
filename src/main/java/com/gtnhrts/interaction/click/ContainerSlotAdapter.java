@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -134,7 +134,7 @@ public final class ContainerSlotAdapter {
         return enderIoSlots(container, inventory, machine);
     }
 
-    static Slot[] enderIoSlots(Container container, IInventory tile, EnderIoMachine machine) {
+    public static Slot[] enderIoSlots(Container container, IInventory tile, EnderIoMachine machine) {
         var slots = new Slot[machine.firstOutput + machine.outputs];
         for (Object value : container.inventorySlots) {
             if (!(value instanceof Slot slot) || slot.inventory != tile) continue;

@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.ContainerFurnace;
@@ -8,7 +8,7 @@ import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntityFurnace;
 import org.junit.jupiter.api.Test;
 
-import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
+import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClickPredictionTest {

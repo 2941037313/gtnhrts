@@ -2,12 +2,12 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.compat.StorageDrawerBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 import com.gtnhrts.production.execution.actions.RequestTableNetwork.Kind;
 import com.gtnhrts.production.execution.actions.RequestTableNetwork.Node;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;

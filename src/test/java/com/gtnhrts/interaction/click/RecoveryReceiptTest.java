@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;

@@ -10,7 +10,7 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.PathExecutor;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;

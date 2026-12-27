@@ -1,9 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GtCircuitHelper;
+import com.gtnhrts.interaction.click.GtCircuitHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.RecipeStep;

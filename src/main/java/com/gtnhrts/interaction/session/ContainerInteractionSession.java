@@ -1,0 +1,285 @@
+package com.gtnhrts.interaction.session;
+
+import com.gtnhrts.interaction.IInteractionSession;
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.InteractionResult;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.open.IBlockOpener;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.world.BlockPos3;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+
+import java.util.Objects;
+
+/**
+ * 统一的容器交互会话骨架。
+ *
+ * <p>把所有容器类操作（箱子取料、箱子存料、单方块机器装收、工作台合成）共用的 6 段生命周期收口在一处：
+ * <ol>
+ *   <li>{@link Phase#OPENING}：委托 {@link IBlockOpener} 走近并打开目标容器；</li>
+ *   <li>{@link Phase#WAITING_SYNC}：等待箱子/容器初始同步包（{@link ChestWindowSync}），超时报 {@link InteractionFailure#OPEN_TIMEOUT}；</li>
+ *   <li>{@link Phase#OPERATING}：在窗口有效且点击回执屏障空闲时，推进 {@link ContainerInteractionScript} 与 {@link GuiClickDriver}；</li>
+ *   <li>{@link Phase#SETTLING_RECEIPTS}：等待最后一笔点击回执确认并核实光标已清空；</li>
+ *   <li>{@link Phase#CLOSING}：安全关闭服务端容器（若脚本未要求保持打开）；</li>
+ *   <li>{@link Phase#FINISHED}：输出不可变 {@link InteractionResult}。</li>
+ * </ol>
+ */
+public final class ContainerInteractionSession implements IInteractionSession {
+    public enum Phase {
+        OPENING,
+        WAITING_SYNC,
+        OPERATING,
+        SETTLING_RECEIPTS,
+        CLOSING,
+        FINISHED
+    }
+
+    /** 将客户端静态环境抽象成可替换端口，方便无头 JUnit 完整测试每一段状态转换与故障分支。 */
+    public interface RuntimeBridge {
+        RuntimeBridge LIVE = new RuntimeBridge() {
+            @Override
+            public boolean isWindowStillValid(Minecraft mc, Container expected) {
+                if (mc == null || mc.thePlayer == null || expected == null) return false;
+                if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+                return mc.thePlayer.openContainer == expected && expected.windowId > 0;
+            }
+
+            @Override
+            public boolean isWaitingWindowSync(Container window) {
+                return ChestWindowSync.waiting(window);
+            }
+
+            @Override
+            public boolean hasUnsettledReceipts() {
+                return ClickReceipts.live().unsettled();
+            }
+
+            @Override
+            public boolean hasCursorItem(Minecraft mc) {
+                return mc != null && mc.thePlayer != null && mc.thePlayer.inventory.getItemStack() != null;
+            }
+
+            @Override
+            public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) {
+                return clicks.tick(mc);
+            }
+
+            @Override
+            public void closeWindowSafely(Minecraft mc) {
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+            }
+        };
+
+        boolean isWindowStillValid(Minecraft mc, Container expected);
+        boolean isWaitingWindowSync(Container window);
+        boolean hasUnsettledReceipts();
+        boolean hasCursorItem(Minecraft mc);
+        boolean tickClicks(Minecraft mc, GuiClickDriver clicks);
+        void closeWindowSafely(Minecraft mc);
+    }
+
+    private static final int DEFAULT_SYNC_TIMEOUT_TICKS = 60;
+    private static final int DEFAULT_SETTLE_TIMEOUT_TICKS = 140;
+
+    private final BlockPos3 targetPos;
+    private final IBlockOpener opener;
+    private final ContainerInteractionScript script;
+    private final RuntimeBridge runtime;
+    private final GuiClickDriver clicks = new GuiClickDriver();
+    private final int syncTimeoutTicks;
+    private final int settleTimeoutTicks;
+
+    private Phase phase = Phase.OPENING;
+    private Container window;
+    private int phaseTicks;
+    private InteractionResult finalResult;
+
+    public ContainerInteractionSession(BlockPos3 targetPos, IBlockOpener opener, ContainerInteractionScript script) {
+        this(targetPos, opener, script, RuntimeBridge.LIVE, DEFAULT_SYNC_TIMEOUT_TICKS, DEFAULT_SETTLE_TIMEOUT_TICKS);
+    }
+
+    public ContainerInteractionSession(BlockPos3 targetPos, IBlockOpener opener, ContainerInteractionScript script,
+                                       RuntimeBridge runtime, int syncTimeoutTicks, int settleTimeoutTicks) {
+        this.targetPos = targetPos;
+        this.opener = Objects.requireNonNull(opener, "opener");
+        this.script = Objects.requireNonNull(script, "script");
+        this.runtime = Objects.requireNonNull(runtime, "runtime");
+        this.syncTimeoutTicks = Math.max(1, syncTimeoutTicks);
+        this.settleTimeoutTicks = Math.max(1, settleTimeoutTicks);
+    }
+
+    public Phase phase() {
+        return phase;
+    }
+
+    @Override
+    public State tick(Minecraft mc) {
+        if (phase == Phase.FINISHED) return State.FINISHED;
+        phaseTicks++;
+
+        switch (phase) {
+            case OPENING -> tickOpening(mc);
+            case WAITING_SYNC -> tickWaitingSync(mc);
+            case OPERATING -> tickOperating(mc);
+            case SETTLING_RECEIPTS -> tickSettling(mc);
+            case CLOSING -> tickClosing(mc);
+            case FINISHED -> {}
+        }
+        return phase == Phase.FINISHED ? State.FINISHED : State.RUNNING;
+    }
+
+    private void tickOpening(Minecraft mc) {
+        IBlockOpener.Status status = opener.tick(mc);
+        if (status == IBlockOpener.Status.RUNNING) return;
+        if (status == IBlockOpener.Status.FAILED) {
+            InteractionFailure code = opener.failure() != null ? opener.failure() : InteractionFailure.OPEN_TIMEOUT;
+            finishFail(code, opener.failureDetail());
+            return;
+        }
+        window = opener.openedContainer(mc);
+        if (window == null || !runtime.isWindowStillValid(mc, window)) {
+            finishFail(InteractionFailure.WINDOW_CHANGED, "Container closed immediately after opening");
+            return;
+        }
+        enter(Phase.WAITING_SYNC);
+    }
+
+    private void tickWaitingSync(Minecraft mc) {
+        if (!runtime.isWindowStillValid(mc, window)) {
+            finishFail(InteractionFailure.WINDOW_CHANGED, "Container closed before initial sync");
+            return;
+        }
+        if (runtime.isWaitingWindowSync(window)) {
+            if (phaseTicks >= syncTimeoutTicks) {
+                runtime.closeWindowSafely(mc);
+                finishFail(InteractionFailure.OPEN_TIMEOUT, "Timed out waiting for container contents sync");
+            }
+            return;
+        }
+        try {
+            script.onWindowReady(mc, window, clicks);
+            enter(Phase.OPERATING);
+        } catch (ClickReceipts.Hold hold) {
+            finishFail(InteractionFailure.RECEIPT_UNCERTAIN, hold.getMessage());
+        }
+    }
+
+    private void tickOperating(Minecraft mc) {
+        if (!runtime.isWindowStillValid(mc, window)) {
+            clicks.clear();
+            finishFail(InteractionFailure.WINDOW_CHANGED, "Container changed during interaction");
+            return;
+        }
+        if (runtime.hasUnsettledReceipts()) return;
+
+        try {
+            if (!clicks.isIdle()) {
+                if (!runtime.tickClicks(mc, clicks)) {
+                    clicks.clear();
+                    finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Click dispatch aborted");
+                }
+                return;
+            }
+            ContainerInteractionScript.StepState step = script.tickOpen(mc, window, clicks);
+            if (step == ContainerInteractionScript.StepState.CONTINUE) {
+                if (!clicks.isIdle()) {
+                    if (!runtime.tickClicks(mc, clicks)) {
+                        clicks.clear();
+                        finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Click dispatch aborted");
+                    }
+                }
+            } else if (step == ContainerInteractionScript.StepState.COMPLETE) {
+                enter(Phase.SETTLING_RECEIPTS);
+            } else {
+                clicks.clear();
+                InteractionFailure code = script.scriptFailure() != null
+                        ? script.scriptFailure() : InteractionFailure.INTERNAL_ERROR;
+                if (!code.requiresManualCheck() && !runtime.hasCursorItem(mc)) {
+                    runtime.closeWindowSafely(mc);
+                }
+                finishFail(code, script.scriptFailureDetail());
+            }
+        } catch (ClickReceipts.Hold hold) {
+            clicks.clear();
+            finishFail(InteractionFailure.RECEIPT_UNCERTAIN, hold.getMessage());
+        }
+    }
+
+    private void tickSettling(Minecraft mc) {
+        if (runtime.hasUnsettledReceipts()) {
+            if (phaseTicks >= settleTimeoutTicks) {
+                finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Timed out waiting for final click receipt");
+            }
+            return;
+        }
+        if (!clicks.isIdle()) {
+            try {
+                if (!runtime.tickClicks(mc, clicks)) {
+                    clicks.clear();
+                    finishFail(InteractionFailure.RECEIPT_UNCERTAIN, "Final click dispatch aborted");
+                }
+            } catch (ClickReceipts.Hold hold) {
+                clicks.clear();
+                finishFail(InteractionFailure.RECEIPT_UNCERTAIN, hold.getMessage());
+            }
+            return;
+        }
+        if (runtime.hasCursorItem(mc)) {
+            finishFail(InteractionFailure.CURSOR_STUCK, "Item remained on cursor after container interaction");
+            return;
+        }
+        enter(Phase.CLOSING);
+    }
+
+    private void tickClosing(Minecraft mc) {
+        if (!script.keepWindowOpenOnSuccess()) {
+            runtime.closeWindowSafely(mc);
+        }
+        finalResult = script.buildSuccessResult(targetPos);
+        enter(Phase.FINISHED);
+    }
+
+    private void enter(Phase next) {
+        phase = next;
+        phaseTicks = 0;
+    }
+
+    private void finishFail(InteractionFailure failure, String detail) {
+        finalResult = script.buildFailureResult(targetPos, failure, detail);
+        enter(Phase.FINISHED);
+    }
+
+    @Override
+    public InteractionResult result() {
+        return finalResult;
+    }
+
+    @Override
+    public String statusText() {
+        return switch (phase) {
+            case OPENING -> opener.statusText();
+            case WAITING_SYNC -> "等待容器同步";
+            case OPERATING -> {
+                String text = script.statusText();
+                yield text == null || text.isEmpty() ? "容器交互中" : text;
+            }
+            case SETTLING_RECEIPTS -> "核对点击回执";
+            case CLOSING -> "关闭容器";
+            case FINISHED -> finalResult != null && finalResult.isOk() ? "完成" : "失败";
+        };
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        if (phase == Phase.FINISHED) return;
+        if (phase == Phase.OPENING) opener.cancel(mc);
+        clicks.clear();
+        if (!runtime.hasCursorItem(mc) && !runtime.hasUnsettledReceipts()) {
+            runtime.closeWindowSafely(mc);
+        }
+        finishFail(InteractionFailure.CANCELED, "Session canceled");
+    }
+}

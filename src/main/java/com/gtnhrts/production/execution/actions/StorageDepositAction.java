@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.click.PortClickReceipt;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -10,11 +11,11 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -811,7 +812,7 @@ public final class StorageDepositAction implements IExecutionStep {
         failureReason = reason + " @" + chestPos;
         if (hasPendingTransfer()) {
             StationRegistry.get().invalidateStorageSnapshot(chestPos);
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(failureReason);
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold(failureReason);
         }
         return Status.FAILED;
     }

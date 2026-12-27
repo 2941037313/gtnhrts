@@ -50,6 +50,8 @@ public class ClientProxy extends CommonProxy {
                 com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore.load().camera.rtsGuiScale);
         GtnhRtsMod.LOG.info("GTNH RTS 正在加载中");
 
+        // 先绑定独立交互底座的宿主回调，再注册按键和事件监听器。
+        com.gtnhrts.interaction.InteractionHost.bind(com.gtnhrts.production.execution.CommanderInteractionHost.INSTANCE);
         // 先让游戏的按键设置显示 RTS 快捷键，再注册监听器处理按键、Tick、绘制等事件。
         RtsKeyHandler.registerKeyBindings();
         // 新增监听方法只需写 @SubscribeEvent。注册器根据方法参数选择 FML 或 Forge 总线。

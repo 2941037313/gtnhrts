@@ -2,10 +2,10 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.CursorReturn;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.CursorReturn;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
+import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 

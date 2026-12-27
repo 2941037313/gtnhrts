@@ -1,8 +1,8 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.window;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.building.topdown.platform.server.LocalWindowSync;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
@@ -22,7 +22,7 @@ public final class IntegratedMachineSync {
 
     // Capture identity on the client. The server tick never reads a client inventory, player or world.
     private record Target(Object world, Object player, NetHandlerPlayClient link, Container window, LocalWindowSync sync) {
-        boolean current(Minecraft mc) {
+        public boolean current(Minecraft mc) {
             return mc != null && mc.isIntegratedServerRunning() && mc.theWorld == world && mc.thePlayer == player
                     && mc.getNetHandler() == link && LocalWindowSync.isLocal(link.getNetworkManager())
                     && sync.matches(mc.getIntegratedServer(), mc.thePlayer, window)

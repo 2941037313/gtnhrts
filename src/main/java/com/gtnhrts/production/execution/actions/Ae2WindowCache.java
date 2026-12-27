@@ -54,13 +54,13 @@ public final class Ae2WindowCache {
     boolean prepareDeposit(Minecraft mc, Container open, BlockPos3 pos) {
         if (!matches(mc, open, pos)) {
             invalidate(pos, "WINDOW_CHANGED");
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("存入时 ME 终端已变化，请核对来源和背包");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("存入时 ME 终端已变化，请核对来源和背包");
         }
         Ae2Snapshot prior = UnifiedStorageBridge.readAe2Snapshot(mc, open);
         if (!prior.available()) {
             if (++preflightTicks < Ae2SyncWindow.MAX_TICKS) return false;
             invalidate(pos, prior.status().name());
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("ME 终端无电或未同步，已停止存入");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("ME 终端无电或未同步，已停止存入");
         }
         preflightTicks = 0;
         sent(pos, prior);

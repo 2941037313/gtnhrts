@@ -223,7 +223,7 @@ final class ClientRtsLifecycleOwner {
 
             boolean autoControlActive = com.gtnhrts.production.execution.TaskManager.get().isAutoControlActive();
             boolean hasRemoteMenuOpen = !autoControlActive
-                    && !com.gtnhrts.production.execution.HeadlessContainerHelper.hasActiveHeadlessContainer()
+                    && !com.gtnhrts.interaction.window.HeadlessContainerHelper.hasActiveHeadlessContainer()
                     && minecraft.thePlayer.openContainer != null
                     && minecraft.thePlayer.openContainer.windowId != 0;
 

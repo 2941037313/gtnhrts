@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.CursorReturn;
 import net.minecraft.client.Minecraft;
 
 /**

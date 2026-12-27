@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.actions;
+package com.gtnhrts.interaction.click;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,13 +21,13 @@ public final class PortClickReceipt {
         this.window = window;
     }
 
-    static PortClickReceipt begin(Object connection, int window) {
+    public static PortClickReceipt begin(Object connection, int window) {
         PortClickReceipt receipt = new PortClickReceipt(connection, window);
         current = receipt;
         return receipt;
     }
 
-    void capture(Runnable dispatch) {
+    public void capture(Runnable dispatch) {
         capturing = true;
         try {
             dispatch.run();
@@ -58,11 +58,11 @@ public final class PortClickReceipt {
         }
     }
 
-    boolean accepted() { return sent && !rejected && pending.isEmpty(); }
-    boolean waiting() { return !rejected && !pending.isEmpty(); }
-    boolean rejected() { return rejected; }
+    public boolean accepted() { return sent && !rejected && pending.isEmpty(); }
+    public boolean waiting() { return !rejected && !pending.isEmpty(); }
+    public boolean rejected() { return rejected; }
 
-    void clear() {
+    public void clear() {
         if (current == this) current = null;
     }
 }

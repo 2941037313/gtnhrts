@@ -3,7 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.lines.MachineIoProgress;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy;

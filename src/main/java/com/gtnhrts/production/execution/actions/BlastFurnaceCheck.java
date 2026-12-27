@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.world.BlockPos3;

@@ -11,19 +11,19 @@ import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.GtItemHolder;
-import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TankContainerFill;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -1565,7 +1565,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     boolean wrongFluid = tankFs != null && tankFs.getFluid() != null && tankFs.amount > 0
                             && !tankFs.getFluid().getName().equalsIgnoreCase(nextFluidKey.getFluidName());
                     if (!inSlot.getHasStack() && directFetch && (tankFs == null || tankFs.amount <= 0)
-                            && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)
+                            && !com.gtnhrts.interaction.window.ChestWindowSync.received(open)
                             && ++digitalTankWaitTicks < 10) {
                         return Status.RUNNING;
                     }

@@ -16,7 +16,7 @@ import com.gtnhrts.production.execution.JobRecoveryManager;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -2273,7 +2273,7 @@ public final class StationRegistry {
                     && com.gtnhrts.compat.GtStorageTank.matchesWindow(open, te)
                     && (com.gtnhrts.compat.GtStorageTank.openedTank(open) == te
                     || !(open instanceof com.cleanroommc.modularui.screen.ModularContainer));
-            boolean synced = tankOpen && com.gtnhrts.production.execution.gui.ChestWindowSync.received(open);
+            boolean synced = tankOpen && com.gtnhrts.interaction.window.ChestWindowSync.received(open);
             if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(tankOpen, synced, hasFluid)) return false;
             if (hasFluid) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
@@ -2537,7 +2537,7 @@ public final class StationRegistry {
 
     /** 只有本次开窗实际写入快照才算完成。已有缓存、部分同步和无有效储物格都不能代替本次盘点。 */
     public boolean recordInspectedInventory(BlockPos3 pos, Container container) {
-        return com.gtnhrts.production.execution.gui.ChestWindowSync.received(container)
+        return com.gtnhrts.interaction.window.ChestWindowSync.received(container)
                 && recordWindow(pos, container, false);
     }
 
@@ -2568,7 +2568,7 @@ public final class StationRegistry {
             if (!reading.known()) return false;
             net.minecraftforge.fluids.FluidStack fs = reading.contents();
             boolean hasFluid = fs != null && fs.getFluid() != null && fs.amount > 0;
-            boolean synced = com.gtnhrts.production.execution.gui.ChestWindowSync.received(container);
+            boolean synced = com.gtnhrts.interaction.window.ChestWindowSync.received(container);
             if (!com.gtnhrts.compat.GtStorageTank.canAcceptSnapshot(true, synced, hasFluid)) return false;
             Map<ItemKey, Integer> tankCounts = new LinkedHashMap<>();
             if (hasFluid) {
@@ -2616,7 +2616,7 @@ public final class StationRegistry {
             }
         }
         if (totalStorageSlots == 0) return false;
-        if (counts.isEmpty() && com.gtnhrts.production.execution.gui.ChestWindowSync.waiting(container)) return false;
+        if (counts.isEmpty() && com.gtnhrts.interaction.window.ChestWindowSync.waiting(container)) return false;
         BlockPos3 paired = liveStorageTe == null ? null : currentPartner(mc.theWorld, pos, liveStorageTe);
         if (paired != null && totalStorageSlots <= 27) return false;
         if (liveStorageTe != null && liveStorageTe.getClass() == net.minecraft.tileentity.TileEntityChest.class

@@ -1,6 +1,6 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
-import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
+import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 

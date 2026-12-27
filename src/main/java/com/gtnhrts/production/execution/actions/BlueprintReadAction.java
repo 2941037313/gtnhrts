@@ -3,7 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.building.projection.BlueprintCover;
 import com.gtnhrts.building.projection.BlueprintCoverConfig;
 import com.gtnhrts.building.projection.BlueprintMachineConfig;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import net.minecraft.client.Minecraft;

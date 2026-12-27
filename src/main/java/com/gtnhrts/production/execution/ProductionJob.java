@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
@@ -27,8 +28,8 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.actions.TinkersCraftAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -916,7 +917,7 @@ public final class ProductionJob {
             if (stepToResume != null) {
                 SuspendedStep pending = stepToResume;
                 if (pending.action() instanceof WaterFillAction
-                        && com.gtnhrts.production.execution.gui.InventoryReturnSync.waiting(mc.thePlayer)) {
+                        && com.gtnhrts.interaction.window.InventoryReturnSync.waiting(mc.thePlayer)) {
                     return;
                 }
                 int free = pending.action() instanceof CraftStationAction ? ProductionInventory.freeSlots(mc)
@@ -1076,7 +1077,7 @@ public final class ProductionJob {
         IExecutionStep.Status st = activeStep.tick(mc);
         if (activeStep instanceof CraftStationAction craft) recordCraftReceipt(activeStepStageIdx, craft.confirmedOutput());
         if (st == IExecutionStep.Status.FAILED && pendingTransfer(activeStep)) {
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold(
                     "物料转移尚未核对，保留原订单 · " + activeStep.getFailureReason());
         }
         if (st == IExecutionStep.Status.RUNNING && activeStep instanceof StorageDepositAction dep
@@ -1388,13 +1389,13 @@ public final class ProductionJob {
             var owner = runningStages.get(fetched.getRequestingStage());
             if ((fetched == recoveryFetch || owner != null && owner.drainSupply.pending())
                     && (fetched.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null))
-                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
         }
         updateRecyclableCells(mc, idx);
         if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()
                 && (pendingTransfer(finished) || mc.thePlayer.inventory.getItemStack() != null
                     || HeadlessContainerHelper.isServerContainerOpen(mc)))
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("离开机器补给前窗口或持物尚未核对");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("离开机器补给前窗口或持物尚未核对");
 
         activeStep = null;
         activeStepStageIdx = -1;

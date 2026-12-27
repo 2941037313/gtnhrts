@@ -1,9 +1,8 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.FailureLog;
-import com.gtnhrts.production.execution.actions.PortClickReceipt;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;

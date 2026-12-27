@@ -1,5 +1,6 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
+import com.gtnhrts.interaction.window.InventoryReturnSync;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;

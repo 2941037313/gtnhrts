@@ -366,10 +366,10 @@ public final class ActiveMachineRun {
     public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier, boolean keepRemainder) {
         int need = remainingFluidsToLoad.getOrDefault(input, 0);
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("未找到对应的流体投料需求");
         String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
         int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
-        if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
+        if (credited <= 0) throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("仓室配额已变化 @" + port);
         remainingFluidsToLoad.put(input, need - credited);
         recordPouredInputFluid(name, amount);
         boolean keep = keepRemainder && amount > credited && canKeepInput(name);
@@ -393,7 +393,7 @@ public final class ActiveMachineRun {
 
     public void confirmReturn(int amount) {
         if (amount <= 0 || amount > borrowedMb)
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
         borrowedMb -= amount;
         if (borrowedMb == 0) {
             borrowedFluid = null;

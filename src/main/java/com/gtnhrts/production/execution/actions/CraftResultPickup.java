@@ -1,8 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 

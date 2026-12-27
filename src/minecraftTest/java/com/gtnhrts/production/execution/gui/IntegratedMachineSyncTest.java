@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.IntegratedMachineSync;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
 import net.minecraft.client.Minecraft;
@@ -32,7 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-import static com.gtnhrts.production.execution.gui.IntegratedMachineSync.Status.*;
+import static com.gtnhrts.interaction.window.IntegratedMachineSync.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 

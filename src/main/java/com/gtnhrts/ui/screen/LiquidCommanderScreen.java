@@ -3,7 +3,7 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

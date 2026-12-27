@@ -430,7 +430,7 @@ public GuiTextField getCraftSearchBox() {
         syncCenterViewportBounds();
         var previous = mc.thePlayer.openContainer;
         super.initGui();
-        com.gtnhrts.production.execution.HeadlessContainerHelper.restoreAfterRtsInit(mc, previous, inventorySlots);
+        com.gtnhrts.interaction.window.HeadlessContainerHelper.restoreAfterRtsInit(mc, previous, inventorySlots);
         // 恢复左侧 NEI 书签栏与右侧 NEI 物品网格之间精确的中央视口区域
         syncCenterViewportBounds();
         this.lifecycleOwner.init();
@@ -447,7 +447,7 @@ public GuiTextField getCraftSearchBox() {
         this.lifecycleOwner.removed();
         super.onGuiClosed();
         // 关闭 3D 建造界面时，若玩家仍挂载着虚拟 RtsDummyContainer（未被真实远程箱子容器替换），安全恢复为原版 inventoryContainer
-        com.gtnhrts.production.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
+        com.gtnhrts.interaction.window.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
     }
     @Override
     public void updateScreen() { super.updateScreen(); this.lifecycleOwner.tick(); this.builder3dHud.tickOverlays(); }
@@ -520,7 +520,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
         }
         // 转发给 GuiContainer.mouseMovedOrUp，使 NEI 的 overrideMouseUp -> NeiBridge.onMouseUp 正常触发！
         // 修复 Bug #17：当无头后台合成持有光标物品栈时，防止误触发 -999 槽位丢弃物品。
-        boolean headlessCursorBusy = com.gtnhrts.production.execution.HeadlessContainerHelper.isServerContainerOpen(this.mc)
+        boolean headlessCursorBusy = com.gtnhrts.interaction.window.HeadlessContainerHelper.isServerContainerOpen(this.mc)
                 && this.mc != null && this.mc.thePlayer != null
                 && this.mc.thePlayer.inventory.getItemStack() != null;
         if (!this.blueprintNameWindowPanel.isOpen() && !headlessCursorBusy) {
@@ -667,7 +667,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             this.lifecycleOwner.onClose();
         }
         if ((keyCode == Keyboard.KEY_ESCAPE || keyCode == mc.gameSettings.keyBindInventory.getKeyCode())
-                && com.gtnhrts.production.execution.HeadlessContainerHelper.hasActiveHeadlessContainer()) {
+                && com.gtnhrts.interaction.window.HeadlessContainerHelper.hasActiveHeadlessContainer()) {
             // GuiContainer.keyTyped calls player.closeScreen(), which would clear the real cursor.
             mc.displayGuiScreen(null);
             return;

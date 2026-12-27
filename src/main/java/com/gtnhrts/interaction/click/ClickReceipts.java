@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.click;
 
 import com.gtnhrts.FailureLog;
 
@@ -14,7 +14,7 @@ import java.util.function.BooleanSupplier;
  */
 public final class ClickReceipts {
     public enum Outcome { NOT_SENT, PENDING, CONFIRMED, RESYNCED, REJECTED, UNKNOWN }
-    static final int TIMEOUT = 120;
+    public static final int TIMEOUT = 120;
     private static final ClickReceipts live = new ClickReceipts();
     private static volatile Thread dispatcher;
     private static long serial;

@@ -1,4 +1,4 @@
-package com.gtnhrts.production.execution;
+package com.gtnhrts.interaction.window;
 
 import java.util.function.BiPredicate;
 
@@ -15,13 +15,13 @@ public final class NativeGuiOpenAttempt<T> {
 
     public NativeGuiOpenAttempt(BiPredicate<String, T> target) { this.target = target; }
 
-    void beginUse() {
+    public void beginUse() {
         withinUse = waiting = true;
         preview = accepted = null;
     }
-    void endUse() { withinUse = false; }
+    public void endUse() { withinUse = false; }
 
-    Event observe(String guiClass, T container, boolean unstamped) {
+    public Event observe(String guiClass, T container, boolean unstamped) {
         if (!waiting || container == null || !target.test(guiClass, container)) {
             waiting = false;
             return Event.FOREIGN;

@@ -1,5 +1,6 @@
-package com.gtnhrts.production.execution.gui;
+package com.gtnhrts.interaction.window;
 
+import com.gtnhrts.interaction.click.ClickPrediction;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
@@ -35,7 +36,7 @@ public final class InventoryReturnSync {
     }
 
     // 每个外部窗口仅在首次点击前记录背包。拾取也会改变 RTS 没有点击过的槽。
-    static void beforeClick(Container open, InventoryPlayer player) {
+    public static void beforeClick(Container open, InventoryPlayer player) {
         if (open.windowId <= 0) return;
         bind(open);
         if (before != null) return;
@@ -45,7 +46,7 @@ public final class InventoryReturnSync {
     }
 
     // 外部窗口与窗口 0 的槽号不同，先记 InventoryPlayer 下标。
-    static void changed(Container open, int index) {
+    public static void changed(Container open, int index) {
         bind(open);
         changedIndices.set(index);
     }

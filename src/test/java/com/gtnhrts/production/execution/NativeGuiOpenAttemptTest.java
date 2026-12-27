@@ -1,8 +1,9 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
-import static com.gtnhrts.production.execution.NativeGuiOpenAttempt.Event.*;
+import static com.gtnhrts.interaction.window.NativeGuiOpenAttempt.Event.*;
 
 /** 验证原生 GUI 打开握手状态机能够区分客户端本地同步预览窗口与 FML 服务端真实下发窗口，防止误操作非目标容器。 */
 class NativeGuiOpenAttemptTest {

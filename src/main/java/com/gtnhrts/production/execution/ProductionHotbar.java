@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;

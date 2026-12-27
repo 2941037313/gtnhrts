@@ -13,7 +13,7 @@ import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.BlockFalling;
 import com.gtnhrts.client.RtsI18n;
