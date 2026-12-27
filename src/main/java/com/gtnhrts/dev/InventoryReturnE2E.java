@@ -1,5 +1,6 @@
 package com.gtnhrts.dev;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtCraftTools;
@@ -59,6 +60,7 @@ final class InventoryReturnE2E {
     private boolean scanned, submitted, sawChest, sawGrid, resumed;
     private volatile String failure;
     private volatile Receipt receipt;
+    private boolean previousToolReturn;
 
     private record Receipt(int storedTools, int storedCoal, int tool, int clay, int coal, int clayDust, int coalDust,
                            boolean clear) {}
@@ -68,6 +70,22 @@ final class InventoryReturnE2E {
     }
 
     boolean tick(Minecraft mc, int tick, Queue<Runnable> server, BiConsumer<Boolean, String> check) {
+        // This scenario reuses the same carried mortar for a second order after an interrupted pickup.
+        // OrderStorageE2E separately exercises automatic return to the lending chest.
+        if (next == 0) {
+            previousToolReturn = RtsConfig.returnBorrowedTools;
+            RtsConfig.returnBorrowedTools = false;
+        }
+        boolean finished = true;
+        try {
+            finished = tickOrder(mc, tick, server, check);
+            return finished;
+        } finally {
+            if (finished) RtsConfig.returnBorrowedTools = previousToolReturn;
+        }
+    }
+
+    private boolean tickOrder(Minecraft mc, int tick, Queue<Runnable> server, BiConsumer<Boolean, String> check) {
         var tasks = TaskManager.get();
         if (failure != null) throw new IllegalStateException(failure);
         if (tick > 1800) throw new IllegalStateException("Inventory order " + order + " " + tasks.getLastNotice() + " " + receipt);

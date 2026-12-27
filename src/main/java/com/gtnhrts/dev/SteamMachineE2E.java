@@ -25,8 +25,10 @@ import net.minecraftforge.common.DimensionManager;
 import java.util.Queue;
 import java.util.function.BiConsumer;
 
-/** Two ordinary orders. Count actual server windows, including containers hidden behind the commander. */
+/** Count real server windows and check two consecutive top-ups without stopping the compressor. */
 final class SteamMachineE2E {
+    private static final int REFILL_BLOCKS = 18;
+    private static final int REFILL_INGOTS = REFILL_BLOCKS * 9;
     private final ItemKey iron = ItemKeyAdapter.fromStack(new ItemStack(Items.iron_ingot));
     private final ItemKey dust = ItemKeyAdapter.fromStack(GTOreDictUnificator.get(OrePrefixes.dust, Materials.Iron, 1));
     private final ItemKey block = ItemKeyAdapter.fromStack(new ItemStack(Blocks.iron_block));
@@ -37,13 +39,23 @@ final class SteamMachineE2E {
     private volatile String error;
     private volatile Sample sample;
     private int lastWindow, opened, busyOpens;
+    private final boolean refill;
+    private int loads, ironAfterLoad = REFILL_INGOTS, idleTicks;
 
-    private record Sample(int iron, int powder, int blocks, boolean clear, int opens, int busyOpens) {}
+    SteamMachineE2E(boolean refill) {
+        this.refill = refill;
+        if (refill) order = 1;
+    }
+
+    private record Sample(int iron, int powder, int blocks, boolean clear, int opens, int busyOpens,
+                          int loads, int gap) {}
 
     boolean tick(Minecraft mc, int tick, Queue<Runnable> server, BiConsumer<Boolean, String> check) {
         TaskManager manager = TaskManager.get();
         if (error != null) throw new IllegalStateException(error);
-        if (tick >= 2200) throw new IllegalStateException("Steam order " + order + " stalled " + manager.getLastNotice());
+        // 18 bronze compressor rounds need 4032 ticks. Keep a margin below the harness's 4800 tick limit.
+        if (tick >= (refill ? 4650 : 2200))
+            throw new IllegalStateException("Steam order " + order + " stalled " + manager.getLastNotice() + " " + sample);
         if (mill == null) {
             var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             mill = feet.offset(-1, 0, -2);
@@ -71,7 +83,7 @@ final class SteamMachineE2E {
                 mc.displayGuiScreen(screen);
             }
             int row = ProductionQueue.get().addNewEntryWithPinnedRecipe(output, ItemKeyAdapter.toStack(output),
-                    order == 0 ? 4 : 2, PinnedRecipeSpec.encodeMenuChoice(recipe, null));
+                    refill ? REFILL_BLOCKS : order == 0 ? 4 : 2, PinnedRecipeSpec.encodeMenuChoice(recipe, null));
             submitted = manager.startQueueEntry(row);
             check.accept(submitted, "Started queue order for " + station.machineId);
             return !submitted;
@@ -93,6 +105,17 @@ final class SteamMachineE2E {
         Sample actual = sample;
         String label = order == 0 ? "Macerator" : "Compressor";
         check.accept(suspended > 100 && releasedControl, label + " released control for " + suspended + " ticks");
+        if (refill) {
+            check.accept(actual.loads == 3 && actual.gap == 0,
+                    "Server accepted both top-ups without stopping the compressor " + actual);
+            check.accept(actual.opens == 4 && actual.busyOpens == 2,
+                    "One load, two top-ups and one final collection " + actual);
+            check.accept(actual.iron == 0 && actual.blocks == REFILL_BLOCKS && actual.clear
+                    && count(mc.thePlayer, block) == REFILL_BLOCKS
+                    && count(mc.thePlayer, iron) == 0 && mc.thePlayer.inventory.getItemStack() == null,
+                    "162 ingots made 18 blocks, both cursors empty " + actual);
+            return true;
+        }
         check.accept(actual.opens == (order + 1) * 2 && actual.busyOpens == 0,
                 label + " only opened to load and collect. Windows " + actual.opens + ", while busy " + actual.busyOpens);
         check.accept(actual.iron == (order == 0 ? 18 : 0) && actual.powder == 4 && actual.blocks == order * 2
@@ -113,7 +136,11 @@ final class SteamMachineE2E {
             var world = DimensionManager.getWorld(0);
             var player = (EntityPlayer) world.playerEntities.get(0);
             player.inventory.clearInventory(null, -1);
-            player.inventory.mainInventory[9] = new ItemStack(Items.iron_ingot, 22);
+            player.inventory.mainInventory[9] = new ItemStack(Items.iron_ingot, refill ? 64 : 22);
+            if (refill) {
+                player.inventory.mainInventory[10] = new ItemStack(Items.iron_ingot, 64);
+                player.inventory.mainInventory[11] = new ItemStack(Items.iron_ingot, REFILL_INGOTS - 128);
+            }
             player.inventoryContainer.detectAndSendChanges();
             RtsDevE2EHarness.placeGtMetaMachine(world, mill.x, mill.y, mill.z, ItemList.Machine_Bronze_Macerator.get(1).getItemDamage());
             RtsDevE2EHarness.placeGtMetaMachine(world, press.x, press.y, press.z, ItemList.Machine_Bronze_Compressor.get(1).getItemDamage());
@@ -130,7 +157,7 @@ final class SteamMachineE2E {
             for (BlockPos3 p : new BlockPos3[]{mill, press}) {
                 var machine = (BaseMetaTileEntity) world.getTileEntity(p.x, p.y, p.z);
                 machine.setStoredSteam(machine.getSteamCapacity());
-                busy |= machine.isActive();
+                if (!refill || p == press) busy |= machine.isActive();
             }
             int window = player.openContainer.windowId;
             if (window != lastWindow && window != 0) {
@@ -138,8 +165,19 @@ final class SteamMachineE2E {
                 if (busy) busyOpens++;
             }
             lastWindow = window;
-            sample = new Sample(count(player, iron), count(player, dust), count(player, block),
-                    player.inventory.getItemStack() == null, opened, busyOpens);
+            int remaining = count(player, iron);
+            boolean clear = player.inventory.getItemStack() == null;
+            if (refill && loads < 3) {
+                if (loads > 0 && !busy) idleTicks++;
+                // Count one confirmed decrease per closed window, never an in-flight mouse pickup.
+                if (busy && clear && window == 0 && opened == loads + 1 && remaining < ironAfterLoad
+                        && (opened < 3 || remaining == 0)) {
+                    ironAfterLoad = remaining;
+                    loads++;
+                }
+            }
+            sample = new Sample(remaining, count(player, dust), count(player, block),
+                    clear, opened, busyOpens, loads, idleTicks);
         } catch (RuntimeException | LinkageError e) {
             error = "Steam measurement failed " + e;
         }

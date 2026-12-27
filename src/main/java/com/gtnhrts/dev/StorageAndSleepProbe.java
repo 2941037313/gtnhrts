@@ -53,7 +53,7 @@ public final class StorageAndSleepProbe {
     }
 
     private static final int TANK_WATER_MB = 16_000;
-    private static final int HAMMER_BATCHES = 12;
+    private static final int HAMMER_BATCHES = 96;
 
     private final EnumSet<Scenario> enabled;
     private Scenario active;
@@ -286,7 +286,7 @@ public final class StorageAndSleepProbe {
         int remainingIn = countInInventory(mc.thePlayer, hammerInputKey);
         int remainingHammers = countInInventory(mc.thePlayer, GtCraftTools.Role.HARD_HAMMER.key());
         boolean cursorClear = mc.thePlayer.inventory.getItemStack() == null;
-        boolean batched = maxSingleTickOutputGain >= 2 * hammerRecipe.primaryOutputCount;
+        boolean batched = maxSingleTickOutputGain >= 32 * hammerRecipe.primaryOutputCount;
 
         check.accept(currentOut == expectedOut && remainingIn == 0 && remainingHammers == 1 && cursorClear,
                 "FORGE_HAMMER_BATCH outputs=" + currentOut + "/" + expectedOut
@@ -298,14 +298,20 @@ public final class StorageAndSleepProbe {
 
     private RecipeStep resolveForgeHammerRecipe(InGameRecipeSource source) {
         ItemKey hammerKey = GtCraftTools.Role.HARD_HAMMER.key();
-        ItemKey oreKey = ItemKeyAdapter.fromStack(new ItemStack(Blocks.iron_ore));
+        // GTNH uses raw ore, not the vanilla ore block. The latter used to silently fall back to plates.
+        ItemKey oreKey = ItemKeyAdapter.fromStack(GTOreDictUnificator.get(OrePrefixes.rawOre, Materials.Iron, 1));
         ItemKey crushedIronKey = ItemKeyAdapter.fromStack(GTOreDictUnificator.get(OrePrefixes.crushed, Materials.Iron, 1));
         RecipeStep oreRecipe = findHammerRecipe(source, crushedIronKey, oreKey, hammerKey);
+        if (oreRecipe == null && oreKey == null) {
+            oreKey = ItemKeyAdapter.fromStack(new ItemStack(Blocks.iron_ore));
+            oreRecipe = findHammerRecipe(source, crushedIronKey, oreKey, hammerKey);
+        }
         if (oreRecipe != null) {
             hammerInputKey = oreKey;
             hammerInputPerBatch = countSpecInput(oreRecipe, oreKey);
             return oreRecipe;
         }
+        if (oreKey != null && crushedIronKey != null && oreKey.registryId.startsWith("gregtech:")) return null;
         ItemKey ingotKey = ItemKeyAdapter.fromStack(new ItemStack(Items.iron_ingot));
         ItemKey plateIronKey = ItemKeyAdapter.fromStack(GTOreDictUnificator.get(OrePrefixes.plate, Materials.Iron, 1));
         RecipeStep plateRecipe = findHammerRecipe(source, plateIronKey, ingotKey, hammerKey);
