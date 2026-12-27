@@ -9,6 +9,8 @@ import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig.Access;
+import com.gtnhrts.world.StorageAccessConfig.TransferMode;
+import com.gtnhrts.ui.screen.StorageOptionsEditor.Directions;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +19,31 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkAreaPageTest {
+    @Test void checkboxesRepresentAllFourStatesAndCanResumeOneDirection() {
+        var both = Directions.common(List.of(TransferMode.DEFAULT));
+        assertEquals(new Directions(true, true), both);
+        var take = both.toggle(false, both);
+        assertEquals(Directions.common(List.of(TransferMode.FETCH_ONLY)), take);
+        var paused = take.toggle(true, both);
+        assertEquals(Directions.common(List.of(TransferMode.DISABLED)), paused);
+        var put = paused.toggle(false, both);
+        assertEquals(Directions.common(List.of(TransferMode.DEPOSIT_ONLY)), put);
+        assertEquals(both, put.toggle(true, both));
+        assertEquals("暂停存取", StorageOptionsEditor.label(TransferMode.DISABLED));
+    }
+
+    @Test void mixedCheckboxCanReturnToOriginalWithoutChangingOtherBoxes() {
+        var initial = Directions.common(List.of(TransferMode.DEFAULT, TransferMode.DEPOSIT_ONLY));
+        assertEquals(new Directions(null, true), initial);
+        assertEquals(new Directions(null, false), initial.toggle(false, initial).changesSince(initial));
+        var all = initial.toggle(true, initial);
+        assertEquals(new Directions(true, null), all.changesSince(initial));
+        var none = all.toggle(true, initial);
+        assertEquals(new Directions(false, null), none.changesSince(initial));
+        assertEquals(initial, none.toggle(true, initial));
+        assertEquals(new Directions(null, null), initial.changesSince(initial));
+    }
+
     @Test void typedPriorityAcceptsSignedValuesAndNeverWrapsAtTheLimits() {
         assertEquals(0, StorageOptionsEditor.parse("0"));
         assertEquals(-27, StorageOptionsEditor.parse(" −27 "));
@@ -111,7 +138,7 @@ class WorkAreaPageTest {
     @Test void firstClickExpandsDetailsAndOnlyASecondClickEntersTheGroupAfterFiltering() {
         for (boolean storage : new boolean[]{false, true}) {
             for (boolean removed : new boolean[]{false, true}) {
-                var machines = List.of(machine(1, "mixer", 100), machine(2, "crusher", 200), machine(3, "crusher", 200));
+                var machines = List.of(machine(1, "bender", 100), machine(2, "crusher", 200), machine(3, "crusher", 200));
                 var stations = machines.stream().map(d -> new Device(
                         storage ? WorldStation.storage(d.station().pos, d.name()) : d.station(),
                         storage ? Category.ME : d.category(), Access.ALLOWED, storage, storage, null,

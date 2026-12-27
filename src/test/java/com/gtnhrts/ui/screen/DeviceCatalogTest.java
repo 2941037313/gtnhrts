@@ -20,6 +20,42 @@ import static org.junit.jupiter.api.Assertions.*;
 class DeviceCatalogTest {
     private static final BlockPos3 BASE = new BlockPos3(-12, 68, 86);
 
+    @Test void storageGroupsLikeModelsTogetherWithoutMergingOrLettingContentsAndAliasesMoveThem() {
+        String[] names = {"量子缸 I", "箱子", "木桶 [煤]", "流体抽屉", "木桶 [铁]", "箱子", "量子缸 I", "超级缸 II"};
+        var devices = new ArrayList<Device>();
+        for (int i = 0; i < names.length; i++) {
+            var station = WorldStation.storage(BASE.up(i), names[i]);
+            boolean paused = i == 5;
+            devices.add(new Device(station, DeviceIcons.category(station, null, null, null),
+                    paused ? Access.TRANSFER_DISABLED : Access.ALLOWED, !paused, !paused, null, null,
+                    paused ? State.RESTRICTED : State.READY, i == 6 ? "主油箱" : "", null, DeviceIcons.model(station, null), paused));
+        }
+        var view = DeviceCatalog.group(devices, true, false, Filter.ALL, null);
+        assertEquals(8, view.tiles().size());
+        assertEquals(List.of(Category.CHEST, Category.CHEST, Category.BARREL, Category.BARREL,
+                        Category.TANK, Category.TANK, Category.TANK, Category.TANK),
+                view.tiles().stream().map(g -> g.first().category()).toList());
+        assertEquals(1, view.containing(BASE.up(5)).pausedCount());
+        assertSame(devices.get(5), view.find(BASE.up(5)));
+        assertSame(devices.get(1), view.tiles().get(0).first());
+        assertEquals(1, Math.abs(view.tiles().indexOf(view.containing(BASE)) - view.tiles().indexOf(view.containing(BASE.up(6)))));
+        assertEquals(DeviceIcons.model(devices.get(2).station(), null), DeviceIcons.model(devices.get(4).station(), null));
+        assertEquals(BASE, devices.get(0).station().pos, "display order must not change scan order");
+    }
+
+    @Test void machineVariantsStayAdjacentInTierOrderAndKeepTheirOwnGroupMembers() {
+        var hv = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 3, 135, -1), State.READY);
+        var other = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.lathe", "车床", 2, 88, -1), State.READY);
+        var mv = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 2, 134, -1), State.READY);
+        var mv2 = machine(WorldStation.gtMachine(BASE.up(3), "gt.recipe.mixer", "搅拌机", 2, 134, -1), State.FAULT);
+        var view = DeviceCatalog.group(List.of(hv, other, mv, mv2), false, false, Filter.ALL, null);
+        assertEquals(3, view.tiles().size());
+        int i = view.tiles().indexOf(view.containing(mv.station().pos));
+        assertSame(hv, view.tiles().get(i + 1).first());
+        assertEquals(List.of(mv2, mv), view.tiles().get(i).members());
+        assertSame(mv2, view.initial(null));
+    }
+
     @Test void escapePassesThroughToCloseTheWindowEvenWhenADeviceDrawerIsOpen() {
         var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), draft -> fail());
         page.registerInputs();
@@ -149,7 +185,9 @@ class DeviceCatalogTest {
         var mv = browser.result().tiles().get(0);
         var hv = browser.result().tiles().get(1);
         assertFalse(browser.selectAgain(mv, BASE), "an initial summary does not count as a click");
-        browser.prepare(List.of(d,c,b,a), "");
+        var earlier = machine(WorldStation.gtMachine(BASE.up(4), "gt.recipe.bender", "卷板机", 2, 120, -1), State.READY);
+        browser.prepare(List.of(d,c,b,a,earlier), "");
+        assertSame(earlier, browser.result().tiles().get(0).first());
         assertTrue(browser.selectAgain(browser.result().tiles().get(1), BASE), "no time limit, no grid index identity");
         assertFalse(browser.selectAgain(mv, BASE));
         assertFalse(browser.selectAgain(hv, BASE));
@@ -384,8 +422,10 @@ class DeviceCatalogTest {
         var unknown = storage(BASE.up(3),null,null,true);
         var distinct = storage(BASE.up(4),null,BASE.up(4),true);
         var groups = DeviceCatalog.group(List.of(a,b,denied,unknown,distinct),true,false,Filter.ALL,null);
-        assertEquals(List.of(3,1,1), groups.tiles().stream().map(Group::count).toList());
-        assertTrue(List.of("3口", "3 in").contains(groups.tiles().get(0).badge()));
+        assertEquals(List.of(1,3,1), groups.tiles().stream().map(Group::count).toList());
+        assertSame(unknown, groups.tiles().get(0).first());
+        assertEquals(List.of(a, b, denied), groups.containing(BASE).members());
+        assertTrue(List.of("3口", "3 in").contains(groups.containing(BASE).badge()));
         assertTrue(DeviceAccess.canInspect(b,b.station(),null,BASE));
         assertFalse(DeviceAccess.canInspect(b,b.station(),null,second),
                 "a moved entrance must not expose its former peers");

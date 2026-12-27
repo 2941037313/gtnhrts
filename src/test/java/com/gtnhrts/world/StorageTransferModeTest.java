@@ -104,6 +104,30 @@ class StorageTransferModeTest {
     }
 
     @Test
+    void mixedSelectionKeepsUntouchedDirectionsAndPrioritiesAcrossReload(@TempDir Path dir) {
+        var file = dir.resolve("mixed.properties").toFile();
+        var cfg = StorageAccessConfig.createIsolatedForTest(file);
+        var barrel = CHEST.offset(3, 0, 0);
+        cfg.rememberChestPartner(CHEST, OTHER);
+        cfg.setTransferMode(CHEST, TransferMode.FETCH_ONLY);
+        cfg.setTransferMode(barrel, TransferMode.DEPOSIT_ONLY);
+        cfg.setDepositPriority(CHEST, 18);
+        cfg.setDepositPriority(barrel, -42);
+        int before = cfg.getRevision();
+        assertTrue(cfg.setStorageOptions(List.of(CHEST, barrel), true, null, null));
+        assertEquals(before + 1, cfg.getRevision());
+        assertEquals(TransferMode.FETCH_ONLY, cfg.transferMode(OTHER));
+        assertEquals(TransferMode.DEFAULT, cfg.transferMode(barrel));
+        assertTrue(cfg.setStorageOptions(List.of(OTHER, barrel), null, false, null));
+        cfg = StorageAccessConfig.createIsolatedForTest(file);
+        for (var part : List.of(CHEST, OTHER, barrel)) {
+            assertEquals(TransferMode.FETCH_ONLY, cfg.transferMode(part));
+            assertEquals(part.equals(barrel) ? -42 : 18, cfg.depositPriority(part));
+        }
+        assertFalse(cfg.setStorageOptions(List.of(CHEST, barrel), null, null, null));
+    }
+
+    @Test
     void batchEditsBothHalvesOnceAndKeepsUntouchedFields(@TempDir Path dir) {
         var file = dir.resolve("batch.properties").toFile();
         var cfg = StorageAccessConfig.createIsolatedForTest(file);

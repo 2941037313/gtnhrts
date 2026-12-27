@@ -1160,10 +1160,12 @@ public final class StorageAccessConfig {
         return false;
     }
 
-    /** 综合距离范围、黑/白/混合过滤模式、PassiveBlacklistStore 与 ProductionLineStore 的实时准入检查。 */
     /** 只约束公共取料和归仓。产线仍按自身端口配置工作，手工黑名单始终优先。 */
     public enum TransferMode {
-        DEFAULT, FETCH_ONLY, DEPOSIT_ONLY, DISABLED
+        DEFAULT, FETCH_ONLY, DEPOSIT_ONLY, DISABLED;
+
+        public boolean fetch() { return this == DEFAULT || this == FETCH_ONLY; }
+        public boolean deposit() { return this == DEFAULT || this == DEPOSIT_ONLY; }
     }
 
     /** 仅在已获准存入的容器间排序。双箱只有一侧设置时沿用该值，两侧曾分别设置时取较高值。 */
@@ -1209,7 +1211,19 @@ public final class StorageAccessConfig {
 
     private boolean writeStorageOptions(Collection<BlockPos3> positions, TransferMode mode, Integer priority,
                                         boolean allowTransient) {
-        if (positions == null || positions.isEmpty() || mode == null && priority == null) return false;
+        return writeStorageOptions(positions, mode == null ? null : mode.fetch(),
+                mode == null ? null : mode.deposit(), priority, allowTransient);
+    }
+
+    /** 混合选择每个方向单独修改。未触碰的方向保持原始记录，包括旧存档中双箱两半的差异。 */
+    public synchronized boolean setStorageOptions(Collection<BlockPos3> positions, Boolean fetch, Boolean deposit,
+                                                  Integer priority) {
+        return writeStorageOptions(positions, fetch, deposit, priority, false);
+    }
+
+    private boolean writeStorageOptions(Collection<BlockPos3> positions, Boolean fetch, Boolean deposit,
+                                        Integer priority, boolean allowTransient) {
+        if (positions == null || positions.isEmpty() || fetch == null && deposit == null && priority == null) return false;
         ensureLoadedCurrent();
         var targets = storageParts(positions);
         if (targets.isEmpty()) return false;
@@ -1218,7 +1232,12 @@ public final class StorageAccessConfig {
         for (var part : targets) {
             before.add(new Previous(part, noFetch.contains(part), noDeposit.contains(part),
                     depositPriorities.getOrDefault(part, 0)));
-            if (mode != null) applyTransferMode(part, mode);
+            if (fetch != null) {
+                if (fetch) noFetch.remove(part); else noFetch.add(part);
+            }
+            if (deposit != null) {
+                if (deposit) noDeposit.remove(part); else noDeposit.add(part);
+            }
             if (priority != null) applyDepositPriority(part, priority);
         }
         // 两个旧单项接口支持无世界的临时配置，批量编辑器只认可实际写入。
@@ -1245,13 +1264,6 @@ public final class StorageAccessConfig {
     private void applyDepositPriority(BlockPos3 pos, int priority) {
         if (priority == 0) depositPriorities.remove(pos);
         else depositPriorities.put(pos, priority);
-    }
-
-    private void applyTransferMode(BlockPos3 pos, TransferMode mode) {
-        if (mode == TransferMode.DEPOSIT_ONLY || mode == TransferMode.DISABLED) noFetch.add(pos);
-        else noFetch.remove(pos);
-        if (mode == TransferMode.FETCH_ONLY || mode == TransferMode.DISABLED) noDeposit.add(pos);
-        else noDeposit.remove(pos);
     }
 
     public synchronized BlockPos3 disposalTank() {

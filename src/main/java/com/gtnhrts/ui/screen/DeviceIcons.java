@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -32,12 +33,14 @@ final class DeviceIcons {
         TileEntity tile = world == null || !world.blockExists(pos.x, pos.y, pos.z)
                 ? null : world.getTileEntity(pos.x, pos.y, pos.z);
         if (UnifiedStorageBridge.isAe2TerminalOrChest(tile)) return Category.ME;
+        if (FunctionalDrawer.isFluidDrawer(tile)) return Category.TANK;
         if (StorageDrawerBridge.isStorageDrawer(tile)) return Category.DRAWER;
         if (UnifiedStorageBridge.isStandaloneFluidTank(tile) || UnifiedStorageBridge.isGtDigitalTank(tile)
                 || station.extraMachineIds.contains("gtnhrts:water_source")) return Category.TANK;
         if (UnifiedStorageBridge.isGtDigitalChest(tile)) return Category.CHEST;
         if (UnifiedStorageBridge.isJabbaBarrel(tile)) return Category.BARREL;
         String type = (tile == null ? station.displayName : tile.getClass().getSimpleName()).toLowerCase(Locale.ROOT);
+        if (type.contains("fluiddrawer") || type.contains("fluid drawer") || type.contains("流体抽屉")) return Category.TANK;
         if (type.contains("drawer") || type.contains("抽屉")) return Category.DRAWER;
         if (type.contains("barrel") || type.contains("木桶")) return Category.BARREL;
         if (type.contains("tank") || type.contains("储罐") || type.contains("量子缸") || type.contains("超级缸"))
@@ -45,6 +48,24 @@ final class DeviceIcons {
         if (type.contains("ae2") || type.startsWith("me ")) return Category.ME;
         if (type.contains("chest") || type.contains("crate") || type.contains("箱")) return Category.CHEST;
         return Category.STORAGE;
+    }
+
+    /** 排序依据是方块型号。玩家给箱子起的名字、木桶中物品和罐内余量都不改变排列。 */
+    static String model(WorldStation station, World world) {
+        if (station.type != StationType.STORAGE) return station.machineId;
+        var pos = station.pos;
+        if (world != null && !WorldStation.isZeroWalkVirtualStorage(pos) && world.blockExists(pos.x, pos.y, pos.z)) {
+            int model = gtModel(world.getTileEntity(pos.x, pos.y, pos.z));
+            if (model > 0) return GT_MACHINES + "/" + model;
+            var block = world.getBlock(pos.x, pos.y, pos.z);
+            if (block != null && block != net.minecraft.init.Blocks.air) {
+                String id = Block.blockRegistry.getNameForObject(block);
+                if (id != null) return id;
+            }
+        }
+        String label = station.displayName;
+        int contents = label.indexOf(" [");
+        return contents < 0 ? label : label.substring(0, contents);
     }
 
     static ItemStack icon(WorldStation station) {

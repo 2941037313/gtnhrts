@@ -49,6 +49,7 @@ final class DeviceGrid extends VirtualGrid<Group> {
         FluidStack fluid;
         State state;
         int checked;
+        int paused;
         int voltageColor;
         int paintedOffset = -1;
 
@@ -62,6 +63,7 @@ final class DeviceGrid extends VirtualGrid<Group> {
                 voltageColor = 0;
                 return;
             }
+            paused = next.pausedCount();
             voltageColor = voltageColor(next.first());
             state = next.first().state();
             for (var member : next.members()) {
@@ -134,6 +136,13 @@ final class DeviceGrid extends VirtualGrid<Group> {
                 RtsIcons.draw(current.checked == tile.count() ? RtsIcons.Icon.CHECK : RtsIcons.Icon.MINUS,
                         6.5, 6.5, 10, p.onAccent());
             } else CommanderSkin.led(p, 2, 2, 4, ledState(current.state));
+            if (current.paused > 0) {
+                // 右上角始终可见，避开左上的多选勾、左侧状态点和右下角的数量与流体。
+                int width = Math.min(15, w / 2);
+                int left = w - width - 2;
+                CommanderSkin.badge(p, left, 1, width, width, p.plate());
+                RtsIcons.draw(RtsIcons.Icon.PAUSE, left + width / 2d, 1 + width / 2d, width - 1, p.trmWarn());
+            }
             if (tile.single()) return;
             int offset = current.voltageColor != 0 && !device.removed() ? 3 : 1;
             SlotBadge.draw(tile.badge(), 0, -offset, w - 1, 0xFFFFFFFF);

@@ -285,7 +285,9 @@ final class WorkAreaPage {
             var fluid = tab == Tab.STORAGE && view == View.DEVICES && fetch && !removed && network == null && partner == null
                     && station == registry.discoveredAt(pos) ? StorageContents.preview(registry.singleFluidDetails(pos, feet)) : null;
             rows.add(new Device(station, DeviceIcons.category(station, mc.theWorld, partner, network),
-                    access, fetch, deposit, partner, network, activity(mc, station, access, removed), alias, fluid));
+                    access, fetch, deposit, partner, network, activity(mc, station, access, removed), alias, fluid,
+                    DeviceIcons.model(station, mc.theWorld),
+                    box && !removed && rules.transferMode(pos) == StorageAccessConfig.TransferMode.DISABLED));
         }
         stations = DeviceCatalog.distinct(rows);
 
@@ -1271,6 +1273,11 @@ final class WorkAreaPage {
                         : zhEn(" · Shift + 左键允许使用本组", " · Shift-click to allow group");
         }
         if (group.single() && d.fluid() != null) sub = d.fluid().description() + " · " + sub;
+        if (d.storage() && (batch != null || !group.single())) {
+            int paused = group.pausedCount();
+            if (paused > 0) sub += zhEn(" · 暂停存取", " · Transfers paused")
+                    + (group.single() ? "" : " " + paused + "/" + group.count());
+        }
         ui.deferTooltip(title, sub, mx, my);
     }
 
@@ -1882,7 +1889,8 @@ final class WorkAreaPage {
             case NOT_LISTED -> row.storage() ? zhEn("未指定", "Not selected") : zhEn("尚未允许使用", "Not allowed yet");
             case OUT_OF_RANGE -> zhEn("超出范围", "Too far");
             case ATTACHMENT -> zhEn("仓室不可用", "Port blocked");
-            case TRANSFER_DISABLED -> zhEn("禁止存取", "Disabled");
+            case TRANSFER_DISABLED -> row.transfersPaused()
+                    ? zhEn("暂停存取", "Transfers paused") : zhEn("禁止存取", "Disabled");
             case WIRELESS_DISABLED -> zhEn("无线终端已关闭", "Offline");
             case UNKNOWN -> zhEn("待确认", "Unknown");
             case ALLOWED -> row.fetch() != row.deposit()
@@ -1908,7 +1916,7 @@ final class WorkAreaPage {
         String openedIn = worldId;
         ui.setFocusedInputId(null);
         storageEditor = new StorageOptionsEditor(List.copyOf(targets), rules, priorityInput, this::closeStorageOptions,
-                (mode, priority) -> {
+                (directions, priority) -> {
                     if (storageEditor == null) return;
                     rules.ensureLoadedCurrent();
                     if (!java.util.Objects.equals(openedIn, rules.worldId())) {
@@ -1931,7 +1939,8 @@ final class WorkAreaPage {
                             return;
                         }
                     }
-                    if (!rules.setStorageOptions(targets.stream().map(row -> row.station().pos).toList(), mode, priority)) {
+                    if (!rules.setStorageOptions(targets.stream().map(row -> row.station().pos).toList(),
+                            directions.fetch(), directions.deposit(), priority)) {
                         toast.accept(zhEn("未能保存仓储设置", "Could not save storage settings"));
                         return;
                     }

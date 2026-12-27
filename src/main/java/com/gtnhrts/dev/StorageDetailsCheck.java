@@ -234,16 +234,21 @@ final class StorageDetailsCheck {
         var at = grid.getClass().getSuperclass().getDeclaredMethod("at", int.class);
         at.setAccessible(true);
         String description = null;
+        var positions = new java.util.ArrayList<BlockPos3>();
         for (int i = 0; i < grid.getChildren().size(); i++) {
             var group = at.invoke(grid, i);
             if (group == null) continue;
             var device = call(group, "first");
+            positions.add(((com.gtnhrts.world.WorldStation) call(device, "station")).pos);
             var preview = call(device, "fluid");
             if (preview == null) continue;
             require(description == null && ((com.gtnhrts.world.WorldStation) call(device, "station")).pos.equals(tank)
                     && water.equals(call(preview, "key")) && (int) call(preview, "amount") == 16_000, "Wrong fluid on device grid");
             description = (String) call(preview, "description");
         }
+        require(positions.contains(chest) && positions.contains(empty)
+                        && Math.abs(positions.indexOf(chest) - positions.indexOf(empty)) == 1,
+                "Tank separated two chest tiles " + positions);
         require(description != null && description.contains("16,000 L"), "Missing tank preview before opening details");
         return description;
     }

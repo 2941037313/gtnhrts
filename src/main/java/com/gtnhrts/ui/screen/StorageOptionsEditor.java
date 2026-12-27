@@ -1,11 +1,14 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.ui.glass.CommanderSkin;
+import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -14,38 +17,59 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** One draft for an individual chest, a stack of identical devices, or a selection. */
 final class StorageOptionsEditor {
-    private static final List<TransferMode> PURPOSES =
-            List.of(TransferMode.DEFAULT, TransferMode.FETCH_ONLY, TransferMode.DEPOSIT_ONLY);
+    /** 每一列独立汇总。null 表示有的箱子允许、有的禁止，提交时维持原值。 */
+    record Directions(Boolean fetch, Boolean deposit) {
+        static Directions common(List<TransferMode> modes) {
+            boolean take = modes.get(0).fetch(), put = modes.get(0).deposit();
+            return new Directions(modes.stream().allMatch(m -> m.fetch() == take) ? take : null,
+                    modes.stream().allMatch(m -> m.deposit() == put) ? put : null);
+        }
+
+        Directions changesSince(Directions initial) {
+            return new Directions(Objects.equals(fetch, initial.fetch) ? null : fetch,
+                    Objects.equals(deposit, initial.deposit) ? null : deposit);
+        }
+
+        private static Boolean next(Boolean value, Boolean initial) {
+            if (initial == null && Boolean.FALSE.equals(value)) return null;
+            return !Boolean.TRUE.equals(value);
+        }
+
+        Directions toggle(boolean take, Directions initial) {
+            return take ? new Directions(next(fetch, initial.fetch), deposit)
+                    : new Directions(fetch, next(deposit, initial.deposit));
+        }
+    }
+
     private final String title;
     private final LiquidWidgets.TextInput input;
     private final Runnable cancel;
-    private final BiConsumer<TransferMode, Integer> save;
+    private final BiConsumer<Directions, Integer> save;
     private final Consumer<String> toast;
-    private final TransferMode initialMode;
+    private final Directions initial;
     private final Integer initialPriority;
-    private TransferMode mode;
-    private record Layout(StorageOptionsEditor owner, TransferMode mode) {}
+    private Directions directions;
+    private record Layout(StorageOptionsEditor owner, Directions directions) {}
 
     StorageOptionsEditor(List<Device> targets, StorageAccessConfig access, LiquidWidgets.TextInput input,
-                         Runnable cancel, BiConsumer<TransferMode, Integer> save, Consumer<String> toast) {
+                         Runnable cancel, BiConsumer<Directions, Integer> save, Consumer<String> toast) {
         this.title = targets.size() == 1 ? targets.get(0).name() : zhEn("已选仓储 × ", "Selected storage × ") + targets.size();
         this.input = input;
         this.cancel = cancel;
         this.save = save;
         this.toast = toast;
         var pos = targets.get(0).station().pos;
-        TransferMode common = access.transferMode(pos);
+        initial = Directions.common(targets.stream().map(d -> access.transferMode(d.station().pos)).toList());
         int number = access.depositPriority(pos);
-        initialMode = targets.stream().allMatch(d -> access.transferMode(d.station().pos) == common) ? common : null;
         initialPriority = targets.stream().allMatch(d -> access.depositPriority(d.station().pos) == number) ? number : null;
-        mode = initialMode;
+        directions = initial;
         input.placeholder = initialPriority == null ? zhEn("保持各自数值", "Keep values") : "0";
         input.imeEnabled = false;
         input.onEnter = this::apply;
         value(initialPriority == null ? "" : initialPriority.toString());
     }
 
-    Object key() { return new Layout(this, mode); }
+    Object key() { return new Layout(this, directions); }
 
     private void value(String text) {
         input.value = text;
@@ -82,21 +106,39 @@ final class StorageOptionsEditor {
             invalid();
             return;
         }
-        if (mode == initialMode && java.util.Objects.equals(next, initialPriority)) {
+        if (directions.equals(initial) && Objects.equals(next, initialPriority)) {
             cancel.run();
             return;
         }
-        save.accept(mode == initialMode ? null : mode, java.util.Objects.equals(next, initialPriority) ? null : next);
+        save.accept(directions.changesSince(initial), Objects.equals(next, initialPriority) ? null : next);
     }
 
     private String guidance() {
-        if (mode == null) return zhEn("各仓储用途不同。未修改的项目保持原样。", "Mixed uses. Unchanged options keep their values.");
-        return switch (mode) {
-            case DEFAULT -> zhEn("可取出原料，也可存入物品。", "Allow both taking and storing items.");
-            case FETCH_ONLY -> zhEn("只从这里取物，不往里存。", "Take items without depositing anything.");
-            case DEPOSIT_ONLY -> zhEn("只往这里存物，不取走里面的东西。", "Store items without taking anything.");
-            case DISABLED -> zhEn("已禁止存取。选定新用途才会解除。", "Access disabled. Select a use to enable access.");
-        };
+        if (directions.fetch == null || directions.deposit == null)
+            return zhEn("横杠表示部分勾选，没改的项保持原样。", "A dash means mixed. Untouched settings stay as they are.");
+        if (directions.fetch && directions.deposit) return zhEn("可以从这里取料，也能往这里存货。", "Items can be taken from and stored here.");
+        if (directions.fetch) return zhEn("只从这里取料，不往里存。", "Take items without depositing anything.");
+        if (directions.deposit) return zhEn("只往这里存货，不从这里取料。", "Store items without taking anything.");
+        return zhEn("暂停存取，箱子保留在列表中。", "Transfers paused. This storage stays in the list.");
+    }
+
+    private void direction(CommanderWidgets k, CommanderBounds area, boolean take) {
+        var p = k.colors;
+        Boolean state = take ? directions.fetch : directions.deposit;
+        String name = take ? zhEn("可取", "Allow taking") : zhEn("可存", "Allow storing");
+        k.hit(area, (w,h,over) -> {
+            CommanderSkin.textButton(p, 0, 0, w, h, over, true);
+            double cy = h / 2d;
+            CommanderSkin.inputBox(p, 9, cy - 9, 18, 18, over, false);
+            if (!Boolean.FALSE.equals(state))
+                RtsIcons.draw(state == null ? Icon.MINUS : Icon.CHECK, 18, cy, 14, p.accent);
+            strong(name, 35, 0, w - 38, h, 13, p.ink);
+            if (over && state == null)
+                k.tooltip(zhEn("部分勾选，点击全部勾选", "Mixed. Click to check all."));
+        }, button -> {
+            if (button != 0) return;
+            directions = directions.toggle(take, initial);
+        });
     }
 
     void build(CommanderWidgets k) {
@@ -109,8 +151,8 @@ final class StorageOptionsEditor {
         k.title(top.before(32), title, Icon.STORAGE);
         k.icon(top.right(28), Icon.CLOSE, zhEn("取消", "Cancel"), cancel);
         var modes = area.below(32).top(30);
-        k.tabs(modes, new String[]{label(PURPOSES.get(0)), label(PURPOSES.get(1)), label(PURPOSES.get(2))},
-                mode == null ? -1 : PURPOSES.indexOf(mode), i -> mode = PURPOSES.get(i));
+        direction(k, modes.cell(0, 2, 6), true);
+        direction(k, modes.cell(1, 2, 6), false);
         k.paint(area.below(65).top(22), (w,h,over) -> text(guidance(), 2, 0, w-4, h, 12, k.colors.muted));
         var row = area.below(97).top(30);
         var number = row.right(Math.min(row.w() - 100, 204));
@@ -127,10 +169,10 @@ final class StorageOptionsEditor {
 
     static String label(TransferMode mode) {
         return switch (mode) {
-            case DEFAULT -> zhEn("自动", "Auto");
+            case DEFAULT -> zhEn("可取可存", "Take and put");
             case FETCH_ONLY -> zhEn("只取", "Take only");
             case DEPOSIT_ONLY -> zhEn("只存", "Put only");
-            case DISABLED -> zhEn("禁止存取", "Disabled");
+            case DISABLED -> zhEn("暂停存取", "Paused");
         };
     }
 }

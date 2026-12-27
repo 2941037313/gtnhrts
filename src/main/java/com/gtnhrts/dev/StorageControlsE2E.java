@@ -45,7 +45,7 @@ final class StorageControlsE2E {
         boolean done = true;
         try {
             require(failure == null, failure);
-            require(tick < 1200, "Storage page did not settle at step " + step);
+            require(tick < 1500, "Storage page did not settle at step " + step);
             if (step >= 2) require(mc.currentScreen == host && !host.isModalOpen(), "Commander or modal changed");
             if (step >= 3 && step != 24)
                 require(storageOpen(step == 22 || step == 23), "Unexpected storage view " + read(page, "view"));
@@ -109,7 +109,7 @@ final class StorageControlsE2E {
                             || s.contains("名单") || s.contains("Whitelist") || s.contains("Hybrid")
                             || s.contains("存取方式") || s.startsWith("Access · ") || s.startsWith("Deposit priority")),
                             "Unexpected menu " + labels);
-                    verifySummary("自动 · 0", "Auto · 0");
+                    verifySummary("可取可存 · 0", "Take and put · 0");
                     option("拉黑", "Blacklist");
                     check.accept(true, "Single chest menu " + labels);
                     Rectangle box = popup();
@@ -128,11 +128,13 @@ final class StorageControlsE2E {
                 case 7 -> {
                     editor(TransferMode.DEFAULT, "0");
                     shot.accept("storage-controls-policies.png");
-                    chooseUse(1);
+                    direction(false);
                 }
                 case 8 -> {
                     editor(TransferMode.FETCH_ONLY, "0");
-                    chooseUse(2);
+                    direction(true);
+                    editor(TransferMode.DISABLED, "0");
+                    direction(false);
                 }
                 case 9 -> {
                     editor(TransferMode.DEPOSIT_ONLY, "0");
@@ -161,7 +163,7 @@ final class StorageControlsE2E {
                 }
                 case 14 -> {
                     verifySaved(TransferMode.DEPOSIT_ONLY, 125, 0);
-                    check.accept(true, "Auto, take-only and put-only selected. Signed stepper and text entry applied only to target");
+                    check.accept(true, "Take, put, both and paused selected via checkboxes. Signed stepper and text entry applied only to target");
                     openChestMenu();
                 }
                 case 15 -> {
@@ -171,7 +173,7 @@ final class StorageControlsE2E {
                 }
                 case 16 -> {
                     editor(TransferMode.DEPOSIT_ONLY, "125");
-                    chooseUse(0);
+                    direction(true);
                 }
                 case 17 -> {
                     editor(TransferMode.DEFAULT, "125");
@@ -219,18 +221,73 @@ final class StorageControlsE2E {
                     click(tools.get(2), 0);
                 }
                 case 29 -> {
-                    editor(null, "");
+                    editor(null, true, "");
                     typePriority("-125");
                 }
                 case 30 -> {
-                    editor(null, "-125");
+                    editor(null, true, "-125");
                     shot.accept("storage-controls-batch-priority.png");
                     finishEditor(true);
                 }
                 case 31 -> {
                     verifySaved(TransferMode.DEPOSIT_ONLY, -125, -125);
                     require(read(page, "batch") == null, "Apply did not exit multiselect");
-                    check.accept(true, "Batch priority -125 kept put-only and automatic uses separate");
+                    check.accept(true, "Batch priority -125 left both directions unchanged");
+                    click(toolbar().get(3), 0);
+                }
+                case 32, 42 -> click(tile(target), 0);
+                case 33, 43 -> click(tile(other), 0);
+                case 34, 44 -> click(barButtons().get(2), 0);
+                case 35 -> {
+                    editor(null, true, "-125");
+                    direction(false);
+                }
+                case 36 -> {
+                    editor(null, false, "-125");
+                    shot.accept("storage-controls-mixed.png");
+                    finishEditor(true);
+                }
+                case 37 -> {
+                    verifyBoth(TransferMode.DISABLED, TransferMode.FETCH_ONLY);
+                    shot.accept("storage-controls-paused-badge.png");
+                    openChestMenu();
+                }
+                case 38 -> {
+                    verifySummary("暂停存取 · -125", "Paused · -125");
+                    shot.accept("storage-controls-paused-menu.png");
+                    choose("用途与优先级", "Use and priority");
+                }
+                case 39 -> {
+                    editor(TransferMode.DISABLED, "-125");
+                    shot.accept("storage-controls-paused.png");
+                    direction(true);
+                }
+                case 40 -> {
+                    editor(TransferMode.FETCH_ONLY, "-125");
+                    finishEditor(true);
+                }
+                case 41 -> {
+                    verifyBoth(TransferMode.FETCH_ONLY, TransferMode.FETCH_ONLY);
+                    shot.accept("storage-controls-resumed.png");
+                    check.accept(true, "Mixed batch toggled only put. Paused chest stayed visible and resumed taking.");
+                    click(toolbar().get(3), 0);
+                }
+                case 45 -> {
+                    editor(TransferMode.FETCH_ONLY, "-125");
+                    direction(false);
+                }
+                case 46 -> {
+                    editor(TransferMode.DEFAULT, "-125");
+                    direction(true);
+                }
+                case 47 -> {
+                    editor(TransferMode.DEPOSIT_ONLY, "-125");
+                    shot.accept("storage-controls-batch-put.png");
+                    finishEditor(true);
+                }
+                case 48 -> {
+                    verifyBoth(TransferMode.DEPOSIT_ONLY, TransferMode.DEPOSIT_ONLY);
+                    check.accept(true, "Batch changed both to put only, preserving priority and blacklist membership");
                     if (!compact) {
                         cleanup.run();
                         cleanup = null;
@@ -303,17 +360,35 @@ final class StorageControlsE2E {
         return input;
     }
 
+    private void verifyBoth(TransferMode first, TransferMode second) {
+        for (var pos : List.of(target, other)) {
+            var mode = pos.equals(target) ? first : second;
+            require(rules.transferMode(pos) == mode && rules.depositPriority(pos) == -125
+                    && rules.isStorageReadable(pos, feet) == mode.fetch()
+                    && rules.isStorageWritable(pos, feet) == mode.deposit() && !rules.isRemovedHere(pos, true),
+                    "Unexpected direction at " + pos + " expected " + mode + " got " + rules.transferMode(pos));
+        }
+    }
+
     private void editor(TransferMode mode, String number) throws ReflectiveOperationException {
+        editor(mode.fetch(), mode.deposit(), number);
+    }
+
+    private void editor(Boolean fetch, Boolean deposit, String number) throws ReflectiveOperationException {
         var editor = read(page, "storageEditor");
         require(editor != null && !ui.isPopupOpen(), "Storage editor not visible");
         var input = priority();
-        require(read(editor, "mode") == mode && number.equals(input.value),
-                "Storage draft " + read(editor, "mode") + "/" + input.value + ", expected " + mode + "/" + number);
+        var directions = read(editor, "directions");
+        require(java.util.Objects.equals(read(directions, "fetch"), fetch)
+                        && java.util.Objects.equals(read(directions, "deposit"), deposit) && number.equals(input.value),
+                "Storage draft " + directions + "/" + input.value + ", expected " + fetch + "/" + deposit + "/" + number);
     }
 
-    private void chooseUse(int index) throws ReflectiveOperationException {
-        var uses = tabs();
-        click(bounds(uses.getChildren().get(index)), 0);
+    private void direction(boolean take) throws ReflectiveOperationException {
+        var input = priority();
+        var boxes = buttons().stream().filter(b -> b.y < input.lastY && b.height == 30 && b.width > 70).toList();
+        require(boxes.size() == 2, "Missing take/put checkboxes " + boxes);
+        click(boxes.get(take ? 0 : 1), 0);
     }
 
     private void typePriority(String number) throws ReflectiveOperationException {
