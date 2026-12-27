@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="340" viewBox="0 0 1200 340"
+     role="img" aria-labelledby="title desc">
+  <title id="title">GTNH RTS Commander — GTNH 自动合成与建造客户端模组</title>
+  <desc id="desc">GTNH RTS Commander 晴空浅色主题首图。左侧显示模组名称、核心说明和 B/G/P 快捷键；右侧展示自动合成流程：翻箱取料、自动加工与投料、收回成品与断点续做。</desc>
+
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F5F8FC"/>
+      <stop offset="100%" stop-color="#E9EFF7"/>
+    </linearGradient>
+    <pattern id="grid-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#0C315A" opacity="0.08"/>
+    </pattern>
+  </defs>
+
+  <!-- Outer frame matching Commander Clear ("晴空") theme tokens -->
+  <rect width="1200" height="340" rx="24" fill="url(#bg-light)"/>
+  <rect width="1200" height="340" rx="24" fill="url(#grid-light)"/>
+  <rect x="1" y="1" width="1198" height="338" rx="23" fill="none" stroke="#BCC9D7" stroke-width="2"/>
+
+  <!-- Left: Identity, plain-language value, and real in-game shortcuts -->
+  <g id="title-block" transform="translate(52 40)">
+    <!-- Context pill -->
+    <rect x="0" y="0" width="356" height="34" rx="17" fill="#E3EFFC" stroke="#B7D2EE" stroke-width="1.5"/>
+    <circle cx="18" cy="17" r="4.5" fill="#0863AF"/>
+    <text x="32" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="16" font-weight="600" fill="#085699">Minecraft 1.7.10 · GTNH 2.9.x · 客户端模组</text>
+
+    <!-- Project name -->
+    <text x="0" y="98" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="50" font-weight="700" letter-spacing="-0.5" fill="#1B2736">GTNH RTS Commander</text>
+
+    <!-- Concrete value proposition -->
+    <text x="0" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="22" font-weight="500" fill="#2B3D52">按 B 选好成品和数量，角色自动翻箱、加工并收货</text>
+    <text x="0" y="180" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="20" font-weight="400" fill="#516174">支持箱子、抽屉、ME 网络、GT 机器与俯视建造</text>
+
+    <!-- Real in-game keycap pills -->
+    <g transform="translate(0 214)">
+      <rect x="0" y="0" width="148" height="42" rx="10" fill="#FFFFFF" stroke="#BCC9D7" stroke-width="1.5"/>
+      <rect x="10" y="8" width="28" height="26" rx="6" fill="#E3EFFC" stroke="#0863AF" stroke-width="1.2"/>
+      <text x="24" y="26" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="17" font-weight="700" fill="#0863AF">B</text>
+      <text x="50" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" font-weight="500" fill="#1B2736">指挥官面板</text>
+
+      <rect x="162" y="0" width="134" height="42" rx="10" fill="#FFFFFF" stroke="#BCC9D7" stroke-width="1.5"/>
+      <rect x="172" y="8" width="28" height="26" rx="6" fill="#E3EFFC" stroke="#0863AF" stroke-width="1.2"/>
+      <text x="186" y="26" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="17" font-weight="700" fill="#0863AF">G</text>
+      <text x="212" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" font-weight="500" fill="#1B2736">俯视建造</text>
+
+      <rect x="310" y="0" width="152" height="42" rx="10" fill="#FFFFFF" stroke="#BCC9D7" stroke-width="1.5"/>
+      <rect x="320" y="8" width="28" height="26" rx="6" fill="#E3EFFC" stroke="#0863AF" stroke-width="1.2"/>
+      <text x="334" y="26" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="17" font-weight="700" fill="#0863AF">P</text>
+      <text x="360" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" font-weight="500" fill="#1B2736">暂停 / 继续</text>
+    </g>
+  </g>
+
+  <!-- Right: Native Crafting-Tree workflow diagram -->
+  <g id="crafting-flow" transform="translate(668 20)">
+    <rect x="0" y="0" width="484" height="300" rx="16" fill="#FAFBFD" stroke="#BCC9D7" stroke-width="1.5"/>
+
+    <!-- Header bar -->
+    <circle cx="24" cy="24" r="5" fill="#168A65"/>
+    <text x="38" y="30" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" font-weight="600" fill="#1B2736">自动合成流程</text>
+    <text x="462" y="30" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="16" font-weight="500" fill="#516174">卡在哪一步都能查</text>
+    <line x1="16" y1="46" x2="468" y2="46" stroke="#DCE5EF" stroke-width="1.2"/>
+
+    <!-- Node 1: Ready storage materials -->
+    <g transform="translate(20 58)">
+      <rect x="0" y="0" width="444" height="62" rx="11" fill="#F0FAF6" stroke="#168A65" stroke-width="1.8"/>
+      <rect x="14" y="15" width="32" height="32" rx="8" fill="#D5F2E6"/>
+      <text x="30" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="700" fill="#0F6B4E">1</text>
+      <text x="60" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="20" font-weight="600" fill="#14332A">跨箱取料</text>
+      <text x="60" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#3D685A">普通箱 · 抽屉 · ME 网络与流体</text>
+    </g>
+
+    <!-- Connector 1 -> 2 -->
+    <line x1="242" y1="120" x2="242" y2="136" stroke="#0863AF" stroke-width="2"/>
+    <path d="M236 131 L242 138 L248 131" fill="none" stroke="#0863AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Node 2: Machine / workbench processing -->
+    <g transform="translate(20 140)">
+      <rect x="0" y="0" width="444" height="62" rx="11" fill="#FFFFFF" stroke="#BCC9D7" stroke-width="1.5"/>
+      <rect x="14" y="15" width="32" height="32" rx="8" fill="#EEF3F8"/>
+      <text x="30" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="700" fill="#3D526A">2</text>
+      <text x="60" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="20" font-weight="600" fill="#1B2736">自动加工与投料</text>
+      <text x="60" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#516174">工作台 · GT 单机与多方块 · 魔法设备</text>
+    </g>
+
+    <!-- Connector 2 -> 3 -->
+    <line x1="242" y1="202" x2="242" y2="218" stroke="#0863AF" stroke-width="2"/>
+    <path d="M236 213 L242 220 L248 213" fill="none" stroke="#0863AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Node 3: Target output -->
+    <g transform="translate(20 222)">
+      <rect x="0" y="0" width="444" height="62" rx="11" fill="#ECF4FD" stroke="#0863AF" stroke-width="1.8"/>
+      <rect x="14" y="15" width="32" height="32" rx="8" fill="#D4E8FB"/>
+      <text x="30" y="37" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+            font-size="18" font-weight="700" fill="#0863AF">3</text>
+      <text x="60" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="20" font-weight="600" fill="#102C49">收回成品 · 断点续做</text>
+      <text x="60" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18" fill="#3B628A">瓶颈定位 · 副产物归仓 · 重进续单</text>
+    </g>
+  </g>
+</svg>
