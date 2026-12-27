@@ -42,7 +42,7 @@ public final class RtsConfig {
     public static boolean puzzleHints = true;
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
-    public static boolean requirePatterns = false;
+    public static boolean requirePatterns = true;
     public static boolean deleteStockOnlyPatterns = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
@@ -102,6 +102,20 @@ public final class RtsConfig {
 
     private RtsConfig() {}
 
+    // The old default was written as an explicit false by Forge, even for untouched configurations.
+    static boolean readPatternPolicy(Configuration cfg) {
+        boolean migrated = cfg.hasKey("crafting", "patternPolicyVersion");
+        boolean required = cfg.getBoolean("requirePatterns", "crafting", true,
+                "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
+        if (!migrated) writePatternPolicy(cfg, true);
+        return !migrated || required;
+    }
+
+    static void writePatternPolicy(Configuration cfg, boolean required) {
+        cfg.get("crafting", "requirePatterns", true).set(required);
+        cfg.get("crafting", "patternPolicyVersion", 1, "Saved pattern policy format.");
+    }
+
     static void readLegacyFluidPermissions(Configuration cfg) {
         boolean recycle = !cfg.hasKey("fluids", "recycleFluidCells")
                 || cfg.get("fluids", "recycleFluidCells", true).getBoolean();
@@ -131,7 +145,7 @@ public final class RtsConfig {
     /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
     static String readUiTheme(Configuration cfg) {
         String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
-                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+.");
+                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+, trm-clear = Clear Light.");
         String id = knownTheme(saved);
         boolean firstLoad = !cfg.hasKey("ui", THEME_VERSION);
         if (firstLoad && "trm-dark".equals(id) && (!cfg.hasKey("ui", "uiCustomPaletteJson")
@@ -149,7 +163,7 @@ public final class RtsConfig {
     }
 
     private static String knownTheme(String id) {
-        return "trm-dark".equals(id) || "trm-light".equals(id) ? id : DEFAULT_UI_THEME_ID;
+        return "trm-dark".equals(id) || "trm-light".equals(id) || "trm-clear".equals(id) ? id : DEFAULT_UI_THEME_ID;
     }
 
     public static void load(File configDir) {
@@ -222,8 +236,7 @@ public final class RtsConfig {
                     "Minimum remaining durability required for GT crafting tools.");
             deleteStockOnlyPatterns = cfg.getBoolean("deleteStockOnlyPatterns", "crafting", false,
                     "Remember the last checkbox choice when reviewing patterns switched to stock only. Always show the list before deleting.");
-            requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
-                    "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
+            requirePatterns = readPatternPolicy(cfg);
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -341,7 +354,7 @@ public final class RtsConfig {
             cfg.get("ui", "puzzleHints", true).set(puzzleHints);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
-            cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
+            writePatternPolicy(cfg, requirePatterns);
             cfg.get("crafting", "deleteStockOnlyPatterns", false).set(deleteStockOnlyPatterns);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(

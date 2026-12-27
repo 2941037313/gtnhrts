@@ -40,6 +40,8 @@ class AutoOutputFacesTest {
         assertTrue(OutputFaces.box("ironchest.TileEntityIronChest"));
         assertTrue(OutputFaces.box("example.TileStrongbox"));
         assertTrue(OutputFaces.box("example.TileCrate"));
+        assertTrue(OutputFaces.box("ganymedes01.etfuturum.tileentities.TileEntityBarrel"));
+        assertFalse(OutputFaces.box("mcp.mobius.betterbarrels.common.blocks.TileEntityBarrel"));
         assertFalse(OutputFaces.box("appeng.tile.storage.TileChest"));
         assertFalse(OutputFaces.box("example.TileEntityEnderChest"));
         assertFalse(OutputFaces.box("example.TilePatternChest"));

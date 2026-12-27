@@ -113,6 +113,24 @@ class FunctionalDrawerTest {
         assertEquals(1, level.template().amount);
     }
 
+    @Test void firstReturnNeedsNoDelayAndASecondActivationWaitsOnlyAtTheSameDrawer() {
+        var clicks = new FunctionalDrawer.Activations();
+        var left = new com.gtnhrts.world.BlockPos3(1, 2, 3);
+        var right = left.offset(1, 0, 0);
+        clicks.update(100);
+        assertTrue(clicks.ready(left));
+        clicks.sent(left);
+        assertFalse(clicks.ready(left));
+        assertTrue(clicks.ready(right));
+        clicks.update(120);
+        clicks.sent(right);
+        clicks.update(140);
+        assertTrue(clicks.ready(left));
+        assertFalse(clicks.ready(right));
+        clicks.update(160);
+        assertTrue(clicks.ready(right));
+    }
+
     @Test void repeatedDepositNeedsTwoFreshServerSamplesBeyondTheSweepWindowEvenUnderLag() {
         var guard = new FunctionalDrawer.RepeatGuard(100);
         assertFalse(guard.elapsed(Long.MIN_VALUE));

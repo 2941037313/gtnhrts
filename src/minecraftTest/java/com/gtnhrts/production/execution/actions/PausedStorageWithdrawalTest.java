@@ -98,6 +98,16 @@ class PausedStorageWithdrawalTest {
     }
 
     private void pickup(int need) {
+        // A delayed receipt puts this connection in single-click mode. This gives
+        // each interruption below a reproducible point *inside* the split.
+        Object previous = new Object();
+        receipts.beginOverlay(link, previous, 87);
+        receipts.sent(link, 87, 19, 0, 0, (short) 1);
+        assertTrue(receipts.endOverlay());
+        for (int i = 0; i < 6; i++) assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, previous, 87));
+        receipts.confirmed(link, 87, (short) 1, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, previous, 87));
+        receipts.reset();
         fetch = new StorageFetchAction(pos, Map.of(key, need));
         open(89);
         ChestWindowSync.applied(window, 89, 90);
@@ -105,6 +115,23 @@ class PausedStorageWithdrawalTest {
         assertEquals(1, sent);
         assertEquals(48, bag.getItemStack().stackSize);
         assertNull(chest.getStackInSlot(19));
+    }
+
+    @Test void fastOrdinarySplitWaitsForBothRepliesAndCreditsOnlyTheHalfStack() {
+        fetch = new StorageFetchAction(pos, Map.of(key, 24));
+        open(89);
+        ChestWindowSync.applied(window, 89, 90);
+        assertEquals(RUNNING, fetch.tick(mc));
+        assertEquals(2, sent);
+        assertEquals(24, chest.getStackInSlot(19).stackSize);
+        assertEquals(24, bag.mainInventory[9].stackSize);
+        assertNull(bag.getItemStack());
+        receipts.confirmed(link, 89, ++confirmed, true);
+        assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, window, 89));
+        assertEquals(0, fetch.getTotalFetchedCount());
+        complete();
+        assertEquals(24, fetch.getTotalFetchedCount());
+        assertEquals(2, sent);
     }
 
     private void acknowledge() {

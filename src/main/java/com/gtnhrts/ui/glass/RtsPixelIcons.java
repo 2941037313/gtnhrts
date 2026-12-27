@@ -68,14 +68,15 @@ public final class RtsPixelIcons {
         draw(icon, cx, cy, size, 0xFFFFFFFF);
     }
 
-    /** 以指定 ARGB 染色/透明度绘制锐利像素图标（使用 GL_NEAREST 采样）。 */
+    /** 保留像素图标调用入口，实际按控件尺寸绘制对应线稿。 */
     public static void draw(PixelIcon icon, double cx, double cy, double size, int argbTint) {
         draw(icon, cx, cy, size, size, argbTint);
     }
 
     public static void draw(PixelIcon icon, double cx, double cy, double width, double height, int argbTint) {
         if (icon == null || Math.min(width, height) <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
-        ForgeIcons.draw(icon, cx, cy, width, height, argbTint);
+        int ink = argbTint == 0xFFFFFFFF ? CommanderSkin.palette().ink : argbTint;
+        RtsIcons.draw(ForgeIcons.action(icon), cx, cy, Math.min(width, height), ink);
     }
 
     public static void clearCache() { RtsIcons.clearCache(); }

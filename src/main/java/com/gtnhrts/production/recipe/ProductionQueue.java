@@ -113,6 +113,10 @@ public final class ProductionQueue {
 
         public void setCount(int count) {
             if (isToolUpgrade() || INSTANCE.executing.test(this)) return;
+            reviseTotal(count);
+        }
+
+        private void reviseTotal(int count) {
             int next = Math.max(1, Math.min(maxAllowedCount(target), count));
             if (next == this.count) return;
             this.count = next;
@@ -632,6 +636,7 @@ public final class ProductionQueue {
 
     /** 当用户在 RTS 配方树中点击某个节点以跳转到 NEI 挑选替代配方时设置。 */
     private ItemKey pendingResolutionKey;
+    private ItemKey pendingParent;
     private ItemStack pendingResolutionStack;
     private QueueEntry pendingResolutionEntry;
     private boolean resolvingDraft;
@@ -1039,6 +1044,29 @@ public final class ProductionQueue {
         return updateCount(index, count);
     }
 
+    /** Explicit edits change the order goal. The scheduler settles its current batch
+     * against the original plan before using the new total. Never merge into a live row. */
+    public boolean reviseOrderTotal(String entryId, int count) {
+        int index = indexOfEntryId(entryId);
+        if (index < 0) return false;
+        QueueEntry row = entries.get(index);
+        if (row.isToolUpgrade() || count < 1 || count > QueueEntry.maxAllowedCount(row.target)) return false;
+        if (row.getCount() != count) {
+            row.reviseTotal(count);
+            invalidateFrom(index + 1);
+            flushQueue();
+        }
+        return true;
+    }
+
+    /** Return the edge of the pending group without changing the position of an active order. */
+    public int pendingEdge(int index, boolean first) {
+        if (index < 0 || index >= entries.size() || executing.test(entries.get(index))) return index;
+        int step = first ? -1 : 1;
+        while (canMoveEntry(index, index + step)) index += step;
+        return index;
+    }
+
     public boolean canMoveEntry(int fromIndex, int toIndex) {
         if (fromIndex < 0 || fromIndex >= entries.size()
                 || toIndex < 0 || toIndex >= entries.size()
@@ -1205,7 +1233,7 @@ public final class ProductionQueue {
         if (pendingResolutionEntry != null) {
             QueueEntry entry = pendingResolutionEntry;
             int index = entries.indexOf(entry);
-            if (!pending.equals(pendingResolutionKey) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft)) return;
+            if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft)) return;
             // 只记录树里点击的目标。通配元数据和同名流体由 lookupPinnedValue 映射，避免撤销时残留第二条锁。
             entry.setRoutePin(pending, pinForPending);
             invalidateAfter(entry);
@@ -1245,6 +1273,7 @@ public final class ProductionQueue {
         this.resolvingDraft = false;
         this.pendingResolutionEntry = entry;
         this.pendingResolutionKey = item;
+        this.pendingParent = null;
         this.pendingResolutionStack = stack != null ? stack.copy() : null;
         this.pendingResolutionStartedAtMs = System.currentTimeMillis();
         this.pendingResolutionGuiSeen = false;
@@ -1259,6 +1288,29 @@ public final class ProductionQueue {
 
     public QueueEntry pendingDraft() {
         return resolvingDraft ? pendingResolutionEntry : null;
+    }
+
+    public QueueEntry pendingOrder() { return pendingResolutionEntry; }
+
+    /** U can show a recipe for the immediate consumer of this particular occurrence in the tree. */
+    public void beginTreeResolution(QueueEntry order, ItemKey item, ItemStack stack, ItemKey parent, boolean draft) {
+        if (order == null || item == null) return;
+        if (parent != null && (parent.equals(item) || !parent.equals(order.target) && isPatternPaused(parent))) parent = null;
+        if (!item.equals(order.target) && isPatternPaused(item)) {
+            if (parent == null) return;
+            item = parent;
+            parent = null;
+            stack = null;
+        }
+        if (draft) beginDraftResolution(order, item, stack);
+        else beginRecipeResolution(order, item, stack);
+        if (pendingResolutionEntry == order) pendingParent = parent;
+    }
+
+    public ItemKey pendingParent() { return pendingParent; }
+
+    public boolean canResolve(ItemKey key) {
+        return key != null && (key.equals(pendingResolutionKey) || key.equals(pendingParent));
     }
 
     public void markResolutionGuiOpened() {
@@ -1327,6 +1379,7 @@ public final class ProductionQueue {
         this.resolvingDraft = false;
         this.pendingResolutionEntry = null;
         this.pendingResolutionKey = null;
+        this.pendingParent = null;
         this.pendingResolutionStack = null;
         this.pendingResolutionStartedAtMs = 0L;
         this.pendingResolutionGuiSeen = false;

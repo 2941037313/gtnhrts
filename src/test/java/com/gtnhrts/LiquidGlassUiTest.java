@@ -36,7 +36,7 @@ public class LiquidGlassUiTest {
 
     @Test
     public void officialThemeCatalogAndGlassLookMath() {
-        assertEquals(List.of("classic-dark", "trm-dark", "trm-light"),
+        assertEquals(List.of("classic-dark", "trm-dark", "trm-light", "trm-clear"),
                 RtsTheme.all().stream().map(theme -> theme.id).toList());
         assertEquals("classic-dark", RtsConfig.DEFAULT_UI_THEME_ID);
         assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId("unknown-legacy-id").id);
@@ -68,7 +68,7 @@ public class LiquidGlassUiTest {
                 loaded.add(com.gtnhrts.ui.glass.CommanderSkin.themeId());
                 RtsTheme.cycle(1);
             }
-            assertEquals(Set.of("gtnhrts.dark", "gtnhrts.light", "gtnhrts.classic"), loaded);
+            assertEquals(Set.of("gtnhrts.dark", "gtnhrts.light", "gtnhrts.classic", "gtnhrts.clear"), loaded);
             assertEquals("trm-dark", RtsTheme.active().id);
         } finally {
             RtsConfig.uiThemeId = prevTheme;

@@ -78,6 +78,7 @@ final class OrderSheet {
         int hero = compact ? 36 : Math.min(48, b.h() / 8);
         int art = 32;
         var item = data.item;
+        k.paint(b.top(hero).left(art), (w, h, over) -> { if (over) k.ui.hoverItem(item, stack); });
         k.root.child(display(item, stack, art).pos(b.x(), b.y() + (hero - art) / 2));
         var title = b.top(hero).after(art + 8);
         boolean canSave = data.lastRecipe != null;
@@ -85,6 +86,7 @@ final class OrderSheet {
         String hint = OrderMaterials.recipePolicy() + " · " + zhEn("可用 ", "Have ") + OrderMaterials.amount(item, data.stock);
         String product = RecipeLabels.name(item, stack);
         k.paint(name, (w, h, over) -> {
+            if (over) k.ui.hoverItem(item, stack);
             strong(product, 0, 0, w, h / 2 + 1, 13, p.ink);
             text(hint, 0, h / 2, w, h / 2, 11, p.muted);
             if (over) k.tooltip(product + " · " + hint + (data.pin.isBlank() ? ""

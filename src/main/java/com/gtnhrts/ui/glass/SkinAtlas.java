@@ -102,7 +102,7 @@ final class SkinAtlas extends AbstractTexture {
         }
         var warm = PENDING.getAndSet(null);
         surfaces = switch (style) {
-            case CLASSIC -> Map.of();
+            case CLASSIC, CLEAR -> Map.of();
             case STONEBORN -> StonebornPack.materials(resources);
             case COZY -> cozyMaterials(resources, warm == null ? Map.of() : warm.images);
         };

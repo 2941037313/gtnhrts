@@ -112,6 +112,7 @@ class ForgeIconsTest {
                 case CLASSIC -> UiTone.DISABLED_TEXT.classic();
                 case STONEBORN -> UiTone.DISABLED_TEXT.stoneborn();
                 case COZY -> UiTone.DISABLED_TEXT.cozy();
+                case CLEAR -> 0xFF748397;
             };
             assertEquals(State.DISABLED, State.resolve(p, RtsTheme.withAlpha(disabled, .55f)));
             assertEquals(State.SUCCESS, State.resolve(p, p.trmOk()));
@@ -139,6 +140,7 @@ class ForgeIconsTest {
                     assertEquals(0xFF4AA3F0, State.ACTIVE.ramp(theme, p).face());
                 }
                 case STONEBORN -> assertEquals(ForgePalette.GOLD, normal.face());
+                case CLEAR -> assertEquals(p.ink, normal.face());
                 case COZY -> {
                     assertEquals(0xFF19132D, normal.outline());
                     assertTrue((normal.face() & 255) > (normal.face() >> 16 & 255));

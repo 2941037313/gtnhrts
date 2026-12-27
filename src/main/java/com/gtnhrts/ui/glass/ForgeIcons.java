@@ -23,7 +23,7 @@ import java.io.InputStream;
 
 import static com.gtnhrts.ui.theme.RtsTheme.blendColor;
 
-/** 三种风格共享像素图集、采样和缩放。物品、流体和机器仍由游戏渲染。 */
+/** 线性图标纹理不可用时的像素图集。物品、流体和机器仍由游戏渲染。 */
 final class ForgeIcons {
     static final int SIDE = 256;
     private static volatile Atlas atlas;
@@ -159,7 +159,7 @@ final class ForgeIcons {
             if (color == p.accent || color == p.accentHover) return ACTIVE;
             if (color == p.muted) return MUTED;
             if (color == p.ink) return NORMAL;
-            if (color == ClassicColors.DISABLED_TEXT || color == ForgePalette.DISABLED_TEXT
+            if (color == p.disabledText() || color == ClassicColors.DISABLED_TEXT || color == ForgePalette.DISABLED_TEXT
                     || color == CozyColors.DISABLED_TEXT || color == CozyColors.LIGHT_DISABLED_TEXT) return DISABLED;
             return color == 0xFFFFFFFF ? HOVER : NORMAL;
         }
@@ -169,6 +169,18 @@ final class ForgeIcons {
             if (this == NORMAL && p.ink != theme.base.ink) return Ramp.tinted(p.ink, p.dark);
             if (this == MUTED && p.muted != theme.base.muted) return Ramp.tinted(p.muted, p.dark);
             if (theme.style == UiStyle.CLASSIC) return classic;
+            if (theme.style == UiStyle.CLEAR) {
+                return Ramp.tinted(switch (this) {
+                    case NORMAL -> p.ink;
+                    case HOVER -> p.accentHover;
+                    case ACTIVE -> p.accent;
+                    case MUTED -> p.muted;
+                    case DISABLED -> p.disabledText();
+                    case DANGER -> p.trmDanger();
+                    case SUCCESS -> p.trmOk();
+                    case WARNING -> p.trmWarn();
+                }, false);
+            }
             if (theme.style == UiStyle.STONEBORN) {
                 return switch (this) {
                     case NORMAL -> new Ramp(ForgePalette.SHADOW, ForgePalette.BRONZE, ForgePalette.BRASS,

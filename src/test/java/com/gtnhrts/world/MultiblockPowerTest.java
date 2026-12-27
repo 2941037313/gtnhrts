@@ -2,11 +2,25 @@ package com.gtnhrts.world;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class MultiblockPowerTest {
     private static final BlockPos3 A = new BlockPos3(10, 70, 6);
     private static final BlockPos3 B = new BlockPos3(11, 70, 6);
+
+    @Test
+    void industrialMachinesInTheSameIdBlockStillRequireElectricPower() {
+        for (int id : new int[]{31075, 31077, 31050, 31065}) assertFalse(station(id).isSteamMultiblock());
+        for (int id : new int[]{31041, 31078, 31080, 31082, 31083, 31084, 31085, 31086, 31087})
+            assertTrue(station(id).isSteamMultiblock());
+    }
+
+    private static WorldStation station(int id) {
+        return WorldStation.gtMultiblock(A, "gt.recipe.hammer", "GT", 3, id, 0, false,
+                List.of(), List.of(B), List.of(B.up()), List.of(), List.of());
+    }
 
     @Test
     void aSecondPhysicalHatchEnablesTheNextTier() {
@@ -59,5 +73,20 @@ class MultiblockPowerTest {
         org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{8, 12, 63, 69, 19, 23},
                 GtMachineInspector.MultiblockEnvelopePolicy.computeEnvelopeBounds(10, 64, 20, 0, 1,
                         "MTESteamForgeHammer", "gt.recipe.hammer"));
+    }
+
+    @Test void hammerPortsAreRestrictedToItsFortyTwoReplaceableCasings() {
+        String hammer = "MTESteamForgeHammer";
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.steamBody(hammer));
+        int count = 0;
+        for (int a = -3; a <= 3; a++) for (int b = -6; b <= 2; b++) for (int c = -2; c <= 4; c++) {
+            if (GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, a, b, c)) count++;
+        }
+        assertEquals(42, count);
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, 0, 1, -1));
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, 2, -3, 1));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, 0, 0, 0));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, 0, -2, 1));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.steamPort(hammer, false, 2, 1, -1));
     }
 }

@@ -120,6 +120,7 @@ final class BotaniaPage {
             var r = matches.get(i);
             int ry = listY + (i - first) * step;
             boolean hover = mx >= x + 8 && mx < x + 8 + rowW && my >= ry && my < ry + step - 2;
+            if (hover) ui.hoverItem(null, r.outputStack());
             ui.drawRow(x + 8, ry, rowW, step - 2, r == selected, hover);
             LiquidWidgets.drawItemStack(mc, fr, r.outputStack(), x + 15, ry + (step - 26) / 2);
             String output = r.output.displayName + (r.outputCount > 1 ? " ×" + r.outputCount : "");
@@ -252,6 +253,7 @@ final class BotaniaPage {
             int ix = x + offset % cols * cell, iy = y + offset / cols * step;
             ItemKey key = part.getKey();
             boolean hover = mx >= ix && mx < ix + cell && my >= iy && my < iy + step;
+            if (hover) ui.hoverItem(key, null);
             String use = recipe.returnsRune(key) ? zhEn("返还", "Returned")
                     : key.equals(recipe.wand) ? zhEn("保留", "Kept")
                     : key.equals(recipe.waterBucket) ? recipe.waterInput ? zhEn("返空桶", "Bucket back")

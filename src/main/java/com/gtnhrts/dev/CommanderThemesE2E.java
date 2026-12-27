@@ -51,21 +51,21 @@ import java.util.function.Consumer;
 
 /** ui_themes_e2e: compare presets in a fresh integrated world using actual settings buttons and game frames. */
 final class CommanderThemesE2E {
-    private static final List<String> THEMES = List.of("classic-dark", "trm-dark", "trm-light");
+    private static final List<String> THEMES = RtsTheme.all().stream().map(t -> t.id).toList();
     private enum Step {
         OPEN, SELECT, DISMISS, HOME, INVENTORY, FLUIDS, ALL, SEARCH, SEARCH_RESULTS, RESET_SEARCH,
-        PATTERNS, EDIT, CONFIRM, RETURN_TO_EDITOR, SETTINGS, APPEARANCE, BACK
+        PATTERNS, EDIT, SWITCH_PATTERN, DELETE_PATTERN, SETTINGS, APPEARANCE, BACK
     }
     private final Map<String, List<Rectangle>> layouts = new HashMap<>();
     private final String original = RtsConfig.uiThemeId, filter = RtsConfig.terminalFilter;
     private final String sort = RtsConfig.terminalSort;
     private final boolean stockOnly = RtsConfig.terminalStockOnly, reverse = RtsConfig.terminalReverseSort;
     private final boolean overrides = RtsConfig.uiUsePaletteOverrides, combined = RtsConfig.uiCombinedTerminal;
-    // From Cozy, switch both dark presets on the same mounted screen and end on the initial preset.
+    // End on the initial preset after covering all four themes in the same mounted screen.
     private final List<Integer> returnPath = switch (RtsTheme.byId(original).id) {
         case "classic-dark" -> List.of(1, 0);
         case "trm-dark" -> List.of(0, 1);
-        default -> List.of(0, 1, 2);
+        default -> List.of(0, 1, THEMES.indexOf(RtsTheme.byId(original).id));
     };
     private LiquidCommanderScreen host;
     private Step step = Step.OPEN;
@@ -90,7 +90,7 @@ final class CommanderThemesE2E {
     private boolean advance(Minecraft mc, int ticks, Queue<Runnable> server, Consumer<String> pass)
             throws ReflectiveOperationException, IOException {
         mc.guiAchievement.func_146257_b();
-        require(ticks <= 1800, "Theme run timed out");
+        if (ticks > 2300) throw new IllegalStateException("Theme run timed out " + TaskManager.get().getLastNotice());
         if (setupFailure != null) throw setupFailure;
         if (ticks == 1) {
             var pos = InputOverrideHandler.getPlayerFeet(mc.thePlayer).offset(2, 0, 1);
@@ -100,6 +100,7 @@ final class CommanderThemesE2E {
                     require(world != null && world.getWorldInfo().getWorldName().startsWith("gtnhrts-ui-")
                             && world.isAirBlock(pos.x, pos.y, pos.z), "Expected a fresh UI test world");
                     world.setBlock(pos.x, pos.y, pos.z, Blocks.chest);
+                    world.setBlock(pos.x, pos.y, pos.z + 1, Blocks.crafting_table);
                     var chest = (TileEntityChest) world.getTileEntity(pos.x, pos.y, pos.z);
                     var blocks = samples();
                     for (int i = 0; i < chest.getSizeInventory(); i++) {
@@ -117,7 +118,9 @@ final class CommanderThemesE2E {
         if (host != null) Mouse.setCursorPosition(1, 1);
         if (!ready || ticks % 20 != 0) return false;
         if (!scanning) {
-            scanning = TaskManager.get().startStorageIndex(false);
+            var state = TaskManager.get().checkStorage(false);
+            scanning = state != TaskManager.StockCheck.UNAVAILABLE;
+            if (!scanning && ticks >= 140) throw new IllegalStateException(TaskManager.get().getLastNotice());
             return false;
         }
         if (TaskManager.get().terminalBusy()) return false;
@@ -133,6 +136,19 @@ final class CommanderThemesE2E {
                         .findFirst().ifPresent(step -> patterns.put(key, PinnedRecipeSpec.encodeIndexedChoice(step)));
             }
             require(!patterns.isEmpty() && queue.savePatterns(patterns), "Could not save sample crafting patterns");
+            // Seed the isolated UI fixture with both clickable history and waiting rows.
+            for (var block : List.of(Blocks.glass_pane, Blocks.rail, Blocks.torch, Blocks.bookshelf)) {
+                var stack = new ItemStack(block);
+                var key = ItemKeyAdapter.fromStack(stack);
+                int slot = queue.addNewEntryWithPinnedRecipe(key, stack, block == Blocks.bookshelf ? 4 : 16, patterns.get(key));
+                queue.finishEntry(queue.getEntries().get(slot).entryId, com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED);
+            }
+            for (var block : List.of(Blocks.furnace, Blocks.crafting_table, Blocks.chest, Blocks.stonebrick)) {
+                var stack = new ItemStack(block);
+                var key = ItemKeyAdapter.fromStack(stack);
+                if (patterns.containsKey(key)) queue.addNewEntryWithPinnedRecipe(key, stack,
+                        block == Blocks.furnace ? 6 : 2, patterns.get(key));
+            }
             cursorX = Mouse.getX();
             cursorY = Mouse.getY();
             settingsChanged = true;
@@ -189,8 +205,8 @@ final class CommanderThemesE2E {
                     var input = (LiquidWidgets.TextInput) field(host, "inCraftSearch");
                     click(new Rectangle(input.lastX, input.lastY, input.lastW, input.lastH));
                     require(host.handleFocusedInputKeyTyped('铁', 0), "Inventory search lost focus");
-                    var buttons = controls(panel, false).stream().sorted(Comparator.comparingInt(r -> r.x)).toList();
-                    click(buttons.get(buttons.size() - 4));
+                    var global = (LiquidWidgets.TextInput) field(host, "inGlobalSearch");
+                    click(new Rectangle(global.lastX, global.lastY, global.lastW, global.lastH));
                     step = Step.SEARCH;
                 } else {
                     clickTab(panel, 6, 2);
@@ -208,13 +224,15 @@ final class CommanderThemesE2E {
             case SEARCH_RESULTS -> {
                 var ui = (LiquidWidgets) field(host, "ui");
                 var inventory = (LiquidWidgets.TextInput) field(host, "inCraftSearch");
-                var box = new Rectangle(inventory.lastX, inventory.lastY, inventory.lastW, inventory.lastH);
+                var global = (LiquidWidgets.TextInput) field(host, "inGlobalSearch");
+                var box = new Rectangle(global.lastX + 12, global.lastY + global.lastH + 12, 8, 8);
                 require(ui.isOverSearchOverlay((int) box.getCenterX(), (int) box.getCenterY()),
-                        "Expected global results over the inventory search box " + box);
+                        "Expected results below the global search field " + box);
                 click(box);
                 click(box);
                 require("铁".equals(inventory.value), "Double click on the global overlay erased the inventory search");
                 require(host.handleFocusedInputKeyTyped('\0', Keyboard.KEY_ESCAPE), "Global search did not dismiss");
+                require(global.value.isEmpty(), "Global search kept its dismissed query");
                 pass.accept("Double click on empty global results left inventory search intact");
                 step = Step.RESET_SEARCH;
             }
@@ -231,36 +249,37 @@ final class CommanderThemesE2E {
             case PATTERNS -> {
                 var panel = page(Route.CRAFTING);
                 capture(mc, pass, panel);
-                var grid = panel.getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualGrid"))
-                        .findFirst().orElseThrow(() -> new IllegalStateException("Missing pattern grid"));
-                click(bounds(grid.getChildren().get(0)));
+                click(pattern(panel, 0));
                 step = Step.EDIT;
             }
             case EDIT -> {
+                var panel = page(Route.CRAFTING);
                 var editor = field(field(host, "terminal"), "editor");
                 draft = field(editor, "draft");
                 savedVersion = ProductionQueue.get().manualPinsRevision();
-                require(host.isModalOpen() && draft != null, "Left click did not edit the saved pattern");
-                var sheet = ((ModularScreen) field(field(editor, "modalWindow"), "screen")).getMainPanel();
-                var header = controls(sheet, false).stream().sorted(Comparator.comparingInt(r -> r.x)).toList();
-                require(header.size() >= 2, "Missing pattern editor header actions");
-                click(header.get(header.size() - 2));
-                step = Step.CONFIRM;
+                require(!host.isModalOpen() && draft != null, "Pattern selection did not open the inline editor");
+                capture(mc, pass, panel);
+                click(pattern(panel, 1));
+                step = Step.SWITCH_PATTERN;
             }
-            case CONFIRM -> {
-                var overlays = (LiquidOverlays) field(host, "overlays");
-                require(overlays.isOpen(), "Delete did not open confirmation");
-                require(host.handleModalKeyTyped('\0', Keyboard.KEY_ESCAPE) && !overlays.isOpen() && host.isModalOpen(),
-                        "Escape must dismiss only the uppermost sheet");
-                step = Step.RETURN_TO_EDITOR;
-            }
-            case RETURN_TO_EDITOR -> {
+            case SWITCH_PATTERN -> {
+                var panel = page(Route.CRAFTING);
                 var editor = field(field(host, "terminal"), "editor");
-                require(draft == field(editor, "draft") && savedVersion == ProductionQueue.get().manualPinsRevision(),
-                        "Canceling delete lost or modified the pattern");
-                require(host.handleModalKeyTyped('\0', Keyboard.KEY_ESCAPE) && !host.isModalOpen(),
-                        "Second Escape did not return to patterns");
-                pass.accept(THEMES.get(theme) + " canceled deletion, kept the same draft, then left the editor");
+                require(field(editor, "draft") != null && draft != field(editor, "draft")
+                        && savedVersion == ProductionQueue.get().manualPinsRevision(),
+                        "Second pattern did not replace the draft, or changed saved patterns");
+                click(pattern(panel, 1), 1);
+                step = Step.DELETE_PATTERN;
+            }
+            case DELETE_PATTERN -> {
+                var ui = (LiquidWidgets) field(host, "ui");
+                @SuppressWarnings("unchecked")
+                var actions = (List<LiquidWidgets.MenuOption>) field(field(ui, "activePopup"), "options");
+                actions.stream().filter(action -> action.danger).findFirst().orElseThrow().onSelect.run();
+                require(!host.isModalOpen() && !ui.isPopupOpen()
+                                && ProductionQueue.get().manualPinsRevision() > savedVersion,
+                        "Context menu deletion did not complete in one step");
+                pass.accept(THEMES.get(theme) + " switched inline patterns and deleted one without confirmation");
                 step = Step.SETTINGS;
             }
             case SETTINGS -> {
@@ -355,18 +374,37 @@ final class CommanderThemesE2E {
                 .flatMap(row -> row.getChildren().stream()).limit(THEMES.size()).map(CommanderThemesE2E::bounds).toList();
     }
 
-    private void click(Rectangle target) throws ReflectiveOperationException {
+    private static Rectangle pattern(IWidget panel, int index) {
+        var grid = panel.getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualGrid"))
+                .min(Comparator.comparingInt(w -> w.getArea().x))
+                .orElseThrow(() -> new IllegalStateException("Missing pattern grid"));
+        return bounds(grid.getChildren().get(index));
+    }
+
+    private void click(Rectangle target) throws ReflectiveOperationException { click(target, 0); }
+
+    private void click(Rectangle target, int button) throws ReflectiveOperationException {
         int x = UiScaleFrame.toMcGuiX(target.getCenterX(), host.width);
         int y = UiScaleFrame.toMcGuiY(target.getCenterY(), host.height);
         for (var name : List.of("mouseClicked", "mouseMovedOrUp")) {
             var event = LiquidCommanderScreen.class.getDeclaredMethod(name, int.class, int.class, int.class);
             event.setAccessible(true);
-            event.invoke(host, x, y, 0);
+            event.invoke(host, x, y, button);
         }
     }
 
     // Compact tabs reserve extra space for the selected caption. Always use the live cell bounds.
     private void clickTab(IWidget panel, int count, int index) throws ReflectiveOperationException {
+        if (count == 6) {
+            var area = bounds(panel);
+            var pages = panel.getChildren().stream().filter(ButtonWidget.class::isInstance)
+                    .map(CommanderThemesE2E::bounds)
+                    .filter(r -> r.x <= area.x + 8 && r.y >= area.y + 28 && r.width <= 54)
+                    .sorted(Comparator.comparingInt(r -> r.y)).toList();
+            require(pages.size() >= count, "Missing sidebar destinations " + pages);
+            click(pages.get(index));
+            return;
+        }
         var bar = panel.getChildren().stream().filter(Flow.class::isInstance)
                 .filter(row -> row.getChildren().size() == count
                         && row.getChildren().stream().allMatch(ButtonWidget.class::isInstance))
@@ -380,7 +418,7 @@ final class CommanderThemesE2E {
     private void openSettings(IWidget panel) throws ReflectiveOperationException {
         var buttons = controls(panel, false).stream().sorted(Comparator.comparingInt(r -> r.x)).toList();
         require(buttons.size() >= 3, "Missing header actions");
-        click(buttons.get(buttons.size() - 2)); // Gear immediately to the left of close.
+        click(buttons.get(buttons.size() - 1));
         require(host.isModalOpen(), "Settings button did not open a modal");
     }
 
@@ -447,7 +485,7 @@ final class CommanderThemesE2E {
         int matches = switch (id) {
             case "classic-dark" -> cool;
             case "trm-dark" -> warm;
-            case "trm-light" -> light;
+            case "trm-light", "trm-clear" -> light;
             default -> throw new IllegalStateException("Unknown preset " + id);
         };
         String summary = "cool=" + cool * 100 / total + "% warm=" + warm * 100 / total

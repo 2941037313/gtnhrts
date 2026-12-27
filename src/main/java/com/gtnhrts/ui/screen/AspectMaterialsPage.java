@@ -182,6 +182,7 @@ final class AspectMaterialsPage {
             int ry = bodyY + (i - first) * rowH;
             boolean hover = inside(mx, my, bodyX, ry, bodyW, rowH - 2);
             ui.drawRow(bodyX, ry, bodyW, rowH - 2, m.selected(), hover);
+            if (hover) ui.hoverItem(m.key(), null);
             LiquidWidgets.drawItemStack(mc, fr, ItemKeyAdapter.toStack(m.key(), 1), bodyX + 7, ry + (rowH - 26) / 2);
             int textX = bodyX + 38, nameW = unitX - textX - 7;
             String others = m.aspects().entrySet().stream().filter(e -> !tag.equals(e.getKey()))

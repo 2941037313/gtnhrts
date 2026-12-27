@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PackThemeTest {
     @Test void classicIsTheDefaultAndTheTwoPackIdsKeepTheirColors() {
-        assertEquals(List.of("classic-dark", "trm-dark", "trm-light"), RtsTheme.all().stream().map(t -> t.id).toList());
+        assertEquals(List.of("classic-dark", "trm-dark", "trm-light", "trm-clear"), RtsTheme.all().stream().map(t -> t.id).toList());
         var first = RtsTheme.all().get(0);
         assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, first.id);
         assertSame(first, RtsTheme.byId(null));
@@ -45,6 +45,9 @@ class PackThemeTest {
                 RtsTheme.NameplateTokens.DEFAULT_DARK);
         checkPreset("trm-light", RtsTheme.UiStyle.COZY, "gtnhrts.light", 0xFFBBBCBF, 0xFF40357A,
                 RtsTheme.NameplateTokens.DEFAULT_LIGHT);
+        checkPreset("trm-clear", RtsTheme.UiStyle.CLEAR, "gtnhrts.clear", 0xFFEEF1F5, 0xFF0863AF,
+                RtsTheme.NameplateTokens.DEFAULT_CLEAR);
+        assertFalse(RtsTheme.byId("trm-clear").base.isChamfer());
     }
 
     private static void checkPreset(String id, RtsTheme.UiStyle style, String modularId, int bg, int accent,
@@ -52,11 +55,11 @@ class PackThemeTest {
         var theme = RtsTheme.byId(id);
         assertEquals(style, theme.style);
         assertEquals(modularId, theme.modularId());
-        assertTrue(theme.name.startsWith(theme.style.displayName));
+        assertTrue(theme.name.startsWith(style == RtsTheme.UiStyle.CLEAR ? "晴空" : theme.style.displayName));
         assertTrue(theme.nameEn.startsWith(theme.style.displayName));
         assertFalse(theme.trueGlass);
         var p = theme.base;
-        assertEquals(style != RtsTheme.UiStyle.COZY, p.dark);
+        assertEquals(style == RtsTheme.UiStyle.CLASSIC || style == RtsTheme.UiStyle.STONEBORN, p.dark);
         assertEquals(bg, p.bg);
         assertEquals(accent, p.accent);
         assertEquals(fallback.plate, p.plate());

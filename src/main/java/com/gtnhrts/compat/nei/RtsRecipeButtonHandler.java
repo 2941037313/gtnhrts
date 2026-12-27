@@ -139,10 +139,15 @@ public final class RtsRecipeButtonHandler {
 
         ProductionQueue.get().markResolutionGuiOpened();
         ItemKey target = ProductionQueue.get().getPendingResolutionKey();
+        ItemKey parent = ProductionQueue.get().pendingParent();
         boolean isUsageGui = event.gui instanceof GuiUsageRecipe;
-        boolean thisMatches = recipeProduces(ref, target);
-        boolean handlerMatches = thisMatches || (!isUsageGui && handlerProducesTarget(ref.handler, target));
-        boolean anyGuiMatches = handlerMatches || (!isUsageGui && anyHandlerInGuiProducesTarget(event.gui, ref.handler, target));
+        ItemKey output = recipeProduces(ref, target) ? target : recipeProduces(ref, parent) ? parent : null;
+        boolean thisMatches = output != null;
+        boolean handlerMatches = thisMatches || !isUsageGui
+                && (handlerProducesTarget(ref.handler, target) || handlerProducesTarget(ref.handler, parent));
+        boolean anyGuiMatches = handlerMatches || !isUsageGui
+                && (anyHandlerInGuiProducesTarget(event.gui, ref.handler, target)
+                    || anyHandlerInGuiProducesTarget(event.gui, ref.handler, parent));
 
         ProductionQueue.ResolutionPolicy.ButtonDecision decision =
                 ProductionQueue.ResolutionPolicy.decideButtonMode(
@@ -150,7 +155,7 @@ public final class RtsRecipeButtonHandler {
 
         switch (decision) {
             case KEEP_RESOLVE_ENABLED: {
-                event.buttonList.add(new RtsRecipeButton(ref, x, y, true));
+                event.buttonList.add(new RtsRecipeButton(ref, x, y, output));
                 break;
             }
             case KEEP_RESOLVE_DISABLED: {

@@ -76,7 +76,8 @@ public final class NeiBridge {
         private SidebarClickPolicy() {}
 
         public static String rightClickRecipeMode() {
-            return "usage";
+            // GuiUsageRecipe chooses the direction. Its query ID describes the input type.
+            return "item";
         }
 
         public static Action resolveClickAction(int button,
@@ -169,10 +170,16 @@ public final class NeiBridge {
     }
 
     public static void openUsagesFor(ItemStack stack) {
-        if (stack == null || !Loader.isModLoaded("NotEnoughItems")) return;
+        openUsagesFor(null, stack);
+    }
+
+    public static void openUsagesFor(ItemKey key, ItemStack stack) {
+        if ((key == null && stack == null) || !Loader.isModLoaded("NotEnoughItems")) return;
         prepareRecipeLookup();
         try {
-            GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
+            if (stack != null && GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy())) return;
+            var fluid = key == null ? null : ItemKeyAdapter.toFluidStack(key, 1000);
+            if (fluid != null) GuiUsageRecipe.openRecipeGui("liquid", fluid);
         } catch (LinkageError | RuntimeException e) {
             GtnhRtsMod.LOG.warn("Failed to open NEI usages: {}", e.getMessage());
         }

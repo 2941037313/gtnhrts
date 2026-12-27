@@ -440,6 +440,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                     itemsExtracted += moved;
                     if (pickingTarget) receivedTarget += moved;
+                    waitWorkingTicks = 0;
                     pickingTarget = false;
                     com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED " + currentPos + " slot="
                             + pickupSource.slotNumber + " gained=" + moved);
@@ -477,10 +478,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     if (takeOrMakeRoom(mc, open, slots, slots.fluidContainerOutSlot)) return Status.RUNNING;
                 }
 
-                // 2. 若处于恢复模式且机器正在冲刺完成一个短周期配方，最多等待 5 秒顺手收走成品
+                // 改总量后仍须收完已投批次。每次实际收货重置等待，不因长配方超过五秒中断订单。
                 if (harvestOutputsOnlyIfWorking && working) {
                     settledTicks = 0;
-                    if (++waitWorkingTicks >= 100) return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
+                    int limit = orderTarget == null ? 100 : Math.max(100, com.gtnhrts.RtsConfig.machineWaitTimeoutTicks);
+                    if (++waitWorkingTicks >= limit) return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
                     return Status.RUNNING;
                 }
 

@@ -36,11 +36,18 @@ class OrderSheetTest {
                 var paints = ArgumentCaptor.forClass(CommanderWidgets.Paint.class);
                 verify(k, atLeastOnce()).paint(rects.capture(), paints.capture());
                 var boxes = rects.getAllValues();
-                // The first two paints are the header clock and the output name.
-                for (int i = 0; i < 2; i++) {
+                // Paint the clock and output row. The icon has its own R/U hit area beside the title.
+                boolean iconHovered = false;
+                for (int i = 0; i < boxes.size(); i++) {
                     var box = boxes.get(i);
+                    if (box.y() > k.body.y()) continue;
                     paints.getAllValues().get(i).draw(box.w(), box.h(), true);
+                    if (box.y() == k.body.y() && box.x() == k.body.x() && box.w() == 32) {
+                        assertEquals(item, k.ui.hoveredItem().key());
+                        iconHovered = true;
+                    }
                 }
+                assertTrue(iconHovered);
                 verify(k).tooltip(estimate);
                 verify(k).tooltip(startsWith(item.displayName));
                 assertEquals(height > 300, boxes.stream().anyMatch(box -> box.h() == 21));

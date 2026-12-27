@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
@@ -35,7 +36,7 @@ final class CraftResultPickup {
         this.limit = limit;
         this.direct = direct;
         this.ae = ae;
-        outstanding = direct ? output.stackSize : 0;
+        outstanding = direct ? output.stackSize * (ae ? limit : 1) : 0;
         before = new int[players.size()];
         credited = new int[players.size()];
         blocked = new boolean[players.size()];
@@ -87,6 +88,34 @@ final class CraftResultPickup {
         return new CraftResultPickup(players, source.getStack(), List.of(source), null, 1, true, false);
     }
 
+    record ReclaimGroup(List<Slot> sources, Slot destination, CraftResultPickup receipt) {}
+
+    /** AE2 can refill eight identical cells at once. Collect plain leftovers in one pass
+     * when they fit in one backpack stack. Verify every cleared cell and the exact gain. */
+    static ReclaimGroup group(List<Slot> players, List<Slot> grid, Slot first) {
+        var item = first.getStack();
+        if (item == null || GuiClickDriver.CooldownPolicy.isSensitiveItem(item.isItemStackDamageable(),
+                item.hasTagCompound(), item.getMaxStackSize()) || item.getItem().hasContainerItem(item)) return null;
+        var sources = new ArrayList<Slot>();
+        var combined = item.copy();
+        combined.stackSize = 0;
+        for (var cell : grid) {
+            var stack = cell.getStack();
+            if (stack == null || stack.hasTagCompound() || !stack.isItemEqual(item)
+                    || combined.stackSize + stack.stackSize > item.getMaxStackSize()) continue;
+            combined.stackSize += stack.stackSize;
+            sources.add(cell);
+        }
+        if (sources.size() < 2) return null;
+        var targets = destinations(players, combined);
+        if (targets.size() != 1) return null;
+        Slot destination = targets.get(0);
+        var receipt = new CraftResultPickup(players, combined, sources, null, 1, true, false);
+        receipt.outstanding = 0;
+        receipt.credited[players.indexOf(destination)] = combined.stackSize;
+        return new ReclaimGroup(sources, destination, receipt);
+    }
+
     private int toolCount(ItemStack tool) {
         return countTool(players, tool) + countTool(grid, tool);
     }
@@ -128,7 +157,7 @@ final class CraftResultPickup {
             if (increase < 0 || blocked[i] && increase > 0) return 0;
             total += increase;
         }
-        return total <= (long) (direct ? 1 : limit) * output.stackSize && total % output.stackSize == 0
+        return total <= (long) limit * output.stackSize && total % output.stackSize == 0
                 ? (int) total : 0;
     }
 
@@ -151,6 +180,10 @@ final class CraftResultPickup {
     /** Recheck the live cursor and destination before each placement, including split stacks. */
     Slot nextDestination(ItemStack cursor) {
         if (!direct || outstanding == 0 || cursor == null) return null;
+        // updateHeld can arrive once per CRAFT_ITEM. Earlier updates belong to
+        // this request, so wait for the final one without replaying any packet.
+        if (ae && same(cursor, output) && cursor.stackSize > 0 && cursor.stackSize < outstanding
+                && cursor.stackSize % output.stackSize == 0) return null;
         if (!same(cursor, output) || cursor.stackSize != outstanding)
             throw new ClickReceipts.Hold("合成取物后光标物品或数量变化，请核对持物");
         List<Slot> targets = destinations(players, cursor);
@@ -165,16 +198,19 @@ final class CraftResultPickup {
 
     /** Called only after the transaction barrier. Zero always means wait, never replay. */
     int received(ItemStack cursor, boolean reclaim) {
+        // Native AE2 Shift has no local click prediction. Credit actual slot deltas.
+        if (ae && !direct && cursor == null) recordShift();
         if (cursor != null || outstanding != 0 || (!direct && !shiftRecorded) || !accountedFor()) return 0;
         long gained = 0;
         for (int value : credited) gained += value;
-        if (gained > Integer.MAX_VALUE || gained > (long) limit * output.stackSize) return 0;
+        if (gained > Integer.MAX_VALUE || gained > (long) (limit + (ae && !direct ? 1 : 0)) * output.stackSize) return 0;
         int batches = CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches((int) gained, output.stackSize, false);
         if (batches <= 0) return 0;
-        if (reclaim) return !grid.get(0).getHasStack() ? 1 : 0;
+        if (reclaim) return grid.stream().noneMatch(Slot::getHasStack) ? 1 : 0;
         for (ToolReturn saved : tools) if (toolCount(saved.tool) < saved.count) return 0;
-        // A terminal can replenish the exact same inputs. Its one server cursor result is required above.
-        if (ae) return direct && batches == 1 ? 1 : 0;
+        // A terminal can replenish the exact same inputs. Its native inventory
+        // update (or confirmed hand transfer) is the receipt for these crafts.
+        if (ae) return batches;
         for (var saved : containers) {
             // 另一格可能同时消耗同种空容器，核对本批的净变化。
             int perBatch = saved.perBatch;
@@ -195,6 +231,30 @@ final class CraftResultPickup {
             }
         }
         return batches;
+    }
+
+    /** Count a refill only for a plain ingredient in the same cell. Tools and containers
+     * need a complete network readback because their post-craft stack can change. */
+    boolean recordReplenishment(int batches, Ae2WindowCache cache) {
+        boolean changed = false;
+        boolean known = ae && batches > 0 && tools.isEmpty();
+        for (int i = 0; i < inputs.length; i++) {
+            var input = inputs[i];
+            var now = grid.get(i).getStack();
+            if (input == null) {
+                if (now != null) known = false;
+                continue;
+            }
+            int refill = batches - input.stackSize + (now == null ? 0 : now.stackSize);
+            if (input.getItem().hasContainerItem(input) || now != null && !same(input, now)
+                    || refill < 0 || refill > batches) known = false;
+            else if (refill > 0) {
+                cache.withdrew(input, refill);
+                changed = true;
+            }
+        }
+        if (!known) cache.requireFullSync();
+        return changed || !known;
     }
 
     private static boolean same(ItemStack stack, ItemStack sample) {

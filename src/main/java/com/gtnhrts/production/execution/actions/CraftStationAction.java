@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
+import com.gtnhrts.compat.nei.NeiBookmarkCraft;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
@@ -175,8 +176,10 @@ public final class CraftStationAction implements IExecutionStep {
     private int aeSyncTicks;
     private boolean terminalUnavailable;
     private boolean refreshAfterCraft;
+    private boolean pendingTerminalResult;
     private int cleanupGridRetries;
     private boolean needsStorageSpace;
+    private boolean finishCurrentBatch;
     private String failureReason = "";
 
     private CraftInputPlan.Wave plannedWave(int size) {
@@ -186,6 +189,13 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     public boolean needsStorageSpace() { return needsStorageSpace; }
+
+    public void finishCurrentBatch() {
+        finishCurrentBatch = true;
+        keepOpenOnDone = false;
+    }
+
+    public boolean endedEarly() { return finishCurrentBatch && batchesCompleted < stage.batches; }
 
     /** 只在入包、合成格和点击回执全部核对后，才会增加 batchesCompleted。 */
     public int confirmedOutput() {
@@ -379,8 +389,8 @@ public final class CraftStationAction implements IExecutionStep {
             Phase before = phase;
             Status status = advance(mc);
             if (status != Status.RUNNING || phase == before || pickup != null || !clicker.isIdle()
-                    || !failureReason.isEmpty() || aeGrid()
-                    || ClickReceipts.live().unsettled() || before == Phase.WALK_AND_OPEN && !reuseAlreadyOpen)
+                    || !failureReason.isEmpty()
+                    || ClickReceipts.live().unsettled())
                 return status;
         }
         return Status.RUNNING;
@@ -445,7 +455,9 @@ public final class CraftStationAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                if (aeGrid() && aeSyncTicks++ < 5) return Status.RUNNING;
+                if (aeGrid() && aeSyncTicks++ < 5
+                        && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)
+                        && !UnifiedStorageBridge.readAe2Snapshot(mc, open).available()) return Status.RUNNING;
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 if (aeGrid()) {
                     if (!terminal.matches(mc, open, station.pos)
@@ -467,7 +479,7 @@ public final class CraftStationAction implements IExecutionStep {
                 for (Slot g : slots.craftGridSlots) {
                     if (g.getHasStack()) return reclaim(mc, slots, g);
                 }
-                if (batchesCompleted >= stage.batches) {
+                if (finishCurrentBatch || batchesCompleted >= stage.batches) {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
@@ -500,6 +512,10 @@ public final class CraftStationAction implements IExecutionStep {
                     throw new ClickReceipts.Hold("填格时光标物品变化，请核对背包和合成格");
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 int gridSize = slots.craftGridSlots.size(); // 2x2 合成格为 4 格，3x3 工作台为 9 格
+                if (finishCurrentBatch && !neiPending) {
+                    phase = Phase.CLEANUP_GRID;
+                    return Status.RUNNING;
+                }
                 if (gridSize != (station == null ? 4 : 9) || slots.craftResultSlot == null)
                     throw new ClickReceipts.Hold("填格时合成窗口已变化，请核对背包和合成格");
                 // 将配方输入（2x2 或 3x3 有序/无序）严格按当前打开容器的实际网格尺寸（4 格或 9 格）对齐映射，消除 2x2 配方在 3x3 工作站内的行跨度错位
@@ -542,9 +558,35 @@ public final class CraftStationAction implements IExecutionStep {
 
                 // Empty plain matrix: honour the planner's exact material variants, including
                 // ore dictionary choices. No NEI GUI manager is required for background windows.
-                if (!aeGrid() && grid == null) {
+                if (grid == null) {
                     var fill = CraftGridFill.plan(slots, targetPattern, safeBatchCap);
                     if (fill != null) {
+                        if (station != null && !aeGrid() && slots.storageSlots.isEmpty()
+                                && !triedNeiFillThisBatch && HeadlessContainerHelper.getActiveHeadlessGui() != null
+                                && cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+                            triedNeiFillThisBatch = true;
+                            boolean sent = NeiBookmarkCraft.tryCraft(mc, open, stage.recipe, slots.craftGridSlots,
+                                    fill.moves(), fill.batches(), () -> {
+                                        var actual = CraftGridBatch.inspect(slots.craftGridSlots, targetPattern, stage.recipe.shaped);
+                                        var result = slots.craftResultSlot.getStack();
+                                        if (actual == null || actual.craftable() != fill.batches()
+                                                || actual.pickupLimit(slots.craftGridSlots, slots.playerSlots, result,
+                                                        remainingBatches, false) != fill.batches()
+                                                || result.stackSize > result.getMaxStackSize()
+                                                || !matchesCraftOutput(result, stage.recipe.primaryOutput)) return false;
+                                        return beginPickup(slots, actual, result) != null;
+                                    });
+                            if (sent) {
+                                fillAttempts += fill.moves().size();
+                                neiPending = pickup == null;
+                                if (pickup != null) {
+                                    pickup.recordShift();
+                                    shiftConfirmation = ClickReceipts.live().confirmation(open);
+                                }
+                                GtnhRtsMod.LOG.info("[CraftStation] NEI bookmark ×{} (shift={})", fill.batches(), !neiPending);
+                                return Status.RUNNING;
+                            }
+                        }
                         fillAttempts += fill.moves().size();
                         for (var move : fill.moves().entrySet()) {
                             expectFill(move.getKey(), move.getValue(), fill.batches());
@@ -740,10 +782,11 @@ public final class CraftStationAction implements IExecutionStep {
                 if (beginPickup(slots, grid, out) == null) return Status.RUNNING;
                 if (aeGrid()) {
                     // AE2 may refill the crafting grid from the network. Never plan against its old counts.
-                    refreshAfterCraft = true;
-                    StationRegistry.get().invalidateAe2Transfer(station.pos);
-                    if (!UnifiedStorageBridge.craftOne(open, slots.craftResultSlot))
+                    if (!refreshAfterCraft) terminal.beforeCraft(mc, open, station.pos);
+                    pendingTerminalResult = true;
+                    if (!UnifiedStorageBridge.craftBatch(open, slots.craftResultSlot, pickup.limit, !pickup.direct))
                         throw new ClickReceipts.Hold("AE2 合成请求未确认，请核对合成格和光标");
+                    GtnhRtsMod.LOG.info("[CraftStation] AE2 {} ×{}", pickup.direct ? "CRAFT_ITEM" : "CRAFT_SHIFT", pickup.limit);
                 } else {
                     if (pickup.direct) clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
                     else clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
@@ -784,8 +827,15 @@ public final class CraftStationAction implements IExecutionStep {
                     if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(Slot::getHasStack))
                         throw new ClickReceipts.Hold("结束合成前检测到余料或槽位变化，请核对合成格");
                 }
-                // AE2 只在网络物品变化时推送增量。确认成品和余料都已收回后，在同一终端等列表稳定，
-                // 即使本次全由背包供料、没有新的库存包，也能重新盘点。超时、断电或换窗均不恢复旧值。
+                // Only an ME refill or another network change needs a full stock readback.
+                // A bag-only craft that depleted its own matrix need not wait for an unrelated list.
+                if (aeGrid() && !refreshAfterCraft && !terminalUnavailable && batchesCompleted > 0
+                        && StationRegistry.get().hasCachedStorage(station.pos)
+                        && !StationRegistry.get().matchesObservedAe2(station.pos, open,
+                                UnifiedStorageBridge.readAe2Snapshot(mc, open))) {
+                    StationRegistry.get().invalidateAe2Transfer(station.pos);
+                    refreshAfterCraft = true;
+                }
                 if (refreshAfterCraft && !terminal.observe(mc, open, station.pos)) return Status.RUNNING;
                 if (station != null && (!keepOpenOnDone || !failureReason.isEmpty()))
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -802,7 +852,7 @@ public final class CraftStationAction implements IExecutionStep {
                 || !stage.recipe.matchesToolMaterial(out))
             throw new ClickReceipts.Hold("合成结果或工具发生变化，请核对合成格");
         int remaining = plannedWave(slots.craftGridSlots.size()).batches();
-        boolean single = aeGrid() || out.stackSize > out.getMaxStackSize()
+        boolean single = out.stackSize > out.getMaxStackSize()
                 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
         // Vanilla retries Shift while the same product is visible, even if the recipe changes.
         // A shorter ingredient stack alone cannot enforce the order or tool limit.
@@ -815,10 +865,12 @@ public final class CraftStationAction implements IExecutionStep {
                     ToolSet1710.isElectricGtTool(gridStack),
                     gridStack.getItem().doesContainerItemLeaveCraftingGrid(gridStack)))
                 single = true;
-            if (spec != null && !spec.nonConsumed && gridStack.stackSize > cap)
+            if (spec != null && !spec.nonConsumed && (aeGrid() ? gridStack.getItem().hasContainerItem(gridStack)
+                    : gridStack.stackSize > cap))
                 single = true;
         }
-        int limit = grid.pickupLimit(slots.craftGridSlots, slots.playerSlots, out, remaining, single);
+        int limit = aeGrid() ? grid.terminalBatches(slots.craftGridSlots, slots.playerSlots, out, remaining, single)
+                : grid.pickupLimit(slots.craftGridSlots, slots.playerSlots, out, remaining, single);
         if (limit == 0) {
             needsStorageSpace = remaining > 0;
             if (needsStorageSpace)
@@ -827,7 +879,8 @@ public final class CraftStationAction implements IExecutionStep {
             return null;
         }
         // Shift has no quantity argument. Never rely on clamping an estimate after dispatch.
-        boolean direct = single || limit < grid.craftable();
+        boolean direct = single || (aeGrid() ? limit == 1 || limit < out.getMaxStackSize() / out.stackSize
+                : limit < grid.craftable());
         pickup = new CraftResultPickup(slots.playerSlots, out, slots.craftGridSlots, grid, limit, direct, aeGrid());
         pickupTicks = 0;
         phase = Phase.TAKE_RESULT;
@@ -881,9 +934,19 @@ public final class CraftStationAction implements IExecutionStep {
             throw new ClickReceipts.Hold("背包放不下合成格内物品，请腾出空间并核对材料和工具");
         if (++cleanupGridRetries > 24)
             throw new ClickReceipts.Hold("合成格反复出现余料，请核对材料和工具");
-        pickup = CraftResultPickup.reclaim(slots.playerSlots, source);
         pickupTicks = 0;
-        clicker.enqueueLeftClick(window, source.slotNumber);
+        var group = phase == Phase.CLEANUP_GRID && GuiClickDriver.canBatchMoves(mc)
+                ? CraftResultPickup.group(slots.playerSlots, slots.craftGridSlots, source) : null;
+        if (group == null) {
+            pickup = CraftResultPickup.reclaim(slots.playerSlots, source);
+            clicker.enqueueLeftClick(window, source.slotNumber);
+        } else {
+            pickup = group.receipt();
+            for (var cell : group.sources()) {
+                clicker.enqueueLeftClick(window, cell.slotNumber);
+                clicker.enqueueLeftClick(window, group.destination().slotNumber);
+            }
+        }
         dispatchNow(mc);
         return Status.RUNNING;
     }
@@ -916,13 +979,24 @@ public final class CraftStationAction implements IExecutionStep {
         }
         // When every transaction has settled AND the full Shift result, grid deductions,
         // tool/container returns and destinations match, another six ticks cannot add evidence.
-        boolean settledShift = !pickup.direct && shiftConfirmation != null && shiftConfirmation.settled()
-                && received == pickup.limit;
+        boolean settledShift = received == pickup.limit && (aeGrid()
+                || !pickup.direct && shiftConfirmation != null && shiftConfirmation.settled());
         if (!reclaim && !settledShift && pickupTicks < SETTLE_TICKS && (pickup.direct || BatchSafetyPolicy.waitForInventorySync(
                 station == null, SETTLE_TICKS - pickupTicks, received * stage.recipe.primaryOutputCount,
                 stage.recipe.primaryOutputCount, stage.batches - batchesCompleted, pickup.limit))) return Status.RUNNING;
-        if (!reclaim && received > stage.batches - batchesCompleted)
-            throw new ClickReceipts.Hold("合成实收超出剩余批数，请核对背包和合成格");
+        if (!reclaim && received > stage.batches - batchesCompleted) {
+            int extra = received - (stage.batches - batchesCompleted);
+            com.gtnhrts.production.execution.TaskManager.sendChat(RtsI18n.zhEn(
+                    "服务器同步可能延迟，额外收到 ", "Possible server delay. Extra output received: ")
+                    + stage.recipe.primaryOutput.displayName + " ×" + (long) extra * stage.recipe.primaryOutputCount);
+        }
+        if (pendingTerminalResult && !reclaim) {
+            if (pickup.recordReplenishment(received, terminal) && !refreshAfterCraft) {
+                StationRegistry.get().invalidateAe2Transfer(station.pos);
+                refreshAfterCraft = true;
+            }
+            pendingTerminalResult = false;
+        }
         pickup = null;
         shiftConfirmation = null;
         pickupTicks = 0;
@@ -934,7 +1008,7 @@ public final class CraftStationAction implements IExecutionStep {
                 received, batchesCompleted, stage.batches);
         fillAttempts = 0;
         triedNeiFillThisBatch = false;
-        phase = batchesCompleted == stage.batches ? Phase.CLEANUP_GRID : Phase.FILL_GRID;
+        phase = finishCurrentBatch || batchesCompleted >= stage.batches ? Phase.CLEANUP_GRID : Phase.FILL_GRID;
         return Status.RUNNING;
     }
 
@@ -1116,6 +1190,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (pendingTerminalResult) StationRegistry.get().invalidateAe2Transfer(station.pos);
         if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
             walkAction.cancel(mc);
         } else if (station != null && window != null && HeadlessContainerHelper.getOpenServerContainer(mc) == window

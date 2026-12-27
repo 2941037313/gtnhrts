@@ -23,7 +23,8 @@ public final class ChestWindowSync {
         if (open == null) return false;
         if (open.getClass() == ContainerChest.class) return true;
         String name = open.getClass().getName();
-        return BinnieSyncPolicy.isBinnieContainerClass(name)
+        return name.equals("ganymedes01.etfuturum.inventory.ContainerChestGeneric")
+                || BinnieSyncPolicy.isBinnieContainerClass(name)
                 || BinnieSyncPolicy.isCraftingStationContainerClass(name);
     }
 

@@ -206,12 +206,13 @@ final class LineDiagram {
 
     private static void node(CommanderWidgets k, CommanderBounds b, Node node, Consumer<Node> select) {
         var st = displayAt(node.pos);
-        var stack = node.material != null ? ItemKeyAdapter.toStack(node.material) : HomeDashboard.deviceIcon(st);
+        var stack = node.material != null ? ItemKeyAdapter.toStack(node.material) : MachineStatusPage.deviceIcon(st);
         boolean machine = node.kind == Kind.MACHINE;
         var p = k.colors;
         int art = Math.max(12, Math.min(49, Math.min(b.h() - 24, b.w() - 8)));
         var button = k.action(b.w(), b.h(), (w, h, over) -> {
             CommanderWidgets.tileBackground(p, 0, 0, w, h, over, machine);
+            if (over) k.ui.hoverItem(node.material, stack);
             if (stack == null && node.material == null && h >= 36)
                 RtsIcons.draw(machine ? Icon.LINES : Icon.STORAGE, w / 2d, (h - 18) / 2d, art * .78, p.muted);
             center(node.title, 3, Math.max(0, h - 23), w - 6, 21, 12, p.ink);

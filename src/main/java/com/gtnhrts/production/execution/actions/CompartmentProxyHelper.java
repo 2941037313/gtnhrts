@@ -190,7 +190,7 @@ public final class CompartmentProxyHelper {
         if (Binnie.INSTANCE != null) {
             try {
                 Object window = Binnie.INSTANCE.window.get(open);
-                return window != null && Binnie.INSTANCE.inventory.invoke(window) == targetTile;
+                return window != null && sameCompartment(Binnie.INSTANCE.inventory.invoke(window), targetTile);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 return false;
             }
@@ -199,11 +199,22 @@ public final class CompartmentProxyHelper {
         boolean matched = false;
         for (Object obj : open.inventorySlots) {
             if (obj instanceof Slot slot && slot.inventory instanceof TileEntity owner) {
-                if (owner != targetTile) return false;
+                if (!sameCompartment(owner, targetTile)) return false;
                 matched = true;
             }
         }
         return matched;
+    }
+
+    /** Binnie can retain its pre-sync inventory in Window while a new tile is registered at the same position. */
+    static boolean sameCompartment(Object owner, TileEntity target) {
+        if (owner == target) return true;
+        return owner instanceof TileEntity old && old instanceof IInventory before && target instanceof IInventory live
+                && old.getClass() == target.getClass() && old.getWorldObj() != null && old.getWorldObj() == target.getWorldObj()
+                && old.xCoord == target.xCoord && old.yCoord == target.yCoord && old.zCoord == target.zCoord
+                && old.isInvalid() && !target.isInvalid() && before.getSizeInventory() > 0
+                && before.getSizeInventory() == live.getSizeInventory()
+                && StationRegistry.isBinnieCompartmentTile(old) && StationRegistry.isBinnieCompartmentTile(target);
     }
 
     public static boolean matchesCraftingStationTile(Container open, TileEntity proxyTile) {

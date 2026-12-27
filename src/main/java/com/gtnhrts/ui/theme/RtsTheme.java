@@ -30,7 +30,7 @@ import java.util.Objects;
 import java.util.function.ToIntFunction;
 
 /**
- * 经典暗色、STONEBORN 深铁、CozyUI+ 浅色与 10 槽位 HSB 自定义调色板。
+ * 经典暗色、STONEBORN 深铁、CozyUI+、晴空浅色与 10 槽位 HSB 自定义调色板。
  * 保留已有主题 ID、渲染接口和 GT 电压色，旧存档的自定义颜色仍按原 ID 生效。
  */
 public final class RtsTheme {
@@ -39,7 +39,8 @@ public final class RtsTheme {
     public enum UiStyle {
         CLASSIC("TRM UI", "classic", UiTone::classic, ClassicColors.SHADOW, ClassicColors.DANGER_BUTTON),
         STONEBORN("STONEBORN", "dark", UiTone::stoneborn, ForgePalette.ON_GOLD, ForgePalette.DANGER_BUTTON),
-        COZY("CozyUI+", "light", UiTone::cozy, CozyColors.BUTTON_INK, CozyColors.LIGHT_RED);
+        COZY("CozyUI+", "light", UiTone::cozy, CozyColors.BUTTON_INK, CozyColors.LIGHT_RED),
+        CLEAR("Clear", "clear", RtsTheme::clearTone, 0xFF1B2736, 0xFFB63427);
 
         public final String displayName;
         private final String modularId, resourcePath;
@@ -54,6 +55,42 @@ public final class RtsTheme {
             this.onAccent = onAccent;
             this.dangerFill = dangerFill;
         }
+    }
+
+    private static int clearTone(UiTone tone) {
+        return switch (tone) {
+            case BACKGROUND -> 0xFFEEF1F5;
+            case TITLE -> 0xFFE8EDF3;
+            case PANEL -> 0xFFFAFBFD;
+            case RAISED, EDGE, FOCUSED_INPUT, WHITE -> 0xFFFFFFFF;
+            case INPUT -> 0xFFF4F7FA;
+            case WELL -> 0xFFEFF3F8;
+            case HOVER -> 0xFFE3EFFC;
+            case BORDER -> 0xFFBFCBDA;
+            case SHADOW -> 0xFF95A6BB;
+            case DISABLED -> 0xFFDFE5ED;
+            case TEXT -> 0xFF1B2736;
+            case SECONDARY -> 0xFF36485C;
+            case MUTED -> 0xFF516174;
+            case DISABLED_TEXT -> 0xFF748397;
+            case ACCENT -> 0xFF0863AF;
+            case ACCENT_EDGE, PRESSED -> 0xFF07589F;
+            case ACCENT_FILL, SELECTED -> 0xFFDCECFD;
+            case SELECTED_HOVER -> 0xFFC8E3FF;
+            case OK, OK_EDGE -> 0xFF066740;
+            case OK_FILL -> 0xFFDAF3E6;
+            case OK_HOVER -> 0xFFC6E9D9;
+            case WARN -> 0xFF814300;
+            case WARN_FILL -> 0xFFFFF1D5;
+            case WARN_HOVER -> 0xFFFFE4AF;
+            case DANGER -> 0xFFA02D24;
+            case DANGER_FILL -> 0xFFFDE7E4;
+            case DANGER_HOVER -> 0xFFFFD9D4;
+            case EXTRACT -> 0xFFA12D61;
+            case EXTRACT_FILL -> 0xFFFDE7F2;
+            case INFO -> 0xFF006E92;
+            case COUNT_PLATE, COUNT, COUNT_OK, COUNT_WARN, COUNT_DANGER, COUNT_FLUID -> tone.classic();
+        };
     }
 
     public enum GlassEngineMode {
@@ -109,6 +146,8 @@ public final class RtsTheme {
 
         /** 资源包可覆盖默认材质色，手动修改的面板、悬停和输入框颜色优先。 */
         public boolean isChamfer() { return tokens.chamfer; }
+        public boolean clearStyle() { return style == UiStyle.CLEAR; }
+        public int disabledText() { return style.colors.applyAsInt(UiTone.DISABLED_TEXT); }
         public int frameOuter() { return tokens.frameOuter; }
         public int bevelLight() { return tokens.bevelLight; }
         public int bevelDark() { return tokens.bevelDark; }
@@ -221,7 +260,7 @@ public final class RtsTheme {
 
         /** 高对比度可读的强调色文本颜色（--accent-text）。 */
         public int trmAccentText() {
-            return dark ? accentHover : accent;
+            return dark || clearStyle() ? accentHover : accent;
         }
 
         /** 成功、警告、错误与选中态各用独立颜色。 */
@@ -253,6 +292,11 @@ public final class RtsTheme {
                 UiStyle.COZY, null, true, CozyColors.ALT_SLOT, CozyColors.WHITE, 0x42000000,
                 CozyColors.LIGHT_PANEL, CozyColors.LIGHT_HOVER, CozyColors.LIGHT_WELL, CozyColors.LIGHT_BORDER,
                 0x1940357A, 0x3840357A, CozyColors.LIGHT_AMBER, CozyColors.LIGHT_BACKGROUND, 0x00000000);
+
+        public static final NameplateTokens DEFAULT_CLEAR = new NameplateTokens(
+                UiStyle.CLEAR, null, false, 0xFFBCC9D7, 0xFFFFFFFF, 0x25314965,
+                0xFFFAFBFD, 0xFFFFFFFF, 0xFFF4F7FA, 0xFF9DABBB,
+                0x20096CC2, 0x40096CC2, 0xFF915000, 0xFFEEF1F5, 0x070C315A);
 
         private static final Map<UiStyle, NameplateTokens> CACHE = new EnumMap<>(UiStyle.class);
         private final UiStyle style;
@@ -317,6 +361,7 @@ public final class RtsTheme {
                 case CLASSIC -> DEFAULT_CLASSIC;
                 case STONEBORN -> DEFAULT_DARK;
                 case COZY -> DEFAULT_LIGHT;
+                case CLEAR -> DEFAULT_CLEAR;
             };
             JsonObject obj = readThemeJson(theme.resourcePath);
             if (obj == null) return fallback;
@@ -624,6 +669,13 @@ public final class RtsTheme {
                 new Palette(CozyColors.LIGHT_BACKGROUND, CozyColors.LIGHT_PANEL, CozyColors.LIGHT_HOVER,
                         CozyColors.LIGHT_TEXT, CozyColors.LIGHT_MUTED, CozyColors.LIGHT_ACCENT, CozyColors.LIGHT_ACCENT_HOVER,
                         CozyColors.LIGHT_INPUT, CozyColors.LIGHT_TITLE, CozyColors.LIGHT_BORDER, false)));
+        THEMES.add(new ThemeDef(UiStyle.CLEAR, "trm-clear",
+                "晴空 · 浅色", "Clear · Light", "晴空浅色", "Clear Light", "晴空浅色", "Clear Light",
+                GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
+                new Palette(clearTone(UiTone.BACKGROUND), clearTone(UiTone.PANEL), clearTone(UiTone.HOVER),
+                        clearTone(UiTone.TEXT), clearTone(UiTone.MUTED), clearTone(UiTone.ACCENT),
+                        clearTone(UiTone.ACCENT_EDGE), clearTone(UiTone.INPUT), clearTone(UiTone.TITLE),
+                        clearTone(UiTone.BORDER), false, NameplateTokens.forTheme(UiStyle.CLEAR))));
         UiTone.setResolver(RtsTheme::resolveTone);
     }
 

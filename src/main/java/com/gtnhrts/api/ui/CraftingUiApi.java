@@ -708,7 +708,7 @@ public final class CraftingUiApi {
     }
 
     public boolean setQueueEntryCount(String entryId, int count) {
-        boolean ok = ProductionQueue.get().setCountByEntryId(entryId, count);
+        boolean ok = TaskManager.get().reviseOrderTotal(entryId, count);
         if (ok) requestQueuePreview();
         return ok;
     }
@@ -720,6 +720,13 @@ public final class CraftingUiApi {
         boolean ok = queue.moveEntry(index, index + delta);
         if (ok) requestQueuePreview();
         return ok;
+    }
+
+    public boolean moveQueueEntryToEdge(String entryId, boolean first) {
+        ProductionQueue queue = ProductionQueue.get();
+        int index = queue.indexOfEntryId(entryId);
+        if (index < 0) return false;
+        return moveQueueEntry(entryId, queue.pendingEdge(index, first) - index);
     }
 
     public void removeQueueEntry(int index) {

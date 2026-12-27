@@ -501,6 +501,36 @@ class ManualRecipeTreeTest {
     }
 
     @Test
+    void usageShortcutOnlyAcceptsTheNodeOrItsImmediateParentAndKeepsOrderScope() {
+        queue.addManualTreeEntry(MACHINE, null, 7, null);
+        var order = queue.getSelectedEntry();
+        var top = encodeIndexedChoice(ASSEMBLE);
+        order.setRoutePin(MACHINE, top);
+        queue.beginTreeResolution(order, INGOT, null, PLATE, false);
+        assertTrue(queue.canResolve(INGOT));
+        assertTrue(queue.canResolve(PLATE));
+        assertFalse(queue.canResolve(MACHINE));
+        queue.pinRecipeResolution(MACHINE, MACHINE, encodeIndexedChoice(DIRECT), null);
+        queue.pinRecipeResolution(PLATE, PLATE, encodeIndexedChoice(PRESS), null);
+        assertEquals(top, ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(order), MACHINE));
+        assertTrue(order.hasRoutePin(PLATE));
+        assertFalse(order.hasRoutePin(INGOT));
+        assertEquals(7, order.getCount());
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+        queue.clearPendingResolution();
+        assertFalse(queue.canResolve(PLATE));
+        var draft = new ProductionQueue.QueueEntry(MACHINE, null, 3, null);
+        queue.beginTreeResolution(draft, PLATE, null, MACHINE, true);
+        assertSame(draft, queue.pendingDraft());
+        queue.pinRecipeResolution(MACHINE, MACHINE, top, null);
+        assertTrue(draft.hasRoutePin(MACHINE));
+        assertEquals(1, queue.size());
+        queue.beginTreeResolution(order, PLATE, null, null, false);
+        assertNull(queue.pendingParent());
+        assertFalse(queue.canResolve(MACHINE));
+    }
+
+    @Test
     void neiResolutionTargetsOnlyTheOriginalOrderAndRejectsDeletedRows() {
         queue.addManualTreeEntry(MACHINE, null, 1, null);
         ProductionQueue.QueueEntry first = queue.getSelectedEntry();

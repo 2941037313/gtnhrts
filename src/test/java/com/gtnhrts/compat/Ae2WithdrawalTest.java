@@ -5,6 +5,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Ae2WithdrawalTest {
+    @Test void takesTheNearestLargerStackOnlyWhenReturningTheTailCostsLess() {
+        assertEquals(new Ae2Withdrawal.Batch("SPLIT_OR_PLACE_SINGLE", 1, 32, true),
+                Ae2Withdrawal.rounded(31, 64, 4096, 64, 2));
+        assertEquals(new Ae2Withdrawal.Batch("PICKUP_OR_SET_DOWN", 1, 64, true),
+                Ae2Withdrawal.rounded(63, 64, 4096, 64, 2));
+        assertNull(Ae2Withdrawal.rounded(4, 64, 4096, 64, 12));
+        assertNull(Ae2Withdrawal.rounded(23, 64, 4096, 64, 5));
+        assertNull(Ae2Withdrawal.rounded(33, 64, 4096, 64, 50));
+    }
+
     @Test void usesHalfAStackOrOneBoundedCursorBatchForTheTail() {
         assertEquals(new Ae2Withdrawal.Batch("SPLIT_OR_PLACE_SINGLE", 1, 32, true),
                 Ae2Withdrawal.plan(false, 32, 64, 1500, 64, 32, true));

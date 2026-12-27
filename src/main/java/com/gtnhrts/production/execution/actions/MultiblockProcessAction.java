@@ -423,6 +423,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 || adjacentOutput.hasPendingTransfer() || clicker.hasQueuedOps();
     }
 
+    public boolean canFinishLoading() {
+        return (phase == Phase.IN_INPUT_BUS || phase == Phase.IN_INPUT_HATCH) && run.boundLine == null
+                && !stage.recipe.isTreeFarm() && !hasPendingTransfer() && run.hasRemainingInputsToLoad()
+                && loadedAnythingThisVisit;
+    }
+
     private ClickReceipts.Hold hold(String reason) {
         return new ClickReceipts.Hold(reason + " @" + activeHatchPos);
     }
@@ -669,7 +675,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 verifiedControllers++;
                 maintenanceAttempted = false;
-                closeAndThen(Phase.INIT);
+                // 主机核对完直接关闭，不让收发料的点击队列在控制器窗口上运行。
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                this.window = null;
+                phase = Phase.INIT;
                 return Status.RUNNING;
             }
 
@@ -936,7 +945,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 Container open = window.container();
                 TileEntity te = window.tile();
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), te);
-                if (++busSyncWait < 8) return Status.RUNNING;
+                if (++busSyncWait < 8 && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open))
+                    return Status.RUNNING;
                 if (slots.machineInputSlots.isEmpty()) return invalidPort("输入总线槽位已变化");
                 if (pendingBus != null || catalystMove != null) {
                     if (!stage.recipe.isTreeFarm() && circuitState(open, te, slots) != MultiblockTransfers.Circuit.READY)
@@ -1069,7 +1079,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     beginBusTransfer(mc, slots, key, src, dst, move, true);
-                    clicker.enqueueMoveExact(open, src, dst, move);
+                    clicker.enqueueDeposit(open, src, dst, move);
+                    pendingBus.receipt().dispatch(mc, open, clicker);
                     return Status.RUNNING;
                 }
 
@@ -1463,7 +1474,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 if (advanceBusClicks(mc, open, slots)) return Status.RUNNING;
                 if (!loggedOutputBus) {
-                    if (++busSyncWait < 5 || (busSyncWait < 12 && slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack)))
+                    if (++busSyncWait < 12 && slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack))
                         return Status.RUNNING;
                     if (slots.machineOutputSlots.isEmpty()) return invalidPort("输出总线槽位已变化");
                     loggedOutputBus = true;
@@ -2080,6 +2091,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private void beginBusTransfer(Minecraft mc, ContainerSlotAdapter slots, ItemKey key, Slot src,
                                   Slot dst, int requested, boolean loading) {
+        if (window.port() != (loading ? Port.INPUT_BUS : Port.OUTPUT_BUS)
+                || !(loading ? slots.machineInputSlots.contains(dst) : slots.machineOutputSlots.contains(src)))
+            throw hold("收发目标不是本次绑定的物品总线 @" + activeHatchPos);
         ItemStack sample = src.getStack().copy();
         int before = inventoryStack(mc, sample);
         if (before != countStack(slots.playerSlots, sample)) throw hold("总线窗口中的背包槽位与实际库存不符");
@@ -2110,8 +2124,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private Status confirmBusTransfer(Minecraft mc, ContainerSlotAdapter slots) {
-        if (++busSettleTicks < 4) return Status.RUNNING;
         var move = pendingBus;
+        if (++busSettleTicks < 4 && !move.receipt().witnessedTransfer(move.requested())) return Status.RUNNING;
         int playerNow = inventoryStack(mc, move.sample());
         int busNow = countStack(move.loading() ? slots.machineInputSlots : slots.machineOutputSlots, move.sample());
         int direction = move.loading() ? 1 : -1;

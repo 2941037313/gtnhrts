@@ -574,6 +574,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     // 只在目标与源侧均未变化时才认定拒收并尝试其他槽位。
                     if (moved <= 0 && postClickSyncWaitTicks-- > 0) return Status.RUNNING;
                     if (moved < 0) return unverifiable("存仓后背包与目标库存增量不符");
+                    if (aeWindow != null) network.deposited(moved);
                     if (moved == 0) {
                         rejectedPlayerSlots.add(lastClickedPlayerSlot);
                         addBounded(rejectedItems, lastClickedItemDesc + "(Shift被拒)", 10);
@@ -749,7 +750,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         directMoveRejectedPlayerSlots.add(bestSlot.slotNumber);
                         return Status.RUNNING;
                     }
-                    if (isAe2Term && !network.prepareDeposit(mc, open, chestPos)) return Status.RUNNING;
+                    if (isAe2Term && !network.prepareDeposit(mc, open, chestPos, st)) return Status.RUNNING;
                     Slot directDest = isAe2Term ? null : findStorageDest(slots, st);
                     boolean useDirectMove = !isAe2Term && directDest != null
                             && TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
@@ -783,7 +784,7 @@ public final class StorageDepositAction implements IExecutionStep {
                                 + lastClickedItemDesc + " qty=" + moveCount + " -> 仓槽" + directDest.slotNumber);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Direct-moving {}x {} -> slot {} in storage@{}",
                                 moveCount, st.getDisplayName(), directDest.slotNumber, chestPos);
-                        clicker.enqueueMoveExact(open, bestSlot, directDest, moveCount);
+                        clicker.enqueueDeposit(open, bestSlot, directDest, moveCount);
                     } else {
                         addBounded(attemptedItems, lastClickedItemDesc + "(Shift,s=" + bestScore + ")", 10);
                         com.gtnhrts.FailureLog.event("存仓尝试 @" + chestPos + " [" + depositModeLabel() + "] Shift "
@@ -919,7 +920,7 @@ public final class StorageDepositAction implements IExecutionStep {
         }
         NavigationEngine.get().cancel();
         // JABBA 在十 tick 内第二次右击会吸走背包中所有同类物品。
-        if (barrelTicks < 12) return Status.RUNNING;
+        if (!com.gtnhrts.compat.FunctionalDrawer.canActivate(mc, chestPos, barrelTicks)) return Status.RUNNING;
         if (syncWaitTicks > 0) {
             syncWaitTicks--;
             return Status.RUNNING;
@@ -1001,7 +1002,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     private Status confirmDirectMove(Minecraft mc, ContainerSlotAdapter slots) {
         DirectMove move = pendingMove;
-        if (++moveWait < 5) return Status.RUNNING;
+        if (++moveWait < 5 && (depositBalance == null || !depositBalance.verified())) return Status.RUNNING;
         ItemStack held = mc.thePlayer.inventory.getItemStack();
         if (held != null) {
             // 目标格拒收时只放回原格，避免挪到另一背包格被误计成成功，或满包时丢到地上。

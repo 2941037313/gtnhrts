@@ -576,10 +576,11 @@ class MachineInputVisitTest {
                 correct(3, 0);
                 bag.setItemStack(new ItemStack(ingots.getItem(), 1));
             });
+            short confirmed = 0;
             for (int t = 0; t < 100; t++) {
                 assertEquals(RUNNING, action.tick(mc));
                 if (receipts.unsettled()) {
-                    receipts.confirmed(link, 5, id[0], true);
+                    while (confirmed < id[0]) receipts.confirmed(link, 5, ++confirmed, true);
                     assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 5));
                     receipts.reset();
                 }

@@ -71,6 +71,7 @@ enum SkinSprite {
             case CLASSIC -> enabled ? ClassicColors.TEXT : ClassicColors.DISABLED_TEXT;
             case STONEBORN -> enabled ? ForgePalette.BUTTON_INK : ForgePalette.DISABLED_TEXT;
             case COZY -> enabled ? CozyColors.BUTTON_INK : CozyColors.DISABLED_TEXT;
+            case CLEAR -> enabled ? 0xFF1B2736 : 0xFF748397;
         };
     }
 
@@ -81,6 +82,8 @@ enum SkinSprite {
             return switch (style) {
                 case CLASSIC -> new Finish(p.frameOuter(), ClassicColors.EDGE, p.border, p.accent,
                         p.surface, ClassicColors.SELECTED, p.nav, p.surface, ClassicColors.SELECTED, p.input, p.accent);
+                case CLEAR -> new Finish(p.border, p.surface, p.border, p.accent, p.surface, p.hover,
+                        p.nav, p.bg, p.hover, p.input, p.accent);
                 case STONEBORN -> new Finish(p.frameOuter(), ForgePalette.EDGE, p.rivet(), ForgePalette.GOLD_EDGE,
                         ForgePalette.BUTTON, ForgePalette.BUTTON_HOVER, ForgePalette.BUTTON_DISABLED,
                         ForgePalette.BUTTON, ForgePalette.BUTTON_HOVER, ForgePalette.SLOT, ForgePalette.BRASS);

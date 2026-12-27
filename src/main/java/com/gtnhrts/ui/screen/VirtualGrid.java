@@ -114,6 +114,7 @@ class VirtualGrid<T> extends Grid {
                         if (next != null) bind.accept(icon, next);
                     }
                     offset = grid.offset();
+                    if (hover && next != null) icon.hover(k.ui);
                     if (next != null) paint.draw(next, w, h, hover);
                 }
 

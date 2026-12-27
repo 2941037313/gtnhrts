@@ -195,8 +195,8 @@ public class PlayerUxErgonomicsTest {
 
     @Test
     void neiRightClickUsageRecipeButtonBoundsAndQuantityPickerEnterAndWheel() throws Exception {
-        // 1. NEI 侧边栏右键查询物品用途（"usage"），而非重复触发左键查配方（"item"）
-        assertEquals("usage", NeiBridge.SidebarClickPolicy.rightClickRecipeMode());
+        // GuiUsageRecipe 用 item 查询物品的用途。
+        assertEquals("item", NeiBridge.SidebarClickPolicy.rightClickRecipeMode());
         assertEquals(NeiBridge.SidebarClickPolicy.Action.OPEN_USAGE,
                 NeiBridge.SidebarClickPolicy.resolveClickAction(1, false, true, false, true));
         assertEquals(NeiBridge.SidebarClickPolicy.Action.OPEN_USAGE,

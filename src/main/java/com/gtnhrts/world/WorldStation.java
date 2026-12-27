@@ -493,7 +493,11 @@ public final class WorldStation {
 
     public boolean isSteamMultiblock() {
         if (type != StationType.GT_MULTIBLOCK) return false;
-        if (metaTileId >= 31041 && metaTileId <= 31100) return true;
+        // The GT++ range also contains the electric forge hammer, fluid heater and replicator.
+        if (switch (metaTileId) {
+            case 31041, 31078, 31080, 31082, 31083, 31084, 31085, 31086, 31087 -> true;
+            default -> false;
+        }) return true;
         String name = displayName == null ? "" : displayName.toLowerCase(java.util.Locale.ROOT);
         return name.contains("steam ") || name.contains("蒸汽");
     }

@@ -226,6 +226,7 @@ final class LiquidCommanderPages {
     private long lastWorldSnapMs = 0L;
     private ProjectionUiApi.ProjectionStatusSnapshot cachedWorldProjStatus;
     private DemolitionUiApi.DemolitionStatusSnapshot cachedWorldDemoStatus;
+    private List<DemolitionUiApi.DemolitionEntrySnapshot> cachedTargets = List.of();
     private List<ProjectionUiApi.ProjectionEntrySnapshot> cachedWorldProjList = Collections.emptyList();
 
     // 已注册的文本输入框实例
@@ -1157,22 +1158,27 @@ final class LiquidCommanderPages {
             return;
         }
         if ("research".equals(tc4SubTab)) {
-            ui.drawCard(x, cy, w, 108, false);
-            fBold.draw(RtsI18n.zhEn("研究笔记自动连线", "Research Table Solver"), x + 16, cy + 14, pal.ink);
+            ui.drawCard(x, cy, w, ch, false);
+            int middle = cy + ch / 2;
+            if (ch >= 200) RtsIcons.draw(RtsIcons.Icon.TREE, x + w / 2d, middle - 62, 44, pal.accent);
+            fBold.drawCentered(RtsI18n.zhEn("研究笔记自动连线", "Research Table Solver"), x + w / 2d, middle - 28, pal.ink);
             String state = !ts.available ? RtsI18n.zhEn("未安装神秘时代 4", "Thaumcraft 4 is missing")
                     : ts.busy ? RtsI18n.zhEn("正在连线…", "Connecting aspects…")
                     : ts.lastStatus.isEmpty() ? RtsI18n.zhEn("请打开研究台并放入研究笔记。", "Open the research table and insert a note.")
                     : ts.lastStatus;
-            int lineY = cy + 44;
+            int lineY = middle - 4;
             for (String ln : fReg.wrap(state, w - 32, 2)) {
-                fReg.draw(ln, x + 16, lineY, ts.available ? pal.muted : pal.trmWarn());
+                fReg.drawCentered(ln, x + w / 2d, lineY, ts.available ? pal.muted : pal.trmWarn());
                 lineY += 18;
             }
-            ui.icon(x + w - 46, cy + 10, 32, RtsIcons.Icon.PLAY, "primary",
-                    RtsI18n.zhEn("自动连接研究要素", "Connect aspects"), mx, my, () -> {
-                        lastTc4CacheMs = 0L;
-                        toast.accept(tc4.solveOpenResearchTable().message);
-                    });
+            if (ts.available && !ts.busy) {
+                int button = Math.min(w - 24, 186);
+                ui.drawIconTextButton(x + (w - button) / 2, lineY + 9, button, 32, RtsIcons.Icon.PLAY,
+                        RtsI18n.zhEn("自动连接研究要素", "Connect aspects"), "primary", mx, my, () -> {
+                            lastTc4CacheMs = 0L;
+                            toast.accept(tc4.solveOpenResearchTable().message);
+                        }, null);
+            }
             return;
         }
         if ("infusion".equals(tc4SubTab)) {
@@ -2524,7 +2530,7 @@ final class LiquidCommanderPages {
         int rightW = w - leftW - 14;
 
         // 左侧卡片：ESP 线框样式分段控制器 + 矿脉批量开关按钮
-        ui.drawCard(x, y, leftW, Math.min(h, 250), false);
+        ui.drawCard(x, y, leftW, h, false);
         fBold.draw(RtsI18n.zhEn("透视样式", "Highlight style"), x + 16, y + 14, pal.ink);
         final MiningConfig.EspStyle[] espStyles = MiningConfig.EspStyle.values();
         String[] espLabels = new String[espStyles.length];
@@ -2560,11 +2566,20 @@ final class LiquidCommanderPages {
             @Override public void accept(double v) { oreRadiusChunks = (int) Math.round(v); }
         });
 
-        ui.icon(x + 16, y + 204, 30, RtsIcons.Icon.ORESIM, "ghost",
+        ui.icon(x + 16, y + h - 44, 30, RtsIcons.Icon.ORESIM, "ghost",
                 RtsI18n.zhEn("种子反推", "Recover seed"), mx, my, () -> oreTab = "cracker");
+        if (h >= 320) {
+            toolSummary(x, y + 188, leftW, h - 238, RtsIcons.Icon.CHUNK_VIEW, st.dimensionName,
+                    RtsI18n.zhEn("搜索半径约 " + oreRadiusChunks * 16 + " 格", "Search radius ~" + oreRadiusChunks * 16 + " blocks"));
+        }
 
         // 右侧卡片：ESP 透视开关项 + 渲染距离滑块
-        ui.drawCard(rightX, y, rightW, Math.min(h, 250), false);
+        ui.drawCard(rightX, y, rightW, h, false);
+        if (h >= 320) {
+            toolSummary(rightX, y + 222, rightW, h - 238, RtsIcons.Icon.EYE,
+                    st.espEnabled ? espLabels[espIdx] : RtsI18n.zhEn("透视已关闭", "Highlights off"),
+                    RtsI18n.zhEn("可见距离 " + st.espRangeBlocks + " 格", "Visible up to " + st.espRangeBlocks + " blocks"));
+        }
         fBold.draw(RtsI18n.zhEn("显示范围", "Visibility"), rightX + 16, y + 14, pal.ink);
         int espLblMax = Math.max(60, rightW - 76);
         int sy = y + 46;
@@ -2642,10 +2657,12 @@ final class LiquidCommanderPages {
         drawHeading(ui, RtsI18n.zhEn("匠魂工坊", "Tinkers' Workshop"), x, y, allTools.isEmpty() ? w : w - 194, mx, my);
 
         if (allTools.isEmpty()) {
-            ui.drawCard(x, y + 52, w, 72, false);
-            fReg.draw(tic.isAvailable()
+            ui.drawCard(x, y + 52, w, h - 52, false);
+            int middle = y + (h + 52) / 2;
+            RtsIcons.draw(RtsIcons.Icon.TINKERS, x + w / 2d, middle - 25, 34, pal.accent);
+            fReg.drawCentered(tic.isAvailable()
                     ? RtsI18n.zhEn("正在读取工具和材质…", "Loading tools and materials…")
-                    : RtsI18n.zhEn("未检测到 Tinkers' Construct 模组。", "Tinkers' Construct mod not detected."), x + 18, y + 78, pal.muted);
+                    : RtsI18n.zhEn("未检测到 Tinkers' Construct 模组。", "Tinkers' Construct mod not detected."), x + w / 2d, middle + 12, pal.muted);
             return;
         }
 
@@ -2926,6 +2943,8 @@ final class LiquidCommanderPages {
             cachedTicHandleMat = tic.getMaterialSpec(activeMats[1]);
         }
         ItemStack preview = cachedTicPreviewStack;
+        if (mx >= rightX + 12 && mx < rightX + 44 && my >= bodyY + 10 && my < bodyY + 42)
+            ui.hoverItem(null, preview);
         if (preview != null) LiquidWidgets.drawItemStack(mc, fr, preview, rightX + 14, bodyY + 12);
         int ticHeadMax = Math.max(60, rightW - 92);
         fBold.draw(fBold.trim(tool.displayName, ticHeadMax), rightX + 46, bodyY + 12, pal.ink);
@@ -3044,6 +3063,8 @@ final class LiquidCommanderPages {
             if ("proj".equals(worldSubTab)) {
                 cachedWorldProjList = proj.getAllProjections();
             }
+            cachedTargets = "demo".equals(worldSubTab) && cachedWorldDemoStatus.queueSize > 0
+                    ? demo.getAllTargets() : List.of();
         }
         RtsTheme.Palette pal = CommanderSkin.palette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
@@ -3158,7 +3179,7 @@ final class LiquidCommanderPages {
             }
         } else if ("demo".equals(worldSubTab)) {
             DemolitionUiApi.DemolitionStatusSnapshot ds = cachedWorldDemoStatus;
-            ui.drawCard(x, by, w, 154, false);
+            ui.drawCard(x, by, w, bh, false);
             ui.icon(x + 16, by + 16, 32, ds.autoDemolishEnabled ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY,
                     ds.autoDemolishEnabled ? "on" : "primary",
                     ds.autoDemolishEnabled ? RtsI18n.zhEn("暂停拆除", "Pause demolition") : RtsI18n.zhEn("开始逐格拆除", "Start demolition"),
@@ -3218,8 +3239,27 @@ final class LiquidCommanderPages {
                     w - 32), x + 16, by + 104, pal.ink);
             fSub.draw(fSub.trim(RtsI18n.zhEn("逐格拆除。坐标留空时，默认从脚下起选 4×3×4 的区域。",
                     "Breaks one block at a time. Blank coordinates select 4×3×4 from your feet."), w - 32), x + 16, by + 124, pal.muted);
+            if (cachedTargets.isEmpty() && bh >= 240) {
+                toolSummary(x, by + 148, w, bh - 160, RtsIcons.Icon.DEMOLISH,
+                        RtsI18n.zhEn("暂无待拆方块", "No blocks queued"),
+                        RtsI18n.zhEn("指定两个角点或添加准星指向的方块", "Set two corners or add the targeted block"));
+            } else if (!cachedTargets.isEmpty() && bh >= 186) {
+                int step = UiDensity.current().line;
+                int rows = Math.max(1, (bh - 154) / step);
+                int start = ui.registerScrollRegion("world_demo", x + 12, by + 146, w - 24, bh - 154, cachedTargets.size(), rows);
+                for (int i = start; i < Math.min(cachedTargets.size(), start + rows); i++) {
+                    var block = cachedTargets.get(i);
+                    int top = by + 146 + (i - start) * step;
+                    boolean over = mx >= x + 12 && mx < x + w - 22 && my >= top && my < top + step;
+                    ui.drawRow(x + 12, top, w - 34, step - 2, block.active, over);
+                    String label = (block.active ? RtsI18n.zhEn("拆除中 · ", "Breaking · ") : "")
+                            + block.label + "   " + block.pos;
+                    fReg.draw(fReg.trim(label, w - 54), x + 22, top + (step - fReg.height()) / 2, pal.ink);
+                    if (over) ui.deferTooltip(label, block.statusDetail, mx, my);
+                }
+            }
         } else {
-            ui.drawCard(x, by, w, 190, false);
+            ui.drawCard(x, by, w, bh, false);
             BlockPos3 feet = nav.getPlayerFeet();
             fBold.draw(RtsI18n.zhEn("玩家坐标：", "Player Pos: ")
                     + (feet != null ? feet : RtsI18n.zhEn("未进入世界", "Not in world"))
@@ -3235,7 +3275,17 @@ final class LiquidCommanderPages {
                 }
             });
 
-            int wy = by + 98;
+            int wy = by + bh - 76;
+            if (bh >= 256) {
+                var destination = parsePos(inWalkCoords.value, null);
+                var looked = nav.getLookedBlockPos();
+                String distance = destination != null && feet != null
+                        ? RtsI18n.zhEn("直线距离 ", "Distance ") + Math.round(Math.sqrt(destination.distSq(feet))) + " m" : "";
+                String detail = looked != null ? RtsI18n.zhEn("准星所指 ", "Looking at ") + looked
+                        : RtsI18n.zhEn("输入目标坐标 x, y, z", "Enter a destination as x, y, z");
+                toolSummary(x, by + 88, w, bh - 176, RtsIcons.Icon.NAVIGATE,
+                        distance.isEmpty() ? RtsI18n.zhEn("坐标导航", "Navigation") : distance, detail);
+            }
             fReg.draw(fReg.trim(RtsI18n.zhEn("扳手连接方向（对准线缆或管道）", "Wrench side (aim at a cable or pipe)"),
                     w - 32), x + 16, wy, pal.muted);
             final ForgeDirection[] dirs = { ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.UP, ForgeDirection.DOWN };
@@ -3261,6 +3311,18 @@ final class LiquidCommanderPages {
                 }
             });
         }
+    }
+
+    private static void toolSummary(int x, int y, int w, int h, RtsIcons.Icon icon, String title, String detail) {
+        var p = CommanderSkin.palette();
+        int center = x + w / 2;
+        int top = y + (h - 40) / 2;
+        if (h >= 104) {
+            top += 24;
+            RtsIcons.draw(icon, center, top - 30, 38, p.accent);
+        }
+        CommanderWidgets.center(title, x + 12, top, w - 24, 21, 14, p.ink);
+        CommanderWidgets.label(detail, x + 12, top + 22, w - 24, 18, 12, p.muted, false, 0);
     }
 
     static BlockPos3 parsePos(String raw, BlockPos3 fallback) {

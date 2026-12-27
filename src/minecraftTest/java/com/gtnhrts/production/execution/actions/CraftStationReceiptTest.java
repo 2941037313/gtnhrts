@@ -183,17 +183,20 @@ class CraftStationReceiptTest {
         CraftStationAction action = stage(terminal, 4, 4);
         CraftResultPickup pickup = begin(action);
         assertTrue(pickup.direct);
-        assertEquals(1, pickup.limit);
+        assertEquals(4, pickup.limit);
         first.putStack(output.copy());
         assertEquals(0, pickup.received(null, false));
         first.putStack(null);
         assertThrows(ClickReceipts.Hold.class, () -> pickup.nextDestination(input(3, 3)));
-        assertSame(first, pickup.nextDestination(output.copy()));
+        assertNull(pickup.nextDestination(output.copy()), "Wait for the remaining ME hand updates");
+        ItemStack batch = output.copy();
+        batch.stackSize *= pickup.limit;
+        assertSame(first, pickup.nextDestination(batch));
         assertEquals(0, pickup.received(null, false));
-        first.putStack(output.copy());
-        assertEquals(1, pickup.received(null, false)); // ME has already replenished the matrix
-        for (int tick = 0; tick < 6; tick++) action.observePickup(null);
-        assertTrue(action.resumeAfterPause().diagnosticDetail().contains("batches=1/4"));
+        first.putStack(batch);
+        assertEquals(4, pickup.received(null, false)); // ME has already replenished the matrix
+        action.observePickup(null);
+        assertTrue(action.resumeAfterPause().diagnosticDetail().contains("batches=4/4"));
     }
 
     @Test void splitPickupRechecksEachDestinationAndDoesNotTakeNeighbouringChestStock() {
@@ -352,6 +355,26 @@ class CraftStationReceiptTest {
         source.putStack(null);
         assertEquals(1, reclaim.received(null, true));
         assertEquals(32, hotbar.getStack().stackSize);
+    }
+
+    @Test void refilledCellsAreReclaimedTogetherOnlyAfterBothSidesMatch() {
+        stage(table, 1, 1);
+        var a = slots.craftGridSlots.get(0);
+        var b = slots.craftGridSlots.get(1);
+        assertNull(CraftResultPickup.group(slots.playerSlots, slots.craftGridSlots, a));
+        b.putStack(input(2, 1));
+        var group = CraftResultPickup.group(slots.playerSlots, slots.craftGridSlots, a);
+        assertNotNull(group);
+        assertEquals(List.of(a, b), group.sources());
+        assertSame(first, group.destination());
+        first.putStack(input(3, 1));
+        a.putStack(null);
+        assertEquals(0, group.receipt().received(null, true));
+        b.putStack(null);
+        first.putStack(input(2, 1));
+        assertEquals(0, group.receipt().received(null, true));
+        first.putStack(input(3, 1));
+        assertEquals(1, group.receipt().received(null, true));
     }
 
     @Test void surplusInOneGridSlotCannotRunPastTheLastOrderedBatch() {

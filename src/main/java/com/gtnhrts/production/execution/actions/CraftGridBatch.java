@@ -83,6 +83,29 @@ record CraftGridBatch(IngredientSpec[] pattern, int craftable, int toolUses) {
         return fits(grid, players, output, 1, remaining == 1) ? 1 : 0;
     }
 
+    /**
+     * Adapted from peco331's AE2 NEI AutoCraft Bridge, ServerCrafting.fittingCrafts
+     * (MIT, see META-INF/licenses/ae2-nei-autocraft-bridge.txt). We simulate the
+     * player slots locally. Unmodified servers cannot limit a Shift to a partial stack.
+     */
+    int terminalBatches(List<Slot> grid, List<Slot> players, ItemStack output, int remaining, boolean single) {
+        if (output == null || output.stackSize <= 0 || remaining <= 0) return 0;
+        int perCraft = output.stackSize;
+        int max = output.getMaxStackSize();
+        int full = max / perCraft;
+        int requested = Math.min(remaining, toolUses);
+        if (single || full <= 1) return pickupLimit(grid, players, output, remaining, true);
+        // A full Shift is one server action. A tail only consumes what we can see
+        // in the matrix, so lack of ME stock cannot strand an unfinished cursor.
+        if (requested >= full && craftable >= full && fits(grid, players, output, full, full == remaining))
+            return full;
+        requested = Math.min(Math.min(requested, craftable), 16);
+        for (int n = Math.min(requested, max / perCraft); n > 0; n--) {
+            if (fits(grid, players, output, n, n == remaining)) return n;
+        }
+        return 0;
+    }
+
     /** Include containers and tools in the same capacity calculation as the product. */
     private boolean fits(List<Slot> grid, List<Slot> players, ItemStack output, int batches, boolean last) {
         ItemStack[] simulated = new ItemStack[players.size()];

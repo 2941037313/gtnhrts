@@ -49,7 +49,7 @@ public final class GuiClickDriver {
         }
     }
 
-    private record ExactMove(Slot source, Slot target, ItemStack sample, int requested) {}
+    private record ExactMove(Slot source, Slot target, ItemStack sample, int requested, boolean ordinary) {}
 
     private static final class ClickOp {
         final Container owner;
@@ -60,6 +60,7 @@ public final class GuiClickDriver {
         ItemStack slotBefore;
         ClickPrediction.MachineOutput output;
         ExactMove move;
+        StackTransferPlan.Step step;
         boolean withdraw;
         boolean checkSlot;
 
@@ -188,10 +189,31 @@ public final class GuiClickDriver {
         enqueue(op);
     }
 
+    @FunctionalInterface
+    public interface OverlayClick {
+        void send(int slot, int button, int mode);
+    }
+
+    /** NEI owns the transaction while its overlay is running. Only replay a plain matrix distribution. */
+    public void sendMatrixOverlay(Container window, OverlayClick sender) {
+        if (queue.isEmpty() || queue.stream().anyMatch(op -> op.owner != window || op.windowId != window.windowId
+                || op.move != null || op.output != null || (op.mode != MODE_PICKUP && op.mode != MODE_DRAG)))
+            throw new ClickReceipts.Hold("NEI 填格前窗口已改变");
+        while (!queue.isEmpty()) {
+            var op = queue.removeFirst();
+            sender.send(op.slotNumber, op.mouseButton, op.mode);
+        }
+        clear();
+    }
+
     /** Only the pickup is known in advance. Bulk storage can display thousands of items
      * and deliver just one stack (or less) per click. Never click the source with an
      * empty cursor to "return" the difference between its counter and the request. */
     public void enqueueMoveExact(Container container, Slot srcSlot, Slot dstSlot, int amount) {
+        enqueueMoveExact(container, srcSlot, dstSlot, amount, false);
+    }
+
+    private void enqueueMoveExact(Container container, Slot srcSlot, Slot dstSlot, int amount, boolean ordinary) {
         if (srcSlot == null || dstSlot == null || srcSlot == dstSlot || amount <= 0) return;
         ItemStack stack = srcSlot.getStack();
         if (stack == null || stack.stackSize <= 0) return;
@@ -200,9 +222,65 @@ public final class GuiClickDriver {
             expectedCursor = null;
         }
         var pickup = new ClickOp(container, srcSlot.slotNumber, 0, MODE_PICKUP);
-        pickup.move = new ExactMove(srcSlot, dstSlot, stack.copy(), Math.min(amount, stack.stackSize));
+        pickup.move = new ExactMove(srcSlot, dstSlot, stack.copy(), Math.min(amount, stack.stackSize), ordinary);
         pickup.withdraw = true;
         enqueue(pickup);
+    }
+
+    /** 普通仓储/玩家格使用最短拆堆路径。大容量计数槽和有特殊拾取规则的槽按实收数量放置。 */
+    public void enqueueStorageMove(Container container, Slot src, Slot dst, int amount) {
+        enqueuePlannedMove(container, src, dst, amount, true);
+    }
+
+    /** Delayed acknowledgements may split one move across several ticks. Keep the
+     * surplus on the cursor or in the chest so a pause can settle just this request. */
+    public void enqueueWithdrawal(Minecraft mc, Container container, Slot src, Slot dst, int amount) {
+        enqueuePlannedMove(container, src, dst, amount, canBatchMoves(mc));
+    }
+
+    public static boolean canBatchMoves(Minecraft mc) {
+        return RtsConfig.clickCooldownTicks <= 1 && ClickReceipts.live().allowBurst(mc.getNetHandler());
+    }
+
+    /** 机器可能即时吃料。只从玩家格取出和拆堆，绝不向目的格多塞再拿回。 */
+    public void enqueueDeposit(Container container, Slot src, Slot dst, int amount) {
+        enqueuePlannedMove(container, src, dst, amount, false);
+    }
+
+    private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn) {
+        ItemStack stack = src == null ? null : src.getStack();
+        ItemStack prior = dst == null ? null : dst.getStack();
+        if (isIdle() && stack != null && dst != null && src != dst && amount > 0 && amount <= stack.stackSize
+                && !isSensitiveStack(stack) && src.isItemValid(stack) && dst.isItemValid(stack)
+                && (prior == null || ClickPrediction.sameKind(stack, prior))) {
+            int cap = stack.getMaxStackSize();
+            var path = StackTransferPlan.shortest(stack.stackSize, prior == null ? 0 : prior.stackSize, amount,
+                    Math.min(cap, src.getSlotStackLimit()), Math.min(cap, dst.getSlotStackLimit()), canReturn);
+            if (!path.isEmpty()) {
+                // On a tie use the adaptive sequence. If a pickup intervenes between
+                // acknowledgements, it can still fill the target or return the rest.
+                if (path.size() == 2 + Math.min(amount, stack.stackSize - amount)) {
+                    enqueueMoveExact(container, src, dst, amount, true);
+                    return;
+                }
+                var move = new ExactMove(src, dst, stack.copy(), amount, true);
+                verifyCursor = true;
+                expectedCursor = null;
+                for (var step : path) {
+                    var op = new ClickOp(container, (step.fromSource() ? src : dst).slotNumber, step.button(), MODE_PICKUP);
+                    op.move = move;
+                    op.step = step;
+                    enqueue(op);
+                }
+                return;
+            }
+        }
+        enqueueMoveExact(container, src, dst, amount);
+    }
+
+    private static boolean matches(ItemStack stack, ItemStack sample, int expected) {
+        return expected == 0 ? stack == null : stack != null && stack.stackSize == expected
+                && ClickPrediction.sameKind(stack, sample);
     }
 
     private void prependPlacement(ClickOp pickup, Slot slot, int button) {
@@ -223,6 +301,38 @@ public final class GuiClickDriver {
                 || op.owner.getSlot(move.target.slotNumber) != move.target) {
             clear();
             throw new ClickReceipts.Hold("取放物品的槽位已改变，请核对窗口");
+        }
+        if (op.step != null) {
+            var step = op.step;
+            Slot clicked = step.fromSource() ? move.source : move.target;
+            // An unrelated pickup may have filled part of the last stack while
+            // waiting for the pickup acknowledgement. A left click can still top
+            // it off. Return the actual remainder, not the old predicted count.
+            if (held != null && !step.fromSource() && step.button() == 0 && queue.size() == 1
+                    && queue.peekFirst().move == move && queue.peekFirst().step != null
+                    && queue.peekFirst().step.fromSource() && queue.peekFirst().step.button() == 0
+                    && ContainerSlotAdapter.isPlayerInventorySlot(clicked)
+                    && matches(held, move.sample, step.cursor())
+                    && matches(move.source.getStack(), move.sample, step.source())
+                    && ClickPrediction.sameKind(clicked.getStack(), held) && clicked.isItemValid(held)
+                    && clicked.getStack().stackSize > step.target()) {
+                var back = queue.peekFirst();
+                int capacity = Math.min(clicked.getSlotStackLimit(), held.getMaxStackSize());
+                if (capacity == step.target() + step.cursor() - back.step.cursor()) {
+                    back.step = null;
+                    dispatch(mc, op);
+                    return;
+                }
+            }
+            if (!matches(held, move.sample, step.cursor())
+                    || !matches(move.source.getStack(), move.sample, step.source())
+                    || !matches(move.target.getStack(), move.sample, step.target())
+                    || (held == null ? !clicked.canTakeStack(mc.thePlayer) : !clicked.isItemValid(held))) {
+                clear();
+                throw new ClickReceipts.Hold("拆堆途中槽位或光标发生变化，请核对持物");
+            }
+            dispatch(mc, op);
+            return;
         }
         if (!op.withdraw) {
             if (held == null || !ClickPrediction.sameKind(held, move.sample)) {
@@ -298,7 +408,8 @@ public final class GuiClickDriver {
         int totalToPlace = slotsFillable * amountPerSlot;
         var targets = dstSlots.subList(0, slotsFillable);
         boolean plainGrid = fastBurstEnabled && !isSensitiveStack(srcStack)
-                && targets.stream().allMatch(slot -> slot.inventory instanceof net.minecraft.inventory.InventoryCrafting
+                && targets.stream().allMatch(slot -> (slot.inventory instanceof net.minecraft.inventory.InventoryCrafting
+                        || "appeng.container.slot.SlotCraftingMatrix".equals(slot.getClass().getName()))
                         && !slot.getHasStack() && slot.isItemValid(srcStack) && slot.getSlotStackLimit() >= amountPerSlot);
         // Vanilla right pickup takes ceil(n/2). Two equal halves need only four clicks.
         if (plainGrid && slotsFillable == 2 && totalToPlace == available) {
@@ -408,13 +519,15 @@ public final class GuiClickDriver {
         try {
             dispatchQueued(mc, op);
             boolean allowBurst = !firstOpTouchedSensitive && ClickReceipts.live().allowBurst(mc.getNetHandler());
-            if (fastBurstEnabled && allowBurst) {
+            boolean sameMove = op.move != null && op.move.ordinary && ClickReceipts.dispatching() && RtsConfig.clickCooldownTicks <= 1
+                    && !PortClickReceipt.capturing();
+            if ((fastBurstEnabled || sameMove) && allowBurst) {
                 // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
                 // 严禁将带 NBT / 带耐久 / 不可堆叠物品的拾取操作卷入同 tick 突发连点！
                 int burst = 1;
                 while (burst < MAX_FAST_CRAFT_BURST && !ClickReceipts.live().rejected()) {
                     ClickOp next = queue.peekFirst();
-                    if (next == null) {
+                    if (next == null || (sameMove && next.move != op.move)) {
                         break;
                     }
                     ItemStack curCursor = mc.thePlayer.inventory.getItemStack();
@@ -423,7 +536,7 @@ public final class GuiClickDriver {
                     boolean nextHasStack = nextTarget != null && nextTarget.getItem() != null;
                     boolean nextSensitive = nextHasStack && isSensitiveStack(nextTarget);
                     if (!CooldownPolicy.canContinueFastBurst(
-                            fastBurstEnabled, firstOpTouchedSensitive, curSensitive,
+                            fastBurstEnabled || sameMove, firstOpTouchedSensitive, curSensitive,
                             burst, MAX_FAST_CRAFT_BURST,
                             next.owner == op.owner && next.windowId == op.windowId, next.mode, next.slotNumber,
                             nextHasStack, nextSensitive)) {

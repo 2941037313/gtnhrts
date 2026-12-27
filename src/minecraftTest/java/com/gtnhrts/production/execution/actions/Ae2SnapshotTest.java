@@ -21,6 +21,32 @@ class Ae2SnapshotTest {
         @Override public boolean canInteractWith(EntityPlayer player) { return true; }
     };
 
+    @Test void quickCloseNeedsTheEntireStockAndTheConfirmedBalanceAcrossTransfers() {
+        var first = new ItemStack(new Item(), 1, 2);
+        var tool = new ItemStack(new Item(), 1, 1);
+        var afterUse = tool.copy();
+        afterUse.setTagCompound(new NBTTagCompound());
+        afterUse.getTagCompound().setInteger("damage", 10);
+        var before = new Ae2Snapshot(Ae2Status.AVAILABLE,
+                List.of(new StoredEntry(first, 90), new StoredEntry(tool, 1)), 1);
+        var expected = new Ae2WindowCache.ExpectedStock(before);
+        assertFalse(expected.matches(before));
+        expected.change(first, -64);
+        expected.change(first, -17);
+        assertFalse(expected.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(first, 9)), 2)));
+        assertFalse(expected.matches(new Ae2Snapshot(Ae2Status.AVAILABLE,
+                List.of(new StoredEntry(first, 9), new StoredEntry(afterUse, 1)), 3)));
+        assertTrue(expected.matches(new Ae2Snapshot(Ae2Status.AVAILABLE,
+                List.of(new StoredEntry(tool, 1), new StoredEntry(first, 9)), 4)));
+        expected.change(first, -9);
+        expected.change(tool, -1);
+        assertTrue(expected.matches(new Ae2Snapshot(Ae2Status.EMPTY, List.of(), 5)));
+        expected.change(afterUse, 1);
+        assertFalse(expected.matches(new Ae2Snapshot(Ae2Status.AVAILABLE,
+                List.of(new StoredEntry(afterUse, 1)), 6, Map.of(ItemKey.fluid("water"), 100L), true)));
+        assertTrue(expected.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(afterUse, 1)), 7)));
+    }
+
     @Test void onlyAReceivedEmptyUpdateCanClearAnEarlierInventory() {
         Ae2SyncWindow sync = new Ae2SyncWindow();
         window.windowId = 1;

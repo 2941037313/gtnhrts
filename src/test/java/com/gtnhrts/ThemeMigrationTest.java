@@ -8,6 +8,20 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ThemeMigrationTest {
+    @Test void newAndExistingInstallationsDefaultToPatternsOnceAndRememberChanges() {
+        for (var legacy : new Boolean[]{null, true, false}) {
+            var cfg = new Configuration();
+            if (legacy != null) cfg.get("crafting", "requirePatterns", false).set(legacy);
+            assertTrue(RtsConfig.readPatternPolicy(cfg));
+            assertTrue(cfg.hasKey("crafting", "patternPolicyVersion"));
+            assertTrue(cfg.get("crafting", "requirePatterns", false).getBoolean());
+            RtsConfig.writePatternPolicy(cfg, false);
+            assertFalse(RtsConfig.readPatternPolicy(cfg));
+            RtsConfig.writeUiTheme(cfg, "trm-clear");
+            assertEquals("trm-clear", RtsConfig.readUiTheme(cfg));
+        }
+    }
+
     @Test void installAndSaveRememberAnExplicitChoiceOfIron() {
         var fresh = new Configuration();
         assertEquals("classic-dark", RtsConfig.readUiTheme(fresh));

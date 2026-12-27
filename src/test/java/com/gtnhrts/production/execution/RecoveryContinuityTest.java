@@ -35,6 +35,19 @@ class RecoveryContinuityTest {
                 Map.of(TARGET.canonicalKey(), "press"), Map.of()).bind("A");
     }
 
+    @Test void loweringThenRaisingATotalKeepsTheEntireFedBatchEvenAfterOffload(@TempDir Path dir) {
+        var order = order().forEntry(100, Map.of()).receivedTarget(12);
+        var reduced = order.forEntry(20, Map.of()).receivedTarget(18).afterHarvest(5);
+        assertEquals(0, reduced.computeRemaining(5));
+        var file = dir.resolve("recovery.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, reduced);
+        var restored = JobRecoveryManager.readSnapshot(file);
+        assertNotNull(restored);
+        assertEquals(30, restored.confirmedOutput);
+        assertEquals(20, restored.forEntry(50, Map.of()).computeRemaining(5));
+        assertEquals(20, restored.forEntry(50, Map.of()).computeRemaining(35));
+    }
+
     @Test void sameTargetDoesNotGiveAnotherEntryOwnershipOfTheSnapshot() {
         var snapshot = order();
         assertTrue(snapshot.matchesOrder("A", TARGET));

@@ -36,6 +36,21 @@ final class CommanderWidgets {
     final CommanderBounds header, body;
     final int pad;
 
+    private CommanderWidgets(CommanderWidgets parent, CommanderFrame frame) {
+        ui = parent.ui;
+        root = parent.root;
+        window = parent.window;
+        colors = parent.colors;
+        pad = parent.pad;
+        header = frame.header();
+        body = frame.body();
+        background();
+    }
+
+    CommanderWidgets inFrame(CommanderFrame frame) {
+        return new CommanderWidgets(this, frame);
+    }
+
     CommanderWidgets(ModularPanel panel, LiquidWidgets ui, ITheme theme, CommanderBounds window) {
         this.ui = ui;
         this.root = panel;
@@ -45,7 +60,11 @@ final class CommanderWidgets {
         var local = window.local();
         this.header = local.top(window.headerHeight());
         this.body = window.body();
-        panel.disableThemeBackground(true).disableHoverBackground().background(
+        background();
+    }
+
+    private void background() {
+        root.disableThemeBackground(true).disableHoverBackground().background(
                 (ctx, x, y, w, h, t) -> CommanderSkin.window(colors, 0, 0, w, h, header.h()));
     }
 
@@ -236,7 +255,8 @@ final class CommanderWidgets {
         hit(b, (w, h, hovered) -> {
             boolean active = click != null;
             boolean raised = style == Style.PRIMARY || style == Style.OUTLINE;
-            int ink = raised ? CommanderSkin.buttonInk(active)
+            int ink = style == Style.PRIMARY ? CommanderSkin.primaryInk(colors, active)
+                    : raised ? CommanderSkin.buttonInk(active)
                     : !active ? RtsTheme.withAlpha(colors.muted, .58f)
                     : style == Style.DANGER ? colors.trmDanger() : colors.ink;
             if (style == Style.PRIMARY) CommanderSkin.primary(colors, 0, 0, w, h, hovered, active, false);
@@ -399,6 +419,7 @@ final class CommanderWidgets {
     }
 
     interface RowPainter { void draw(int index, int width, int height, boolean over); }
+    static final int VIRTUAL_GUTTER = 9;
 
     void virtualList(String id, CommanderBounds bounds, int total, int pitch, java.util.function.IntFunction<ItemKey> material,
                      RowPainter paint,
@@ -417,7 +438,7 @@ final class CommanderWidgets {
             int n = cell;
             int[] painted = {-1, -1};
             var icon = material == null && stack == null ? null : new InventoryGrid.CellIcon(art);
-            var row = action(bounds.w() - 9, pitch, (w,h,over) -> {
+            var row = action(bounds.w() - VIRTUAL_GUTTER, pitch, (w,h,over) -> {
                 int index = list.index(n);
                 if (icon != null && painted[0] != index) {
                     if (material == null) icon.showDevice(index < total ? stack.apply(index) : null);
@@ -426,6 +447,7 @@ final class CommanderWidgets {
                 }
                 painted[0] = index;
                 painted[1] = list.scrollPosition();
+                if (over && index < total && icon != null) icon.hover(ui);
                 if (index < total) paint.draw(index,w,h,over);
             }, mouse -> {
                 int index = list.index(n);

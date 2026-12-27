@@ -77,7 +77,7 @@ final class OrderMaterials {
 
     static String recipePolicy() {
         return ProductionQueue.get().requiresPatterns()
-                ? zhEn("样板", "Patterns") : zhEn("样板优先", "Prefer patterns");
+                ? zhEn("仅样板", "Patterns only") : zhEn("样板优先", "Prefer patterns");
     }
 
     enum Status { CHECKING, READY, SHORT, NO_DEVICE, UNAVAILABLE }

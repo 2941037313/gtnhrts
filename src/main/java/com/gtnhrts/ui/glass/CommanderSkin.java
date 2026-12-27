@@ -103,6 +103,10 @@ public final class CommanderSkin {
 
     public static void brackets(Palette p, double x, double y, double w, double h,
                                 double cut, int corners, double thickness, double arm) {
+        if (p.clearStyle()) {
+            drawRoundedOutline(x, y, w, h, SLOT_RADIUS, (float) thickness, p.accent);
+            return;
+        }
         SkinSprite.SELECTOR.draw(x, y, w, h);
     }
 
@@ -116,7 +120,11 @@ public final class CommanderSkin {
 
     private static void frame(Palette p, double x, double y, double w, double h, double header, int alert, int tint) {
         if (w < 8 || h < 8) return;
-        SkinSprite.WINDOW.draw(x, y, w, h, tint);
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y + 2, w, h, 13, withAlpha(p.ink, .13f));
+            drawRoundedRect(x, y, w, h, 13, withAlpha(p.bg, (tint >>> 24) / 255f));
+            drawRoundedOutline(x, y, w, h, 13, 1, p.frameOuter());
+        } else SkinSprite.WINDOW.draw(x, y, w, h, tint);
         if (header > 4 && header < h - 4) divider(p, x + 4, y + header - 1, w - 8, true);
         if (alert != 0 && w > 20) drawRoundedRect(x + 9, y + 2, w - 18, 2, 0, alert);
     }
@@ -128,13 +136,16 @@ public final class CommanderSkin {
     }
 
     public static void surface(Palette p, double x, double y, double w, double h, boolean accent) {
-        SkinSprite.PLATE.draw(x, y, w, h);
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y, w, h, 9, p.plate());
+            drawRoundedOutline(x, y, w, h, 9, 1, p.trmHairline());
+        } else SkinSprite.PLATE.draw(x, y, w, h);
         if (accent) highlight(p, x, y, w, h, true);
     }
 
     /** 只补内圈，不能覆盖底下已有的内容或槽位。 */
     public static void section(Palette p, double x, double y, double w, double h) {
-        if (w >= 6 && h >= 6) drawRoundedOutline(x, y, w, h, 0, 1, p.trmHairline());
+        if (w >= 6 && h >= 6) drawRoundedOutline(x, y, w, h, p.clearStyle() ? 8 : 0, 1, p.trmHairline());
     }
 
     public static void panel(Palette p, double x, double y, double w, double h) {
@@ -142,7 +153,8 @@ public final class CommanderSkin {
     }
 
     public static void tooltipBox(Palette p, double x, double y, double w, double h) {
-        SkinSprite.FIELD.draw(x, y, w, h);
+        if (p.clearStyle()) surface(p, x, y, w, h, false);
+        else SkinSprite.FIELD.draw(x, y, w, h);
     }
 
     public static void dropdownBox(Palette p, double x, double y, double w, double h, double header) {
@@ -164,6 +176,10 @@ public final class CommanderSkin {
 
     public static int buttonInk(boolean enabled) {
         return SkinSprite.buttonInk(RtsTheme.style(), enabled);
+    }
+
+    public static int primaryInk(Palette p, boolean enabled) {
+        return enabled && p.clearStyle() ? p.onAccent() : buttonInk(enabled);
     }
 
     public static void primary(Palette p, double x, double y, double w, double h, boolean over) {
@@ -188,6 +204,13 @@ public final class CommanderSkin {
                                boolean focused, boolean primary) {
         if (w <= 0 || h <= 0) return;
         double press = enabled && over && pressed() && h > 6 ? 1 : 0;
+        if (p.clearStyle()) {
+            int fill = !enabled ? p.nav : primary ? (over ? p.accentHover : p.accent) : over ? hover(p) : p.surface;
+            drawRoundedRect(x, y + press, w, h - press, 7, fill);
+            if (focused || !primary) drawRoundedOutline(x, y + press, w, h - press, 7, 1,
+                    focused ? p.accent : over && enabled ? p.trmFocusLine() : p.trmLine());
+            return;
+        }
         var face = !enabled ? SkinSprite.BUTTON_DISABLED
                 : primary || over || focused ? SkinSprite.BUTTON_ACTIVE : SkinSprite.BUTTON;
         face.draw(x, y + press, w, h - press);
@@ -196,6 +219,10 @@ public final class CommanderSkin {
     }
 
     public static void danger(Palette p, double x, double y, double w, double h, boolean over, boolean enabled) {
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y, w, h, 7, enabled ? withAlpha(p.trmDanger(), over ? .16f : .09f) : p.nav);
+            return;
+        }
         (enabled ? SkinSprite.PLATE : SkinSprite.BUTTON_DISABLED).draw(x, y, w, h);
         if (enabled) {
             drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 0, withAlpha(p.trmDanger(), over ? .13f : .06f));
@@ -206,11 +233,11 @@ public final class CommanderSkin {
     private static void highlightFace(Palette p, double x, double y, double w, double h, boolean down) {
         if (w <= 2 || h <= 2) return;
         int tint = down ? withAlpha(p.frameOuter(), .42f) : withAlpha(p.accent, .125f);
-        drawRoundedRect(x + 1, y + 1, w - 2, h - 2, 0, tint);
+        drawRoundedRect(x + 1, y + 1, w - 2, h - 2, p.clearStyle() ? 4 : 0, tint);
     }
 
     private static void highlight(Palette p, double x, double y, double w, double h, boolean strong) {
-        drawRoundedRect(x, y, w, h, 0, withAlpha(p.accent, strong ? .19f : .10f));
+        drawRoundedRect(x, y, w, h, p.clearStyle() ? 6 : 0, withAlpha(p.accent, strong ? .16f : .09f));
     }
 
     public static void textButton(Palette p, double x, double y, double w, double h, boolean over, boolean enabled) {
@@ -225,6 +252,13 @@ public final class CommanderSkin {
 
     public static void tab(Palette p, double x, double y, double w, double h, boolean over, boolean selected) {
         if (w < 4 || h < 4) return;
+        if (p.clearStyle()) {
+            if (over) drawRoundedRect(x + 2, y, w - 4, h - 3, 6, hover(p));
+            divider(p, x - 1, y + h - 1, w + 2, true);
+            double line = Math.max(2, Math.min(78, w * .68));
+            if (selected) drawRoundedRect(x + (w - line) / 2, y + h - 2, line, 2.5, 1.25, p.accent);
+            return;
+        }
         double offset = selected ? 0 : 2;
         (selected || over ? SkinSprite.TAB_ACTIVE : SkinSprite.TAB).draw(x, y + offset, w, h - offset);
         if (selected) drawRoundedRect(x + 2, y + h - 3, w - 4, 2, 0, p.accent);
@@ -246,12 +280,20 @@ public final class CommanderSkin {
         if (w <= 0 || h <= 0 || visibleFraction <= 0) return;
         double length = h * Math.min(1, visibleFraction);
         double thumbY = y + (h - length) * Math.max(0, Math.min(1, fraction));
-        SkinSprite.TRACK.draw(x, y, w, h);
-        SkinSprite.ACCENT.draw(x, thumbY, w, length, over ? 0xFFFFFFFF : 0xFFE1E1E1);
+        if (p.clearStyle()) drawRoundedRect(x, thumbY, w, length, w / 2, over ? p.accent : withAlpha(p.muted, .42f));
+        else {
+            SkinSprite.TRACK.draw(x, y, w, h);
+            SkinSprite.ACCENT.draw(x, thumbY, w, length, over ? 0xFFFFFFFF : 0xFFE1E1E1);
+        }
     }
 
     public static void toggle(Palette p, double x, double cy, double position, boolean enabled) {
         double fraction = Math.max(0, Math.min(1, position));
+        if (p.clearStyle()) {
+            drawRoundedRect(x, cy - 9, 35, 18, 9, enabled ? blendColor(p.border, p.accent, (float) fraction) : p.nav);
+            drawCircle(x + 9 + Math.round(17 * fraction), cy, 7, 0xFFFFFFFF);
+            return;
+        }
         int tint = enabled ? 0xFFFFFFFF : 0xA8FFFFFF;
         SkinSprite.TRACK.draw(x, cy - 9, 35, 18, tint);
         double thumb = x + 2 + Math.round(17 * fraction);
@@ -263,6 +305,11 @@ public final class CommanderSkin {
 
     public static void inputBox(Palette p, double x, double y, double w, double h, boolean hovered, boolean focused) {
         if (w <= 0 || h <= 0) return;
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y, w, h, 7, focused ? p.surface : p.input);
+            drawRoundedOutline(x, y, w, h, 7, focused ? 1.5f : 1f, focused ? p.accent : hovered ? p.trmFocusLine() : p.trmLine());
+            return;
+        }
         SkinSprite.FIELD.draw(x, y, w, h);
         if (hovered || focused) drawRoundedOutline(x, y, w, h, 0, 1, focused ? p.accent : p.border);
     }
@@ -298,7 +345,7 @@ public final class CommanderSkin {
     }
 
     public static void badge(Palette p, double x, double y, double w, double h, int fillArgb) {
-        drawRoundedRect(x, y, w, h, 0, fillArgb);
+        drawRoundedRect(x, y, w, h, p.clearStyle() ? 5 : 0, fillArgb);
     }
 
     public static void centeredLabel(RtsTrueTypeFont font, RtsIcons.Icon icon, String text,
@@ -341,6 +388,11 @@ public final class CommanderSkin {
     public static void inventorySlot(Palette p, double x, double y, double w, double h,
                                      boolean over, boolean selected, boolean dropTarget) {
         if (w <= 0 || h <= 0) return;
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y, w, h, 4, over || selected ? p.hover : p.well());
+            drawRoundedOutline(x, y, w, h, 4, 1, dropTarget ? p.trmOk() : selected ? p.accent : p.trmHairline());
+            return;
+        }
         SkinSprite.SLOT.draw(x, y, w, h);
         if (over) highlightFace(p, x, y, w, h, false);
         if (selected) SkinSprite.SELECTOR.draw(x, y, w, h);
@@ -369,6 +421,11 @@ public final class CommanderSkin {
 
     public static void tile(Palette p, double x, double y, double w, double h, boolean over, boolean selected) {
         if (w <= 0 || h <= 0) return;
+        if (p.clearStyle()) {
+            drawRoundedRect(x, y, w, h, 6, over || selected ? p.hover : p.surface);
+            drawRoundedOutline(x, y, w, h, 6, 1, selected ? p.accent : p.trmHairline());
+            return;
+        }
         SkinSprite.PLATE.draw(x, y, w, h);
         if (selected || over) highlight(p, x + 1, y + 1, w - 2, h - 3, selected);
         if (selected) brackets(p, x, y, w, h, SLOT_RADIUS, CORNERS_ALL, 1, 0);

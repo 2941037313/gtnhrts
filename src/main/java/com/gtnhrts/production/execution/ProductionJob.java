@@ -182,6 +182,7 @@ public final class ProductionJob {
     private int lastSupplyReturnProgress = -1;
     private int idleFinishedRunningTicks;
     private boolean pauseNewDispatches;
+    private boolean drainingForResize;
     /** 用户已通过 F6 / KEY_STOP_ALL 显式暂停（保持运行中熔炉不中断，再次按 F6 即可恢复）。 */
     private boolean userPaused;
     private boolean pauseAfterMold;
@@ -468,6 +469,36 @@ public final class ProductionJob {
     boolean canYieldBeforeDispatch() {
         return state == State.RUNNING && runningStages.isEmpty() && activeSmelteryMelts.isEmpty()
                 && activeStep == null && cursorReturn == null && stepToResume == null && offloadForFetchStage < 0 && !pauseNewDispatches;
+    }
+
+    /** Settle a visit and all fully loaded machines first. A partially supplied
+     * ordinary machine must be harvested by recovery before another top-up. */
+    boolean needsNewTotal(boolean edited) {
+        // An already shortened workbench wave cannot be extended by changing the total back.
+        return edited || drainingForResize;
+    }
+
+    boolean readyForNewTotal() {
+        if (state != State.RUNNING || isPausedOrSuspended() || cursorReturn != null
+                || !activeSmelteryMelts.isEmpty() || stepToResume != null || offloadForFetchStage >= 0) return false;
+        if (activeStep != null && !(activeStep instanceof MachineProcessAction machine && machine.canFinishLoading())
+                && !(activeStep instanceof MultiblockProcessAction multi && multi.canFinishLoading())) return false;
+        return runningStages.isEmpty() || runningStages.values().stream().allMatch(run -> run.boundLine == null
+                && run.interruptedTransfer == null && run.outputDrainReceipt == null && run.hasRemainingInputsToLoad());
+    }
+
+    void tickOrder(Minecraft mc, boolean resized) {
+        boolean previous = pauseNewDispatches;
+        if (resized) {
+            drainingForResize = true;
+            if (activeStep instanceof CraftStationAction craft && activeStepStageIdx >= 0) craft.finishCurrentBatch();
+            if (activeSmelteryMelts.isEmpty()) pauseNewDispatches = true;
+        }
+        try {
+            tick(mc);
+        } finally {
+            if (resized) pauseNewDispatches = previous;
+        }
     }
 
     public boolean isReturningCursor() { return cursorReturn != null; }
@@ -783,14 +814,16 @@ public final class ProductionJob {
         return "P";
     }
 
+    String completionText(int orderTotal) {
+        String done = RtsI18n.trf("gtnhrts.job.completed", "Completed: %dx %s", orderTotal, plan.target.displayName);
+        if (storedOutputs.isEmpty()) return done;
+        List<String> receipts = new ArrayList<>();
+        storedOutputs.forEach((where, count) -> receipts.add(where + " ×" + count));
+        return done + RtsI18n.zhEn(" · 已存入 ", " · Stored in ") + String.join(" / ", receipts);
+    }
+
     public String getCurrentStepText() {
-        if (state == State.COMPLETED) {
-            String done = RtsI18n.trf("gtnhrts.job.completed", "Completed: %dx %s", plan.targetCount, plan.target.displayName);
-            if (storedOutputs.isEmpty()) return done;
-            List<String> receipts = new ArrayList<>();
-            storedOutputs.forEach((where, count) -> receipts.add(where + " ×" + count));
-            return done + RtsI18n.zhEn(" · 已存入 ", " · Stored in ") + String.join(" / ", receipts);
-        }
+        if (state == State.COMPLETED) return completionText(plan.targetCount);
         if (state == State.FAILED) {
             return RtsI18n.trf("gtnhrts.job.failed", "Failed: %s", failureReason);
         }
@@ -1145,6 +1178,16 @@ public final class ProductionJob {
             reportStoredOutput(deposit.getChestPos(), deposit.confirmedOutputStored());
         }
         if (activeStep instanceof CraftStationAction craft) recordCraftReceipt(activeStepStageIdx, craft.confirmedOutput());
+        if (st == IExecutionStep.Status.DONE && activeStep instanceof CraftStationAction craft && craft.endedEarly()) {
+            // Credit only the observed wave. Marking this stage complete would
+            // invent the remainder of the old plan when taking the checkpoint.
+            orderReturns.finish(mc, activeStep, plan.target);
+            activeStep = null;
+            activeStepStageIdx = -1;
+            activeStepIsLoad = activeStepIsCollect = false;
+            highlightedTarget = null;
+            return;
+        }
         if (st == IExecutionStep.Status.FAILED && pendingTransfer(activeStep)) {
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
                     "物料转移尚未核对，保留原订单 · " + activeStep.getFailureReason());

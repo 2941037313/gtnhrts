@@ -45,11 +45,21 @@ import java.util.Map;
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
     private final boolean resolveMode;
+    private final ItemKey resolveTarget;
     private boolean resolveMismatch;
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
+        this(handlerRef, x, y, resolveMode, null);
+    }
+
+    RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, ItemKey target) {
+        this(handlerRef, x, y, true, target);
+    }
+
+    private RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, ItemKey target) {
         super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, "");
         this.resolveMode = resolveMode;
+        this.resolveTarget = target;
     }
 
     void markResolveMismatch() {
@@ -113,8 +123,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
 
         if (resolveMode) {
-            ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
-            if (pending == null) {
+            ItemKey pending = resolveTarget != null ? resolveTarget : ProductionQueue.get().getPendingResolutionKey();
+            if (!ProductionQueue.get().canResolve(pending)) {
                 MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("这次选择已结束", "Selection ended"),
                         RtsI18n.zhEn("请回到合成树重新选择。", "Select a step in the crafting tree again."), "warn");
                 return;
@@ -134,9 +144,23 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     && ItemKeyAdapter.MatchLogic.matchesRecipeOutput(cardOutKey, pending))
                     ? resolvePinSpec(handlerRef, machineId, cardOutKey, pending)
                     : null;
+            var order = ProductionQueue.get().pendingOrder();
             var draft = ProductionQueue.get().pendingDraft();
+            var original = mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?> gui
+                    && gui.getFirstScreen() instanceof LiquidCommanderScreen screen ? screen : null;
+            if (order != null && TaskManager.get().isExecutingEntry(order)) {
+                ProductionQueue.get().clearPendingResolution();
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("订单已开工", "Order started"),
+                        RtsI18n.zhEn("本次选择未改变正在执行的做法", "Kept the recipe already running"), "warn");
+                return;
+            }
             ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
             ProductionQueue.get().clearPendingResolution();
+            if (original != null && order != null) {
+                mc.displayGuiScreen(original);
+                original.resumeRecipeChoice(order, pending);
+                return;
+            }
             if (draft != null) {
                 openRtsRecipeTreeScreen(mc).openPatternTree(draft);
                 return;
@@ -239,6 +263,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (!this.enabled) {
                 currenttip.add("\u00a7c" + tr("gui.gtnhrts.nei_btn.select_mismatch", "Does not produce target item"));
             } else {
+                if (resolveTarget != null) {
+                    boolean parent = resolveTarget.equals(ProductionQueue.get().pendingParent());
+                    currenttip.add("\u00a7f" + (parent ? RtsI18n.zhEn("上一级 · ", "Parent · ")
+                            : RtsI18n.zhEn("当前步骤 · ", "Step · ")) + resolveTarget.displayName);
+                }
                 currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.select_desc", "Click to use this recipe & return to RTS"));
             }
         } else {

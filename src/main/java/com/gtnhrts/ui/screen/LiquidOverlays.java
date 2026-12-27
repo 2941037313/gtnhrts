@@ -929,6 +929,8 @@ public final class LiquidOverlays {
         modalWindow.release();
     }
 
+    void suspendModal() { modalWindow.release(); }
+
     private void adjustQuantity(int direction, boolean shift, boolean ctrl, boolean fluid) {
         QuantityExpression.Result result = quantityResult(fluid);
         if (!result.valid()) return;

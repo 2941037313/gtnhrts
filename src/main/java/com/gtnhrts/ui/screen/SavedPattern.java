@@ -55,12 +55,6 @@ final class SavedPattern {
     boolean paused() { return pattern.paused(); }
     boolean fromNei() { return pattern.fromNei(); }
 
-    static ActionConfirmation deletion(String name, boolean fromNei, Runnable accept) {
-        return new ActionConfirmation(zhEn("删除样板？", "Delete pattern?"), name + (fromNei
-                ? zhEn(" · 收藏仍会保留，重新收藏可再次生成样板", " · Keeps the favorite. Favorite it again to regenerate.") : ""),
-                zhEn("删除样板", "Delete pattern"), true, accept);
-    }
-
     String displayName() {
         return output == null ? zhEn("无法识别的物品", "Unknown item") : RecipeLabels.name(output, icon);
     }

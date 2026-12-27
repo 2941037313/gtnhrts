@@ -959,21 +959,24 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    /** Same single-craft operation as AEBaseGui. The server returns the result on the cursor. */
+    /** AE2 native Shift goes straight into inventory. For a tail use bounded CRAFT_ITEM
+     * requests, which AE2 merges on the hand before the player puts the stack away. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public static boolean craftOne(Container open, net.minecraft.inventory.Slot result) {
-        if (!isAe2MonitorableContainer(open) || result == null
+    public static boolean craftBatch(Container open, net.minecraft.inventory.Slot result, int batches, boolean shift) {
+        if (batches <= 0 || batches > 64 || !isAe2MonitorableContainer(open) || result == null
                 || !"appeng.container.slot.SlotCraftingTerm".equals(result.getClass().getName())
                 || result.slotNumber < 0 || result.slotNumber >= open.inventorySlots.size()
                 || open.inventorySlots.get(result.slotNumber) != result
                 || ctorPacketInventoryAction == null || clsInventoryAction == null
                 || aeNetworkInstance == null || mAeSendToServer == null) return false;
         try {
-            Object action = Enum.valueOf((Class<Enum>) clsInventoryAction, "CRAFT_ITEM");
-            Object packet = packetInvActionThirdLong
-                    ? ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0L)
-                    : ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0);
-            mAeSendToServer.invoke(aeNetworkInstance, packet);
+            Object action = Enum.valueOf((Class<Enum>) clsInventoryAction, shift ? "CRAFT_SHIFT" : "CRAFT_ITEM");
+            for (int i = 0; i < (shift ? 1 : batches); i++) {
+                Object packet = packetInvActionThirdLong
+                        ? ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0L)
+                        : ctorPacketInventoryAction.newInstance(action, result.slotNumber, 0);
+                mAeSendToServer.invoke(aeNetworkInstance, packet);
+            }
             return true;
         } catch (ReflectiveOperationException | RuntimeException ex) {
             GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 craft failed: {}", ex.toString());
@@ -1155,6 +1158,12 @@ public final class UnifiedStorageBridge {
     public static Ae2Transfer requestAe2Items(Minecraft mc, Container open, ItemKey wanted,
             boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted,
             int packetBudget, boolean allowBatch) {
+        return requestAe2Items(mc, open, wanted, fullStack, remainingUnits, permitted, packetBudget, allowBatch, false);
+    }
+
+    public static Ae2Transfer requestAe2Items(Minecraft mc, Container open, ItemKey wanted,
+            boolean fullStack, int remainingUnits, java.util.function.Predicate<ItemStack> permitted,
+            int packetBudget, boolean allowBatch, boolean allowReturn) {
         if (mc == null || mc.thePlayer == null || open == null || wanted == null
                 || mc.thePlayer.inventory.getItemStack() != null || openedTerminal(mc, open, null) == null
                 || aeNetworkInstance == null || mAeSendToServer == null) return null;
@@ -1186,7 +1195,10 @@ public final class UnifiedStorageBridge {
                 if (slot == null) return null;
                 room = Math.min(slot.getSlotStackLimit(), maxStack) - (slot.getHasStack() ? slot.getStack().stackSize : 0);
             }
-            var batch = Ae2Withdrawal.plan(fullStack, remainingUnits, maxStack, selection.count(), room, packetBudget, plain);
+            var batch = plain && allowReturn && !fullStack
+                    ? Ae2Withdrawal.rounded(remainingUnits, maxStack, selection.count(), room, packetBudget) : null;
+            if (batch == null) batch = Ae2Withdrawal.plan(fullStack, remainingUnits, maxStack,
+                    selection.count(), room, packetBudget, plain);
             if (batch == null) return null;
             Method setTarget = findSetTargetStackMethod(open.getClass());
             Method getTarget = GtMachineInspector.ReflectionCache.findMethod(open.getClass(), "getTargetStack");
@@ -1225,6 +1237,19 @@ public final class UnifiedStorageBridge {
         Object legacyAction = Enum.valueOf((Class<Enum>) clsInventoryAction, action);
         return packetInvActionThirdLong ? ctorPacketInventoryAction.newInstance(legacyAction, -1, 0L)
                 : ctorPacketInventoryAction.newInstance(legacyAction, -1, 0);
+    }
+
+    /** ROLL_DOWN only deposits a single held item. It never starts another withdrawal on an empty cursor. */
+    public static void returnCursorExcess(Minecraft mc, Container open, ItemStack held, int extra) {
+        if (extra < 1 || extra > Ae2Withdrawal.MAX_BURST || extra >= held.stackSize
+                || mc.thePlayer.openContainer != open || mc.thePlayer.inventory.getItemStack() != held
+                || openedTerminal(mc, open, null) == null || ctorPacketMonitorableAction == null)
+            throw new ClickReceipts.Hold("终端或光标已变化，未退回零头");
+        try {
+            for (int i = 0; i < extra; i++) mAeSendToServer.invoke(aeNetworkInstance, withdrawalPacket("ROLL_DOWN"));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
+            throw new ClickReceipts.Hold("AE2 余量退回未确认，请核对光标");
+        }
     }
 
     private static long scoreMatchingAeStack(ItemStack stack, ItemKey wanted, int need,

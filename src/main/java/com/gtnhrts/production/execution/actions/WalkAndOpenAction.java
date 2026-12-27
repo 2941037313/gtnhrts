@@ -62,6 +62,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private NativeGuiOpenAttempt<net.minecraft.inventory.Container> trackedOpen;
     private net.minecraft.inventory.Container receivedWindow;
     private TileEntity requestedTile;
+    private OpeningInventory openingInventory;
+    private int tileSyncTicks;
     private int reservedSlot = -1;
 
     void reservePlayerSlot(int slot) {
@@ -156,6 +158,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     private boolean matchesTargetWindow(net.minecraft.inventory.Container window) {
+        if (openingInventory != null) return openingInventory.matchesWindow(window);
         if (requestedTile == null || requestedTile.isInvalid()) return false;
         if (window instanceof com.cleanroommc.modularui.screen.ModularContainer modular
                 && modular.getGuiData() instanceof com.cleanroommc.modularui.factory.PosGuiData data) {
@@ -217,7 +220,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        Phase before = phase;
         Status result = advance(mc);
+        // A target already in reach needs no extra walking tick. Only advance
+        // into OPENING once, never retry a sent request in the same tick.
+        if (result == Status.RUNNING && phase == Phase.OPENING && (before == Phase.INIT || before == Phase.WALKING)
+                && !HeadlessContainerHelper.isServerContainerOpen(mc)) result = advance(mc);
         if (result != Status.RUNNING) HeadlessContainerHelper.retireStorageOpen(trackedOpen);
         return result;
     }
@@ -237,11 +245,14 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (trackedOpen != null) {
             if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
-            if (requestedTile != null && (requestedTile.isInvalid() || requestedTile !=
-                    mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
+            if (requestedTile != null && !sameTarget(mc.theWorld)) {
+                // Block and tile updates can land in separate ticks. Wait on the original
+                // request without sending another right-click or touching any slots.
+                if (storage != null && ++tileSyncTicks <= Math.min(waitBudget(), 20)) return Status.RUNNING;
                 failureReason = RtsI18n.zhEn("开窗期间容器被替换或卸载 ", "Container replaced or unloaded ") + targetPos;
                 return Status.FAILED;
             }
+            tileSyncTicks = 0;
             var window = HeadlessContainerHelper.getOpenServerContainer(mc);
             if (window != null && phase != Phase.INIT && !trackedOpen.accepted(window)) {
                 failureReason = RtsI18n.zhEn("收到与本次请求不符的容器窗口 ", "Unexpected container window ") + targetPos;
@@ -357,6 +368,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+                    if (storage != null && GtMachineInspector.usesSeparatePorts(openingTe)) {
+                        failureReason = RtsI18n.zhEn("主控制器不是仓储，请选择进出料口 ", "Select an I/O port, not the controller ") + targetPos;
+                        return Status.FAILED;
+                    }
                     if (storage != null && (openingTe == null || openingTe.isInvalid())) {
                         failureReason = RtsI18n.zhEn("开箱目标不可用 ", "Storage is unavailable ") + targetPos;
                         return Status.FAILED;
@@ -390,6 +405,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     if (trackedOpen == null) HeadlessContainerHelper.runAutoContainerOpen(exactOpen, open);
                     else {
                         requestedTile = openingTe;
+                        openingInventory = OpeningInventory.capture(openingTe, targetPos);
                         HeadlessContainerHelper.runStorageOpen(trackedOpen, waitBudget(), open);
                     }
                 } finally {
@@ -421,6 +437,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                             return Status.FAILED;
                         }
                     }
+                    if (openingInventory != null && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
+                        if (++waitTicks <= waitBudget()) return Status.RUNNING;
+                        failureReason = RtsI18n.zhEn("等待容器库存同步超时 ", "Inventory sync timed out ") + targetPos;
+                        return Status.FAILED;
+                    }
                     if (HeadlessContainerHelper.isAsyncSlotSyncPending(open, asyncSyncWaitTicks)) {
                         asyncSyncWaitTicks++;
                         openSettleTicks = 0;
@@ -428,7 +449,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     }
                     // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
                     openSettleTicks++;
-                    if (openSettleTicks >= 3) {
+                    if (openSettleTicks >= 3 || machineSync != null
+                            || com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
                         lastOpenContainer = open.getClass().getSimpleName() + "#" + open.windowId
                                 + "(" + open.inventorySlots.size() + "格)";
                         com.gtnhrts.FailureLog.event("已打开 " + label + "@" + targetPos
@@ -609,6 +631,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private boolean sameTarget(World world) {
+        if (!world.blockExists(targetPos.x, targetPos.y, targetPos.z)) return false;
+        var live = world.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+        return openingInventory != null ? openingInventory.matches(live) : requestedTile == live && !requestedTile.isInvalid();
+    }
+
     private boolean selectEmptyHand(Minecraft mc) {
         if (mc.thePlayer.inventory.getItemStack() != null) return false;
         ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
@@ -653,6 +681,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         int cur = mc.thePlayer.inventory.currentItem;
         ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
+        // GT 主控会解释手持物的配置。检查时优先空手，不额外要求腾出背包格。
+        if (held != null && GtMachineInspector.usesSeparatePorts(
+                mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
+            for (int i = 0; i < 9; i++) {
+                if (mc.thePlayer.inventory.mainInventory[i] == null) {
+                    mc.thePlayer.inventory.currentItem = i;
+                    mc.playerController.updateController();
+                    return true;
+                }
+            }
+        }
         if (!isRiskyRightClickItem(held)) {
             return true;
         }

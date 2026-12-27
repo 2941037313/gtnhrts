@@ -23,6 +23,7 @@ final class MultiblockTransfers {
     }
 
     static boolean attached(WorldStation member, BlockPos3 pos, Port port) {
+        if (pos == null || pos.equals(member.pos)) return false;
         return switch (port) {
             case INPUT_BUS -> member.inputBuses.contains(pos);
             case OUTPUT_BUS -> member.outputBuses.contains(pos);
@@ -35,6 +36,7 @@ final class MultiblockTransfers {
                                   Predicate<WorldStation> verify) {
         boolean found = false;
         for (WorldStation member : members) {
+            if (member.pos.equals(pos)) return false;
             if (!attached(member, pos, port)) continue;
             if (!verify.test(member)) return false;
             found = true;

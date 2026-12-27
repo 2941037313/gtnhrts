@@ -105,6 +105,11 @@ final class RecipeTreeCanvas {
     void beginFrame() { visible = false; focusMaterial = null; }
     void release() { dragging = false; }
 
+    QueueEntry orderFor(ItemKey key) {
+        return visible && entry != null && key != null
+                && (entry.target.equals(key) || occurrences.containsKey(key)) ? entry : null;
+    }
+
     boolean drag(int mx, int my) {
         if (!visible || !dragging) return false;
         view.pan(mx - dragX, my - dragY);
@@ -491,6 +496,11 @@ final class RecipeTreeCanvas {
         boolean select = data.recipe == null && data.missing;
         var process = processBounds(n);
         boolean processHover = hover && process != null && process.contains(mx, my);
+        if (hover && !processHover) {
+            ItemKey target = data == plan.rootTree ? entry.target : data.item;
+            ItemKey parent = n.parent == null ? null : n.parent.data == plan.rootTree ? entry.target : n.parent.data.item;
+            ui.hoverItem(target, icons.apply(target), parent);
+        }
         double s = view.scale();
         int nw = x + view.screenX(n.x + n.width) - nx, nh = y + view.screenY(n.bottomY()) - ny;
         int cx = x + view.screenX(n.centerX());
@@ -627,6 +637,7 @@ final class RecipeTreeCanvas {
         if (side < 8) return;
         var stack = stationIcons.computeIfAbsent(owner,
                 ignored -> Optional.ofNullable(RecipeStations.icon(recipe, station))).orElse(null);
+        if (hover) ui.hoverItem(null, stack);
         int art = Math.max(6, side - 4);
         if (stack != null) CraftTerminal.drawStack(stack, left + (side - art) / 2, top + (side - art) / 2, art);
         else RtsIcons.draw(processIcon(recipe.kind), left + side / 2d, top + side / 2d, art - 2, pal.muted);
@@ -709,6 +720,7 @@ final class RecipeTreeCanvas {
         }
         if (!running && editable) lines.add(process ? zhEn("左键切换工序", "Click to change process")
                 : zhEn("左键选做法", "Click to choose a recipe"));
+        if (!process) lines.add(zhEn("R 查配方 · U 查用途", "R Recipes · U Uses"));
         if (!data.children.isEmpty()) lines.add(zhEn("右键展开或收起", "Right-click to fold/unfold"));
         if (repeated && !process) lines.add(zhEn("Shift + 左键查找下一个相同物品", "Shift-click to find next occurrence"));
         if (process && cycle != null) lines.add(zhEn("Shift + 左键切换到下一种做法", "Shift-click to cycle recipes"));
@@ -895,6 +907,7 @@ final class RecipeTreeCanvas {
                         LiquidGlassRenderer.drawRoundedOutline(left, top, size, size, 2, 1.5f, ink);
                     }
                     if (over) {
+                        ui.hoverItem(key, icons.apply(key));
                         String more = cell.missing() > 0 ? zhEn("还缺 ", "Missing ") + OrderMaterials.amount(key, cell.missing()) + "\n" : "";
                         ui.deferTooltip(label(key, cell.amount()), more + zhEn("点击定位物品", "Click to locate item"), mx, my);
                     }

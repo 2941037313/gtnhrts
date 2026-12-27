@@ -48,7 +48,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Selection, drawer visibility, group navigation and batch checks are independent. */
 final class WorkAreaPage {
-    enum Tab { MACHINES, STORAGE, AREAS }
+    enum Tab { MACHINES, STORAGE, AREAS, STATUS }
     private enum View { DEVICES, REMOVED, BASES, LEGACY }
     private View view = View.DEVICES;
     private final FacilityEditor editor;
@@ -142,6 +142,7 @@ final class WorkAreaPage {
     void open(String target) {
         if (confirmDiscard(() -> open(target))) return;
         switchTo(switch (target) {
+            case "status" -> Tab.STATUS;
             case "storage", "filter" -> Tab.STORAGE;
             case "areas", "lists", "diag", "lines", "passive" -> Tab.AREAS;
             default -> Tab.MACHINES;
@@ -164,6 +165,7 @@ final class WorkAreaPage {
     }
 
     Tab selectedTab() { return tab; }
+    boolean showingStatus() { return tab == Tab.STATUS; }
 
     void switchTo(Tab target) {
         if (target == null) target = Tab.MACHINES;
@@ -357,17 +359,18 @@ final class WorkAreaPage {
         if (station.isUnderpowered()) return State.FAULT;
         if (tab == Tab.MACHINES && (canConfigure(station) || station.type == StationType.RAILCRAFT_COKE_OVEN
                 || station.type == StationType.ENDER_IO)) {
-            Boolean running = HomeDashboard.activity(mc, station);
+            Boolean running = MachineStatusPage.activity(mc, station);
             if (running == null) return State.UNKNOWN;
             if (running) return State.RUNNING;
         }
         return State.READY;
     }
 
-    Object prepare(int mouseX, int mouseY, int width) {
+    Object prepare(int mouseX, int mouseY, int width, MachineStatusPage status) {
         mx = mouseX;
         my = mouseY;
         narrow = width < 600;
+        if (showingStatus()) return status.layoutKey();
         refresh();
         if (storageEditor != null) return storageEditor.key();
         if (view == View.BASES || view == View.LEGACY)
@@ -480,9 +483,7 @@ final class WorkAreaPage {
         int actionWidth = bar.w() >= 560 ? 78 : bar.w() >= 396 ? 58 : 32;
         int primaryWidth = !removed && bar.w() >= 520 ? 100 : actionWidth;
         int slots = 36 + actionWidth + (!removed ? primaryWidth + 4 : 0) + (!lines ? actionWidth + 4 : 0);
-        k.tabs(bar.before(slots + 6).left(322), new String[]{zhEn("机器", "Machines"), zhEn("仓储", "Storage"),
-                zhEn("产线", "Lines")}, new Icon[]{Icon.MACHINE, Icon.STORAGE, Icon.LINES}, tab.ordinal(),
-                i -> { if (i != tab.ordinal()) switchTo(Tab.values()[i]); });
+        tabs(k, bar.before(slots + 6));
         var actions = bar.right(slots);
         if (showingRecords) {
             k.paint(actions, (w,h,over) -> {
@@ -531,7 +532,20 @@ final class WorkAreaPage {
                 });
     }
 
-    void build(CommanderWidgets k) {
+    private void tabs(CommanderWidgets k, CommanderBounds bar) {
+        k.tabs(bar.left(410), new String[]{zhEn("机器", "Machines"), zhEn("仓储", "Storage"),
+                zhEn("产线", "Lines"), zhEn("运行状态", "Activity")},
+                new Icon[]{Icon.MACHINE, Icon.STORAGE, Icon.LINES, Icon.TASK}, tab.ordinal(),
+                i -> { if (i != tab.ordinal()) switchTo(Tab.values()[i]); });
+    }
+
+    void build(CommanderWidgets k, MachineStatusPage status, Runnable more) {
+        if (showingStatus()) {
+            tabs(k, k.body.top(28));
+            status.build(k, k.body.below(28 + CommanderBounds.TOOL_GAP), s -> locate(s.station),
+                    () -> switchTo(Tab.MACHINES), more);
+            return;
+        }
         if (storageEditor != null) { storageEditor.build(k); return; }
         if (view == View.BASES || view == View.LEGACY) { limits(k); return; }
         if (portEditor) { ports(k); return; }
@@ -665,13 +679,14 @@ final class WorkAreaPage {
 
     private static void deviceIcon(CommanderWidgets k, Device row, CommanderBounds area, int size) {
         var stack = row.identified() ? DeviceIcons.icon(row.station()) : null;
+        k.paint(area, (w,h,over) -> { if (over) k.ui.hoverItem(null, stack); });
         if (stack != null) k.root.child(display(null, stack, size).pos(area.cx() - size / 2, area.cy() - size / 2));
         else k.paint(area, (w,h,over) -> com.gtnhrts.ui.glass.RtsIcons.draw(DeviceGrid.placeholderIcon(row),
                 w / 2d, h / 2d, size - 4, k.colors.muted));
     }
 
     boolean stepSelection(int delta) {
-        if (batch != null || tab == Tab.AREAS || view == View.BASES || view == View.LEGACY || editor.active() || portEditor
+        if (batch != null || tab == Tab.AREAS || showingStatus() || view == View.BASES || view == View.LEGACY || editor.active() || portEditor
                 || ui.hasFocusedInput() || browser().drawer.selected() == null) return false;
         var result = browser().result();
         var next = result == null ? null : result.neighbor(browser().drawer.selected(), delta);
@@ -1721,7 +1736,8 @@ final class WorkAreaPage {
         ItemKey item = line.passiveOutputs.isEmpty() ? null : line.passiveOutputs.get(0);
         if (item == null && !line.blackBoxRecipes.isEmpty() && !line.blackBoxRecipes.get(0).outputs.isEmpty())
             item = line.blackBoxRecipes.get(0).outputs.get(0).item;
-        var stack = item == null ? HomeDashboard.deviceIcon(machine) : ItemKeyAdapter.toStack(item);
+        var stack = item == null ? MachineStatusPage.deviceIcon(machine) : ItemKeyAdapter.toStack(item);
+        var output = item;
         String title = lineTitle(line);
         boolean removed = view == View.REMOVED;
         var press = inThisWorld(() -> {
@@ -1731,6 +1747,7 @@ final class WorkAreaPage {
         var menu = inThisWorld(() -> { if (batch == null) lineMenu(line); });
         var button = k.action(width, height, (w,h,over) -> {
             boolean chosen = batch == null ? line.id.equals(lines().selected()) : batch.checked(line);
+            if (over) k.ui.hoverItem(output, stack);
             if (chosen || over) rect(0, 1, w, h - 2, 5, chosen ? p.trmAccentSoft() : p.hover);
             if (chosen) rect(0, 2, 3, h - 4, 1, p.accent);
             if (stack == null) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.LINES, 8 + art / 2.0, h / 2d, 20, p.muted);

@@ -259,10 +259,13 @@ public final class HeadlessContainerHelper {
         var request = exactAutoOpen;
         if (request != null) request.sentBlockUse(connection, use.func_149576_c(), use.func_149571_d(),
                 use.func_149570_e(), use.func_149568_f());
-        if (ClickReceipts.dispatching() || !inspectingPlayerUse || use.func_149568_f() == 255) return;
+        if (use.func_149568_f() == 255) return;
+        var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());
+        if (connection instanceof com.gtnhrts.compat.FunctionalDrawer.ServerTime time)
+            time.gtnhrts$drawerActivations().sent(pos);
+        if (ClickReceipts.dispatching() || !inspectingPlayerUse) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && connection == mc.getNetHandler()) {
-            var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());
             TaskManager.get().inspectionClick(mc, pos);
             ManualDelivery.live().requested(pos);
         }

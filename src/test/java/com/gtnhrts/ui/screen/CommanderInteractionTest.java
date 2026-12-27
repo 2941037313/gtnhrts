@@ -265,23 +265,34 @@ class CommanderInteractionTest {
         }
     }
 
-    @Test void pinnedToolsUseSpareSpaceThenShrinkTabsAndOverflowBeforeTheyOverlap() {
-        assertEquals(6 * 108, ToolShelf.layout(900, 36, 6).tabs());
-        assertEquals(6, ToolShelf.layout(900, 36, 6).visible());
-        assertTrue(ToolShelf.layout(640, 36, 5).tabs() < ToolShelf.layout(640, 36, 2).tabs());
-        assertTrue(ToolShelf.layout(286, 36, 6).overflow());
-        for (int width = 120; width <= 1040; width++) {
+    @Test void verticalNavigationKeepsPagesVisibleAndFoldsExtraPinsIntoOneButton() {
+        assertEquals(6, ToolShelf.layout(900, 6).visible());
+        assertTrue(ToolShelf.layout(286, 6).overflow());
+        int pages = Route.PRIMARY.size();
+        for (int height = 120; height <= 1040; height++) {
             for (int count = 0; count <= ToolShelf.TOOLS.size(); count++) {
-                var layout = ToolShelf.layout(width, 32, count);
-                int pins = layout.slots() == 0 ? 0 : layout.slots() * layout.size() + 4;
-                assertTrue(layout.tabs() + pins <= width);
-                assertTrue(layout.tabs() >= Math.min(width, 6 * 21));
+                var layout = ToolShelf.layout(height, count);
+                int pins = layout.slots() == 0 ? 0 : layout.slots() * layout.pitch() + 10;
+                assertTrue(pages * layout.pitch() + pins <= height);
                 assertTrue(layout.visible() >= 0 && layout.visible() <= count);
-                if (width >= 154 && count > 0) {
-                    assertTrue(layout.size() >= 24 && layout.size() <= 32);
+                if (height >= (pages + 1) * 26 + 10 && count > 0) {
+                    assertTrue(layout.pitch() >= 26 && layout.pitch() <= 44);
                     assertEquals(count > layout.visible(), layout.overflow());
                 }
             }
+        }
+    }
+
+    @Test void frameKeepsSearchClearOfTheActionsAtBothEnds() {
+        for (int w = 260; w <= 1400; w += 4) {
+            var f = CommanderFrame.fit(new CommanderBounds(56, 44, w, 318), true);
+            assertTrue(f.search().w() > 0);
+            assertTrue(f.search().x() >= f.header().pad() + 3 * f.pitch());
+            assertTrue(f.search().right() <= w - f.header().pad() - 5 * f.pitch());
+            assertEquals(f.header().bottom(), f.rail().y());
+            assertEquals(f.rail().right(), f.body().x());
+            assertEquals(f.footer().y(), f.body().bottom());
+            assertEquals(w >= 540, f.expanded());
         }
     }
 

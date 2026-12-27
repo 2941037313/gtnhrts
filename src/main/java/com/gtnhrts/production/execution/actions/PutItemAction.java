@@ -166,7 +166,7 @@ public final class PutItemAction implements IExecutionStep {
 
     private java.util.function.BooleanSupplier returnValid;
     private Container returnWindow;
-    private int returnWindowId, returnChecks;
+    private int returnWindowId;
     private long destinationBefore, networkRevision;
     private boolean attemptedReturn;
 
@@ -238,6 +238,12 @@ public final class PutItemAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (fluidRecheck != null) return fluidRecheck.tick(mc);
+        if (!WorldStation.isZeroWalkVirtualStorage(targetPos)
+                && GtMachineInspector.usesSeparatePorts(mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
+            failureReason = RtsI18n.zhEn("多方块请使用输入总线或输入仓 ", "Use the input bus or hatch ") + targetPos;
+            cancel(mc);
+            return Status.FAILED;
+        }
         if (returnValid != null && phase != Phase.CLOSING && !returnValid.getAsBoolean()) {
             if (hasPendingReturn()) throw new ClickReceipts.Hold("归仓过程中容器或权限变化，请核对背包和容器");
             failureReason = RtsI18n.zhEn("归仓容器或权限已变化", "Return destination or permission changed");
@@ -399,7 +405,7 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 if (awaitingMoveVerify) {
                     int currentNow = countMatchingInPlayerAndCursor(mc, open);
-                    if (returnValid != null && (++returnChecks < 3 || ClickReceipts.live().unsettled()
+                    if (returnValid != null && (ClickReceipts.live().unsettled()
                             || !receivedReturn(mc, open, ae, pendingMovePlayerBefore - currentNow))) {
                         if (--pendingMoveSettleTicks > 0) return Status.RUNNING;
                         throw new ClickReceipts.Hold("归仓尚未核对到相同的背包减少量和容器增加量，请核对后再继续");
@@ -408,12 +414,12 @@ public final class PutItemAction implements IExecutionStep {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
-                    if (returnValid == null && !ae && pendingMoveSettleTicks > 1) {
+                    if (returnValid == null && !ae && pendingMoveSettleTicks > 1
+                            && (currentNow != pendingMovePlayerBefore - pendingMoveRequested || ClickReceipts.live().unsettled())) {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
                     awaitingMoveVerify = false;
-                    returnChecks = 0;
                     int actualMoved = PutSlotPolicy.computeVerifiedMovedCount(
                             pendingMovePlayerBefore, currentNow, pendingMoveRequested);
                     if (actualMoved > 0) {
@@ -421,6 +427,7 @@ public final class PutItemAction implements IExecutionStep {
                         remainingCount = Math.max(0, remainingCount - actualMoved);
                     }
                     if (ae) {
+                        network.deposited(actualMoved);
                         if (remainingCount > 0) failureReason = RtsI18n.zhEn(
                                 "ME 网络只确认存入 " + movedTotal + " 个，请检查容量与存入权限",
                                 "ME confirmed " + movedTotal + " stored. Check capacity and permissions.");
@@ -488,7 +495,7 @@ public final class PutItemAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    if (!network.prepareDeposit(mc, open, targetPos)) return Status.RUNNING;
+                    if (!network.prepareDeposit(mc, open, targetPos, sample)) return Status.RUNNING;
                     if (returnValid != null) {
                         var before = UnifiedStorageBridge.readAe2Snapshot(mc, open);
                         if (!before.available()) return Status.RUNNING;
@@ -578,7 +585,8 @@ public final class PutItemAction implements IExecutionStep {
                     attemptedReturn = true;
                 }
                 awaitingMoveVerify = true;
-                clicker.enqueueMoveExact(open, src, dst, move);
+                clicker.enqueueDeposit(open, src, dst, move);
+                clicker.tick(mc);
                 attempts++;
                 return Status.RUNNING;
             }

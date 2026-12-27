@@ -232,7 +232,9 @@ public final class JobRecoveryManager {
                                  OrderStorageReturns returns) {
             this.returns = returns;
             this.fluidBalances = List.copyOf(balances);
-            this.confirmedOutput = Math.min(Math.max(0, originalCount), Math.max(0, confirmedOutput));
+            // A player can lower and then raise the total while the last fed batch is coming out.
+            // Preserve the receipt even when the current total is smaller than the delivery.
+            this.confirmedOutput = Math.max(0, confirmedOutput);
             this.pendingDeliveries = List.copyOf(pendingDeliveries);
             this.entryId = entryId;
             this.recipePins = recipePins == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(recipePins));
@@ -347,7 +349,7 @@ public final class JobRecoveryManager {
                     add(inBag.applyAsInt(item), count), count, lines.get(item))));
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId,
-                    (int) Math.max(confirmedOutput, Math.min(originalCount, received)),
+                    (int) Math.max(confirmedOutput, Math.min(Integer.MAX_VALUE, received)),
                     deliveries, balances(runs), returns);
         }
 

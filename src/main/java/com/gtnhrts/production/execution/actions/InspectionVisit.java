@@ -43,7 +43,8 @@ final class InspectionVisit {
     }
 
     final BlockPos3 pos, partner;
-    final TileEntity tile;
+    TileEntity tile;
+    private final OpeningInventory openingInventory;
     private final TileEntity other;
     private int ticks;
     private int lastProgress;
@@ -56,6 +57,7 @@ final class InspectionVisit {
         this.pos = pos;
         this.partner = partner;
         this.tile = tile;
+        this.openingInventory = OpeningInventory.capture(tile, pos);
         this.other = other;
     }
 
@@ -77,7 +79,9 @@ final class InspectionVisit {
     }
 
     boolean valid(World world, StorageAccessConfig access, BlockPos3 feet) {
-        if (loaded(world, pos) != tile || !Objects.equals(access.chestPartner(pos), partner)
+        TileEntity live = loaded(world, pos);
+        if (openingInventory != null && openingInventory.matches(live)) tile = live;
+        if (live != tile || !Objects.equals(access.chestPartner(pos), partner)
                 || !access.isStorageReadable(pos, feet)) return false;
         if (partner != null && (loaded(world, partner) != other || !pos.equals(access.chestPartner(partner))
                 || !access.isStorageReadable(partner, feet))) return false;
@@ -133,6 +137,7 @@ final class InspectionVisit {
 
     boolean inventoryReady(Container open) {
         if ((manual() && !owns(open)) || !ChestWindowSync.received(open)) return false;
+        if (openingInventory != null) return openingInventory.matchesWindow(open);
         if (open instanceof ModularContainer modular && modular.getGuiData() instanceof PosGuiData data)
             return data.getTileEntity() == tile || other != null && data.getTileEntity() == other;
         // 原版客户端收到的是 InventoryBasic，没有坐标。须结合本次点击、实际配对、标题和容量。

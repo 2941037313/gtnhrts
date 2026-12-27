@@ -169,6 +169,12 @@ public final class ContainerSlotAdapter {
         // 同种原料或空位都先用主背包，避免自动合成来回搬动快捷栏工具。
         adapter.playerSlots.sort(Comparator.comparingInt(s -> s.getSlotIndex() < 9 ? 1 : 0));
 
+        // 主控上的树苗、烙印等专用槽不能回退成普通箱槽。以实际窗口为准，避免旧扫描位置指向另一台设备。
+        if (te != null && GtMachineInspector.usesSeparatePorts(te)
+                || container instanceof com.cleanroommc.modularui.screen.ModularContainer mui
+                && mui.getGuiData() instanceof com.cleanroommc.modularui.factory.PosGuiData data
+                && GtMachineInspector.usesSeparatePorts(data.getTileEntity())) return adapter;
+
         if ((station != null && station.type == StationType.ENDER_IO) || EnderIoMachine.forTile(te) != null) {
             var slots = enderIoWindow(container, station, te);
             if (slots != null) {

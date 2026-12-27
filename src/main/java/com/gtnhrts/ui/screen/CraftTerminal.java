@@ -14,7 +14,6 @@ import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
-import org.lwjgl.input.Keyboard;
 
 import java.util.*;
 import java.util.function.Consumer;
@@ -39,7 +38,6 @@ final class CraftTerminal {
     private boolean catalogReady;
     private Filter filter = preference(RtsConfig.terminalFilter, Filter.ALL);
     private Sort sort = preference(RtsConfig.terminalSort, Sort.COUNT);
-    private ItemKey hovered;
     private TerminalInventoryGrid inventoryGrid;
     private CommanderBounds noticeArea;
     private int pickupIndex = -1;
@@ -132,14 +130,6 @@ final class CraftTerminal {
         if (icons.size() > 768) icons.clear();
     }
 
-    boolean key(int code) {
-        if (hovered == null || ui.isPopupOpen() || ui.hasFocusedInput()) return false;
-        if (code == Keyboard.KEY_R) NeiBridge.openRecipesFor(hovered, icon(hovered));
-        else if (code == Keyboard.KEY_U) NeiBridge.openUsagesFor(icon(hovered));
-        else return false;
-        return true;
-    }
-
     void clickSearch() {
         long now = System.currentTimeMillis();
         if (now - lastClick < 300) {
@@ -162,12 +152,10 @@ final class CraftTerminal {
         detachGrid();
         inventoryGrid = null;
         noticeArea = null;
-        hovered = null;
         search.leave();
     }
 
     Object prepare(LiquidWidgets.TextInput input, boolean modal, CommanderBounds bounds) {
-        hovered = null;
         if (!modal) search.enter(ui, input);
         // Keep the destination slots still while moving a stack, even if the network changes size.
         if (!carrying()) refresh(input.value.trim());
@@ -317,7 +305,6 @@ final class CraftTerminal {
     private void hover(Row entry) {
         if (host.isModalOpen()) return;
         var key = entry.key();
-        hovered = key;
         String amount = entry.count() + (fluid(key) ? " L" : "");
         String hint = entry.count() == 0 ? zhEn("选择合成数量", "Choose amount")
                 : fluid(key) ? zhEn("取出 ", "Take ") + Math.min(1000, entry.count()) + " L" : "";
@@ -384,7 +371,6 @@ final class CraftTerminal {
 
     private void hoverStack(ItemStack stack) {
         if (host.isModalOpen()) return;
-        hovered = ItemKeyAdapter.fromStack(stack);
         String name = stack.getDisplayName() + (stack.stackSize > 1 ? " × " + stack.stackSize : "");
         var fluid = ItemKeyAdapter.getContainedFluid(stack.copy());
         if (fluid != null && (UnifiedStorageBridge.ae2FluidExchange(stack, null) != null

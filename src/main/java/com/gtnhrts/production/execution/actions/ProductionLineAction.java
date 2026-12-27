@@ -475,7 +475,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     if (!src.canTakeStack(mc.thePlayer)) continue;
                     beginMove(mc, open, te, key, st, actualMove, perCellMb, slots.playerSlots, dstSlots);
                     balance.trackSplit(src, dst);
-                    clicker.enqueueMoveExact(open, src, dst, actualMove);
+                    clicker.enqueueDeposit(open, src, dst, actualMove);
                     dispatchPortClick(mc, open);
                     movedAny = true;
                     feedSettleTicks = 0;
@@ -1672,7 +1672,7 @@ public final class ProductionLineAction implements IExecutionStep {
             return false;
         }
         if (pendingMove == null) return true;
-        if (++transportWait < 3) return false;
+        if (++transportWait < 3 && !balance.verified()) return false;
         if (!balance.settled()) throw new ClickReceipts.Hold("产线转移缺少回执 @" + activePortPos);
         return true;
     }

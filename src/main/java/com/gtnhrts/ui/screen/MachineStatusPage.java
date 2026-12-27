@@ -29,8 +29,8 @@ import java.util.function.Consumer;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
-/** Home side panels. Refresh the station list slowly and sample assigned machines with the task snapshot. */
-final class HomeDashboard {
+/** Workspace machine activity, including assignments that change between station scans. */
+final class MachineStatusPage {
     private record MachineRow(StationSnapshot station, HomeStatus.Machine state, String order) {}
 
     private final LiquidWidgets ui;
@@ -45,20 +45,15 @@ final class HomeDashboard {
                     && java.util.Objects.equals(id, st.machineId) && java.util.Objects.equals(name, st.displayName);
         }
     }
-    private record LayoutKey(List<MachineKey> positions, boolean machines, boolean resume, boolean hasFaults, String claims) {}
+    private record LayoutKey(List<MachineKey> positions, boolean hasFaults, String claims) {}
     private LayoutKey layoutKey;
-    private boolean showMachines;
-    private boolean resume;
-    private String recoveryText = "";
     private Object world;
 
-    HomeDashboard(LiquidWidgets ui, LiquidCommanderScreen host, Consumer<String> toast) {
+    MachineStatusPage(LiquidWidgets ui, LiquidCommanderScreen host, Consumer<String> toast) {
         this.ui = ui;
         this.host = host;
         this.toast = toast;
     }
-
-    void showOrders() { showMachines = false; }
 
     boolean stale(Minecraft mc) {
         return world != mc.theWorld;
@@ -149,69 +144,46 @@ final class HomeDashboard {
         return GtMachineInspector.observedActivity(tile, station.metaTileId);
     }
 
-    Object layoutKey(boolean recoverable, String summary) {
-        recoveryText = summary == null ? "" : summary;
+    Object layoutKey() {
         String claims = ServerUtilitiesClaims.workspaceStatus();
-        if (layoutKey == null || recoverable != resume || showMachines != layoutKey.machines
-                || !claims.equals(layoutKey.claims)) {
-            resume = recoverable;
+        if (layoutKey == null || !claims.equals(layoutKey.claims)) {
             layoutKey = new LayoutKey(machines.stream().map(row -> new MachineKey(row.station)).toList(),
-                    showMachines, resume, faults > 0, claims);
+                    faults > 0, claims);
         }
         return layoutKey;
     }
 
-    void build(CommanderWidgets k, OrderBoard board, Consumer<StationSnapshot> locate, Runnable workArea, Runnable more) {
-        var p = k.colors;
-        int gap = CommanderBounds.GAP;
-        var layout = HomeLayout.fit(k.body, resume);
-        boolean compact = layout.tabbed();
-        if (compact) {
-            var tabs = layout.tabs();
-            k.tabs(tabs.before(38), new String[]{zhEn("当前任务", "Orders"), zhEn("机器状态", "Machines")},
-                    new Icon[]{Icon.LIST, Icon.MACHINE}, showMachines ? 1 : 0, index -> { showMachines = index == 1; host.refreshView(); });
-            k.icon(tabs.right(30), Icon.MORE, zhEn("更多操作", "More"), more);
-        }
-        if (resume) {
-            var banner = layout.recovery();
-            k.paint(banner.before(146), (w, h, hover) -> {
-                String msg = recoveryText.isBlank() ? zhEn("上次合成还没结束", "Unfinished order")
-                        : zhEn("上次合成还剩 ", "Remaining · ") + recoveryText;
-                text(msg, 0, 0, w, h, 13, p.trmWarn());
-                if (hover) k.tooltip(msg);
-            });
-            k.button(banner.before(78).right(64), zhEn("放弃", "Discard"), Style.DANGER, host::discardRecovery);
-            k.button(banner.right(74), zhEn("继续", "Resume"), Style.OUTLINE, host::resumeJob);
-        }
-        if (!compact || !showMachines) board.home(k, layout);
-        if (!compact || showMachines) {
-            var equipment = layout.machineCard(machines.size());
-            k.surface(equipment);
-            equipment(k, equipment.inset(gap), locate, workArea, compact ? null : more);
-        }
+    private static void empty(CommanderWidgets k, CommanderBounds area, String label, Runnable action) {
+        int width = Math.min(280, area.w());
+        int y = area.cy() + (area.h() > 124 ? 12 : -16);
+        if (area.h() > 124) k.paint(area, (w, h, over) ->
+                RtsIcons.draw(Icon.MACHINE, w / 2d, h / 2d - 24, 43, k.colors.muted));
+        k.button(new CommanderBounds(area.cx() - width / 2, y, width, 32), label, Style.OUTLINE, action);
     }
 
-    private void equipment(CommanderWidgets k, CommanderBounds area, Consumer<StationSnapshot> locate, Runnable browse, Runnable more) {
+    void build(CommanderWidgets k, CommanderBounds panel, Consumer<StationSnapshot> locate, Runnable browse, Runnable more) {
+        k.surface(panel);
+        var area = panel.inset(CommanderBounds.GAP);
         var p = k.colors;
         var header = area.top(28);
-        var title = header.before(more != null ? 118 : 84);
+        var title = header.before(118);
         k.title(faults == 0 ? title : title.before(74), zhEn("机器状态", "Machines"), Icon.MACHINE);
         k.paint(title.right(72), (w, h, over) -> {
             if (faults == 0) return;
             rect(0, 4, w, h - 8, 4, p.trmDangerSoft());
             center(zhEn("! 故障 ", "! Faults ") + faults, 0, 0, w, h, 11, p.trmDanger());
         });
-        k.button(header.right(more != null ? 116 : 82).left(82), zhEn("工作区", "Workspace"), Icon.WORKAREA, Style.TEXT, null, browse);
+        k.button(header.right(116).left(82), zhEn("机器列表", "Machines"), Icon.WORKAREA, Style.TEXT, null, browse);
         if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
         String claims = ServerUtilitiesClaims.workspaceStatus();
         if (!claims.isEmpty() && (machines.isEmpty() || ServerUtilitiesClaims.waitingForSync())) {
             String hint = ServerUtilitiesClaims.waitingForSync() && !ServerUtilitiesClaims.lastDevices().isEmpty()
                     ? zhEn(" · 查看上次记录", " · Last seen") : "";
-            k.button(area.below(36).top(32), claims + hint, Style.OUTLINE, browse);
+            empty(k, area.below(36), claims + hint, browse);
             return;
         }
         if (machines.isEmpty()) {
-            k.button(area.below(36).top(32), zhEn("查找附近的机器", "Scan for machines"), Style.OUTLINE, host::rescanHome);
+            empty(k, area.below(36), zhEn("查找附近的机器", "Scan for machines"), host::rescanHome);
             return;
         }
         var stats = area.below(28).top(30);
@@ -232,9 +204,9 @@ final class HomeDashboard {
                     "Other includes unavailable or excluded machines"));
         });
         if (link > 0) k.button(stats.right(link), zhEn("仅看异常 ›", "Issues only ›"), Style.TEXT, host::openFaults);
-        var list = area.below(HomeLayout.MACHINE_HEADER);
+        var list = area.below(60);
         var refs = layoutKey.positions;
-        k.virtualList("home_devices", list, refs.size(), UiDensity.current().line, 22, null,
+        k.virtualList("workspace_status", list, refs.size(), UiDensity.current().line, 22, null,
                 i -> i < machines.size() && refs.get(i).matches(machines.get(i).station)
                         ? deviceIcon(machines.get(i).station.station) : null, (i, w, h, over) -> {
             if (i >= machines.size()) return;

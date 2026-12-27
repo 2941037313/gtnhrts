@@ -7,7 +7,6 @@ import com.cleanroommc.modularui.widgets.layout.Grid;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.InventoryQuery;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.production.recipe.*;
 import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
@@ -56,7 +55,6 @@ final class PatternEditor {
     private List<ItemKey> targets = List.of();
     private boolean creating;
     private int pitch = InventoryLayout.PREFERRED_PITCH;
-    private ItemKey hovered;
 
     // 居中置顶「编辑样板」弹窗状态
     private SavedPattern editing;
@@ -79,9 +77,18 @@ final class PatternEditor {
     private int modalX, modalY, modalW, modalH;
 
     private record View(List<SavedPattern> saved, String query, boolean creating, List<ItemKey> targets,
-                        long targetRevision, int pitch) {}
-    private record ModalView(ItemKey target, PatternInputs draft, SavedPattern editing, boolean treeMode,
-                             int pickingSlot, String materialQuery, List<BagEntry> bag, int bagStart) {}
+                        long targetRevision, int pitch, Detail detail) {}
+    private record Detail(ItemKey target, PatternInputs draft, SavedPattern editing, boolean treeMode,
+                          int pickingSlot, String materialQuery, List<BagEntry> bag, int bagStart, Map<ItemKey, Integer> stock) {}
+
+    private Detail detail() {
+        String query = materialSearch.value.trim();
+        if (!query.equals(lastMaterialQuery)) {
+            lastMaterialQuery = query;
+            ui.setScrollOffset("pattern_picker_list", 0);
+        }
+        return new Detail(target, draft, editing, treeCommit != null, pickingSlot, query, bagSnapshot, bagStart, pickerStock);
+    }
 
     PatternEditor(LiquidWidgets ui, Consumer<String> toast, LiquidCommanderScreen host) {
         this.ui = ui;
@@ -92,15 +99,17 @@ final class PatternEditor {
         materialSearch = ui.registerInput("pattern_material_search", "", zhEn("搜材料 / 拼音 / @模组", "Search material / @mod"), 96);
     }
 
-    boolean hasModal() { return target != null; }
+    boolean hasModal() { return target != null && treeCommit != null; }
+    boolean draggingItem() { return dragging != null; }
+    boolean inline() { return target != null && treeCommit == null; }
 
     int[] modalBoundsCss() {
         return hasModal() && modalW > 0 && modalH > 0 ? new int[]{modalX, modalY, modalW, modalH} : null;
     }
 
     void tickModal() {
-        if (!hasModal()) return;
-        modalWindow.tick();
+        if (target == null) return;
+        if (hasModal()) modalWindow.tick();
         bagSnapshot = readBackpackItems();
         if (pickingSlot != PICK_NONE && ++stockTicks >= 10) refreshPickerStock();
     }
@@ -118,6 +127,8 @@ final class PatternEditor {
         clear();
         modalWindow.release();
     }
+
+    void suspendModal() { modalWindow.release(); }
 
     void load(ItemKey item, String requested) {
         SavedPattern existing = findSaved(item, requested);
@@ -223,7 +234,8 @@ final class PatternEditor {
                 && saved.key.equals(key) && selected.equals(saved.recipePin())).findFirst().orElse(null);
         CraftingUiApi.get().requestQueuePreview();
         toast.accept(zhEn("已保存样板 · ", "Pattern saved · ") + RecipeLabels.name(draft.output()));
-        clear();
+        if (inline()) host.refreshView();
+        else clear();
     }
 
     private void chooseRecipe(int x, int y) {
@@ -329,7 +341,7 @@ final class PatternEditor {
         openPicker(PICK_OUTPUT);
     }
 
-    private void openSaved(SavedPattern saved, boolean tree) {
+    void openSaved(SavedPattern saved, boolean tree) {
         ui.closePopup();
         String chosen = saved.recipePin();
         if (saved.item == null || chosen == null || chosen.isBlank() || live(saved) == null) {
@@ -354,7 +366,6 @@ final class PatternEditor {
 
     Object prepare() {
         pitch = host.slotPitch();
-        hovered = null;
         String query = search.value.trim();
         var all = SavedPattern.all();
         if (all != lastLibrary || !query.equals(lastSearch)) {
@@ -377,7 +388,8 @@ final class PatternEditor {
             }).toList();
         }
         if (creating) refreshTargets();
-        return new View(filtered, creating ? lastTargetSearch : query, creating, targets, targetRevision, pitch);
+        return new View(filtered, creating ? lastTargetSearch : query, creating, targets, targetRevision, pitch,
+                inline() ? detail() : null);
     }
 
     private void refreshTargets() {
@@ -442,16 +454,24 @@ final class PatternEditor {
         ui.setFocusedInputId(creating ? targetSearch.id : search.id);
     }
 
-    boolean key(int code) {
-        if (hovered == null || hasModal()) return false;
-        if (code == Keyboard.KEY_R) NeiBridge.openRecipesFor(hovered, ItemKeyAdapter.toStack(hovered));
-        else if (code == Keyboard.KEY_U) NeiBridge.openUsagesFor(ItemKeyAdapter.toStack(hovered));
-        else return false;
-        return true;
+    record Split(CommanderBounds library, CommanderBounds detail) {
+        static Split fit(CommanderBounds area) {
+            int width = Math.max(78, Math.min(340, area.w() * 36 / 100));
+            if (area.w() < 450) width = Math.max(72, Math.min(width, area.w() - 255));
+            return new Split(area.left(width), area.after(width + CommanderBounds.GAP));
+        }
     }
 
-    void build(CommanderWidgets k, CommanderBounds area, boolean allowEditor) {
+    void build(CommanderWidgets k, CommanderBounds area) {
         if (area.h() < 22) return;
+        if (inline()) {
+            var split = Split.fit(area);
+            var pane = split.detail();
+            k.surface(pane);
+            var content = pane.inset(pane.w() < 240 ? 4 : 8);
+            buildDetail(k, content.top(28), content.below(32), bagSnapshot);
+            area = split.library();
+        }
         var bar = area.top(CraftingLayout.HEADER);
         var list = area.below(CraftingLayout.SEPARATION);
         if (creating) {
@@ -468,14 +488,16 @@ final class PatternEditor {
         else if (list.h() > 0) library(k, list);
     }
 
-    // ======================== 居中置顶「编辑样板」模态窗 ========================
-
+    // Only a temporary edit from a crafting-tree node owns a separate modal window.
     void renderModal(int vw, int vh, int mx, int my) {
         if (releaseModalWindow) {
             modalWindow.release();
             releaseModalWindow = false;
         }
-        if (!hasModal()) return;
+        if (!hasModal()) {
+            if (inline()) drawDrag(mx, my);
+            return;
+        }
         var owner = Minecraft.getMinecraft().currentScreen;
         if (owner == null) return;
         List<BagEntry> bag = bagSnapshot;
@@ -488,14 +510,12 @@ final class PatternEditor {
         modalH = bounds.h();
         LiquidGlassRenderer.drawRoundedRect(0, 0, vw, vh, 0, 0x80000000);
         ui.beginModalLayer();
-        String query = materialSearch.value.trim();
-        if (!query.equals(lastMaterialQuery)) {
-            lastMaterialQuery = query;
-            ui.setScrollOffset("pattern_picker_list", 0);
-        }
-        var view = new ModalView(target, draft, editing, treeCommit != null, pickingSlot,
-                query, bag, bagStart);
-        modalWindow.render(owner, ui, bounds, view, mx, my, 0, k -> buildModalContent(k, bag));
+        modalWindow.render(owner, ui, bounds, detail(), mx, my, 0,
+                k -> buildDetail(k, k.header.inset(k.pad, 0), k.body, bag));
+        drawDrag(mx, my);
+    }
+
+    private void drawDrag(int mx, int my) {
         if (dragging != null) {
             var mc = Minecraft.getMinecraft();
             LiquidWidgets.drawItemStack(mc, mc.fontRenderer, dragging.icon, mx - 12, my - 12);
@@ -518,12 +538,12 @@ final class PatternEditor {
     }
 
     boolean modalDrag(int x, int y, int button, long time) {
-        return hasModal() && (dragging != null || modalWindow.drag(x, y, button, time));
+        return dragging != null || hasModal() && modalWindow.drag(x, y, button, time);
     }
 
-    boolean modalRelease(int x, int y, int button) {
-        if (!hasModal()) return false;
-        boolean handled = modalWindow.up(x, y, button);
+    boolean release(CommanderWindow main, int x, int y, int button) {
+        if (!hasModal() && dragging == null) return false;
+        boolean handled = (hasModal() ? modalWindow : main).up(x, y, button);
         if (button != 0 || dragging == null) return handled;
         Drag drop = dragging;
         dragging = null;
@@ -568,10 +588,8 @@ final class PatternEditor {
         return true;
     }
 
-    private void buildModalContent(CommanderWidgets k, List<BagEntry> bag) {
+    private void buildDetail(CommanderWidgets k, CommanderBounds header, CommanderBounds b, List<BagEntry> bag) {
         var p = k.colors;
-        var header = k.header.inset(k.pad, 0);
-        var b = k.body;
         dropSlots.clear();
         var recipe = draft == null ? null : draft.step;
         var saved = editing;
@@ -599,7 +617,7 @@ final class PatternEditor {
             if (over) k.tooltip(heading);
         }, null);
         if (saved != null) {
-            k.icon(header.right(62).left(28), Icon.TRASH, zhEn("删除样板", "Delete pattern"), () -> confirmRemove(saved));
+            k.icon(header.right(62).left(28), Icon.MORE, zhEn("管理样板", "Manage pattern"), () -> patternMenu(saved));
         }
         k.icon(header.right(28), Icon.CLOSE, zhEn("关闭", "Close"), this::clear);
 
@@ -682,6 +700,7 @@ final class PatternEditor {
             ItemStack stack = ItemKeyAdapter.toStack(entry.key);
             var btn = k.action(cell, cell, (w, h, over) -> {
                 inventorySlot(p, 1, 1, w - 2, h - 2, over, dragging != null && entry.key.equals(dragging.item));
+                if (over && dragging == null) k.ui.hoverItem(entry.key, stack);
                 if (over && dragging == null) k.tooltip(RecipeLabels.name(entry.key, stack) + " × " + entry.count
                         + zhEn("\n拖到高亮格子，不会消耗物品", "\nDrag onto a highlighted slot. No items are consumed."));
             }, mouse -> {
@@ -866,7 +885,6 @@ final class PatternEditor {
                 (icon, item) -> icon.show(item, ItemKeyAdapter::toStack), (item, w, h, over) -> {
                     inventorySlot(k.colors, 1, 1, w - 2, h - 2, over, false);
                     if (over && !host.isModalOpen()) {
-                        hovered = item;
                         k.tooltip(item.displayName);
                     }
                 }, (item, mouse) -> {
@@ -892,7 +910,6 @@ final class PatternEditor {
                     if (saved.icon == null && (saved.output == null || !TerminalCatalog.fluid(saved.output)))
                         RtsIcons.draw(Icon.WARNING, w / 2d, h / 2d, Math.min(18, w - 4), k.colors.trmWarn());
                     if (over && !host.isModalOpen()) {
-                        hovered = saved.output;
                         String controls = saved.paused()
                                 ? zhEn("已暂停 · 左键编辑 · 右键恢复或管理", "Paused · Left: edit · Right: resume or manage")
                                 : zhEn("左键编辑 · 中键下单预览 · 右键管理",
@@ -911,9 +928,10 @@ final class PatternEditor {
                     else if (mouse == 1) patternMenu(saved);
                     else if (mouse == 0) {
                         if (saved.item == null) {
-                            confirmRemove(saved);
+                            patternMenu(saved);
                             return;
                         }
+                        host.focusRecipe();
                         load(saved.item, saved.recipePin(), saved, null);
                     }
                 }));
@@ -941,7 +959,7 @@ final class PatternEditor {
                     }));
         }
         options.add(new LiquidWidgets.MenuOption(zhEn("删除样板", "Delete pattern"), "", Icon.TRASH,
-                false, true, true, () -> confirmRemove(saved)));
+                false, true, true, () -> remove(saved)));
         ui.openContextMenu("pattern_actions", host.pointerX(), host.pointerY(), saved.displayName(), options);
     }
 
@@ -952,12 +970,8 @@ final class PatternEditor {
         return null;
     }
 
-    private void confirmRemove(SavedPattern saved) {
-        ui.closePopup();
-        host.confirm(SavedPattern.deletion(saved.displayName(), saved.fromNei(), () -> remove(saved)));
-    }
-
     private void remove(SavedPattern saved) {
+        ui.closePopup();
         if (live(saved) == null || !saved.remove()) {
             toast.accept(zhEn("样板已变化，请重新选择", "Pattern changed. Choose again."));
             return;
@@ -1039,6 +1053,7 @@ final class PatternEditor {
         var button = k.action(size, size, (w,h,over) -> {
             if (dragging == null) {
                 inventorySlot(p, 1, 1, w - 2, h - 2, over, editable);
+                if (over) k.ui.hoverItem(item, null);
                 if (over && hint != null) k.tooltip(hint);
             } else {
                 boolean accepts = editable && canDrop(dragging.item, slot);

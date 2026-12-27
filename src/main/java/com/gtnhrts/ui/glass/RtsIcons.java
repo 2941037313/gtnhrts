@@ -6,7 +6,7 @@ import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.resources.IReloadableResourceManager;
 import org.lwjgl.opengl.GL11;
 
-/** 所有风格复用相同的像素轮廓，主题和控件状态只改变色阶。 */
+/** 所有风格共用一套线稿，绘制时根据主题和控件状态着色。 */
 public final class RtsIcons {
 
     public enum Icon {
@@ -55,6 +55,7 @@ public final class RtsIcons {
     private RtsIcons() {}
 
     public static void clearCache() {
+        LineIcons.clear();
         ForgeIcons.clear();
     }
 
@@ -74,7 +75,7 @@ public final class RtsIcons {
         drawRotated(icon, cx, cy, size, argb, 0);
     }
 
-    /** 双层图标的旧调用方传入前景色作为状态。像素高光随图集色阶一起绘制。 */
+    /** 兼容原双层图标调用，线稿使用前景色。 */
     public static void drawDual(Icon icon, double cx, double cy, double size, int baseArgb, int accentArgb) {
         drawRotated(icon, cx, cy, size, baseArgb, 0);
     }
@@ -86,7 +87,7 @@ public final class RtsIcons {
 
     public static void drawRotated(Icon icon, double cx, double cy, double size, int argb, float degrees) {
         if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
-        ForgeIcons.draw(icon, cx, cy, size, argb, degrees);
+        LineIcons.draw(icon, cx, cy, size, argb, degrees);
     }
 
     static void drawSprite(int texId, double cx, double cy, double width, double height, int argb, float degrees,
@@ -141,16 +142,16 @@ public final class RtsIcons {
     }
 
     public static int prewarmAllCpu() {
-        ForgeIcons.prepared();
+        LineIcons.prepared();
         return Icon.values().length;
     }
 
     static boolean hasPendingGpuUploads() {
-        return ForgeIcons.hasPending();
+        return LineIcons.pending();
     }
 
     static int uploadPendingBudgeted(long deadlineNs) {
         ensureReloadListener();
-        return ForgeIcons.upload();
+        return LineIcons.upload();
     }
 }

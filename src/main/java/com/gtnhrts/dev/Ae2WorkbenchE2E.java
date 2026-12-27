@@ -16,8 +16,10 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.world.BlockPos3;
@@ -51,6 +53,15 @@ final class Ae2WorkbenchE2E {
     private boolean inspecting, withdrawing, crafting, sawWorkbench, sawBatch, oneWave;
 
     Ae2WorkbenchE2E(boolean search) { this.search = search; }
+
+    private int order(int total) {
+        var recipe = InGameRecipeSource.get().enabledProductionRecipes(furnace).stream()
+                .filter(r -> r.isCraftingRecipe() && r.primaryOutputCount == 1
+                        && r.inputs.stream().allMatch(input -> input.accepts(stone)))
+                .findFirst().orElseThrow();
+        return ProductionQueue.get().addNewEntryWithPinnedRecipe(furnace, new ItemStack(Blocks.furnace),
+                total, PinnedRecipeSpec.encodeIndexedChoice(recipe));
+    }
 
     boolean tick(Minecraft mc, int tick, Queue<Runnable> tasks, BiConsumer<Boolean, String> check) {
         if (failure != null) throw new IllegalStateException(failure);
@@ -118,7 +129,7 @@ final class Ae2WorkbenchE2E {
             return !withdrawing;
         }
         check.accept(sawBatch, "Partial requests receive multiple items on the same cursor");
-        int entry = ProductionQueue.get().addOrIncrement(furnace, new ItemStack(Blocks.furnace), 64);
+        int entry = order(64);
         screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
         mc.displayGuiScreen(screen);
         startedAt = tick;
@@ -170,7 +181,8 @@ final class Ae2WorkbenchE2E {
                         "Quick close kept 512 and the backpack has no cobblestone");
                 screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
                 mc.displayGuiScreen(screen);
-                if (!manager.startQueueEntry(ProductionQueue.get().addOrIncrement(furnace, new ItemStack(Blocks.furnace), 1))) {
+                startedAt = tick;
+                if (!manager.startQueueEntry(order(1))) {
                     check.accept(false, "Order after search could not start. " + manager.getLastNotice());
                     return true;
                 }
@@ -182,7 +194,8 @@ final class Ae2WorkbenchE2E {
                 if (manager.terminalBusy()) return false;
                 completed++;
                 check.accept(sawWorkbench && count(mc, furnace) == completed && mc.thePlayer.inventory.getItemStack() == null,
-                        "Order " + completed + " crafted in the ME grid with an empty cursor. " + manager.getLastNotice());
+                        "Order " + completed + " crafted in the ME grid with an empty cursor in "
+                                + (tick - startedAt) + " ticks. " + manager.getLastNotice());
                 network = -1;
                 tasks.add(this::measure);
             }
@@ -196,13 +209,36 @@ final class Ae2WorkbenchE2E {
                                 + ", unrelated glass=" + stock.getOrDefault(glass, 0));
                 if (completed == 1) {
                     sawWorkbench = false;
-                    if (!manager.startQueueEntry(ProductionQueue.get().addOrIncrement(furnace, new ItemStack(Blocks.furnace), 1))) {
+                    startedAt = tick;
+                    if (!manager.startQueueEntry(order(1))) {
                         check.accept(false, "Second order could not start. " + manager.getLastNotice());
                         return true;
                     }
                     searchStep = 4;
                     return false;
                 }
+                if (bag == 0) {
+                    mc.displayGuiScreen(null);
+                    return true;
+                }
+                startedAt = tick;
+                if (!manager.startPutItemIntoContainer(terminal, stone, bag)) {
+                    check.accept(false, "ME deposit could not start. " + manager.getLastNotice());
+                    return true;
+                }
+            }
+            case 6 -> {
+                if (manager.terminalBusy()) return false;
+                network = -1;
+                tasks.add(this::measure);
+            }
+            case 7 -> {
+                if (network < 0) return false;
+                check.accept(network == 496 && cached() == network && count(mc, stone) == 0
+                                && mc.thePlayer.inventory.getItemStack() == null
+                                && registry.collectAvailableStock(mc.thePlayer).getOrDefault(glass, 0) == 17,
+                        "Returned the remaining grid stock to ME in " + (tick - startedAt) + " ticks. ME=" + network
+                                + ", cached=" + cached() + ", bag=" + count(mc, stone) + ". " + manager.getLastNotice());
                 mc.displayGuiScreen(null);
                 return true;
             }

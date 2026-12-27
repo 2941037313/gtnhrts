@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
-/** The catalog stays stable while pinned shortcuts follow the primary tabs. */
+/** The rail keeps primary destinations visible ahead of user-pinned tools. */
 final class ToolShelf {
     static final List<Route> TOOLS = List.of(Route.WORLD, Route.BLUEPRINTS, Route.ORESIM, Route.SPECIAL, Route.TINKERS, Route.AI);
     private final List<Route> pins = decode(RtsConfig.pinnedTools);
@@ -34,54 +34,65 @@ final class ToolShelf {
         invalidate.run();
     }
 
-    record Header(int tabs, int size, int visible, boolean overflow) {
+    record Rail(int pitch, int visible, boolean overflow) {
         int slots() { return visible + (overflow ? 1 : 0); }
     }
 
-    static Header layout(int width, int height, int count) {
+    static Rail layout(int height, int count) {
         int pages = Route.PRIMARY.size();
-        int cap = pages * 108;
-        int min = 24;
-        int space = width - 4 - pages * 34;
-        // If the navigation is already compact, keep one menu target before hiding shortcuts.
-        if (width >= pages * 21 + min + 4) space = Math.max(min, space);
-        if (count == 0 || space < min || height < min) return new Header(Math.min(width, cap), 0, 0, false);
-        int size = Math.min(Math.min(34, height), Math.max(min, space / count));
-        int slots = Math.min(count, space / size);
+        int pitch = Math.min(44, height / pages);
+        if (count == 0 || height < (pages + 1) * 26 + 10) return new Rail(pitch, 0, false);
+        pitch = Math.min(44, Math.max(30, (height - 10) / (pages + count)));
+        pitch = Math.min(pitch, (height - 10) / (pages + 1));
+        int slots = Math.min(count, (height - 10) / pitch - pages);
         boolean overflow = slots < count;
-        return new Header(Math.min(cap, width - 4 - slots * size), size, overflow ? slots - 1 : slots, overflow);
+        return new Rail(pitch, overflow ? slots - 1 : slots, overflow);
     }
 
-    Header buildShortcuts(CommanderWidgets k, CommanderBounds left, Route active, Consumer<Route> go, Runnable invalidate) {
-        var layout = layout(left.w(), left.h(), pins.size());
-        var p = k.colors;
-        int size = layout.size();
-        for (int i = 0; i < layout.slots(); i++) {
-            var box = new CommanderBounds(left.x() + layout.tabs() + 4 + i * size,
-                    left.y() + (left.h() - size) / 2, size, size);
-            if (i == layout.visible()) {
-                k.icon(box, RtsIcons.Icon.MORE, zhEn("更多已钉选的工具", "More pinned tools"), () -> {
-                    var options = pins.subList(layout.visible(), pins.size()).stream().map(tool ->
-                            LiquidWidgets.MenuOption.action(tool.label(), tool.icon, false, () -> {
-                                k.ui.closePopup();
-                                go.accept(tool);
-                            })).toList();
-                    k.ui.openContextMenu("pinned_tools", k.window.x() + box.x(), k.window.y() + box.bottom(),
-                            zhEn("已钉选的工具", "Pinned tools"), options);
-                });
-                continue;
-            }
+    void navigation(CommanderWidgets k, CommanderFrame frame, Route active, Consumer<Route> go, Runnable invalidate) {
+        var bar = frame.rail();
+        var layout = layout(bar.h(), pins.size());
+        int pitch = layout.pitch();
+        int inset = bar.w() >= 50 ? 7 : 3;
+        var next = bar.inset(inset, 0);
+        boolean toolOpen = TOOLS.contains(active) && !pins.subList(0, layout.visible()).contains(active);
+        for (var page : Route.PRIMARY) {
+            destination(k, next.top(pitch), page, page == active || page == Route.TOOLS && toolOpen, go, null);
+            next = next.below(pitch);
+        }
+        if (layout.slots() == 0) return;
+        k.paint(next.top(10), (w,h,over) -> rect(w / 5, 4, w * 3 / 5, 1, 0, k.colors.trmHairline()));
+        next = next.below(10);
+        for (int i = 0; i < layout.visible(); i++) {
             var tool = pins.get(i);
-            k.hit(box, (w,h,over) -> {
-                CommanderSkin.tab(p, 1, 1, w - 2, h - 2, over, tool == active);
-                RtsBadges.drawFit(sprite(tool), w / 2d, h / 2d, w - 8, h - 8, p.accent);
-                if (over) k.tooltip(tool.label() + zhEn(" · 右键取消钉选", " · Right-click to unpin"));
-            }, mouse -> {
-                if (mouse == 0) go.accept(tool);
-                if (mouse == 1) toggle(tool, invalidate);
+            destination(k, next.top(pitch), tool, active == tool, go, () -> toggle(tool, invalidate));
+            next = next.below(pitch);
+        }
+        if (layout.overflow()) {
+            k.icon(next.top(pitch), RtsIcons.Icon.MORE, zhEn("更多已钉选的工具", "More pinned tools"), () -> {
+                var options = pins.subList(layout.visible(), pins.size()).stream().map(tool ->
+                        LiquidWidgets.MenuOption.action(tool.label(), tool.icon, false, () -> go.accept(tool))).toList();
+                k.ui.openPointerMenu("pinned_tools", zhEn("已钉选的工具", "Pinned tools"), options);
             });
         }
-        return layout;
+    }
+
+    private static void destination(CommanderWidgets k, CommanderBounds box, Route page, boolean selected,
+                                    Consumer<Route> go, Runnable unpin) {
+        var p = k.colors;
+        k.hit(box, (w,h,over) -> {
+            boolean named = w > 64;
+            int cy = h / 2;
+            if (selected || over) rect(1, 2, w - 2, h - 4, 9, selected ? p.accentSoft() : p.hover);
+            if (selected) rect(0, cy - h / 5, 3, 2 * (h / 5), 1, p.accent);
+            int ink = selected ? p.trmAccentText() : over ? p.ink : p.muted;
+            RtsIcons.draw(page.icon, named ? 18 : w / 2d, h / 2d, Math.min(21, h - 6), ink);
+            if (named) label(page.label(), 34, 0, w - 38, h, 12, ink, selected, -1);
+            if (over) k.tooltip(page.label() + (unpin == null ? "" : zhEn(" · 右键取消钉选", " · Right-click to unpin")));
+        }, mouse -> {
+            if (mouse == 0) go.accept(page);
+            if (mouse == 1 && unpin != null) unpin.run();
+        });
     }
 
     void build(CommanderWidgets k, Consumer<Route> go, Runnable invalidate) {
@@ -89,9 +100,8 @@ final class ToolShelf {
         var p = k.colors;
         int title = CraftingLayout.HEADER;
         var list = b.below(title + CommanderBounds.TOOL_GAP);
-        int height = 44;
-        int used = Math.min(list.h(), height * TOOLS.size());
-        k.section(b.top(title + CommanderBounds.TOOL_GAP + used));
+        int height = Math.max(44, list.h() / TOOLS.size());
+        k.section(b);
         k.title(b.top(title), zhEn("全部工具", "All tools"), RtsIcons.Icon.FOLDER);
         k.list(list, TOOLS.size(), index -> {
             var tool = TOOLS.get(index);
@@ -103,8 +113,8 @@ final class ToolShelf {
             row.child(k.action(width - 40, cell, (w, h, over) -> {
                 tileBackground(p, 0, 1, w, h - 2, over, false);
                 RtsBadges.drawFit(sprite(tool), 10 + size / 2.0, h / 2d, size, size, p.accent);
-                strong(tool.label(), size + 19, 2, w - size - 25, 21, 13, p.ink);
-                text(hint(tool), size + 19, 22, w - size - 25, 19, 11, p.muted);
+                strong(tool.label(), size + 19, h / 2 - 20, w - size - 25, 21, 13, p.ink);
+                text(hint(tool), size + 19, h / 2, w - size - 25, 19, 11, p.muted);
                 if (over) k.tooltip(hint(tool));
             }, button -> {
                 if (button == 0) go.accept(tool);
@@ -113,7 +123,7 @@ final class ToolShelf {
             row.child(k.action(40, cell, (w, h, over) -> {
                 if (pinned) CommanderSkin.tab(p, 2, 4, w - 4, h - 8, over, true);
                 RtsIcons.draw(RtsIcons.Icon.PIN, w / 2d, h / 2d, 17, over || pinned ? p.accent : p.muted);
-                if (over) k.tooltip(pinned ? zhEn("取消钉选", "Unpin") : zhEn("钉选到顶栏", "Pin to top bar"));
+                    if (over) k.tooltip(pinned ? zhEn("取消钉选", "Unpin") : zhEn("钉选到侧栏", "Pin to sidebar"));
             }, button -> { if (button == 0) toggle(tool, invalidate); }));
             return row;
         });

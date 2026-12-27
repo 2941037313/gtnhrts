@@ -204,7 +204,7 @@ final class SettingsOptions {
     private static void crafting(SettingsRows r, Consumer<String> toast) {
         r.heading(zhEn("样板与合成","Patterns and crafting"));
         r.choice(PATTERN_POLICY,
-                new String[]{zhEn("样板", "Patterns"), zhEn("样板优先", "Prefer patterns")},
+                new String[]{zhEn("仅样板", "Patterns only"), zhEn("样板优先", "Prefer patterns")},
                 ProductionQueue.get().requiresPatterns() ? 0 : 1,
                 0,
                 i -> {

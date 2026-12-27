@@ -34,6 +34,10 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ReachabilityMap;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.screen.ModularScreen;
+import com.cleanroommc.modularui.widgets.ButtonWidget;
+import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.LiquidWidgets;
@@ -2526,7 +2530,7 @@ public final class RtsDevE2EHarness {
                 case 3 -> "preview";
                 case 4 -> "patterns";
                 case 5 -> "tree";
-                case 7 -> "machines";
+                case 7 -> "machine-status";
                 case 8 -> "storage";
                 case 9 -> "lines";
                 case 29 -> "combined";
@@ -2549,6 +2553,8 @@ public final class RtsDevE2EHarness {
                 case 73 -> "craft-history";
                 case 74 -> "history-preview";
                 case 75 -> "history-return";
+                case 77 -> "shortcuts";
+                case 78 -> "shortcut-order";
                 default -> null;
             };
             if (shot != null) takeShot(mc, "commander-" + shot + ".png");
@@ -2585,7 +2591,7 @@ public final class RtsDevE2EHarness {
                     var original = queue.getSelectedEntry();
                     int count = original.getCount();
                     // Click the same New pattern button the player uses, including after a tree visit.
-                    clickCommander(-22, 59, 0);
+                    clickToolbarIcon(28, 28, true);
                     assertCheck(probe.isPatternEditor(), "The New pattern button enters target selection");
                     boolean handled = probe.isPatternEditor() && new com.gtnhrts.compat.nei.RtsNeiGuiHandler()
                             .handleDragNDrop(probe, panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, stack.copy(), 0);
@@ -2594,6 +2600,7 @@ public final class RtsDevE2EHarness {
                             "Dragging onto Patterns opens NEI without placing or increasing an order");
                 }
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
+                probe.openStorageSubTab("status");
             }
             case 7 -> { probe.openStorageSubTab("storage"); return; }
             case 8 -> { probe.openStorageSubTab("lines"); return; }
@@ -2868,34 +2875,39 @@ public final class RtsDevE2EHarness {
                 editedOrder = queue.getEntries().get(0);
                 return;
             }
-            case 43, 46, 48, 52 -> {
-                clickCommander(72, homeRowY(0), 1);
+            case 43, 48, 52 -> {
+                clickHomeRow("home_orders", 0, 45, 1);
                 assertCheck(commanderWidgets().isPopupOpen("home_order_menu"), "Right-click on an overview order opens its menu");
                 return;
             }
             case 44 -> { clickOrderCommand(0); return; } // Edit exact quantity
             case 45 -> {
                 assertCheck(probe.isModalOpen(), "Quantity editor is open on the first order");
-                probe.handleModalKeyTyped('4', org.lwjgl.input.Keyboard.KEY_4);
+                probe.handleModalKeyTyped('5', org.lwjgl.input.Keyboard.KEY_5);
                 probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
-                assertCheck(editedOrder.getCount() == 4 && !probe.isModalOpen() && ProductionQueue.get().size() == beforeTree,
+                assertCheck(editedOrder.getCount() == 5 && !probe.isModalOpen() && ProductionQueue.get().size() == beforeTree,
                         "Editing the quantity updates the original row in place");
                 return;
             }
+            case 46 -> {
+                clickHomeRow("home_orders", 0, -12, 0);
+                assertCheck(ProductionQueue.get().getEntries().get(1) == editedOrder, "Down arrow moves one place");
+                return;
+            }
             case 47 -> {
-                clickOrderCommand(1); // +1
-                assertCheck(editedOrder.getCount() == 5, "An additional unit goes to the same order");
+                clickHomeRow("home_orders", 1, -35, 0);
+                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Up arrow restores the first row");
                 return;
             }
             case 49 -> {
-                clickOrderCommand(2); // The first row has only Move down.
-                assertCheck(ProductionQueue.get().getEntries().get(1) == editedOrder, "Move down preserves order identity");
+                clickOrderCommand(1);
+                assertCheck(ProductionQueue.get().getEntries().get(beforeTree - 1) == editedOrder, "Move to bottom preserves order identity");
                 return;
             }
-            case 50 -> { clickCommander(72, homeRowY(1), 1); return; }
+            case 50 -> { clickHomeRow("home_orders", beforeTree - 1, 45, 1); return; }
             case 51 -> {
-                clickOrderCommand(2); // Move up
-                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Move up restores the previous position");
+                clickOrderCommand(1);
+                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Move to top restores the first row");
                 return;
             }
             case 53 -> {
@@ -2909,7 +2921,7 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 54 -> {
-                clickCommander(72, homeRowY(0), 0);
+                clickHomeRow("home_orders", 0, 45, 0);
                 var queue = ProductionQueue.get();
                 assertCheck(queue.getSelectedEntry() == queue.getEntries().get(0) && !commanderWidgets().isPopupOpen()
                                 && !probe.isModalOpen(), "Left-click opens the selected order directly");
@@ -3042,16 +3054,15 @@ public final class RtsDevE2EHarness {
             case 72 -> {
                 assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
                         "Overview queue has no second pattern panel");
-                int[] box = probe.getPanelBoundsMc();
-                int w = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiX(box[2], probe.width);
-                int h = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiY(box[3], probe.height);
-                clickCommander(w < 604 || h < 379 ? w - 28 : w / 2 - 26, homeRowY(0) - 36, 0);
+                var tabs = commanderPanel().getChildren().stream().filter(w -> w.getArea().height == 30
+                        && w.getChildren().size() == 2 && w.getArea().width <= 288).findFirst().orElseThrow();
+                clickControl(tabs.getChildren().get(1), 0, 0);
                 return;
             }
             case 73 -> {
                 assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory"),
                         "Real click opens order history in place");
-                clickCommander(72, homeRowY(0), 0);
+                clickHomeRow("home_craft_history", 0, 45, 0);
                 return;
             }
             case 74 -> {
@@ -3060,14 +3071,14 @@ public final class RtsDevE2EHarness {
                                 && !draft.entryId.equals(editedOrder.entryId)
                                 && ProductionQueue.get().size() == beforeTree - 1 && !TaskManager.get().terminalBusy(),
                         "Cancelled order opens a fresh draft with five items and does not submit a duplicate");
-                clickCommander(22, homeRowY(0) - 44 - (homeRowY(0) > 110 ? 34 : 0), 0);
+                clickToolbarIcon(30, 33, false);
                 return;
             }
             case 75 -> {
                 assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory")
                                 && ProductionQueue.get().size() == beforeTree - 1,
                         "Returning from the draft preserves history and the original queue");
-                clickCommander(72, homeRowY(0), 1);
+                clickHomeRow("home_craft_history", 0, 45, 1);
                 assertCheck(commanderWidgets().isPopupOpen("order_history_actions"), "History has a separate remove command");
                 return;
             }
@@ -3076,6 +3087,34 @@ public final class RtsDevE2EHarness {
                 assertCheck(ProductionQueue.get().size() == beforeTree - 1
                                 && ProductionQueue.get().history().rows().stream().noneMatch(row -> row.entryId().equals(editedOrder.entryId)),
                         "Deleting a history entry cannot remove a queued order");
+                var q = ProductionQueue.get();
+                q.savePatterns(java.util.Map.of(item, PinnedRecipeSpec.encodeIndexedChoice(
+                        InGameRecipeSource.get().enabledProductionRecipes(item).stream()
+                                .filter(RecipeStep::isCraftingRecipe).findFirst().orElseThrow())));
+                q.finishEntry(q.getEntries().get(0).entryId, com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED);
+                probe.openCraftingSubTab("queue");
+                return;
+            }
+            case 77 -> {
+                var grid = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName()
+                        .equals("VirtualGrid")).findFirst().orElseThrow();
+                clickControl(grid.getChildren().get(0), 0, 0);
+                assertCheck(probe.isModalOpen() && commanderField(probe, "route") == LiquidCommanderScreen.Route.HOME,
+                        "Opening a saved pattern on the overview offers a quantity without leaving the queue");
+                return;
+            }
+            case 78 -> {
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                return;
+            }
+            case 79 -> {
+                var q = ProductionQueue.get();
+                var recent = q.history().rows().get(0);
+                int count = q.size();
+                clickHomeRow("home_recent", 0, -17, 0);
+                assertCheck(q.size() == count + 1 && q.getEntries().stream().anyMatch(row -> row.displayTarget().equals(recent.target())
+                                && !row.entryId.equals(recent.entryId()) && row.getCount() == recent.count()),
+                        "Reorder submits exactly one fresh order at the original quantity from the overview");
                 return;
             }
             default -> {
@@ -3105,11 +3144,21 @@ public final class RtsDevE2EHarness {
                 "No new order, selection change or automatic start after " + step);
     }
 
-    private int homeRowY(int index) {
-        int[] box = probe.getPanelBoundsMc();
-        int w = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiX(box[2], probe.width);
-        int h = com.gtnhrts.ui.glass.UiScaleFrame.fromMcGuiY(box[3], probe.height);
-        return Math.max(30, Math.min(38, h / 18)) + (w < 604 || h < 379 ? 34 : 0) + 68 + index * 44;
+    private IWidget commanderPanel() {
+        return ((ModularScreen) commanderField(commanderField(probe, "commander"), "screen")).getMainPanel();
+    }
+
+    private void clickHomeRow(String id, int index, int offset, int button) {
+        var list = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualRows")
+                && id.equals(commanderField(w, "id"))).findFirst().orElseThrow();
+        clickControl(list.getChildren().get(index), offset, button);
+    }
+
+    private void clickToolbarIcon(int width, int height, boolean right) {
+        var control = commanderPanel().getChildren().stream().filter(ButtonWidget.class::isInstance)
+                .filter(w -> w.getArea().width == width && w.getArea().height == height)
+                .min(java.util.Comparator.comparingInt(w -> right ? -w.getArea().x : w.getArea().x)).orElseThrow();
+        clickControl(control, 0, 0);
     }
 
     private void clickPatternEditor(double column, int fromTop) {
@@ -3124,12 +3173,10 @@ public final class RtsDevE2EHarness {
         clickCommanderAt(x, y, 0);
     }
 
-    /** Uses the actual Minecraft screen event path and virtual GUI scale, including releases. */
-    private void clickCommander(int fromLeft, int fromTop, int button) {
-        int[] box = probe.getPanelBoundsMc();
-        int x = box[0] + (fromLeft < 0 ? box[2] : 0) + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiX(fromLeft, probe.width);
-        int y = box[1] + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(fromTop, probe.height);
-        clickCommanderAt(x, y, button);
+    private void clickControl(IWidget control, int offset, int button) {
+        var area = control.getArea();
+        int x = area.x + (offset == 0 ? area.width / 2 : offset > 0 ? offset : area.width + offset);
+        clickCommanderAt(UiScaleFrame.toMcGuiX(x, probe.width), UiScaleFrame.toMcGuiY(area.y + area.height / 2d, probe.height), button);
     }
 
     private void clickCommanderAt(int x, int y, int button) {

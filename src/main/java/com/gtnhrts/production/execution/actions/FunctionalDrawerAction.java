@@ -39,7 +39,6 @@ final class FunctionalDrawerAction {
     private Predicate<Minecraft> pending;
     private FluidExchange liquid;
     private FunctionalDrawer.Tank tank;
-    private FunctionalDrawer.RepeatGuard sweep;
     private ItemStack batch;
     private int hotbar = -1, remaining, ticks, wait, attempts;
     private String failure = "";
@@ -54,7 +53,6 @@ final class FunctionalDrawerAction {
         this.expected = expected;
         this.clicks = clicks;
         previousHotbar = mc.thePlayer.inventory.currentItem;
-        sweep = new FunctionalDrawer.RepeatGuard(serverTick(mc));
     }
 
     static FunctionalDrawerAction liquid(Minecraft mc, BlockPos3 pos, TileEntity host, int selected, ItemStack expected,
@@ -113,11 +111,6 @@ final class FunctionalDrawerAction {
         };
     }
 
-    private static long serverTick(Minecraft mc) {
-        return mc.getNetHandler() instanceof FunctionalDrawer.ServerTime time
-                ? time.gtnhrts$lastServerTick() : Long.MIN_VALUE;
-    }
-
     String failure() { return failure; }
 
     void cancel(Minecraft mc) {
@@ -159,7 +152,6 @@ final class FunctionalDrawerAction {
                 return Status.DONE;
             }
             ticks = wait = 0;
-            sweep = new FunctionalDrawer.RepeatGuard(serverTick(mc));
         }
         if (!clicks.isIdle()) {
             clicks.tick(mc);
@@ -168,7 +160,6 @@ final class FunctionalDrawerAction {
         if (inventory.getItemStack() != null)
             throw new ClickReceipts.Hold(zhEn("抽屉操作前光标不为空", "Clear the cursor before using the drawer"));
         if (++ticks > 400) return fail(mc, zhEn("无法到达抽屉正面或确认双击间隔", "Could not confirm reach or drawer click interval"));
-        boolean safeInterval = sweep.elapsed(serverTick(mc));
         if (batch == null) {
             int source = selected;
             if (source < 0) {
@@ -198,7 +189,7 @@ final class FunctionalDrawerAction {
                 }
                 if (hotbar < 0) return fail(mc, zhEn("分组存入需要空快捷栏", "An empty hotbar slot is needed to split the stack"));
                 var window = player.inventoryContainer;
-                clicks.enqueueMoveExact(window, window.getSlotFromInventory(inventory, source),
+                clicks.enqueueStorageMove(window, window.getSlotFromInventory(inventory, source),
                         window.getSlotFromInventory(inventory, hotbar), batch.stackSize);
             } else if (source >= 9) {
                 if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, source, 8))
@@ -213,7 +204,7 @@ final class FunctionalDrawerAction {
                 || TaskManager.isReservedProductionHotbarSlot(hotbar))
             return fail(mc, zhEn("物品或抽屉槽位已变化", "Stack or drawer slot changed"));
         // If there is any other matching stack (including a split remainder), wait for two real time updates.
-        if (liquid == null && !safeInterval) {
+        if (liquid == null && !FunctionalDrawer.canActivate(mc, pos, ticks)) {
             for (int i = 0; i < 36; i++) {
                 ItemStack other = inventory.mainInventory[i];
                 if (i != hotbar && other != null && batch.isItemEqual(other)) return Status.RUNNING;

@@ -323,7 +323,7 @@ public final class UnifiedCommandDock {
             CommanderSkin.primary(pal, consoleBtnX, consoleBtnY, conW, h, hover);
             int tx = consoleBtnX + Math.max(2, (conW - font.getStringWidth(conLbl)) / 2);
             font.drawString(conLbl, tx, consoleBtnY + Math.max(1, (h - font.FONT_HEIGHT) / 2),
-                    CommanderSkin.buttonInk(true));
+                    CommanderSkin.primaryInk(pal, true));
             rx -= 3;
         }
 

@@ -111,7 +111,10 @@ final class DeviceGrid extends VirtualGrid<Group> {
                 int icoCol = removed ? RtsTheme.withAlpha(p.muted, 0.50f) : p.muted;
                 RtsIcons.draw(placeholderIcon(tile.first()), w / 2d, h / 2d, w - 10, icoCol);
             }
-            if (over) hover.accept(tile);
+            if (over) {
+                k.ui.hoverItem(null, current.stack);
+                hover.accept(tile);
+            }
         }, mouse -> {
             // Scroll animations can advance between the last draw and the press.
             var live = at(cell);

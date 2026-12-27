@@ -92,6 +92,9 @@ class PersistentQueueTest {
         assertFalse(queue.moveEntry(2, 1));
         assertFalse(queue.moveEntry(0, 3));
         assertFalse(queue.moveEntry(3, 0));
+        assertEquals(2, queue.pendingEdge(3, true));
+        assertEquals(3, queue.pendingEdge(2, false));
+        assertEquals(1, queue.pendingEdge(1, false));
         assertTrue(queue.setCountByEntryId(first.entryId, 9));
         assertSame(plan, locked.getLastPlan());
         assertNull(third.getLastPlan());
@@ -99,12 +102,17 @@ class PersistentQueueTest {
         assertSame(last, queue.getSelectedEntry());
         assertEquals(List.of(first, locked, last, third), queue.getEntries());
         queue.adjustCount(2, 1);
+        assertFalse(queue.reviseOrderTotal(locked.entryId, 0));
+        assertTrue(queue.reviseOrderTotal(locked.entryId, 1));
+        assertTrue(queue.reviseOrderTotal(locked.entryId, 20));
+        assertSame(locked, queue.getEntries().get(1));
         var restored = new ProductionQueue();
         restored.useQueueWorld(file);
         assertEquals(last.entryId, restored.getSelectedEntry().entryId);
         assertEquals(5, restored.getSelectedEntry().getCount());
         assertEquals(9, restored.getEntries().get(0).getCount());
         assertEquals(locked.entryId, restored.getEntries().get(1).entryId);
+        assertEquals(20, restored.getEntries().get(1).getCount());
     }
 
     @Test void chosenOreEquivalentIsDisplayedWithoutRetargetingTheOrder() {

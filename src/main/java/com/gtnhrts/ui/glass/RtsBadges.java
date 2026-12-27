@@ -44,7 +44,8 @@ public final class RtsBadges {
     public static void drawFit(Badge badge, double cx, double cy, double maxW, double maxH,
                                int spriteTint, int fallbackTint) {
         if (badge == null || maxW <= 1.0 || maxH <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
-        ForgeIcons.draw(badge, cx, cy, maxW, maxH, spriteTint, fallbackTint);
+        int alpha = ((spriteTint >>> 24) * (fallbackTint >>> 24) + 127) / 255;
+        RtsIcons.draw(badge.fallback, cx, cy, Math.min(maxW, maxH), (fallbackTint & 0xFFFFFF) | (alpha << 24));
     }
 
     public static Badge fromPixelIcon(RtsPixelIcons.PixelIcon icon) {

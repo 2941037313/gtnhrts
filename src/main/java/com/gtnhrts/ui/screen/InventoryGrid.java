@@ -107,6 +107,7 @@ final class InventoryGrid extends Grid {
             icon.paintedOffset = offset();
             if (entry == null) return;
             if (over) {
+                icon.hover(k.ui);
                 CommanderSkin.inventoryHover(1, 1, w - 2, h - 2);
                 hover.accept(entry);
             }
@@ -189,6 +190,8 @@ final class InventoryGrid extends Grid {
 
         boolean hasContent() { return stack != null || liquid != null; }
 
+        void hover(LiquidWidgets ui) { ui.hoverItem(key, stack); }
+
         void showDevice(ItemStack device) {
             key = null;
             liquid = null;
@@ -226,7 +229,10 @@ final class InventoryGrid extends Grid {
                     backpackSlot(k.colors, 0, 0, w, h, over, currentHotbar, fits);
                     if (!ItemStack.areItemStacksEqual(stack, painted[0]))
                         painted[0] = stack == null ? null : stack.copy();
-                    if (over && stack != null) hover.accept(stack);
+                    if (over && stack != null) {
+                        k.ui.hoverItem(null, stack);
+                        hover.accept(stack);
+                    }
                 }, mouse -> {
                     if (ItemStack.areItemStacksEqual(painted[0], source.apply(index))) press.accept(index, mouse);
                 });

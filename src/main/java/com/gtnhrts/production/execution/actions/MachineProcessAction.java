@@ -938,6 +938,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return run.castingSwitch != null || run.watchingMold() || fluid != null && fluid.watchMold && fluid.sent > 0;
     }
 
+    public boolean canFinishLoading() {
+        return phase == Phase.INSERT_INPUTS && run.boundLine == null && !meteringCell() && !hasPendingTransfer()
+                && solid == null && fluid == null && clicker.isIdle() && run.hasRemainingInputsToLoad();
+    }
+
     public boolean hasPendingTransfer() {
         return localRefresh != null || refreshedCursor != null || run.interruptedTransfer != null || run.outputDrainReceipt != null
                 || solid != null && solid.attempted || fluid != null && fluid.sent > 0
@@ -2820,7 +2825,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                            int amount, int reserved) {
         if (!src.canTakeStack(mc.thePlayer)) throw unresolved("原料来源槽不可取");
         solid = new MachineTransfer.Solid(mc.thePlayer.inventory, kind, dst, src.getStack(), key, amount, reserved);
-        clicker.enqueueMoveExact(open, src, dst, amount);
+        if (kind == Kind.INPUT || kind == Kind.FUEL) {
+            clicker.enqueueDeposit(open, src, dst, amount);
+            solid.dispatch(mc, open, clicker);
+        } else clicker.enqueueMoveExact(open, src, dst, amount);
     }
 
     private void trackTake(Minecraft mc, Slot src, Kind kind, ItemKey key, int requested) {
@@ -2928,9 +2936,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         if (!solid.attempted) throw unresolved("未能确认机器点击已发送");
         Slot slot = open.getSlot(solid.machineSlot);
-        // 保留原投料和拔模同步时间，其他成功收取可在 S32 到达后继续下一格。
+        // 已核对两端的普通投料无需继续等固定帧数。模具更换还依赖液槽同步。
         int delay = switch (solid.kind) {
-            case INPUT, FUEL -> 3;
+            case INPUT, FUEL -> solid.witnessedTransfer(solid.requested) ? 0 : 3;
             case TOOL_OUT -> 5;
             default -> 0;
         };

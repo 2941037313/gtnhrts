@@ -37,7 +37,31 @@ public final class FunctionalDrawer {
 
     /** Only server time can rule out a second activation within the drawer's ten-tick sweep window. */
     public interface ServerTime {
-        long gtnhrts$lastServerTick();
+        Activations gtnhrts$drawerActivations();
+    }
+
+    /** One connection's recent block activations. Left-click withdrawals never arm a double deposit. */
+    public static final class Activations {
+        private final java.util.Map<BlockPos3, RepeatGuard> recent = new java.util.HashMap<>();
+        private long lastTick = Long.MIN_VALUE;
+
+        public synchronized void sent(BlockPos3 pos) {
+            recent.put(pos, new RepeatGuard(lastTick));
+        }
+
+        public synchronized void update(long tick) {
+            lastTick = tick;
+            recent.values().removeIf(guard -> guard.elapsed(tick));
+        }
+
+        public synchronized boolean ready(BlockPos3 pos) {
+            return !recent.containsKey(pos);
+        }
+    }
+
+    public static boolean canActivate(Minecraft mc, BlockPos3 pos, int waited) {
+        return mc.getNetHandler() instanceof ServerTime time
+                ? time.gtnhrts$drawerActivations().ready(pos) : waited >= 12;
     }
 
     public static final class RepeatGuard {

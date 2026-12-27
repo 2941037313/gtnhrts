@@ -23,6 +23,26 @@ class MultiblockTransfersTest {
                 List.of(new BlockPos3(x, 64, 1)), List.of(DRAIN));
     }
 
+    @Test void controllerNeverActsAsItsOwnOrAnotherMachinesPort() {
+        var left = furnace(0);
+        var right = furnace(2);
+        var stale = WorldStation.gtMultiblock(left.pos, left.machineId, "EBF", 3, 1000, 2801, false,
+                List.of(), List.of(left.pos, right.pos, FEED), List.of(), List.of(), List.of());
+        var members = List.of(stale, right);
+        assertFalse(attached(stale, left.pos, Port.INPUT_BUS));
+        assertFalse(verifiedOwners(members, right.pos, Port.INPUT_BUS, member -> true));
+        assertTrue(verifiedOwners(members, FEED, Port.INPUT_BUS, member -> true));
+    }
+
+    @Test void openingBarrelChangesOnlyLidBit() {
+        for (int face = 0; face < 6; face++) {
+            assertTrue(OpeningInventory.lidOpened(face, face | 8, 27, 27));
+            assertFalse(OpeningInventory.lidOpened(face, face | 8, 27, 54));
+            assertFalse(OpeningInventory.lidOpened(face, (face ^ 1) | 8, 27, 27));
+            assertFalse(OpeningInventory.lidOpened(face, face, 27, 27));
+        }
+    }
+
     @Test void recoveryChecksAllOwnersBeforeTouchingACommonPort() {
         var first = furnace(0);
         var second = furnace(2);

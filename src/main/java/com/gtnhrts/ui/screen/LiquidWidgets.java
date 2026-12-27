@@ -125,6 +125,7 @@ public final class LiquidWidgets {
         public boolean blockedByModal;
         public boolean clearButtonVisible;
         public Runnable onEnter;
+        public Runnable onEscape;
         public Runnable onChange;
 
         private String lastSyncedValue;
@@ -499,7 +500,23 @@ public final class LiquidWidgets {
     private final Map<String, Float> chevronAnims = new HashMap<>();
     private PopupState activePopup;
 
+    // A recycled row may represent a different stack after scrolling. Only the top layer of
+    // the current frame supplies a shortcut target. Resolve missing icons on key press.
+    record HoveredItem(ItemKey key, ItemStack stack, ItemKey parent) {}
+    private HoveredItem hoveredItem;
+
+    void hoverItem(ItemKey key, ItemStack stack) {
+        hoverItem(key, stack, null);
+    }
+
+    void hoverItem(ItemKey key, ItemStack stack, ItemKey parent) {
+        if (key != null || stack != null) hoveredItem = new HoveredItem(key, stack, parent);
+    }
+
+    HoveredItem hoveredItem() { return hoveredItem; }
+
     public void beginFrame() {
+        hoveredItem = null;
         long now = System.nanoTime();
         if (lastFrameNs == 0L) {
             frameDt = 0.016f;
@@ -556,6 +573,7 @@ public final class LiquidWidgets {
      * 滚动区域与文本输入框，确保鼠标点击绝不会穿透模态窗。
      */
     public void beginModalLayer() {
+        hoveredItem = null;
         searchOverlay = null;
         modalHitStart = hits.size();
         modalSliderStart = sliders.size();
@@ -575,6 +593,7 @@ public final class LiquidWidgets {
         searchOverlay = new HitZone(x, y, w, h, null, null);
         searchHitStart = hits.size();
         if (isOverSearchOverlay(mx, my)) {
+            hoveredItem = null;
             deferredTooltipText = null;
             deferredTooltipSub = null;
         }
@@ -1112,6 +1131,7 @@ public final class LiquidWidgets {
         if (keyCode == Keyboard.KEY_ESCAPE) {
             target.allSelected = false;
             setFocusedInputId(null);
+            if (target.onEscape != null) target.onEscape.run();
             return true;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
@@ -1328,7 +1348,7 @@ public final class LiquidWidgets {
         int fg;
         if (primaryStyle) {
             CommanderSkin.primary(pal, x, y, w, h, hover || open);
-            fg = CommanderSkin.buttonInk(true);
+            fg = CommanderSkin.primaryInk(pal, true);
         } else {
             if (quiet) {
                 if (hover || open) LiquidGlassRenderer.drawRoundedRect(x, y, w, h, 5, pal.hover);
@@ -1674,7 +1694,7 @@ public final class LiquidWidgets {
         int textCol;
         if ("primary".equals(variant)) {
             CommanderSkin.primary(pal, x, y, w, h, hover);
-            textCol = CommanderSkin.buttonInk(true);
+            textCol = CommanderSkin.primaryInk(pal, true);
         } else if ("on".equals(variant)) {
             if (iconOnly) CommanderSkin.iconButton(pal, x, y, w, h, hover, true, true);
             else CommanderSkin.tile(pal, x, y, w, h, hover, true);
