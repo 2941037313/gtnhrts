@@ -30,5 +30,8 @@ public interface IBlockOpener {
 
     String statusText();
 
+    /** 若窗口在调用前已经打开并直接复用（未经过本 tick 的右键发包），返回 {@code true} 以便合并本地阶段。 */
+    default boolean openedImmediately() { return false; }
+
     default void cancel(Minecraft mc) {}
 }

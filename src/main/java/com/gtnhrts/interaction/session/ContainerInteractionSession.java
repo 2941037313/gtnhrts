@@ -44,7 +44,8 @@ public final class ContainerInteractionSession implements IInteractionSession {
             public boolean isWindowStillValid(Minecraft mc, Container expected) {
                 if (mc == null || mc.thePlayer == null || expected == null) return false;
                 if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
-                return mc.thePlayer.openContainer == expected && expected.windowId > 0;
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                return open == expected && expected.windowId > 0;
             }
 
             @Override
@@ -59,7 +60,9 @@ public final class ContainerInteractionSession implements IInteractionSession {
 
             @Override
             public boolean hasCursorItem(Minecraft mc) {
-                return mc != null && mc.thePlayer != null && mc.thePlayer.inventory.getItemStack() != null;
+                return mc != null && mc.thePlayer != null
+                        && mc.thePlayer.inventory != null
+                        && mc.thePlayer.inventory.getItemStack() != null;
             }
 
             @Override
@@ -99,9 +102,10 @@ public final class ContainerInteractionSession implements IInteractionSession {
     private final IBlockOpener opener;
     private final ContainerInteractionScript script;
     private final RuntimeBridge runtime;
-    private final GuiClickDriver clicks = new GuiClickDriver();
+    private final GuiClickDriver clicks;
     private final int syncTimeoutTicks;
     private final int settleTimeoutTicks;
+    private boolean coalescedLocalPhases;
 
     private Phase phase = Phase.OPENING;
     private Container window;
@@ -114,12 +118,25 @@ public final class ContainerInteractionSession implements IInteractionSession {
 
     public ContainerInteractionSession(BlockPos3 targetPos, IBlockOpener opener, ContainerInteractionScript script,
                                        RuntimeBridge runtime, int syncTimeoutTicks, int settleTimeoutTicks) {
+        this(targetPos, opener, script, runtime, new GuiClickDriver(), syncTimeoutTicks, settleTimeoutTicks);
+    }
+
+    public ContainerInteractionSession(BlockPos3 targetPos, IBlockOpener opener, ContainerInteractionScript script,
+                                       RuntimeBridge runtime, GuiClickDriver clicks,
+                                       int syncTimeoutTicks, int settleTimeoutTicks) {
         this.targetPos = targetPos;
         this.opener = Objects.requireNonNull(opener, "opener");
         this.script = Objects.requireNonNull(script, "script");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
+        this.clicks = Objects.requireNonNull(clicks, "clicks");
         this.syncTimeoutTicks = Math.max(1, syncTimeoutTicks);
         this.settleTimeoutTicks = Math.max(1, settleTimeoutTicks);
+    }
+
+    /** 启用后允许在同一 tick 内连续跨过纯本地、无发包的阶段切换（例如复用已开工作台窗口、空网格快速收尾）。 */
+    public ContainerInteractionSession withCoalescedLocalPhases(boolean enabled) {
+        this.coalescedLocalPhases = enabled;
+        return this;
     }
 
     public Phase phase() {
@@ -141,15 +158,26 @@ public final class ContainerInteractionSession implements IInteractionSession {
     @Override
     public State tick(Minecraft mc) {
         if (phase == Phase.FINISHED) return State.FINISHED;
-        phaseTicks++;
+        int maxSteps = coalescedLocalPhases ? 5 : 1;
+        for (int step = 0; step < maxSteps && phase != Phase.FINISHED; step++) {
+            Phase before = phase;
+            phaseTicks++;
 
-        switch (phase) {
-            case OPENING -> tickOpening(mc);
-            case WAITING_SYNC -> tickWaitingSync(mc);
-            case OPERATING -> tickOperating(mc);
-            case SETTLING_RECEIPTS -> tickSettling(mc);
-            case CLOSING -> tickClosing(mc);
-            case FINISHED -> {}
+            switch (phase) {
+                case OPENING -> tickOpening(mc);
+                case WAITING_SYNC -> tickWaitingSync(mc);
+                case OPERATING -> tickOperating(mc);
+                case SETTLING_RECEIPTS -> tickSettling(mc);
+                case CLOSING -> tickClosing(mc);
+                case FINISHED -> {}
+            }
+            if (!coalescedLocalPhases || phase == before || phase == Phase.FINISHED
+                    || !clicks.isIdle() || runtime.hasUnsettledReceipts()) {
+                break;
+            }
+            if (before == Phase.OPENING && !opener.openedImmediately()) {
+                break;
+            }
         }
         return phase == Phase.FINISHED ? State.FINISHED : State.RUNNING;
     }
@@ -365,7 +393,8 @@ public final class ContainerInteractionSession implements IInteractionSession {
         if (phase == Phase.OPENING) opener.cancel(mc);
         script.onCancel(mc);
         clicks.clear();
-        if (!runtime.hasCursorItem(mc) && !runtime.hasUnsettledReceipts()) {
+        if (window != null && !script.keepWindowOpenOnCancel(mc)
+                && !runtime.hasCursorItem(mc) && !runtime.hasUnsettledReceipts()) {
             runtime.closeWindowSafely(mc);
         }
         finishFail(InteractionFailure.CANCELED, "Session canceled");

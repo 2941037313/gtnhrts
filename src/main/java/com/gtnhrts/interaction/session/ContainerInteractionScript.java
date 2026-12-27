@@ -70,6 +70,9 @@ public interface ContainerInteractionScript {
     /** 操作成功后是否应保持窗口打开（例如工作台连续复用）；默认关闭服务端容器。 */
     default boolean keepWindowOpenOnSuccess() { return false; }
 
+    /** 被取消时是否应保留窗口（例如合成格仍有未收回物品，需移交玩家手动处理）；默认允许安全关窗。 */
+    default boolean keepWindowOpenOnCancel(Minecraft mc) { return false; }
+
     /** 正常完成并全部回执结算后，构造最终实移账单。 */
     InteractionResult buildSuccessResult(BlockPos3 targetPos);
 

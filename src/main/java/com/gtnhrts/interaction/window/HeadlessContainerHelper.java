@@ -154,7 +154,7 @@ public final class HeadlessContainerHelper {
     }
 
     private static boolean preserveWindow(Minecraft mc) {
-        if (mc.thePlayer.inventory.getItemStack() == null
+        if ((mc.thePlayer.inventory == null || mc.thePlayer.inventory.getItemStack() == null)
                 && !ClickReceipts.live().owns(mc.thePlayer.openContainer)) return false;
         requestPlayerHandoff(mc);
         return true;

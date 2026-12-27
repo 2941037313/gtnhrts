@@ -4,6 +4,12 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
+import com.gtnhrts.interaction.IInteractionSession;
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.InteractionResult;
+import com.gtnhrts.interaction.open.IBlockOpener;
+import com.gtnhrts.interaction.session.ContainerInteractionScript;
+import com.gtnhrts.interaction.session.ContainerInteractionSession;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.interaction.click.ClickPrediction;
@@ -134,7 +140,6 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private enum Phase {
-        WALK_AND_OPEN,
         CLEAR_GRID,
         FILL_GRID,
         TAKE_RESULT,
@@ -146,6 +151,7 @@ public final class CraftStationAction implements IExecutionStep {
     private final WorldStation station; // null 表示使用玩家背包自带的 2x2 合成格
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
+    private ContainerInteractionSession session;
     private int gridReopens;
     private int missingToolTicks;
     private int replacementAtBatch = -1;
@@ -154,7 +160,7 @@ public final class CraftStationAction implements IExecutionStep {
     private final boolean reuseAlreadyOpen;
     private boolean keepOpenOnDone;
 
-    private Phase phase;
+    private Phase phase = Phase.CLEAR_GRID;
     private int batchesCompleted;
     private CraftInputPlan inputPlan;
     private int fillAttempts;
@@ -235,7 +241,8 @@ public final class CraftStationAction implements IExecutionStep {
                 missing += MachineTransfer.count(entry.getValue(), held) - MachineTransfer.count(slot.getStack(), held);
             }
             if (missing != held.stackSize) return null;
-        } else if (phase == Phase.WALK_AND_OPEN || stage.recipe.inputs.stream().noneMatch(spec -> matchesSpec(held, spec))) {
+        } else if (session.phase() == ContainerInteractionSession.Phase.OPENING
+                || stage.recipe.inputs.stream().noneMatch(spec -> matchesSpec(held, spec))) {
             return null;
         }
         clicker.clear();
@@ -285,9 +292,21 @@ public final class CraftStationAction implements IExecutionStep {
         this.station = stage.station;
         this.reuseAlreadyOpen = reuseAlreadyOpen;
         this.keepOpenOnDone = keepOpenOnDone;
-        this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint) : null;
-        this.phase = station != null ? Phase.WALK_AND_OPEN : Phase.CLEAR_GRID;
         this.clicker.setFastBurstEnabled(true);
+        this.session = createSession();
+    }
+
+    private ContainerInteractionSession createSession() {
+        this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint) : null;
+        BlockPos3 targetPos = station != null ? station.pos : null;
+        return new ContainerInteractionSession(
+                targetPos,
+                new CraftWindowOpener(),
+                new CraftScript(),
+                new CraftRuntimeBridge(),
+                this.clicker,
+                60,
+                140).withCoalescedLocalPhases(true);
     }
 
     public CraftStationAction withNextTargetHint(BlockPos3 hint) {
@@ -325,6 +344,7 @@ public final class CraftStationAction implements IExecutionStep {
         }
         bindWindow(previous.window);
         phase = Phase.CLEAR_GRID;
+        this.session = createSession();
     }
 
     public boolean isReusingAlreadyOpen() {
@@ -333,6 +353,13 @@ public final class CraftStationAction implements IExecutionStep {
 
     public WorldStation getStation() {
         return station;
+    }
+
+    private boolean canReopenOnWindowLoss(Minecraft mc) {
+        return station != null && !aeGrid() && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                && activeContainer(mc) == null && !unsettled() && gridReopens < 2
+                && (mc.thePlayer.inventory == null || mc.thePlayer.inventory.getItemStack() == null)
+                && (phase == Phase.CLEAR_GRID || phase == Phase.FILL_GRID || phase == Phase.TAKE_RESULT);
     }
 
     @Override
@@ -347,84 +374,82 @@ public final class CraftStationAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        if (window != null) {
-            if (HeadlessContainerHelper.isPlayerOwnedWindow(mc))
-                throw new ClickReceipts.Hold("合成窗口已交还玩家，请核对持物和合成格");
-            Container current = activeContainer(mc);
-            if (current != window || window.windowId != windowId) {
-                // Never settle on a replacement container, even one carrying the same window number.
-                if (station == null || aeGrid() || current != null || unsettled() || gridReopens >= 2
-                        || mc.thePlayer.inventory.getItemStack() != null
-                        || !(phase == Phase.CLEAR_GRID || phase == Phase.FILL_GRID || phase == Phase.TAKE_RESULT)) {
-                    throw new ClickReceipts.Hold("合成窗口已变化，请核对背包、合成格和光标物品");
-                }
-                gridReopens++;
-                window = null;
-                walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
-                phase = Phase.WALK_AND_OPEN;
-            } else if (aeGrid() && phase != Phase.CLEAR_GRID && !terminalUnavailable
-                    && !terminal.matches(mc, current, station.pos)) {
-                throw new ClickReceipts.Hold("AE2 合成终端或无线连接已变化，请核对合成格");
-            }
+        if (session.tick(mc) != IInteractionSession.State.FINISHED) {
+            return Status.RUNNING;
         }
-        if (pickup != null) {
-            Status status = confirmPickup(mc);
-            if (pickup != null || status != Status.RUNNING) return status;
+        InteractionResult res = session.result();
+        if (res != null && res.isOk()) {
+            return Status.DONE;
         }
-
-        // Clearing an empty grid, recognising a complete recipe and closing an empty
-        // window are local checks. Do not spend a network tick on each phase change.
-        for (int i = 0; i < 4; i++) {
-            Phase before = phase;
-            Status status = advance(mc);
-            if (status != Status.RUNNING || phase == before || pickup != null || !clicker.isIdle()
-                    || !failureReason.isEmpty() || aeGrid()
-                    || ClickReceipts.live().unsettled() || before == Phase.WALK_AND_OPEN && !reuseAlreadyOpen)
-                return status;
+        InteractionFailure code = res != null && res.failure() != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
+        String detail = res != null && !res.detail().isEmpty() ? res.detail() : failureReason;
+        if (code == InteractionFailure.WINDOW_CHANGED && window != null && canReopenOnWindowLoss(mc)) {
+            gridReopens++;
+            window = null;
+            phase = Phase.CLEAR_GRID;
+            session = createSession();
+            return Status.RUNNING;
         }
-        return Status.RUNNING;
+        if (code == InteractionFailure.RECEIPT_UNCERTAIN || (code == InteractionFailure.WINDOW_CHANGED && window != null)) {
+            throw new ClickReceipts.Hold(detail.isEmpty() ? "合成窗口已变化，请核对背包、合成格和光标物品" : detail);
+        }
+        if (!detail.isEmpty()) failureReason = detail;
+        return Status.FAILED;
     }
 
-    private Status advance(Minecraft mc) {
-        switch (phase) {
-            case WALK_AND_OPEN: {
-                if (reuseAlreadyOpen) {
-                    Container already = HeadlessContainerHelper.getOpenServerContainer(mc);
-                    if (already != null && aeGrid() == UnifiedStorageBridge.isAe2MonitorableContainer(already)) {
-                        ContainerSlotAdapter existingSlots = ContainerSlotAdapter.inspect(already, station, null);
-                        if (existingSlots.craftGridSlots.size() >= 9 && existingSlots.craftResultSlot != null) {
-                            bindWindow(already);
-                            phase = Phase.CLEAR_GRID;
-                            return Status.RUNNING;
-                        }
-                    }
-                }
-                Status st = walkAction.tick(mc);
-                if (st == Status.FAILED) {
-                    terminalUnavailable = aeGrid();
-                    failureReason = walkAction.getFailureReason();
-                    return Status.FAILED;
-                }
-                if (st == Status.DONE) {
-                    if (aeGrid()) {
-                        Container open = activeContainer(mc);
-                        if (!UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                            terminalUnavailable = true;
-                            failureReason = RtsI18n.zhEn("未打开 AE2 合成终端", "Could not open the AE2 crafting terminal.");
-                            return Status.FAILED;
-                        }
-                    }
-                    bindWindow(activeContainer(mc));
-                    phase = Phase.CLEAR_GRID;
-                }
-                return Status.RUNNING;
-            }
+    /** 兼容背包 2x2（windowId == 0）与实体工作台/AE2 终端（windowId > 0）的运行时端口。 */
+    private final class CraftRuntimeBridge implements ContainerInteractionSession.RuntimeBridge {
+        @Override
+        public boolean isWindowStillValid(Minecraft mc, Container expected) {
+            if (mc == null || mc.thePlayer == null || expected == null) return false;
+            if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+            return activeContainer(mc) == expected && (station == null || expected.windowId > 0);
+        }
 
-            case CLEAR_GRID: {
+        @Override
+        public boolean isWaitingWindowSync(Container window) {
+            return false;
+        }
+
+        @Override
+        public boolean hasUnsettledReceipts() {
+            return ClickReceipts.live().unsettled();
+        }
+
+        @Override
+        public boolean hasCursorItem(Minecraft mc) {
+            return mc != null && mc.thePlayer != null
+                    && mc.thePlayer.inventory != null
+                    && mc.thePlayer.inventory.getItemStack() != null;
+        }
+
+        @Override
+        public boolean tickClicks(Minecraft mc, GuiClickDriver clicks) {
+            return clicks.tick(mc);
+        }
+
+        @Override
+        public void closeWindowSafely(Minecraft mc) {
+            if (station != null) {
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+            }
+        }
+    }
+
+    /** 统一处理：工作台续窗复用、寻路开窗、以及背包 2x2 合成前的旧容器清理与回退同步。 */
+    private final class CraftWindowOpener implements IBlockOpener {
+        private final WalkAndOpenOpener walkOpener = walkAction != null ? WalkAndOpenOpener.of(walkAction) : null;
+        private Container opened;
+        private boolean immediate;
+        private InteractionFailure failCode;
+        private String failDetail = "";
+
+        @Override
+        public Status tick(Minecraft mc) {
+            if (station == null) {
                 // 执行玩家自身背包 2x2 合成（windowId == 0）前，先清空光标并安全关闭残留的外部服务端容器，防止点击包被服务端拒收
                 if (BatchSafetyPolicy.requiresClosingOpenServerContainerForInv2x2(
-                        station == null,
-                        HeadlessContainerHelper.isServerContainerOpen(mc))) {
+                        true, HeadlessContainerHelper.isServerContainerOpen(mc))) {
                     Container lingering = mc.thePlayer.openContainer;
                     if (!clicker.isIdle() || (lingering != null && !clicker.ensureCursorEmpty(mc, lingering))) {
                         clicker.tick(mc);
@@ -433,7 +458,193 @@ public final class CraftStationAction implements IExecutionStep {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.RUNNING;
                 }
-                if (station == null && InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
+                if (InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
+                opened = mc.thePlayer.inventoryContainer;
+                immediate = true;
+                return Status.OPENED;
+            }
+
+            if (window != null) {
+                opened = window;
+                immediate = true;
+                return Status.OPENED;
+            }
+            if (reuseAlreadyOpen) {
+                Container already = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (already != null && aeGrid() == UnifiedStorageBridge.isAe2MonitorableContainer(already)) {
+                    ContainerSlotAdapter existingSlots = ContainerSlotAdapter.inspect(already, station, null);
+                    if (existingSlots.craftGridSlots.size() >= 9 && existingSlots.craftResultSlot != null) {
+                        opened = already;
+                        immediate = true;
+                        return Status.OPENED;
+                    }
+                }
+            }
+            Status st = walkOpener.tick(mc);
+            if (st == Status.RUNNING) return Status.RUNNING;
+            if (st == Status.FAILED) {
+                terminalUnavailable = aeGrid();
+                failCode = walkOpener.failure();
+                failDetail = walkOpener.failureDetail();
+                return Status.FAILED;
+            }
+            Container open = activeContainer(mc);
+            if (aeGrid() && !UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                terminalUnavailable = true;
+                failCode = InteractionFailure.OPEN_TIMEOUT;
+                failDetail = RtsI18n.zhEn("未打开 AE2 合成终端", "Could not open the AE2 crafting terminal.");
+                return Status.FAILED;
+            }
+            opened = open;
+            immediate = false;
+            return Status.OPENED;
+        }
+
+        @Override public Container openedContainer(Minecraft mc) { return opened; }
+        @Override public InteractionFailure failure() { return failCode; }
+        @Override public String failureDetail() { return failDetail; }
+        @Override public boolean openedImmediately() { return immediate; }
+        @Override public String statusText() { return walkOpener != null ? walkOpener.statusText() : ""; }
+        @Override public void cancel(Minecraft mc) { if (walkOpener != null) walkOpener.cancel(mc); }
+    }
+
+    /** 合成业务脚本：把窗口生命周期托管给 {@link ContainerInteractionSession}，自身专注摆格、取成品与回执核对。 */
+    private final class CraftScript implements ContainerInteractionScript {
+        @Override
+        public void onWindowReady(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (window == null) bindWindow(open);
+            phase = Phase.CLEAR_GRID;
+        }
+
+        @Override
+        public boolean isTargetStillValid(Minecraft mc, Container open) {
+            if (window == null || open != window || window.windowId != windowId) return false;
+            if (aeGrid() && phase != Phase.CLEAR_GRID && !terminalUnavailable
+                    && !terminal.matches(mc, open, station.pos)) {
+                throw new ClickReceipts.Hold("AE2 合成终端或无线连接已变化，请核对合成格");
+            }
+            return true;
+        }
+
+        @Override
+        public boolean hasPendingTransfer() {
+            return true;
+        }
+
+        @Override
+        public ClickDispatch handlePendingClicks(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (pickup != null) {
+                Status status = confirmPickup(mc);
+                if (pickup != null || status != Status.RUNNING) {
+                    return status == Status.FAILED ? ClickDispatch.FAILED : ClickDispatch.CONSUMED;
+                }
+            }
+            if (!clicks.isIdle()) {
+                if (phase == Phase.FILL_GRID) {
+                    if (!fillMatches(beforeBurst)) {
+                        throw new ClickReceipts.Hold("填格连点前原料或目标格变化，请核对材料");
+                    }
+                    if (clicks.tick(mc)) {
+                        beforeBurst.replaceAll((slot, old) -> ItemStack.copyItemStack(slot.getStack()));
+                    }
+                } else {
+                    clicks.tick(mc);
+                }
+                return ClickDispatch.CONSUMED;
+            }
+            return ClickDispatch.UNHANDLED;
+        }
+
+        @Override
+        public StepState tickOpen(Minecraft mc, Container open, GuiClickDriver clicks) {
+            // Clearing an empty grid, recognising a complete recipe and closing an empty
+            // window are local checks. Do not spend a network tick on each phase change.
+            for (int i = 0; i < 4; i++) {
+                Phase before = phase;
+                if (phase == Phase.CLOSING) {
+                    return StepState.COMPLETE;
+                }
+                Status status = advance(mc);
+                if (status == Status.FAILED) {
+                    return StepState.FAILED;
+                }
+                if (phase == Phase.CLOSING) {
+                    return StepState.COMPLETE;
+                }
+                if (phase == before || pickup != null || !clicker.isIdle()
+                        || !failureReason.isEmpty() || aeGrid()
+                        || ClickReceipts.live().unsettled()) {
+                    return StepState.CONTINUE;
+                }
+            }
+            return phase == Phase.CLOSING ? StepState.COMPLETE : StepState.CONTINUE;
+        }
+
+        @Override
+        public StepState prepareClose(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (open == null || unsettled() || mc.thePlayer.inventory.getItemStack() != null) {
+                throw new ClickReceipts.Hold("结束合成前检测到未完成操作，请核对窗口和持物");
+            }
+            if (!terminalUnavailable) {
+                List<Slot> grid = inspectActive(mc, open).craftGridSlots;
+                if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(Slot::getHasStack)) {
+                    throw new ClickReceipts.Hold("结束合成前检测到余料或槽位变化，请核对合成格");
+                }
+            }
+            return failureReason.isEmpty() ? StepState.COMPLETE : StepState.FAILED;
+        }
+
+        @Override
+        public boolean keepWindowOpenOnSuccess() {
+            return keepOpenOnDone && failureReason.isEmpty();
+        }
+
+        @Override
+        public boolean keepWindowOpenOnCancel(Minecraft mc) {
+            return station != null && window != null
+                    && HeadlessContainerHelper.getOpenServerContainer(mc) == window
+                    && window.windowId == windowId
+                    && (unsettled() || inspectActive(mc, window).craftGridSlots.stream().anyMatch(Slot::getHasStack));
+        }
+
+        @Override
+        public void onCancel(Minecraft mc) {
+            if (keepWindowOpenOnCancel(mc)) {
+                HeadlessContainerHelper.requestPlayerHandoff(mc);
+            }
+        }
+
+        @Override
+        public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+            return InteractionResult.success(targetPos)
+                    .took(stage.recipe.primaryOutput, confirmedOutput())
+                    .build();
+        }
+
+        @Override
+        public InteractionFailure scriptFailure() {
+            if (needsStorageSpace) return InteractionFailure.INVENTORY_FULL;
+            if (terminalUnavailable) return InteractionFailure.OPEN_TIMEOUT;
+            return InteractionFailure.STOCK_SHORT;
+        }
+
+        @Override
+        public String scriptFailureDetail() {
+            return failureReason;
+        }
+
+        @Override
+        public String statusText() {
+            String where = station != null ? station.displayName
+                    : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2");
+            return RtsI18n.trf("gtnhrts.action.crafting",
+                    "Crafting on %s (%d/%dx %s)", where, batchesCompleted, stage.batches, stage.recipe.primaryOutput.displayName);
+        }
+    }
+
+    private Status advance(Minecraft mc) {
+        switch (phase) {
+            case CLEAR_GRID: {
                 Container open = activeContainer(mc);
                 if (open == null) {
                     failureReason = "Crafting station GUI closed unexpectedly";
@@ -549,9 +760,6 @@ public final class CraftStationAction implements IExecutionStep {
                             expectFill(move.getKey(), move.getValue(), fill.batches());
                             clicker.enqueueMultiSlotDistribute(open, move.getKey(), move.getValue(), fill.batches());
                         }
-                        if (!fillMatches(beforeBurst)) throw new ClickReceipts.Hold("批量填格前材料或目标格变化");
-                        dispatchNow(mc);
-                        beforeBurst.replaceAll((slot, old) -> ItemStack.copyItemStack(slot.getStack()));
                         return Status.RUNNING;
                     }
                 }
@@ -773,19 +981,8 @@ public final class CraftStationAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
-            case CLOSING: {
-                Container open = activeContainer(mc);
-                if (open == null || unsettled() || mc.thePlayer.inventory.getItemStack() != null)
-                    throw new ClickReceipts.Hold("结束合成前检测到未完成操作，请核对窗口和持物");
-                if (!terminalUnavailable) {
-                    List<Slot> grid = inspectActive(mc, open).craftGridSlots;
-                    if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(Slot::getHasStack))
-                        throw new ClickReceipts.Hold("结束合成前检测到余料或槽位变化，请核对合成格");
-                }
-                if (station != null && (!keepOpenOnDone || !failureReason.isEmpty()))
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
-            }
+            case CLOSING:
+                return Status.RUNNING;
         }
         return Status.RUNNING;
     }
@@ -1087,7 +1284,7 @@ public final class CraftStationAction implements IExecutionStep {
     @Override
     public String diagnosticDetail() {
         return "工作台 " + (station == null ? "背包" : station.pos) + " recipe=" + stage.recipe.recipeId
-                + " phase=" + phase + " batches=" + batchesCompleted + "/" + stage.batches
+                + " session=" + session.phase() + " phase=" + phase + " batches=" + batchesCompleted + "/" + stage.batches
                 + " fillAttempts=" + fillAttempts + " resultWait=" + resultWaitTicks
                 + " fillPending=" + (neiPending || !expectedFill.isEmpty()) + " pickupWait=" + pickupTicks
                 + " pickupLimit=" + (pickup == null ? 0 : pickup.limit);
@@ -1095,13 +1292,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
-            return walkAction.getStatusText();
-        }
-        String where = station != null ? station.displayName
-                : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2");
-        return RtsI18n.trf("gtnhrts.action.crafting",
-                "Crafting on %s (%d/%dx %s)", where, batchesCompleted, stage.batches, stage.recipe.primaryOutput.displayName);
+        return session.statusText();
     }
 
     @Override
@@ -1111,14 +1302,6 @@ public final class CraftStationAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
-            walkAction.cancel(mc);
-        } else if (station != null && window != null && HeadlessContainerHelper.getOpenServerContainer(mc) == window
-                && window.windowId == windowId) {
-            if (unsettled() || inspectActive(mc, window).craftGridSlots.stream().anyMatch(Slot::getHasStack))
-                HeadlessContainerHelper.requestPlayerHandoff(mc);
-            else HeadlessContainerHelper.closeServerContainerSafely(mc);
-        }
-        clicker.clear();
+        session.cancel(mc);
     }
 }

@@ -17,6 +17,12 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
+import com.gtnhrts.interaction.IInteractionSession;
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.InteractionResult;
+import com.gtnhrts.interaction.open.IBlockOpener;
+import com.gtnhrts.interaction.session.ContainerInteractionScript;
+import com.gtnhrts.interaction.session.ContainerInteractionSession;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TankContainerFill;
@@ -207,11 +213,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private enum Phase {
         INIT,
-        WIRELESS_OPEN,
-        BACKPACK_OPEN,
-        WALK_AND_OPEN,
-        FETCHING,
-        CLOSING,
+        CONTAINER_SESSION,
+        AE2_RECOVERING,
         DRAWER_WALK,
         DRAWER_FETCHING,
         BARREL_FETCHING,
@@ -220,10 +223,20 @@ public final class StorageFetchAction implements IExecutionStep {
         TANK_WORLD_FETCHING
     }
 
+    private enum OpenMode {
+        WALK,
+        WIRELESS,
+        BACKPACK,
+        BOUND
+    }
+
     private BlockPos3 chestPos;
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
+    private ContainerInteractionSession containerSession;
+    private boolean closeRequested;
+    private boolean reopenRequested;
     private ForgeDirection holderSide;
     private NativeGuiOpenAttempt<Container> holderWindow;
     private final java.util.Set<Integer> visitedHolders = new java.util.HashSet<>();
@@ -432,14 +445,14 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     public void pauseSplit() {
-        if (phase == Phase.FETCHING && !unconfirmed && !reconcileSolidMove
+        if (phase == Phase.CONTAINER_SESSION && fetchWindow != null && !unconfirmed && !reconcileSolidMove
                 && pendingBalance != null && clicker.hasQueuedOps()) pendingBalance.pauseSplit();
     }
 
     @Override
     public CursorReturn recoverCursor(Minecraft mc) {
-        if (phase != Phase.FETCHING || unconfirmed || reconcileSolidMove || pendingBalance == null
-                || lastSolidKey == null || directFetch || lastSolidKey.isFluid()) return null;
+        if (phase != Phase.CONTAINER_SESSION || fetchWindow == null || unconfirmed || reconcileSolidMove
+                || pendingBalance == null || lastSolidKey == null || directFetch || lastSolidKey.isFluid()) return null;
         var open = HeadlessContainerHelper.getOpenServerContainer(mc);
         var host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
         var held = mc.thePlayer.inventory.getItemStack();
@@ -456,13 +469,32 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (moved != countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove)
                         throw new ClickReceipts.Hold("归位后原箱和背包数量不符，请核对 " + lastSolidKey.displayName);
                     finishSplit(moved);
+                    failureReason = "";
+                    if (containerSession != null && containerSession.phase() == ContainerInteractionSession.Phase.FINISHED
+                            && fetchWindow != null) {
+                        startContainerSession(OpenMode.BOUND, fetchWindow);
+                    }
                 });
     }
 
     void bindFetchWindow(Container open) {
         fetchWindow = open;
-        phase = Phase.FETCHING;
         syncWaitTicks = 0;
+        startContainerSession(OpenMode.BOUND, open);
+    }
+
+    private void startContainerSession(OpenMode mode, Container boundWindow) {
+        closeRequested = false;
+        reopenRequested = false;
+        containerSession = new ContainerInteractionSession(
+                chestPos,
+                new FetchContainerOpener(mode, boundWindow),
+                new FetchScript(),
+                ContainerInteractionSession.RuntimeBridge.LIVE,
+                clicker,
+                60,
+                140).withCoalescedLocalPhases(true);
+        phase = Phase.CONTAINER_SESSION;
     }
 
     /** 手动暂停只收尾原窗口中已经拿起的物品。不能开窗、取下一组或代玩家清理光标。 */
@@ -760,14 +792,14 @@ public final class StorageFetchAction implements IExecutionStep {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     wirelessWaitTicks = 0;
                     wirelessRetries = 0;
-                    phase = Phase.WIRELESS_OPEN;
+                    startContainerSession(OpenMode.WIRELESS, null);
                     return Status.RUNNING;
                 }
                 if (BackpackStorageBridge.isVirtualBackpackPos(chestPos)) {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     wirelessWaitTicks = 0;
                     wirelessRetries = 0;
-                    phase = Phase.BACKPACK_OPEN;
+                    startContainerSession(OpenMode.BACKPACK, null);
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
@@ -780,7 +812,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (pendingBalance == null || !pendingBalance.matches(fetchWindow, te, true))
                         return unknown("重开取料时原仓库已更换");
                     if (holderSide == null) {
-                        phase = Phase.WALK_AND_OPEN;
+                        startContainerSession(OpenMode.WALK, null);
                         return Status.RUNNING;
                     }
                 }
@@ -790,7 +822,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     holderSide = ForgeDirection.getOrientation(side);
                     holderWindow = new NativeGuiOpenAttempt<>((gui, window) -> GtItemHolder.matches(window, te, holderSide));
                     walkAction = WalkAndOpenAction.forCover(chestPos, holderSide, holderWindow);
-                    phase = Phase.WALK_AND_OPEN;
+                    startContainerSession(OpenMode.WALK, null);
                 } else if (holderWindow != null || StationRegistry.get().requiresItemHolderWindow(chestPos)) {
                     // 排队期间或窗口重开前，目标板可能已被拆除、清空或禁用。
                     return Status.DONE;
@@ -819,83 +851,19 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.TANK_WORLD_WALK;
                     }
                 } else {
-                    phase = Phase.WALK_AND_OPEN;
+                    startContainerSession(OpenMode.WALK, null);
                 }
                 return Status.RUNNING;
             }
 
-            case WIRELESS_OPEN: {
+            case AE2_RECOVERING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                    bindFetchWindow(open);
-                    ae2CooldownTicks = 2;
-                    return Status.RUNNING;
-                }
-                if (wirelessWaitTicks > 0) {
-                    wirelessWaitTicks--;
-                    return Status.RUNNING;
-                }
-                if (wirelessRetries >= 6) {
-                    StationRegistry.get().invalidateAe2Snapshot(chestPos);
-                    failureReason = "Failed to open AE2 Wireless Terminal (check power/range/link)";
-                    storageUnavailable = true;
-                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    return Status.FAILED;
-                }
-                int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
-                if (res < 0) {
-                    failureReason = "Missing linked AE2 Wireless Terminal in inventory";
-                    storageUnavailable = true;
-                    return Status.FAILED;
-                }
-                if (res > 0) {
-                    HeadlessContainerHelper.markAutoContainerOpenRequested();
-                }
-                wirelessRetries++;
-                wirelessWaitTicks = (res == 0) ? 3 : 12;
-                return Status.RUNNING;
+                return resumeInterruptedTerminal(ae2LastKey == null ? 0 : countInPlayerMainInv(mc, ae2LastKey),
+                        open == null && mc.thePlayer.inventory.getItemStack() == null);
             }
 
-            case BACKPACK_OPEN: {
-                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null) {
-                    bindFetchWindow(open);
-                    return Status.RUNNING;
-                }
-                if (wirelessWaitTicks > 0) {
-                    wirelessWaitTicks--;
-                    return Status.RUNNING;
-                }
-                if (wirelessRetries >= 6) {
-                    StationRegistry.get().invalidateBackpack(chestPos);
-                    storageUnavailable = true;
-                    failureReason = "Failed to open carried/worn backpack @" + chestPos;
-                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    return Status.FAILED;
-                }
-                BlockPos3 actual = BackpackStorageBridge.prepareForOpen(mc, chestPos);
-                if (!actual.equals(chestPos)) {
-                    StationRegistry.get().invalidateBackpack(chestPos);
-                    chestPos = actual;
-                    wirelessWaitTicks = 3;
-                    return Status.RUNNING;
-                }
-                int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, chestPos);
-                if (res < 0) {
-                    StationRegistry.get().invalidateBackpack(chestPos);
-                    StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
-                    storageUnavailable = true;
-                    failureReason = "Carried/worn backpack no longer present @" + chestPos;
-                    return Status.FAILED;
-                }
-                if (res > 0) {
-                    HeadlessContainerHelper.markAutoContainerOpenRequested();
-                }
-                wirelessRetries++;
-                wirelessWaitTicks = (res == 0) ? 3 : 10;
-                return Status.RUNNING;
+            case CONTAINER_SESSION: {
+                return tickContainerSession(mc);
             }
 
             case DRAWER_WALK: {
@@ -1193,110 +1161,341 @@ public final class StorageFetchAction implements IExecutionStep {
                 StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                 return Status.DONE;
             }
+        }
+        return Status.RUNNING;
+    }
 
-            case WALK_AND_OPEN: {
-                Status st = walkAction.tick(mc);
-                if (st == Status.FAILED) {
-                    if (walkAction.failedBeforeOpen() && !fetchedAnything && !reconcileSolidMove && lastSolidKey == null)
-                        return unavailable(walkAction.getFailureReason());
-                    if (UnifiedStorageBridge.isAe2TerminalOrChest(
-                            mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z))) {
-                        storageUnavailable = true;
-                        walkAction.cancel(mc);
-                    }
-                    failureReason = walkAction.getFailureReason();
-                    return Status.FAILED;
-                }
-                if (st == Status.DONE) {
-                    bindFetchWindow(HeadlessContainerHelper.getOpenServerContainer(mc));
-                }
+    private Status tickContainerSession(Minecraft mc) {
+        if (containerSession.tick(mc) != IInteractionSession.State.FINISHED) {
+            return Status.RUNNING;
+        }
+        InteractionResult res = containerSession.result();
+        if (res != null && res.isOk()) {
+            if (reopenRequested) {
+                reopenRequested = false;
+                fetchWindow = null;
+                syncWaitTicks = windowSyncTicks = postFetchSettleTicks = 0;
+                walkAction = WalkAndOpenAction.storage(chestPos,
+                        com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+                phase = Phase.INIT;
                 return Status.RUNNING;
             }
+            if (holderSide != null && failureReason.isEmpty() && !stoppedByInventorySpace) {
+                visitedHolders.add(holderSide.ordinal());
+                if (StationRegistry.get().findHolderSide(chestPos, remainingToTake, visitedHolders) >= 0) {
+                    syncWaitTicks = postFetchSettleTicks = 0;
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
+                }
+            }
+            return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
+        }
+        if (unconfirmed) {
+            if (ClickReceipts.dispatching()) throw new ClickReceipts.Hold(failureReason);
+            return Status.FAILED;
+        }
+        InteractionFailure code = res != null && res.failure() != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
+        String detail = res != null && !res.detail().isEmpty() ? res.detail() : failureReason;
+        Container liveOpen = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (containerSession.window() != null && (code == InteractionFailure.WINDOW_CHANGED
+                || (code == InteractionFailure.RECEIPT_UNCERTAIN && (liveOpen == null || liveOpen != fetchWindow)))) {
+            return handleContainerWindowLoss(mc, liveOpen);
+        }
+        if (code == InteractionFailure.RECEIPT_UNCERTAIN) {
+            throw new ClickReceipts.Hold(detail.isEmpty() ? failureReason : detail);
+        }
+        if (code == InteractionFailure.APPROACH_UNREACHABLE
+                && !fetchedAnything && !reconcileSolidMove && lastSolidKey == null) {
+            return unavailable(detail);
+        }
+        if (containerSession.window() == null
+                && UnifiedStorageBridge.isAe2TerminalOrChest(mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z))) {
+            storageUnavailable = true;
+            if (walkAction != null) walkAction.cancel(mc);
+        }
+        if (!detail.isEmpty()) failureReason = detail;
+        return Status.FAILED;
+    }
 
-            case FETCHING: {
-                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open == null || open != fetchWindow) {
-                    if (ae2Fluid != null) return unknown(RtsI18n.zhEn("ME 流体取料中窗口已变化，请核对容器",
-                            "ME window changed during withdrawal. Check the container"));
-                    if (tankPickup != null || tankInput != null) return unknown("储罐操作中窗口改变，请核对容器");
-                    if (ae2LastKey != null || UnifiedStorageBridge.isAe2MonitorableContainer(fetchWindow)) {
-                        return resumeInterruptedTerminal(ae2LastKey == null ? 0 : countInPlayerMainInv(mc, ae2LastKey),
-                                open == null && mc.thePlayer.inventory.getItemStack() == null);
+    private Status handleContainerWindowLoss(Minecraft mc, Container open) {
+        if (ae2Fluid != null) return unknown(RtsI18n.zhEn("ME 流体取料中窗口已变化，请核对容器",
+                "ME window changed during withdrawal. Check the container"));
+        if (tankPickup != null || tankInput != null) return unknown("储罐操作中窗口改变，请核对容器");
+        if (ae2LastKey != null || UnifiedStorageBridge.isAe2MonitorableContainer(fetchWindow)) {
+            phase = Phase.AE2_RECOVERING;
+            return resumeInterruptedTerminal(ae2LastKey == null ? 0 : countInPlayerMainInv(mc, ae2LastKey),
+                    open == null && mc.thePlayer.inventory.getItemStack() == null);
+        }
+        if (open == null && reopenAttempts < 2
+                && (lastSolidKey != null || !clicker.hasQueuedOps())
+                && mc.thePlayer.inventory.getItemStack() == null
+                && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+            reconcileSolidMove = lastSolidKey != null;
+            windowSyncTicks = 0;
+            stableSplitTicks = 0;
+            reopenAttempts++;
+            clicker.clear();
+            syncWaitTicks = 0;
+            walkAction = WalkAndOpenAction.storage(chestPos,
+                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+            phase = Phase.INIT;
+            GtnhRtsMod.LOG.info("[StorageFetch] Reopening storage {} after window loss ({}/2)",
+                    chestPos, reopenAttempts);
+            return Status.RUNNING;
+        }
+        if (hasPendingTransfer()) return unknown("仓储物品尚未核对，窗口已更换");
+        failureReason = "Storage GUI closed unexpectedly";
+        return Status.FAILED;
+    }
+
+    /** 统一处理四类容器开窗：实体走位开窗、AE2 无线终端、随身/穿戴虚拟背包、以及已绑定窗口（测试/恢复）。 */
+    private final class FetchContainerOpener implements IBlockOpener {
+        private final OpenMode mode;
+        private final Container boundWindow;
+        private final WalkAndOpenOpener walkOpener;
+        private Container opened;
+        private boolean immediate;
+        private InteractionFailure failCode;
+        private String failDetail = "";
+
+        FetchContainerOpener(OpenMode mode, Container boundWindow) {
+            this.mode = mode;
+            this.boundWindow = boundWindow;
+            this.walkOpener = mode == OpenMode.WALK ? WalkAndOpenOpener.of(walkAction) : null;
+        }
+
+        @Override
+        public Status tick(Minecraft mc) {
+            switch (mode) {
+                case BOUND -> {
+                    opened = boundWindow;
+                    immediate = true;
+                    return Status.OPENED;
+                }
+                case WIRELESS -> {
+                    Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                        opened = open;
+                        ae2CooldownTicks = 2;
+                        return Status.OPENED;
                     }
-                    if (open == null && reopenAttempts < 2
-                            && (lastSolidKey != null || !clicker.hasQueuedOps())
-                            && mc.thePlayer.inventory.getItemStack() == null
-                            && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
-                        reconcileSolidMove = lastSolidKey != null;
-                        windowSyncTicks = 0;
-                        stableSplitTicks = 0;
-                        reopenAttempts++;
-                        clicker.clear();
-                        syncWaitTicks = 0;
-                        walkAction = WalkAndOpenAction.storage(chestPos,
-                                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
-                        phase = Phase.INIT;
-                        GtnhRtsMod.LOG.info("[StorageFetch] Reopening storage {} after window loss ({}/2)",
-                                chestPos, reopenAttempts);
+                    if (wirelessWaitTicks > 0) {
+                        wirelessWaitTicks--;
                         return Status.RUNNING;
                     }
-                    if (hasPendingTransfer()) return unknown("仓储物品尚未核对，窗口已更换");
-                    failureReason = "Storage GUI closed unexpectedly";
-                    return Status.FAILED;
-                }
-                if (pendingBalance != null) {
-                    TileEntity host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-                    if (!pendingBalance.matches(open, host, reconcileSolidMove) || host != null && host.isInvalid()
-                            || UnifiedStorageBridge.isAe2MonitorableContainer(open)
-                            || UnifiedStorageBridge.isGtDigitalTank(host)) return unknown("取料未决时仓储已变化");
-                    if (pendingBalance.pausedSplit()) {
-                        ItemStack cursor = mc.thePlayer.inventory.getItemStack();
-                        if (clicker.hasQueuedOps() && cursor == null) {
-                            // 玩家在原窗口已经放下了整组，不再发送原计划中的右键和归还点击。
-                            clicker.clear();
-                            reconcileSolidMove = true;
-                            windowSyncTicks = stableSplitTicks = 0;
-                        } else if (cursor != null && (!clicker.hasQueuedOps()
-                                || !pendingBalance.canFinishSplit(open, host, cursor))) {
-                            return unknown("暂停后取料槽位或光标变化，请核对 " + lastSolidKey.displayName);
-                        }
+                    if (wirelessRetries >= 6) {
+                        StationRegistry.get().invalidateAe2Snapshot(chestPos);
+                        storageUnavailable = true;
+                        HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        failCode = InteractionFailure.OPEN_TIMEOUT;
+                        failDetail = "Failed to open AE2 Wireless Terminal (check power/range/link)";
+                        return Status.FAILED;
                     }
-                }
-                if (UnifiedStorageBridge.isAe2MonitorableContainer(open) && !repository.matches(mc, open, chestPos)) {
-                    StationRegistry.get().invalidateAe2Snapshot(chestPos);
-                    if (hasPendingTransfer()) return unknown("AE2 窗口或网络已变化，请核对上次取料");
-                    HeadlessContainerHelper.requestPlayerHandoff(mc);
-                    failureReason = "AE2 打开的终端与目标不符 @" + chestPos;
-                    return Status.FAILED;
-                }
-                if (holderWindow != null && (!holderWindow.accepted(open)
-                        || !GtItemHolder.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), holderSide))) {
-                    failureReason = "槽位扩展窗口与目标机器或朝向不符 @" + chestPos;
-                    return Status.FAILED;
-                }
-                if (ae2Fluid != null) {
-                    if (!ae2Fluid.tick(mc, chestPos, repository, clicker)) return Status.RUNNING;
-                    int amount = ae2Fluid.amount();
-                    ItemKey key = ae2Fluid.fluid();
-                    if (amount > 0) {
-                        remainingToTake.put(key, remainingUnits(key) - amount);
-                        totalFetchedCount += 1 + (amount - 1) / 1000;
-                        fetchedAnything = true;
+                    int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
+                    if (res < 0) {
+                        storageUnavailable = true;
+                        failCode = InteractionFailure.OPEN_TIMEOUT;
+                        failDetail = "Missing linked AE2 Wireless Terminal in inventory";
+                        return Status.FAILED;
                     }
-                    failureReason = ae2Fluid.failure();
-                    fluidRecheck = ae2Fluid.recheckAfterRejection(mc, chestPos);
-                    if (!failureReason.isEmpty()) phase = Phase.CLOSING;
-                    ae2Fluid = null;
-                    ae2ReopensWithoutProgress = syncWaitTicks = 0;
+                    if (res > 0) {
+                        HeadlessContainerHelper.markAutoContainerOpenRequested();
+                    }
+                    wirelessRetries++;
+                    wirelessWaitTicks = (res == 0) ? 3 : 12;
                     return Status.RUNNING;
                 }
-                if (!clicker.isIdle()) {
-                    if (pendingBalance != null && pendingBalance.blockedTarget(mc.thePlayer.inventory.getItemStack()))
-                        throw new ClickReceipts.Hold("原取料落点已被占用");
-                    if (pendingBalance != null) pendingBalance.dispatch(mc, clicker, false);
-                    else clicker.tick(mc);
+                case BACKPACK -> {
+                    Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (open != null) {
+                        opened = open;
+                        return Status.OPENED;
+                    }
+                    if (wirelessWaitTicks > 0) {
+                        wirelessWaitTicks--;
+                        return Status.RUNNING;
+                    }
+                    if (wirelessRetries >= 6) {
+                        StationRegistry.get().invalidateBackpack(chestPos);
+                        storageUnavailable = true;
+                        HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        failCode = InteractionFailure.OPEN_TIMEOUT;
+                        failDetail = "Failed to open carried/worn backpack @" + chestPos;
+                        return Status.FAILED;
+                    }
+                    BlockPos3 actual = BackpackStorageBridge.prepareForOpen(mc, chestPos);
+                    if (!actual.equals(chestPos)) {
+                        StationRegistry.get().invalidateBackpack(chestPos);
+                        chestPos = actual;
+                        wirelessWaitTicks = 3;
+                        return Status.RUNNING;
+                    }
+                    int res = BackpackStorageBridge.tryOpenVirtualBackpack(mc, chestPos);
+                    if (res < 0) {
+                        StationRegistry.get().invalidateBackpack(chestPos);
+                        StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
+                        storageUnavailable = true;
+                        failCode = InteractionFailure.OPEN_TIMEOUT;
+                        failDetail = "Carried/worn backpack no longer present @" + chestPos;
+                        return Status.FAILED;
+                    }
+                    if (res > 0) {
+                        HeadlessContainerHelper.markAutoContainerOpenRequested();
+                    }
+                    wirelessRetries++;
+                    wirelessWaitTicks = (res == 0) ? 3 : 10;
                     return Status.RUNNING;
                 }
+                case WALK -> {
+                    Status st = walkOpener.tick(mc);
+                    if (st == Status.RUNNING) return Status.RUNNING;
+                    if (st == Status.FAILED) {
+                        failCode = walkOpener.failure();
+                        failDetail = walkOpener.failureDetail();
+                        return Status.FAILED;
+                    }
+                    opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    return Status.OPENED;
+                }
+            }
+            return Status.FAILED;
+        }
+
+        @Override public Container openedContainer(Minecraft mc) { return opened; }
+        @Override public InteractionFailure failure() { return failCode; }
+        @Override public String failureDetail() { return failDetail; }
+        @Override public boolean openedImmediately() { return immediate; }
+        @Override public String statusText() { return walkOpener != null ? walkOpener.statusText() : ""; }
+        @Override public void cancel(Minecraft mc) { if (walkOpener != null) walkOpener.cancel(mc); }
+    }
+
+    /** 容器取料业务脚本：交由 {@link ContainerInteractionSession} 统一处理开窗、同步、回执屏障与安全关窗。 */
+    private final class FetchScript implements ContainerInteractionScript {
+        @Override
+        public void onWindowReady(Minecraft mc, Container open, GuiClickDriver clicks) {
+            fetchWindow = open;
+            syncWaitTicks = 0;
+        }
+
+        @Override
+        public boolean hasPendingTransfer() {
+            return StorageFetchAction.this.hasPendingTransfer();
+        }
+
+        @Override
+        public ClickDispatch handlePendingClicks(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (pendingBalance != null) {
+                TileEntity host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                if (!pendingBalance.matches(open, host, reconcileSolidMove) || host != null && host.isInvalid()
+                        || UnifiedStorageBridge.isAe2MonitorableContainer(open)
+                        || UnifiedStorageBridge.isGtDigitalTank(host)) {
+                    unknown("取料未决时仓储已变化");
+                    return ClickDispatch.FAILED;
+                }
+                if (pendingBalance.pausedSplit()) {
+                    ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+                    if (clicks.hasQueuedOps() && cursor == null) {
+                        // 玩家在原窗口已经放下了整组，不再发送原计划中的右键和归还点击。
+                        clicks.clear();
+                        reconcileSolidMove = true;
+                        windowSyncTicks = stableSplitTicks = 0;
+                    } else if (cursor != null && (!clicks.hasQueuedOps()
+                            || !pendingBalance.canFinishSplit(open, host, cursor))) {
+                        unknown("暂停后取料槽位或光标变化，请核对 " + lastSolidKey.displayName);
+                        return ClickDispatch.FAILED;
+                    }
+                }
+            }
+            if (UnifiedStorageBridge.isAe2MonitorableContainer(open) && !repository.matches(mc, open, chestPos)) {
+                StationRegistry.get().invalidateAe2Snapshot(chestPos);
+                if (StorageFetchAction.this.hasPendingTransfer()) {
+                    unknown("AE2 窗口或网络已变化，请核对上次取料");
+                    return ClickDispatch.FAILED;
+                }
+                HeadlessContainerHelper.requestPlayerHandoff(mc);
+                failureReason = "AE2 打开的终端与目标不符 @" + chestPos;
+                return ClickDispatch.FAILED;
+            }
+            if (holderWindow != null && (!holderWindow.accepted(open)
+                    || !GtItemHolder.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), holderSide))) {
+                failureReason = "槽位扩展窗口与目标机器或朝向不符 @" + chestPos;
+                return ClickDispatch.FAILED;
+            }
+            if (ae2Fluid != null) {
+                if (!ae2Fluid.tick(mc, chestPos, repository, clicks)) return ClickDispatch.CONSUMED;
+                int amount = ae2Fluid.amount();
+                ItemKey key = ae2Fluid.fluid();
+                if (amount > 0) {
+                    remainingToTake.put(key, remainingUnits(key) - amount);
+                    totalFetchedCount += 1 + (amount - 1) / 1000;
+                    fetchedAnything = true;
+                }
+                failureReason = ae2Fluid.failure();
+                fluidRecheck = ae2Fluid.recheckAfterRejection(mc, chestPos);
+                if (!failureReason.isEmpty()) closeRequested = true;
+                ae2Fluid = null;
+                ae2ReopensWithoutProgress = syncWaitTicks = 0;
+                return ClickDispatch.CONSUMED;
+            }
+            if (!clicks.isIdle()) {
+                if (pendingBalance != null && pendingBalance.blockedTarget(mc.thePlayer.inventory.getItemStack())) {
+                    throw new ClickReceipts.Hold("原取料落点已被占用");
+                }
+                if (pendingBalance != null) pendingBalance.dispatch(mc, clicks, false);
+                else clicks.tick(mc);
+                return ClickDispatch.CONSUMED;
+            }
+            return ClickDispatch.UNHANDLED;
+        }
+
+        @Override
+        public StepState tickOpen(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (closeRequested || reopenRequested) return StepState.COMPLETE;
+            Status st = tickFetchingBody(mc, open);
+            if (reopenRequested || closeRequested) return StepState.COMPLETE;
+            if (st == Status.FAILED) return StepState.FAILED;
+            return StepState.CONTINUE;
+        }
+
+        @Override
+        public StepState prepareClose(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (reopenRequested) {
+                return StepState.COMPLETE;
+            }
+            if (!clicks.isIdle() || !clicks.ensureCursorEmpty(mc, open)) {
+                return StepState.CONTINUE;
+            }
+            if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                if (!repository.observe(mc, open, chestPos)) return StepState.CONTINUE;
+            } else {
+                StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+            }
+            return StepState.COMPLETE;
+        }
+
+        @Override
+        public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+            return InteractionResult.success(targetPos)
+                    .detail("fetched=" + totalFetchedCount)
+                    .build();
+        }
+
+        @Override
+        public InteractionFailure scriptFailure() {
+            if (unconfirmed) return InteractionFailure.RECEIPT_UNCERTAIN;
+            if (stoppedByInventorySpace) return InteractionFailure.INVENTORY_FULL;
+            return InteractionFailure.STOCK_SHORT;
+        }
+
+        @Override
+        public String scriptFailureDetail() {
+            return failureReason;
+        }
+    }
+
+    private Status tickFetchingBody(Minecraft mc, Container open) {
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
                 if (cursor != null && ae2LastKey != null) {
                     int need = remainingUnits(ae2LastKey);
@@ -1344,7 +1543,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     if (!WithdrawCapPolicy.canSendNextWithdraw(ae2PacketsSent)) {
                         hitWithdrawPacketCap = true;
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
@@ -1385,7 +1584,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (transfer == null && ae2NoSpace) {
                             stoppedByInventorySpace = true;
                             if (!fetchedAnything) failureReason = "Player inventory full while fetching " + key.displayName;
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         if (transfer != null) {
@@ -1401,7 +1600,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                     }
                     if (cellFilter != null && !fetchedAnything) {
-                        if (++syncWaitTicks >= AE2_SYNC_TIMEOUT_TICKS) phase = Phase.CLOSING;
+                        if (++syncWaitTicks >= AE2_SYNC_TIMEOUT_TICKS) closeRequested = true;
                         return Status.RUNNING;
                     }
                     for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
@@ -1422,7 +1621,7 @@ public final class StorageFetchAction implements IExecutionStep {
                                 : RtsI18n.zhEn("AE2 无法提取", "Cannot extract from ME"));
                         break;
                     }
-                    phase = Phase.CLOSING;
+                    closeRequested = true;
                     return Status.RUNNING;
                 }
 
@@ -1433,7 +1632,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (holderSide != null && !GtItemHolder.matchesSlots(open, slots.storageSlots.size())) {
                     if (++syncWaitTicks < 40) return Status.RUNNING;
                     failureReason = "槽位扩展同步不完整 @" + chestPos;
-                    phase = Phase.CLOSING;
+                    closeRequested = true;
                     return Status.RUNNING;
                 }
 
@@ -1448,7 +1647,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             || slots.storageSlots.get(1).getSlotIndex() != GtStorageTank.OUTPUT) {
                         if (++digitalTankWaitTicks < 40) return Status.RUNNING;
                         failureReason = "未识别到储罐的输入和输出槽 @" + chestPos;
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     if (!directFetch && digitalTankInitialInvCounts == null) {
@@ -1484,7 +1683,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // 灌装有延迟。不能把暂时空白的两个槽当作可以再投入一只单元的证据。
                         if (returningTankInput && tankInputBefore == countInPlayerMainInv(mc, ItemKeyAdapter.fromStack(tankInput))) {
                             tankInput = null;
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         if (++digitalTankWaitTicks < 40) return Status.RUNNING;
@@ -1502,14 +1701,14 @@ public final class StorageFetchAction implements IExecutionStep {
                                 && ItemKeyAdapter.stackMatches(filled, k)).findFirst().orElse(null);
                         if (fluid == null) {
                             failureReason = "储罐输出槽中有其他物品 @" + chestPos;
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         int before = countInPlayerMainInv(mc, fluid);
                         int need = directFetch ? remainingUnits(fluid) : digitalTankInitialInvCounts.get(fluid) - before;
                         FluidStack content = ItemKeyAdapter.getContainedFluid(filled);
                         if (need <= 0) {
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         if (directFetch && content != null && (long) content.amount * filled.stackSize > need) {
@@ -1525,7 +1724,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             if (!fetchedAnything) {
                                 failureReason = "Player inventory full while draining GT tank @" + chestPos;
                             }
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         tankPickup = new TankPickup(fluid, before, content.amount * filled.stackSize, filled.stackSize);
@@ -1557,7 +1756,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     net.minecraftforge.fluids.FluidStack tankFs =
@@ -1571,7 +1770,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     if (!inSlot.getHasStack() && (wrongFluid || directFetch && (tankFs == null || tankFs.amount <= 0))) {
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     if (inSlot.getHasStack()) {
@@ -1592,14 +1791,14 @@ public final class StorageFetchAction implements IExecutionStep {
                             storageUnavailable = true;
                             failureReason = "找不到能从储罐 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
                         }
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     int cellsNeeded = directFetch || externalInputs.containsKey(nextFluidKey) || ItemKeyAdapter.isBulkFluidCarrier(emptyContainerSlot.getStack())
                             ? 1 : Math.max(1, 1 + (nextFluidNeed - 1) / 1000);
                     if (directFetch && emptyContainerSlot.getStack().stackSize > 1 && countEmptyPlayerSlots(slots) == 0) {
                         stoppedByInventorySpace = true;
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                         return Status.RUNNING;
                     }
                     int moveCnt = Math.min(availableEmptyCount, cellsNeeded);
@@ -1633,12 +1832,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (ZeroProgressExhaustionPolicy.shouldRecheckEmptyChest(nonEmptyStorage, fetchedAnything,
                             reconcileSolidMove || lastSolidKey != null, recheckedEmptyChest, expectedItems)) {
                         recheckedEmptyChest = true;
-                        HeadlessContainerHelper.closeServerContainerSafely(mc);
-                        fetchWindow = null;
-                        syncWaitTicks = windowSyncTicks = postFetchSettleTicks = 0;
-                        walkAction = WalkAndOpenAction.storage(chestPos,
-                                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
-                        phase = Phase.INIT;
+                        reopenRequested = true;
                         GtnhRtsMod.LOG.info("[StorageFetch] Checking unexpected empty chest {} once more", chestPos);
                         return Status.RUNNING;
                     }
@@ -1757,7 +1951,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             if (dest == null && !fetchedAnything) {
                                 failureReason = "Player inventory full while fetching " + key.displayName;
                             }
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         int dstSpace = playerSlotRoom(dest, st);
@@ -1777,7 +1971,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (takeItems < st.stackSize && !s.isItemValid(st)) {
                             // 精确拆分要把余量放回来源。只出不进的槽位不能用光标代收余量。
                             unavailable("来源槽不能安全放回余量 @" + chestPos);
-                            phase = Phase.CLOSING;
+                            closeRequested = true;
                             return Status.RUNNING;
                         }
                         pendingBalance = new StorageTransferBalance(open, te, st, takeItems, slots.storageSlots, slots.playerSlots);
@@ -1799,7 +1993,6 @@ public final class StorageFetchAction implements IExecutionStep {
                             clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
                         // Only a confirmed inventory increase consumes this request.
-                        pendingBalance.dispatch(mc, clicker, false);
                         postFetchSettleTicks = 0;
                         queuedAny = true;
                     }
@@ -1809,36 +2002,10 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (!queuedAny) {
                     postFetchSettleTicks++;
                     if (postFetchSettleTicks >= 2) {
-                        phase = Phase.CLOSING;
+                        closeRequested = true;
                     }
                 }
                 return Status.RUNNING;
-            }
-
-            case CLOSING: {
-                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null && open == fetchWindow) {
-                    if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
-                        clicker.tick(mc);
-                        return Status.RUNNING;
-                    }
-                    if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
-                        if (!repository.observe(mc, open, chestPos)) return Status.RUNNING;
-                    } else StationRegistry.get().recordOpenStorageContainer(chestPos, open);
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                }
-                if (holderSide != null && failureReason.isEmpty() && !stoppedByInventorySpace) {
-                    visitedHolders.add(holderSide.ordinal());
-                    if (StationRegistry.get().findHolderSide(chestPos, remainingToTake, visitedHolders) >= 0) {
-                        syncWaitTicks = postFetchSettleTicks = 0;
-                        phase = Phase.INIT;
-                        return Status.RUNNING;
-                    }
-                }
-                return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
-            }
-        }
-        return Status.RUNNING;
     }
 
     void beginStorageMove(ItemKey key, int before, int items, int units) {
@@ -2387,7 +2554,9 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public String diagnosticDetail() {
-        return "取物 chest=" + chestPos + " phase=" + phase + " 待取=" + remainingToTake
+        return "取物 chest=" + chestPos + " phase=" + phase
+                + (containerSession != null ? "(" + containerSession.phase() + ")" : "")
+                + " 待取=" + remainingToTake
                 + " last=" + lastSolidKey + " move=" + lastSolidMoveSize + " stockBefore=" + stockBeforeSolidMove
                 + " reopen=" + reopenAttempts + " syncWait=" + windowSyncTicks;
     }
@@ -2396,14 +2565,18 @@ public final class StorageFetchAction implements IExecutionStep {
     public String getStatusText() {
         if (fluidRecheck != null) return fluidRecheck.status();
         if (requestTable != null) return requestTable.status();
-        if (ae2ReopensWithoutProgress > 0 && phase != Phase.CLOSING) {
+        if (ae2ReopensWithoutProgress > 0 && !closeRequested) {
             return com.gtnhrts.client.RtsI18n.zhEn("正在从原 AE2 终端续取 · ", "Resuming AE2 withdrawal · ")
                     + requestedMaterial();
         }
         if (StationRegistry.AE2_WIRELESS_POS.equals(chestPos) || (chestPos != null && chestPos.y < -500)) {
             return com.gtnhrts.client.RtsI18n.tr("gtnhrts.action.fetching_ae2", "Fetching materials from AE2 Wireless Terminal");
         }
-        if (phase == Phase.WALK_AND_OPEN) return walkAction.getStatusText();
+        if (phase == Phase.CONTAINER_SESSION && containerSession != null
+                && containerSession.phase() == ContainerInteractionSession.Phase.OPENING) {
+            String text = containerSession.statusText();
+            if (text != null && !text.isEmpty()) return text;
+        }
         if (phase == Phase.DRAWER_WALK) {
             return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.walking", "Walking to %s @%s",
                     com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage_drawer", "Storage Drawer"), chestPos);
@@ -2422,7 +2595,8 @@ public final class StorageFetchAction implements IExecutionStep {
         if (fluidDrawer != null) fluidDrawer.cancel(mc);
         if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);
         if (requestTable != null) requestTable.cancel(mc);
-        else walkAction.cancel(mc);
+        else if (containerSession != null) containerSession.cancel(mc);
+        else if (walkAction != null) walkAction.cancel(mc);
         NavigationEngine.get().cancel();
         clicker.clear();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);

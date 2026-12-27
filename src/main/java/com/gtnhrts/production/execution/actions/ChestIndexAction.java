@@ -8,6 +8,12 @@ import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.interaction.IInteractionSession;
+import com.gtnhrts.interaction.InteractionFailure;
+import com.gtnhrts.interaction.InteractionResult;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.session.ContainerInteractionScript;
+import com.gtnhrts.interaction.session.ContainerInteractionSession;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -220,6 +226,7 @@ public final class ChestIndexAction {
     private int nearestDistance;
     private int visitedCount;
     private WalkAndOpenAction currentOpen;
+    private ContainerInteractionSession currentSession;
     private boolean wirelessOpening;
     private boolean wirelessRequested;
     private int wirelessRetries;
@@ -407,8 +414,20 @@ public final class ChestIndexAction {
         return true;
     }
 
+    private void cancelCurrentSession(Minecraft mc) {
+        if (currentSession != null) {
+            boolean inOpening = currentSession.phase() == ContainerInteractionSession.Phase.OPENING;
+            currentSession.cancel(mc);
+            if (!inOpening && currentOpen != null) currentOpen.cancel(mc);
+        } else if (currentOpen != null) {
+            currentOpen.cancel(mc);
+        }
+        currentSession = null;
+        currentOpen = null;
+    }
+
     private void skipCurrent(Minecraft mc) {
-        if (currentOpen != null) currentOpen.cancel(mc);
+        if (currentSession != null || currentOpen != null) cancelCurrentSession(mc);
         else if (wirelessOpening) HeadlessContainerHelper.closeServerContainerSafely(mc);
         advanceNext();
     }
@@ -418,8 +437,7 @@ public final class ChestIndexAction {
             skipCurrent(mc);
             return;
         }
-        if (currentOpen != null) currentOpen.cancel(mc);
-        currentOpen = null;
+        cancelCurrentSession(mc);
         ae2Sync.reset();
         ae2Window = null;
         visit.handOff();
@@ -427,7 +445,7 @@ public final class ChestIndexAction {
 
     public void cancel(Minecraft mc) {
         done = true;
-        if (currentOpen != null) currentOpen.cancel(mc);
+        if (currentSession != null || currentOpen != null) cancelCurrentSession(mc);
         else NavigationEngine.get().cancel();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -519,11 +537,11 @@ public final class ChestIndexAction {
         }
         boolean forceRefresh = inspection != null || forceRefreshPositions.contains(target.pos);
         if (!forceRefresh && !StationRegistry.get().needsStorageInspection(target.pos)) {
-            if (currentOpen != null) currentOpen.cancel(mc);
+            cancelCurrentSession(mc);
             advanceNext();
             return;
         }
-        if (ae2Window != null) {
+        if (ae2Window != null && currentSession == null) {
             tickAe2Sync(mc, target.pos, HeadlessContainerHelper.getOpenServerContainer(mc));
             return;
         }
@@ -553,7 +571,7 @@ public final class ChestIndexAction {
             return;
         }
 
-        if (currentOpen == null) {
+        if (currentSession == null) {
             if (StationRegistry.get().skipChestInspection(mc.theWorld, target.pos)) {
                 advanceNext();
                 return;
@@ -563,35 +581,127 @@ public final class ChestIndexAction {
             currentOpen.requireReachableStand();
             holdTicks = 0;
             ae2Sync.reset();
+            currentSession = new ContainerInteractionSession(
+                    target.pos,
+                    WalkAndOpenOpener.of(currentOpen),
+                    new InspectContainerScript(target, liveTe),
+                    ContainerInteractionSession.RuntimeBridge.LIVE,
+                    38,
+                    40);
         }
-        IExecutionStep.Status st = currentOpen.tick(mc);
-        if (st == IExecutionStep.Status.DONE) {
-            Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-            if (UnifiedStorageBridge.isAe2MonitorableContainer(open) || UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
-                tickAe2Sync(mc, target.pos, open);
-            } else if (++holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
-                if ((visit != null && !visit.inventoryReady(open))
-                        || !StationRegistry.get().recordInspectedInventory(target.pos, open)) {
-                    if (holdTicks >= 40) handOffOrSkip(mc);
-                    return;
-                }
-                readCount++;
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                StationRegistry.get().flushStorageCacheIfNeeded(true);
-                if (shouldExitEarlyAfterCacheUpdate(mc)) {
-                    done = true;
-                    return;
-                }
-                advanceNext();
-            }
-        } else if (st == IExecutionStep.Status.FAILED) {
-            if (currentOpen.failedBeforeOpen()) {
-                skipCurrent(mc);
+        if (currentSession.tick(mc) != IInteractionSession.State.FINISHED) {
+            return;
+        }
+        InteractionResult res = currentSession.result();
+        if (res != null && res.isOk()) {
+            boolean ae2Published = ae2Window == null || ae2Sync.published();
+            if (!ae2Published && visit != null) {
+                handOffOrSkip(mc);
                 return;
             }
-            if (UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) StationRegistry.get().invalidateAe2Snapshot(target.pos);
-            com.gtnhrts.FailureLog.record(mc, "检查库存", "target=" + target.pos, currentOpen.getFailureReason());
-            handOffOrSkip(mc);
+            advanceNext();
+            if (ae2Published && shouldExitEarlyAfterCacheUpdate(mc)) {
+                done = true;
+            }
+            return;
+        }
+        InteractionFailure failCode = res != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
+        String failDetail = res != null ? res.detail() : "";
+        if (failCode == InteractionFailure.APPROACH_UNREACHABLE) {
+            skipCurrent(mc);
+            return;
+        }
+        if (UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
+            StationRegistry.get().invalidateAe2Snapshot(target.pos);
+            StationRegistry.get().flushStorageCacheIfNeeded(true);
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        }
+        com.gtnhrts.FailureLog.record(mc, "检查库存", "target=" + target.pos, failDetail);
+        handOffOrSkip(mc);
+    }
+
+    /** 实体容器只读盘点脚本：交由 {@link ContainerInteractionSession} 统一处理开窗、等待 S30 同步与安全关窗。 */
+    private final class InspectContainerScript implements ContainerInteractionScript {
+        private final WorldStation target;
+        private final net.minecraft.tileentity.TileEntity liveTe;
+        private InteractionFailure failCode;
+        private String failDetail = "";
+        private boolean ae2Mode;
+        private boolean recorded;
+
+        InspectContainerScript(WorldStation target, net.minecraft.tileentity.TileEntity liveTe) {
+            this.target = target;
+            this.liveTe = liveTe;
+        }
+
+        @Override
+        public boolean isTargetStillValid(Minecraft mc, Container window) {
+            return liveTe != null && !liveTe.isInvalid();
+        }
+
+        @Override
+        public StepState tickOpen(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (ae2Mode || UnifiedStorageBridge.isAe2MonitorableContainer(open)
+                    || UnifiedStorageBridge.isAe2TerminalOrChest(liveTe)) {
+                ae2Mode = true;
+                if (!ae2Sync.matches(mc, open, target.pos)) {
+                    failCode = InteractionFailure.WINDOW_CHANGED;
+                    failDetail = "目标终端或窗口已变化";
+                    return StepState.FAILED;
+                }
+                ae2Window = open;
+                if (!ae2Sync.observe(mc, open, target.pos)) {
+                    return StepState.CONTINUE;
+                }
+                boolean cached = ae2Sync.published();
+                if (cached) {
+                    readCount++;
+                    recorded = true;
+                } else {
+                    GtnhRtsMod.LOG.warn("[ChestIndex] AE2 @{} 未发布库存，终端状态 {}",
+                            target.pos, UnifiedStorageBridge.readAe2Snapshot(mc, open).status());
+                }
+                return StepState.COMPLETE;
+            }
+
+            if (++holdTicks < 4 || HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
+                return StepState.CONTINUE;
+            }
+            if ((visit != null && !visit.inventoryReady(open))
+                    || !StationRegistry.get().recordInspectedInventory(target.pos, open)) {
+                if (holdTicks >= 40) {
+                    failCode = InteractionFailure.OPEN_TIMEOUT;
+                    failDetail = "容器内容未同步完成";
+                    return StepState.FAILED;
+                }
+                return StepState.CONTINUE;
+            }
+            readCount++;
+            recorded = true;
+            return StepState.COMPLETE;
+        }
+
+        @Override
+        public StepState prepareClose(Minecraft mc, Container open, GuiClickDriver clicks) {
+            StationRegistry.get().flushStorageCacheIfNeeded(true);
+            return StepState.COMPLETE;
+        }
+
+        @Override
+        public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+            return InteractionResult.success(targetPos)
+                    .detail(recorded ? "已盘点" : "终端未发布库存")
+                    .build();
+        }
+
+        @Override
+        public InteractionFailure scriptFailure() {
+            return failCode != null ? failCode : InteractionFailure.OPEN_TIMEOUT;
+        }
+
+        @Override
+        public String scriptFailureDetail() {
+            return failDetail;
         }
     }
 
@@ -923,6 +1033,7 @@ public final class ChestIndexAction {
         forceRefreshPositions.remove(activeTarget.pos);
         findItPriorityPositions.remove(activeTarget.pos);
         openedBag = null;
+        currentSession = null;
         currentOpen = null;
         wirelessOpening = false;
         wirelessRequested = false;
