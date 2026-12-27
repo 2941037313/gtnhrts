@@ -35,7 +35,7 @@ public final class AiLocalApiServer {
     }
 
     private final Backend backend;
-    private HttpServer server;
+    private volatile HttpServer server;
     private ExecutorService executor;
     private volatile int boundPort = -1;
     private volatile String authToken = "";
@@ -54,6 +54,17 @@ public final class AiLocalApiServer {
         hs.createContext("/api/v1/tool/", this::handleToolByPath);
         hs.createContext("/api/v1/status", this::handleStatus);
         hs.createContext("/api/v1/chat", this::handleChat);
+
+        // 外部客户端和原有接口共享同一开关、端口、鉴权及游戏线程调度。
+        var mcp = new AiMcpHandler(backend);
+        hs.createContext("/mcp", ex -> {
+            if (!"/mcp".equals(ex.getRequestURI().getRawPath())) {
+                sendError(ex, 404, "Not found");
+                return;
+            }
+            if (handleCorsPreflight(ex) || !checkAuth(ex)) return;
+            mcp.handle(ex);
+        });
 
         ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "gtnhrts-ai-http");
@@ -100,6 +111,7 @@ public final class AiLocalApiServer {
         out.addProperty("inWorld", backend != null && backend.isInWorld());
         out.addProperty("port", boundPort);
         out.addProperty("authRequired", !authToken.isEmpty());
+        out.addProperty("mcpEndpoint", "/mcp");
         sendJson(ex, 200, out.toString());
     }
 
@@ -200,9 +212,24 @@ public final class AiLocalApiServer {
     }
 
     private static boolean handleCorsPreflight(HttpExchange ex) throws IOException {
-        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        var headers = ex.getRequestHeaders();
+        String host = headers.getFirst("Host");
+        if (host == null || !host.matches("(?i)(?:127\\.0\\.0\\.1|localhost)(?::[0-9]{1,5})?")) {
+            sendError(ex, 403, "Local host required");
+            return true;
+        }
+        var origins = headers.get("Origin");
+        if (origins != null) {
+            // 原生本机客户端通常没有 Origin。只有回环来源的浏览器界面可以跨端口访问。
+            if (origins.size() != 1 || !origins.get(0).matches("(?i)https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::[0-9]{1,5})?")) {
+                sendError(ex, 403, "Local origin required");
+                return true;
+            }
+            ex.getResponseHeaders().set("Vary", "Origin");
+            ex.getResponseHeaders().set("Access-Control-Allow-Origin", origins.get(0));
+        }
         ex.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key");
+        ex.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, MCP-Protocol-Version");
         if ("OPTIONS".equalsIgnoreCase(ex.getRequestMethod())) {
             ex.sendResponseHeaders(204, -1);
             ex.close();
@@ -241,7 +268,7 @@ public final class AiLocalApiServer {
         return o;
     }
 
-    private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
+    static void sendJson(HttpExchange ex, int status, String json) throws IOException {
         byte[] bytes = (json != null ? json : "{}").getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         ex.sendResponseHeaders(status, bytes.length);

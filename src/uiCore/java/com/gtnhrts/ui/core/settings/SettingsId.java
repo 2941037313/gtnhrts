@@ -79,6 +79,7 @@ public enum SettingsId {
     AI_ROUNDS(SettingsSectionId.AI, SettingsRowKind.STEP_VALUE),
     AI_PROMPT(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_SERVER(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
+    LOCAL_MCP(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_PORT(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_TOKEN(SettingsSectionId.AI, SettingsRowKind.ACTION),
     TEST_CONNECTION(SettingsSectionId.AI, SettingsRowKind.ACTION),

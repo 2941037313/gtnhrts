@@ -43,7 +43,7 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(30, tools.size(), "Expected all 30 GTNH-RTS AI tools");
+        assertEquals(41, tools.size(), "Expected all 41 GTNH-RTS AI tools");
 
         boolean hasStartCraft = false;
         boolean hasSearchItems = false;
@@ -104,7 +104,10 @@ class AiApiIntegrationTest {
         mockLlm.createContext("/v1/chat/completions", ex -> {
             String reqBody = readUtf8(ex.getRequestBody());
             JsonObject reqJson = new JsonParser().parse(reqBody).getAsJsonObject();
-            assertTrue(reqJson.has("tools") && reqJson.getAsJsonArray("tools").size() == 30);
+            var tools = reqJson.getAsJsonArray("tools");
+            assertEquals(39, tools.size());
+            assertFalse(tools.toString().contains("take_screenshot"));
+            assertFalse(tools.toString().contains("get_failure_log"));
 
             int round = callCount.incrementAndGet();
             String resp;
@@ -217,7 +220,7 @@ class AiApiIntegrationTest {
             HttpResp toolsResp = httpRequest("GET", base + "/api/v1/tools", "Bearer secret-token-123", null);
             assertEquals(200, toolsResp.code);
             JsonObject toolsJson = new JsonParser().parse(toolsResp.body).getAsJsonObject();
-            assertEquals(30, toolsJson.getAsJsonArray("tools").size());
+            assertEquals(41, toolsJson.getAsJsonArray("tools").size());
 
             // 4. POST /api/v1/tools/call 可正常分发执行 start_craft
             HttpResp callResp = httpRequest("POST", base + "/api/v1/tools/call", "Bearer secret-token-123",
@@ -252,9 +255,9 @@ class AiApiIntegrationTest {
         assertFalse(proxySrc.contains("ClientCommandHandler"),
                 "ClientProxy must not register chat commands");
 
-        // 2. 验证全部 30 个工具描述符与服务商预设格式合法完整
+        // 2. 验证全部 41 个工具描述符与服务商预设格式合法完整
         List<AiUiApi.ToolDescriptor> descs = AiUiApi.extractToolDescriptors();
-        assertEquals(30, descs.size());
+        assertEquals(41, descs.size());
         for (AiUiApi.ToolDescriptor td : descs) {
             assertFalse(td.name.isEmpty());
             assertFalse(td.description.isEmpty());

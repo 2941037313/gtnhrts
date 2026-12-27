@@ -77,12 +77,12 @@ public final class AiToolExecutor {
     /** 在 Minecraft 客户端线程上执行 {@code toolName}，并返回紧凑的 UTF-8 JSON 字符串。 */
     public static String executeOnClientThread(String toolName, JsonObject rawArgs) {
         JsonObject args = rawArgs != null ? rawArgs : new JsonObject();
+        String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             return errJson(RtsI18n.zhEn("玩家当前未进入世界，无法执行模组操作。",
                     "Player is not currently in a world; cannot execute mod actions."));
         }
-        String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         try {
             switch (name) {
                 case "quest_status":
@@ -95,6 +95,12 @@ public final class AiToolExecutor {
                     return BetterQuestingTools.execute(mc.thePlayer, name, args).toString();
                 case "get_status":
                     return toolGetStatus(mc);
+                case "get_held_item":
+                    return toolGetHeldItem(mc);
+                case "get_inventory_items":
+                    return toolGetInventoryItems(mc, false);
+                case "get_hotbar_items":
+                    return toolGetInventoryItems(mc, true);
                 case "search_items":
                     return toolSearchItems(mc, args);
                 case "get_stock":
@@ -145,6 +151,22 @@ public final class AiToolExecutor {
                     return toolWalkTo(args);
                 case "stop_all":
                     return toolStopAll();
+                case "reload_patterns":
+                    return toolReloadPatterns(args);
+                case "get_patterns":
+                    return toolGetPatterns(args);
+                case "get_recipe_sources":
+                    return toolGetRecipeSources(args);
+                case "diagnose_recipe":
+                    return toolDiagnoseRecipe(mc, args);
+                case "get_failure_log":
+                    return toolGetFailureLog(mc, args);
+                case "get_craft_queue":
+                    return toolGetCraftQueue(args);
+                case "get_task_info":
+                    return toolGetTaskInfo();
+                case "take_screenshot":
+                    return toolTakeScreenshot(args);
                 default:
                     return errJson(RtsI18n.zhEn("未知工具: ", "Unknown tool: ") + toolName);
             }
@@ -225,6 +247,54 @@ public final class AiToolExecutor {
             jo.addProperty("step", job.getCurrentStepText());
             out.add("activeJob", jo);
         }
+        return out.toString();
+    }
+
+    private static String toolGetHeldItem(Minecraft mc) {
+        var inv = mc.thePlayer.inventory;
+        var item = describeInventorySlot(inv.getCurrentItem(), inv.currentItem);
+        item.addProperty("ok", true);
+        return item.toString();
+    }
+
+    /** 将单个背包槽位序列化为带槽号、注册 ID、meta、数量与 RTS 物品键的 JSON 对象。 */
+    private static JsonObject describeInventorySlot(net.minecraft.item.ItemStack stack, int slot) {
+        JsonObject item = new JsonObject();
+        item.addProperty("slot", slot);
+        if (stack == null || stack.getItem() == null) {
+            item.addProperty("empty", true);
+            return item;
+        }
+        item.addProperty("empty", false);
+        item.addProperty("registryId",
+                ItemKeyAdapter.getCachedRegistryId(stack.getItem()));
+        item.addProperty("meta", stack.getItemDamage());
+        item.addProperty("count", stack.stackSize);
+        String display = stack.getDisplayName();
+        if (display != null) item.addProperty("name", display);
+        ItemKey key = ItemKeyAdapter.fromStack(stack);
+        item.addProperty("canonicalKey", key == null ? "" : key.canonicalKey());
+        return item;
+    }
+
+    /** 快捷栏使用与完整背包相同的编号，空格也保留。 */
+    private static String toolGetInventoryItems(Minecraft mc, boolean hotbarOnly) {
+        var inv = mc.thePlayer.inventory;
+        var slots = inv.mainInventory;
+        int count = Math.min(slots.length, hotbarOnly ? 9 : 36);
+        var out = okObj();
+        out.addProperty("selectedSlot", inv.currentItem);
+        out.addProperty("slotCount", count);
+        JsonArray items = new JsonArray();
+        int nonEmpty = 0;
+        for (int i = 0; i < count; i++) {
+            var item = describeInventorySlot(slots[i], i);
+            item.addProperty("hotbar", i < 9);
+            if (!item.get("empty").getAsBoolean()) nonEmpty++;
+            items.add(item);
+        }
+        out.addProperty("nonEmptyCount", nonEmpty);
+        out.add("items", items);
         return out.toString();
     }
 
@@ -1054,10 +1124,378 @@ public final class AiToolExecutor {
         }
     }
 
+    private static String toolReloadPatterns(JsonObject args) {
+        ProductionQueue q = ProductionQueue.get();
+        boolean rebuildRecipes = args != null && args.has("rebuild_recipes")
+                && args.get("rebuild_recipes").getAsBoolean();
+        var manager = TaskManager.get();
+        if (manager.getActiveJob() != null || manager.isRunningQueue())
+            return errJson(RtsI18n.zhEn("合成任务结束后才能重新加载样板。", "Wait until crafting finishes before reloading patterns."));
+        Map<String, String> diff = q.reloadPatterns(rebuildRecipes);
+        JsonObject out = okObj();
+        java.io.File file = q.patternsFile();
+        out.addProperty("file", file == null ? "" : file.getName());
+        out.addProperty("patternCount", q.patterns().size());
+        out.addProperty("changedCount", diff.size());
+        JsonObject changed = new JsonObject();
+        diff.forEach(changed::addProperty);
+        out.add("changed", changed);
+        return out.toString();
+    }
+
+    private static String toolGetPatterns(JsonObject args) {
+        ProductionQueue q = ProductionQueue.get();
+        String query = getString(args, "query", "").trim().toLowerCase(Locale.ROOT);
+        int limit = clamp(getInt(args, "limit", 60), 1, 500);
+        JsonObject out = okObj();
+        java.io.File file = q.patternsFile();
+        out.addProperty("file", file == null ? "" : file.getName());
+        out.addProperty("fileExists", file != null && file.isFile());
+        out.addProperty("fileModified", file != null && file.isFile()
+                ? new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date(file.lastModified())) : "");
+        out.addProperty("totalCount", q.patterns().size());
+        JsonArray items = new JsonArray();
+        int n = 0;
+        for (Map.Entry<String, String> e : q.patterns().entrySet()) {
+            if (!query.isEmpty() && !e.getKey().toLowerCase(Locale.ROOT).contains(query)
+                    && !e.getValue().toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (n++ >= limit) break;
+            JsonObject o = new JsonObject();
+            o.addProperty("target", e.getKey());
+            o.addProperty("recipe", e.getValue());
+            items.add(o);
+        }
+        out.add("patterns", items);
+        return out.toString();
+    }
+
+    private static String toolGetRecipeSources(JsonObject args) {
+        ProductionQueue q = ProductionQueue.get();
+        String query = getString(args, "query", "").trim().toLowerCase(Locale.ROOT);
+        JsonObject out = okObj();
+        out.addProperty("precedence", "order choices > local patterns > NEI favorites (disabled recipes excluded)");
+        JsonObject counts = new JsonObject();
+        counts.addProperty("patterns", q.patterns().size());
+        counts.addProperty("manualPins", q.manualPins().size());
+        counts.addProperty("neiFavorites", q.neiFavorites().size());
+        counts.addProperty("pinnedCombined", q.getPinnedRecipes().size());
+        counts.addProperty("effectivePins", q.getEffectivePinnedRecipes(null, 1).size());
+        out.add("counts", counts);
+        if (!query.isEmpty()) {
+            JsonObject p = new JsonObject(), m = new JsonObject(), f = new JsonObject(), e = new JsonObject();
+            for (Map.Entry<String, String> kv : q.patterns().entrySet())
+                if (kv.getKey().toLowerCase(Locale.ROOT).contains(query)) p.addProperty(kv.getKey(), kv.getValue());
+            for (Map.Entry<String, String> kv : q.manualPins().entrySet())
+                if (kv.getKey().toLowerCase(Locale.ROOT).contains(query)) m.addProperty(kv.getKey(), kv.getValue());
+            for (Map.Entry<String, String> kv : q.neiFavorites().entrySet())
+                if (kv.getKey().toLowerCase(Locale.ROOT).contains(query)) f.addProperty(kv.getKey(), kv.getValue());
+            for (Map.Entry<String, String> kv : q.getEffectivePinnedRecipes(null, 1).entrySet())
+                if (kv.getKey().toLowerCase(Locale.ROOT).contains(query)) e.addProperty(kv.getKey(), kv.getValue());
+            out.add("patternMatches", p);
+            out.add("manualPinMatches", m);
+            out.add("neiFavoriteMatches", f);
+            out.add("effectiveMatches", e);
+        }
+        return out.toString();
+    }
+
+    private static String toolDiagnoseRecipe(Minecraft mc, JsonObject args) {
+        ResolvedItem res = resolveTargetItem(mc, args);
+        if (res.errorJson != null) return res.errorJson;
+        int count = clamp(getInt(args, "count", 1), 1, 1024);
+        String key = res.key.canonicalKey();
+        ProductionQueue q = ProductionQueue.get();
+        Map<String, String> pins = q.getEffectivePinnedRecipes(res.key, count);
+        StationRegistry.get().scanAroundPlayer();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
+        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        ProductionPlan plan = ProductionPlanner.plan(res.key, count, true, stock, stations,
+                InGameRecipeSource.get(), pins, ItemKeyAdapter.getUniversalFluidCellKey());
+        JsonObject out = okObj();
+        out.addProperty("targetName", res.key.displayName);
+        out.addProperty("registryId", res.key.registryId);
+        out.addProperty("meta", res.key.meta);
+        out.addProperty("canonicalKey", key);
+        out.addProperty("stock", stock.getOrDefault(res.key, 0));
+        out.addProperty("pattern", q.patterns().getOrDefault(key, ""));
+        out.addProperty("manualPin", q.manualPins().getOrDefault(key, ""));
+        out.addProperty("neiFavorite", q.neiFavorites().getOrDefault(key, ""));
+        out.addProperty("effectivePin", pins.getOrDefault(key, ""));
+        out.addProperty("craftable", plan.success);
+        out.addProperty("summary", plan.summary);
+        addPlanStages(out, plan);
+        JsonArray missing = new JsonArray();
+        for (ProductionPlan.MissingRequirement mr : plan.missing) {
+            JsonObject mo = new JsonObject();
+            mo.addProperty("item", mr.item != null ? mr.item.displayName : "?");
+            mo.addProperty("registryId", mr.item != null ? mr.item.registryId : "");
+            mo.addProperty("meta", mr.item != null ? mr.item.meta : 0);
+            mo.addProperty("amount", mr.missingCount);
+            mo.addProperty("reason", mr.reason != null ? mr.reason : "");
+            missing.add(mo);
+        }
+        out.add("missing", missing);
+        return out.toString();
+    }
+
+    private static String toolGetFailureLog(Minecraft mc, JsonObject args) {
+        int lines = clamp(getInt(args, "lines", 40), 1, 300);
+        java.io.File file = new java.io.File(mc.mcDataDir, "logs/gtnhrts/failures.log");
+        JsonObject out = okObj();
+        out.addProperty("file", file.getName());
+        out.addProperty("exists", file.isFile());
+        if (!file.isFile()) {
+            out.add("lines", new JsonArray());
+            return out.toString();
+        }
+        // 只读末尾，避免客户端在一个 tick 内解码完整的轮转日志。
+        try (var log = new java.io.RandomAccessFile(file, "r")) {
+            int length = (int) Math.min(log.length(), 256 * 1024);
+            long start = log.length() - length;
+            log.seek(start);
+            byte[] bytes = new byte[length];
+            log.readFully(bytes);
+            List<String> tail = new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+                    .lines().skip(start > 0 ? 1 : 0).toList();
+            var result = new JsonArray();
+            for (int i = Math.max(0, tail.size() - lines); i < tail.size(); i++)
+                result.add(new com.google.gson.JsonPrimitive(tail.get(i)));
+            out.add("lines", result);
+            out.addProperty("truncated", start > 0 || tail.size() > lines);
+            if (start == 0) out.addProperty("totalLines", tail.size());
+        } catch (java.io.IOException ex) {
+            return errJson("Cannot read failure log: " + ex.getClass().getSimpleName());
+        }
+        return out.toString();
+    }
+
+    private static String toolGetCraftQueue(JsonObject args) {
+        int limit = clamp(getInt(args, "limit", 30), 1, 200);
+        ProductionQueue q = ProductionQueue.get();
+        TaskManager tm = TaskManager.get();
+        List<ProductionQueue.QueueEntry> entries = q.getEntries();
+        JsonObject out = okObj();
+        out.addProperty("queueSize", entries.size());
+        out.addProperty("runningQueue", tm.isRunningQueue());
+        ProductionQueue.QueueEntry sel = q.getSelectedEntry();
+        out.addProperty("selectedEntryId", sel == null ? "" : sel.entryId);
+        JsonArray arr = new JsonArray();
+        for (int i = 0; i < Math.min(entries.size(), limit); i++) {
+            ProductionQueue.QueueEntry e = entries.get(i);
+            ItemKey k = e.target;
+            JsonObject row = new JsonObject();
+            row.addProperty("index", i);
+            row.addProperty("entryId", e.entryId);
+            row.addProperty("target", k == null ? "" : k.displayName);
+            row.addProperty("registryId", k == null ? "" : k.registryId);
+            row.addProperty("meta", k == null ? 0 : k.meta);
+            row.addProperty("canonicalKey", k == null ? "" : k.canonicalKey());
+            row.addProperty("count", e.getCount());
+            row.addProperty("executing", tm.isExecutingEntry(e));
+            row.addProperty("manualTree", e.isManualTree());
+            String pin = e.getPinnedRecipeOverride();
+            row.addProperty("pinnedRecipeOverride", pin == null ? "" : pin);
+            ProductionPlan plan = e.getLastPlan();
+            row.addProperty("planned", plan != null);
+            if (plan != null) {
+                row.addProperty("planSuccess", plan.success);
+                row.addProperty("planSummary", plan.summary == null ? "" : plan.summary);
+                row.addProperty("stageCount", plan.stages == null ? 0 : plan.stages.size());
+            }
+            arr.add(row);
+        }
+        out.add("queue", arr);
+        return out.toString();
+    }
+
+    private static String toolGetTaskInfo() {
+        TaskManager tm = TaskManager.get();
+        JsonObject out = okObj();
+        com.gtnhrts.production.execution.TaskReport report = tm.taskReport();
+        if (report != null) {
+            JsonObject r = new JsonObject();
+            r.addProperty("state", report.state().name());
+            r.addProperty("stateLabel", report.state().label());
+            r.addProperty("task", report.task() == null ? "" : report.task());
+            r.addProperty("step", report.step() == null ? "" : report.step());
+            r.addProperty("reason", report.reason() == null ? "" : report.reason());
+            r.addProperty("advice", report.advice() == null ? "" : report.advice());
+            r.addProperty("detail", report.detail() == null ? "" : report.detail());
+            out.add("report", r);
+        } else {
+            out.add("report", null);
+        }
+        ProductionJob job = tm.getActiveJob();
+        out.addProperty("hasActiveJob", job != null);
+        if (job != null) {
+            JsonObject j = new JsonObject();
+            j.addProperty("state", job.getState() == null ? "" : job.getState().name());
+            j.addProperty("pausedOrSuspended", job.isPausedOrSuspended());
+            j.addProperty("userPaused", job.isUserPaused());
+            j.addProperty("furnaceSuspended", job.isFurnaceSuspended());
+            j.addProperty("currentStageIndex", job.getCurrentStageIndex());
+            j.addProperty("completedStageCount", job.getCompletedStageCount());
+            j.addProperty("currentStepText", job.getCurrentStepText() == null ? "" : job.getCurrentStepText());
+            j.addProperty("failureReason", job.getFailureReason() == null ? "" : job.getFailureReason());
+            ProductionPlan plan = job.getPlan();
+            if (plan != null) {
+                j.addProperty("target", plan.target == null ? "" : plan.target.displayName);
+                j.addProperty("targetCanonicalKey", plan.target == null ? "" : plan.target.canonicalKey());
+                j.addProperty("targetCount", plan.targetCount);
+                j.addProperty("stageCount", plan.stages == null ? 0 : plan.stages.size());
+                j.addProperty("summary", plan.summary == null ? "" : plan.summary);
+                JsonArray missing = new JsonArray();
+                if (plan.missing != null) {
+                    for (ProductionPlan.MissingRequirement m : plan.missing) {
+                        JsonObject mo = new JsonObject();
+                        mo.addProperty("item", m.item == null ? "" : m.item.displayName);
+                        mo.addProperty("canonicalKey", m.item == null ? "" : m.item.canonicalKey());
+                        mo.addProperty("missingCount", m.missingCount);
+                        mo.addProperty("reason", m.reason == null ? "" : m.reason);
+                        missing.add(mo);
+                    }
+                }
+                j.add("missing", missing);
+            }
+            List<com.gtnhrts.production.execution.ActiveMachineRun> runs = job.getRunningRunsSnapshot();
+            j.addProperty("runningMachineCount", job.getRunningMachineCount());
+            JsonArray stations = new JsonArray();
+            if (runs != null) {
+                for (com.gtnhrts.production.execution.ActiveMachineRun run : runs) {
+                    if (run == null || run.assignedStation == null) continue;
+                    WorldStation st = run.assignedStation;
+                    JsonObject so = new JsonObject();
+                    so.addProperty("stageIndex", run.stage == null ? -1 : run.stage.stageIndex);
+                    so.addProperty("displayName", st.displayName == null ? "" : st.displayName);
+                    so.addProperty("machineId", st.machineId == null ? "" : st.machineId);
+                    so.addProperty("pos", st.pos == null ? "" : st.pos.x + "," + st.pos.y + "," + st.pos.z);
+                    so.addProperty("collectedOutput", run.collectedOutput);
+                    stations.add(so);
+                }
+            }
+            j.add("runningStations", stations);
+            out.add("job", j);
+        }
+        return out.toString();
+    }
+
     private static JsonObject okObj() {
         JsonObject o = new JsonObject();
         o.addProperty("ok", true);
         return o;
+    }
+
+    /**
+     * 检测当前渲染后端：Angelica 的 renderBackend 只有 OPENGL 与 SDL_GPU 两种，
+     * SDL_GPU 下再由 sdlGpuDriver 区分 VULKAN / D3D12 / METAL。
+     * 只做反射读静态枚举，不触碰任何 GL 调用（Angelica SDL GPU 下 glGetIntegerv 会原生崩溃）。
+     */
+    private static String detectRenderer() {
+        try {
+            Class<?> cfg = Class.forName("com.gtnewhorizons.angelica.config.AngelicaConfig",
+                    false, AiToolExecutor.class.getClassLoader());
+            Object backend = cfg.getField("renderBackend").get(null);
+            String backendName = backend != null ? backend.toString() : "";
+            if ("SDL_GPU".equals(backendName)) {
+                String driver = "";
+                try {
+                    Object d = cfg.getField("sdlGpuDriver").get(null);
+                    if (d != null) driver = d.toString();
+                } catch (Throwable ignored) {
+                }
+                return "SDL_GPU" + (driver.isEmpty() ? "" : ":" + driver);
+            }
+            return backendName.isEmpty() ? "OPENGL" : backendName;
+        } catch (ClassNotFoundException | NoSuchFieldException legacy) {
+            return "OPENGL"; // 无 Angelica 或尚未引入后端选项的旧版
+        } catch (ReflectiveOperationException | LinkageError | SecurityException unavailable) {
+            return "UNKNOWN";
+        }
+    }
+
+    /**
+     * 截取游戏窗口客户区最终合成画面（世界 + GUI/HUD），移植自 aiagent 的 take_screenshot。
+     * SDL GPU 渲染器暂不支持，直接返回失败；OpenGL 下读取 GL_BACK（GL_RGBA + UNSIGNED_BYTE），
+     * 逐字节组装 ARGB 并垂直翻转，不受窗口遮挡影响，也不像 ScreenShotHelper 那样丢失 GUI。
+     */
+    private static String toolTakeScreenshot(JsonObject args) {
+        JsonObject out = new JsonObject();
+        String renderer = detectRenderer();
+        out.addProperty("renderer", renderer);
+        if (!"OPENGL".equals(renderer)) {
+            out.addProperty("ok", false);
+            out.addProperty("success", false);
+            out.addProperty("error", "当前渲染器为 " + renderer
+                    + "，截图需要 OpenGL");
+            return out.toString();
+        }
+        try {
+            // 不用 LWJGL2 Display（Angelica/lwjgl3ify 下 isCreated() 抛 UnsupportedOperationException），
+            // 也不用 glGetIntegerv（不在 Angelica GLSMOwners 重定向清单，会穿透到 lwjgl_opengl.dll 导致原生崩溃）。
+            // Minecraft.displayWidth/Height 与 aiagent 原版 Display.getWidth/Height 等价。
+            Minecraft mcNow = Minecraft.getMinecraft();
+            int w = mcNow != null ? mcNow.displayWidth : 0;
+            int h = mcNow != null ? mcNow.displayHeight : 0;
+            if (w <= 0 || h <= 0 || (long) w * h > 33_554_432) {
+                out.addProperty("ok", false);
+                out.addProperty("success", false);
+                out.addProperty("error", "游戏窗口尺寸无效: " + w + "x" + h);
+                return out.toString();
+            }
+            int rowBytes = w * 4;
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocateDirect(rowBytes * h);
+            org.lwjgl.opengl.GL11.glReadBuffer(org.lwjgl.opengl.GL11.GL_BACK);
+            org.lwjgl.opengl.GL11.glReadPixels(0, 0, w, h,
+                    org.lwjgl.opengl.GL11.GL_RGBA, org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE, buffer);
+            int glError = org.lwjgl.opengl.GL11.glGetError();
+            if (glError != org.lwjgl.opengl.GL11.GL_NO_ERROR) {
+                out.addProperty("ok", false);
+                out.addProperty("success", false);
+                out.addProperty("error", "glReadPixels failed, GL error=" + glError);
+                return out.toString();
+            }
+            buffer.clear();
+            var image = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            int[] row = new int[w];
+            for (int y = 0; y < h; y++) {
+                buffer.position((h - 1 - y) * rowBytes);
+                for (int x = 0; x < w; x++) {
+                    int r = buffer.get() & 255, g = buffer.get() & 255, b = buffer.get() & 255;
+                    buffer.get();
+                    row[x] = (r << 16) | (g << 8) | b;
+                }
+                image.setRGB(0, y, w, 1, row, 0, w);
+            }
+            int maxWidth = getInt(args, "max_width", 0);
+            if (maxWidth > 0 && maxWidth < w) {
+                int newH = Math.max(1, h * maxWidth / w);
+                java.awt.image.BufferedImage scaled =
+                        new java.awt.image.BufferedImage(maxWidth, newH, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                java.awt.Graphics2D g2 = scaled.createGraphics();
+                g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                        java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g2.drawImage(image, 0, 0, maxWidth, newH, null);
+                g2.dispose();
+                image = scaled;
+            }
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image, "png", baos);
+            byte[] png = baos.toByteArray();
+            out.addProperty("ok", true);
+            out.addProperty("success", true);
+            out.addProperty("method", "gl-default-framebuffer-rgba");
+            out.addProperty("mimeType", "image/png");
+            out.addProperty("imageBase64", java.util.Base64.getEncoder().encodeToString(png));
+            out.addProperty("width", image.getWidth());
+            out.addProperty("height", image.getHeight());
+            out.addProperty("sizeBytes", png.length);
+        } catch (Throwable t) {
+            out.addProperty("ok", false);
+            out.addProperty("success", false);
+            out.addProperty("error", "screenshot failed: " + t);
+        }
+        return out.toString();
     }
 
     private static String errJson(String msg) {

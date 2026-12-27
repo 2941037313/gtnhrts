@@ -32,6 +32,26 @@ class RecipePatternsTest {
         return queue;
     }
 
+    @Test void reloadKeepsCurrentPatternsWhenTheFileIsUnreadableAndRecoversAfterRepair() throws Exception {
+        var queue = open();
+        assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
+        Path file = queue.patternsFile().toPath();
+        String original = Files.readString(file);
+        var other = open();
+        assertTrue(other.saveEditedPattern(GEAR, OLD, null));
+        assertEquals(OLD, queue.reloadPatterns(false).get("+" + KEY));
+        assertEquals(OLD, queue.patternFor(GEAR));
+        Files.writeString(file, "{broken");
+        assertThrows(IllegalStateException.class, () -> queue.reloadPatterns(false));
+        assertEquals(OLD, queue.patternFor(GEAR));
+        assertFalse(queue.saveEditedPattern(GEAR, NEI, null));
+        assertEquals("{broken", Files.readString(file));
+        Files.writeString(file, original);
+        assertEquals(LOCAL, queue.reloadPatterns(false).get("+" + KEY));
+        assertEquals(LOCAL, queue.patternFor(GEAR));
+        assertTrue(queue.reloadPatterns(false).isEmpty());
+    }
+
     @Test void gridEditsOnlyTheChosenPatternAndPromotesTheMostRecentSave() {
         var queue = open();
         assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));

@@ -78,6 +78,19 @@ final class RecipePatterns {
     Map<String, String> defaults() { return defaults; }
     List<ProductionQueue.Pattern> choices() { return choices; }
     Map<String, String> local() { return Collections.unmodifiableMap(data.local); }
+    Map<String, String> nei() { return Collections.unmodifiableMap(data.nei); }
+    File file() { return file; }
+
+    /** 在独立副本校验完整文件，失败时保留本次游戏已载入的样板并阻止覆盖损坏的文件。 */
+    boolean reload(File world) {
+        if (file == null || world == null || (!file.exists() && !choices.isEmpty())) return false;
+        var candidate = new RecipePatterns(() -> {});
+        candidate.load(world);
+        if (!file.equals(candidate.file)) return false;
+        readable = candidate.readable;
+        if (readable) publish(candidate.data);
+        return readable;
+    }
 
     void load(File world) {
         file = world == null ? null : new File(world.getParentFile(), world.getName() + ".patterns.json");

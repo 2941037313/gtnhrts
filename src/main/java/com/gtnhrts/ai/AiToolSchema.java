@@ -102,13 +102,33 @@ public final class AiToolSchema {
         return sb.toString();
     }
 
-    /** 构建暴露全部 26 个 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
+    static boolean localOnly(String name) {
+        String key = name == null ? "" : name.trim();
+        return "take_screenshot".equalsIgnoreCase(key) || "get_failure_log".equalsIgnoreCase(key);
+    }
+
+    /** 构建暴露全部 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
         tools.add(fnTool("get_status",
                 RtsI18n.zhEn("获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、仓储范围与“只用指定仓储”开关（onlyListedStorage）。",
                         "Get player coordinates, dimension, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, storage range and the effective “Use only designated storage” switch (onlyListedStorage)."),
+                paramsObj()));
+
+        tools.add(fnTool("get_held_item",
+                RtsI18n.zhEn("获取当前玩家手持物品（当前选中快捷栏槽位）的精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "Get the exact registry ID, meta, display name, count and RTS item key of the player's currently held item (selected hotbar slot)."),
+                paramsObj()));
+
+        tools.add(fnTool("get_inventory_items",
+                RtsI18n.zhEn("获取玩家背包全部 36 格（0-8 快捷栏、9-35 主背包）的物品列表，含槽号、精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "List all 36 player inventory slots (0-8 hotbar, 9-35 main backpack) with slot index, exact registry ID, meta, display name, count and RTS item key."),
+                paramsObj()));
+
+        tools.add(fnTool("get_hotbar_items",
+                RtsI18n.zhEn("获取玩家快捷栏 9 格的物品列表及当前选中槽位，含槽号、精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "List the 9 hotbar slots and the currently selected slot with slot index, exact registry ID, meta, display name, count and RTS item key."),
                 paramsObj()));
 
         tools.add(fnTool("search_items",
@@ -356,6 +376,48 @@ public final class AiToolSchema {
                         "Immediately stop all active crafting, projection building, demolition, farm, and pathfinding tasks."),
                 paramsObj()));
 
+        tools.add(fnTool("reload_patterns",
+                RtsI18n.zhEn("合成结束后可从磁盘重新加载当前世界的样板，返回变更条目。可选清空配方索引。",
+                        "Reload *.patterns.json from disk without rejoining the world, invalidate plan caches, optionally rebuild the recipe index, and report changed entries."),
+                paramsObj(
+                        prop("rebuild_recipes", "boolean", RtsI18n.zhEn("是否同时清空游戏内配方索引缓存（启用新的材料映射/排序时传 true）",
+                                "Also clear the in-game recipe index cache (true when applying new material mappings/ordering)")))));
+        tools.add(fnTool("get_patterns",
+                RtsI18n.zhEn("列出当前世界各产物使用的样板和文件状态。可用 query 按物品标识或样板内容筛选。",
+                        "Inspect in-memory recipe patterns and their disk file. Optional query filters by key or recipe text; limit caps results."),
+                paramsObj(
+                        prop("query", "string", RtsI18n.zhEn("按物品标识或样板内容筛选", "Filter by item key or recipe text")),
+                        prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 60", "Maximum entries, default 60")))));
+        tools.add(fnTool("get_recipe_sources",
+                RtsI18n.zhEn("查看本地样板、收藏和实际使用的样板。可用 query 按物品标识筛选。",
+                        "Inspect saved patterns, favorites and effective selections. Optionally filter by item key."),
+                paramsObj(prop("query", "string", RtsI18n.zhEn("可选：查看某个目标在各来源中的配方", "Optional target item to inspect")))));
+
+        tools.add(fnTool("diagnose_recipe",
+                RtsI18n.zhEn("诊断目标物品的规划结果：生效配方、样板与 pin 来源、输入签名、库存、缺口和可用机器阶段。用于排查选错材料或找不到配方。",
+                        "Diagnose planning for a target item: effective recipe pin, pattern, input signature, stock, missing requirements, and planned stages."),
+                paramsObj(
+                        prop("query", "string", RtsI18n.zhEn("物品名称或注册 ID", "Item name or registry ID")),
+                        prop("count", "integer", RtsI18n.zhEn("目标数量，默认 1", "Target count, default 1"))), "query"));
+        tools.add(fnTool("get_failure_log",
+                RtsI18n.zhEn("读取最近的游戏内失败/待核对日志（含 CLICK_REJECTED、机器操作待核对），用于排查机器提取产物或点击被拒问题。",
+                        "Read recent in-game failure/hold log lines (e.g. CLICK_REJECTED, machine transfer holds) to diagnose stuck production."),
+                paramsObj(prop("lines", "integer", RtsI18n.zhEn("读取最近行数，默认 40", "Recent line count, default 40")))));
+
+        tools.add(fnTool("get_craft_queue",
+                RtsI18n.zhEn("查看当前合成队列列表：每项的目标物品、数量、是否正在执行、钉选配方与最近一次规划结果。",
+                        "Inspect the current craft queue: target item, count, execution state, pinned recipe, and last plan summary per entry."),
+                paramsObj(prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 30", "Maximum entries, default 30")))));
+        tools.add(fnTool("get_task_info",
+                RtsI18n.zhEn("查看当前合成任务的详细信息：任务状态、暂停/等待原因、当前阶段、运行中机器与缺料。",
+                        "Inspect the active craft task: state, pause/wait reason, current stage, running machines, and missing requirements."),
+                paramsObj()));
+        tools.add(fnTool("take_screenshot",
+                RtsI18n.zhEn("截取游戏窗口客户区实际画面（世界 + GUI/HUD 合成结果，不受窗口遮挡影响），以 PNG 图片返回；max_width 可选，用于缩小宽度节省流量。",
+                        "Capture the game window client area (world + GUI/HUD composite, unaffected by window occlusion) as a PNG image; optional max_width scales it down."),
+                paramsObj(prop("max_width", "integer", RtsI18n.zhEn("可选：缩放到指定最大宽度，0 或省略为原尺寸",
+                        "Optional max width in pixels; 0 or omitted keeps native size")))));
+
         return tools;
     }
 
@@ -373,7 +435,13 @@ public final class AiToolSchema {
         }
         req.add("messages", msgArr);
         if (includeTools) {
-            req.add("tools", buildOpenAiToolsJson());
+            // 外部软件可通过本地接口直接取图、查日志。文本对话不向模型发送整张图片或游戏日志。
+            var chatTools = new JsonArray();
+            for (var tool : buildOpenAiToolsJson()) {
+                String name = tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString();
+                if (!localOnly(name)) chatTools.add(tool);
+            }
+            req.add("tools", chatTools);
             req.addProperty("tool_choice", "auto");
         }
         req.addProperty("temperature", 0.2);

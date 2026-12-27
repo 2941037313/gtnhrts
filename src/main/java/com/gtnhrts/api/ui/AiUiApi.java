@@ -128,7 +128,7 @@ public final class AiUiApi {
         }
     }
 
-    /** 单个已暴露 AI 工具的元数据描述符（共 26 个工具），适用于 UI 工具列表与调试面板。 */
+    /** 单个已暴露 AI 工具的元数据描述符，适用于 UI 工具列表与调试面板。 */
     public static final class ToolDescriptor {
         public final String name;
         public final String description;
@@ -363,24 +363,29 @@ public final class AiUiApi {
         return AiAgentController.get().getLocalServerPort();
     }
 
+    public String getLocalMcpUrl() {
+        int port = getLocalServerPort();
+        return isLocalServerRunning() && port > 0 ? "http://127.0.0.1:" + port + "/mcp" : "";
+    }
+
     public String getLocalServerBaseUrl() {
         int port = getLocalServerPort();
         return (isLocalServerRunning() && port > 0) ? ("http://127.0.0.1:" + port + "/api/v1") : "";
     }
 
     // =========================================================================
-    // 5. AI 工具直接发现与调用（全部 26 个工具）
+    // 5. AI 工具直接发现与调用
     // =========================================================================
 
     private static volatile List<ToolDescriptor> cachedToolDescriptorsZh;
     private static volatile List<ToolDescriptor> cachedToolDescriptorsEn;
 
-    /** 列出全部 26 个已暴露的 GTNH-RTS AI 工具（纯 Java 实现，未进入世界时亦可安全调用）。 */
+    /** 列出全部已暴露的 GTNH-RTS AI 工具（纯 Java 实现，未进入世界时亦可安全调用）。 */
     public List<ToolDescriptor> getAvailableTools() {
         return extractToolDescriptors();
     }
 
-    /** 从 {@link AiToolSchema} 返回全部 26 个工具描述符的纯 Java 辅助方法（按语言缓存不可变列表）。 */
+    /** 从 {@link AiToolSchema} 返回全部工具描述符的纯 Java 辅助方法（按语言缓存不可变列表）。 */
     public static List<ToolDescriptor> extractToolDescriptors() {
         boolean zh = RtsI18n.isChinese();
         List<ToolDescriptor> cached = zh ? cachedToolDescriptorsZh : cachedToolDescriptorsEn;
@@ -411,12 +416,12 @@ public final class AiUiApi {
         return AiToolSchema.buildOpenAiToolsJson().toString();
     }
 
-    /** 在客户端线程上同步执行任意一个 AI 工具（共 26 个），并返回紧凑 JSON 字符串。 */
+    /** 在客户端线程上同步执行任意一个 AI 工具，并返回紧凑 JSON 字符串。 */
     public String executeToolSync(String toolName, JsonObject args) {
         return AiAgentController.get().executeToolOnClientThread(toolName, args);
     }
 
-    /** 在客户端线程上执行任意一个 AI 工具（共 26 个），并通过回调返回其 JSON 结果。 */
+    /** 在客户端线程上执行任意一个 AI 工具，并通过回调返回其 JSON 结果。 */
     public void executeToolAsync(String toolName, JsonObject args, Consumer<String> onResultClientThread) {
         AiAgentController.get().executeToolAsync(toolName, args, onResultClientThread);
     }

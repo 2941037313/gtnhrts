@@ -133,6 +133,15 @@ final class SettingsServices {
                 enabled -> local(enabled,RtsConfig.aiLocalServerPort,RtsConfig.aiLocalServerToken));
         boolean enabled = RtsConfig.aiLocalServerEnabled;
         if (!enabled) r.disabled(zhEn("需先开启本地接口","Enable the local API first"));
+        String address = ai.getLocalMcpUrl();
+        if (enabled && address.isEmpty()) r.disabled(zhEn("服务未启动，请检查端口","Service offline. Check the port."));
+        r.link(LOCAL_MCP, title(LOCAL_MCP), address, address.isEmpty() ? "" : zhEn("复制","Copy"), () -> {
+            String current = ai.getLocalMcpUrl();
+            if (current.isEmpty()) return;
+            GuiScreen.setClipboardString(current);
+            owner.message(zhEn("已复制 MCP 地址","MCP address copied"));
+        });
+        if (enabled) r.disabled("");
         r.link(LOCAL_PORT,Integer.toString(RtsConfig.aiLocalServerPort),() ->
                 owner.edit(LOCAL_PORT,Integer.toString(RtsConfig.aiLocalServerPort),false,5,s -> {
                     try {
@@ -146,7 +155,7 @@ final class SettingsServices {
                 }));
         boolean blank = enabled && RtsConfig.aiLocalServerToken.isEmpty();
         r.warning(blank);
-        r.link(LOCAL_TOKEN,title(LOCAL_TOKEN),blank ? zhEn("令牌为空，本机程序无需验证即可访问","No token. Local access requires no authentication.") : "",
+        r.link(LOCAL_TOKEN,title(LOCAL_TOKEN),blank ? zhEn("留空时，本机任何程序都能查看游戏和操作角色","No token. Any local app can view and control your game.") : "",
                 masked(RtsConfig.aiLocalServerToken),() -> owner.edit(LOCAL_TOKEN,RtsConfig.aiLocalServerToken,true,1024,s -> {
                     var result = ai.setLocalServerConfig(true,RtsConfig.aiLocalServerPort,s.trim());
                     return result.ok ? "" : result.message;

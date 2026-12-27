@@ -305,6 +305,29 @@ public final class ProductionQueue {
     /** 样板按世界、产物保存。订单里的临时选择优先，不写回样板。 */
     public Map<String, String> patterns() { return library.defaults(); }
     public List<Pattern> patternChoices() { return library.choices(); }
+    public Map<String, String> neiFavorites() { return library.nei(); }
+    public java.io.File patternsFile() { return library.file(); }
+
+    /** 重读当前世界的样板。发布后由 patternsChanged 使未执行订单和诊断缓存失效。 */
+    public Map<String, String> reloadPatterns(boolean rebuildRecipes) {
+        File file = patternsFile();
+        Map<String, String> before = patterns();
+        if (!library.reload(recipeWorld))
+            throw new IllegalStateException("Failed to reload patterns. Current patterns kept.");
+        if (rebuildRecipes) InGameRecipeSource.get().clearCache();
+        com.gtnhrts.GtnhRtsMod.LOG.info("[RTS] Reloaded {} patterns from {} (rebuildRecipes={})",
+                patterns().size(), file, rebuildRecipes);
+        Map<String, String> diff = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : patterns().entrySet()) {
+            if (!java.util.Objects.equals(e.getValue(), before.get(e.getKey()))) {
+                diff.put("+" + e.getKey(), e.getValue());
+            }
+        }
+        for (Map.Entry<String, String> e : before.entrySet()) {
+            if (!patterns().containsKey(e.getKey())) diff.put("-" + e.getKey(), e.getValue());
+        }
+        return diff;
+    }
 
     public String patternFor(ItemKey item) {
         return item == null ? null : patterns().get(item.canonicalKey());

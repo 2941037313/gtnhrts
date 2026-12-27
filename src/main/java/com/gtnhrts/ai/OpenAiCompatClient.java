@@ -246,7 +246,9 @@ public final class OpenAiCompatClient {
                 }
                 String toolResultJson;
                 try {
-                    toolResultJson = toolHandler != null
+                    toolResultJson = AiToolSchema.localOnly(call.name)
+                            ? "{\"ok\":false,\"error\":\"This tool is available only via the local API\"}"
+                            : toolHandler != null
                             ? toolHandler.execute(call.name, call.arguments)
                             : "{\"ok\":false,\"error\":\"No tool handler attached\"}";
                 } catch (Throwable t) {

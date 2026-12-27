@@ -59,7 +59,8 @@ public final class AiAgentController {
     private volatile Thread clientThreadRef;
     private volatile String activePhase = "";
     private volatile Future<?> activeFuture;
-    private AiLocalApiServer localServer;
+    private volatile AiLocalApiServer localServer;
+    private boolean shutdownRegistered;
 
     private AiAgentController() {}
 
@@ -119,11 +120,13 @@ public final class AiAgentController {
     }
 
     public boolean isLocalServerRunning() {
-        return localServer != null && localServer.isRunning();
+        var current = localServer;
+        return current != null && current.isRunning();
     }
 
     public int getLocalServerPort() {
-        return localServer != null ? localServer.getBoundPort() : -1;
+        var current = localServer;
+        return current != null ? current.getBoundPort() : -1;
     }
 
     public void startLocalServerIfEnabled() {
@@ -184,7 +187,10 @@ public final class AiAgentController {
                 });
                 srv.start(RtsConfig.aiLocalServerPort, RtsConfig.aiLocalServerToken);
                 localServer = srv;
-                Runtime.getRuntime().addShutdownHook(new Thread(this::stopLocalServer, "gtnhrts-ai-http-shutdown"));
+                if (!shutdownRegistered) {
+                    Runtime.getRuntime().addShutdownHook(new Thread(this::stopLocalServer, "gtnhrts-ai-http-shutdown"));
+                    shutdownRegistered = true;
+                }
                 GtnhRtsMod.LOG.info("[AI] Local AI HTTP+JSON API listening on http://127.0.0.1:{}/api/v1 (auth={})",
                         srv.getBoundPort(), !RtsConfig.aiLocalServerToken.isEmpty());
             } catch (Throwable t) {
@@ -509,16 +515,22 @@ public final class AiAgentController {
 
     private String runOnClientThreadBlocking(java.util.concurrent.Callable<String> task, String fallbackOnTimeout) {
         CompletableFuture<String> fut = new CompletableFuture<>();
-        clientThreadQueue.add(() -> {
+        Runnable pending = () -> {
+            if (fut.isCancelled()) return;
             try {
                 fut.complete(task.call());
             } catch (Throwable t) {
                 fut.complete("{\"ok\":false,\"error\":\"" + t.getClass().getSimpleName() + ": " + t.getMessage() + "\"}");
             }
-        });
+        };
+        clientThreadQueue.add(pending);
         try {
             return fut.get(10, TimeUnit.SECONDS);
-        } catch (Throwable t) {
+        } catch (InterruptedException | java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ex) {
+            // 连接关闭或等待超时后，不能让尚未执行的旧命令在下一帧突然生效。
+            fut.cancel(false);
+            clientThreadQueue.remove(pending);
+            if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
             return fallbackOnTimeout;
         }
     }
