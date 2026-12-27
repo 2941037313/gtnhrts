@@ -90,7 +90,7 @@ final class MachineTransfer {
     }
 
     enum Kind {
-        INPUT(true), FUEL(true), TOOL_IN(true), OVEN_EMPTY(true),
+        INPUT(true), FUEL(true), TOOL_IN(true), RESTORE_MOLD(true), OVEN_EMPTY(true),
         OUTPUT(false), OVEN_FILLED(false), TOOL_OUT(false), RESIDUE(false);
 
         final boolean loading;
@@ -101,7 +101,7 @@ final class MachineTransfer {
         return stack != null && stack.stackSize > 0 && ClickPrediction.sameKind(sample, stack) ? stack.stackSize : 0;
     }
 
-    private static int carried(InventoryPlayer inventory, ItemStack sample) {
+    static int carried(InventoryPlayer inventory, ItemStack sample) {
         int total = count(inventory.getItemStack(), sample);
         for (ItemStack stack : ProductionInventory.slots(inventory.mainInventory)) total += count(stack, sample);
         return total;
@@ -156,7 +156,7 @@ final class MachineTransfer {
                 case OVEN_EMPTY -> slot == slots.fluidContainerInSlot;
                 case OVEN_FILLED -> slot == slots.fluidContainerOutSlot;
                 case OUTPUT -> slots.machineOutputSlots.contains(slot);
-                case TOOL_IN, TOOL_OUT -> slots.machineInputSlots.contains(slot) || slot == slots.specialSlot;
+                case TOOL_IN, TOOL_OUT, RESTORE_MOLD -> slots.machineInputSlots.contains(slot) || slot == slots.specialSlot;
                 default -> slots.machineInputSlots.contains(slot);
             };
         }
@@ -269,7 +269,8 @@ final class MachineTransfer {
                 return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
             }
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
-            boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
+            boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
+                    && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
         }
 

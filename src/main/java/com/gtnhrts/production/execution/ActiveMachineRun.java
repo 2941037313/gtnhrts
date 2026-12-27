@@ -100,6 +100,8 @@ public final class ActiveMachineRun {
     public final DrainResupply drainSupply = new DrainResupply();
     /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
     public boolean solidifierSettled;
+    /** Bound to the original tile and slot across the load and collection visits. */
+    public MachineProcessAction.MountedMold mountedMold;
     /** The SAG mill can still be grinding after a bonus roll satisfies the order. */
     public boolean sagSettled;
     public final long loadedAtTick;
@@ -611,12 +613,13 @@ public final class ActiveMachineRun {
                 && "gt.recipe.fluidsolidifier".equals(stage.recipe.machineId);
     }
 
-    /** Only our own removable mold can limit a whole-cell pour. A small initial balance
+    /** A removable mold with a known owner can limit a whole-cell pour. A small initial balance
      * must have been credited in full and be consumed by the very first cycle. */
     public boolean canWatchMold(String fluid, int need, int amount) {
         if (!isDirectSolidifier() || parallel != null || !SolidifierCycle.canMeter(assignedStation, stage.recipe)
                 || stage.consumedInputs.size() != 1 || stage.requiredTools.size() != 1
-                || !catalystsToLoad.isEmpty() || !catalystsLoaded.equals(stage.requiredTools)
+                || !catalystsToLoad.isEmpty() || !(catalystsLoaded.equals(stage.requiredTools)
+                        || catalystsLoaded.isEmpty() && mountedMold != null && !mountedMold.held())
                 || loadedOnce || sawActive || everSawActivity || collectedOutput != 0 || hasFluidReturns()
                 || need <= 0 || amount <= need || amount > SolidifierCycle.MAX_CELL_MB
                 || getPouredInputFluidMb(fluid) != 0) return false;
@@ -638,6 +641,7 @@ public final class ActiveMachineRun {
     }
 
     public boolean canReleaseStation() {
+        if (mountedMold != null && mountedMold.held()) return false;
         if (!lineOutputsComplete() || hasFluidReturns() || drainSupply.pending() || interruptedTransfer != null || outputDrainReceipt != null) return false;
         if (boundLine == null && isMultiblock()) {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();

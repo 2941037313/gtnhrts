@@ -1301,8 +1301,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     Slot existing = findLoadedCatalystSlot(slots, cat);
                     if (existing != null) {
                         run.catalystsToLoad.remove(cat);
-                        // An installed die or mold belongs to the machine. Only retrieve tools that this job inserted.
-                        if (!isInstalledTool(existing.getStack()) && !run.catalystsLoaded.contains(cat)) {
+                        // Leave installed tooling alone unless a whole cell actually needs metering.
+                        if (isInstalledTool(existing.getStack())) {
+                            if (run.isDirectSolidifier() && run.mountedMold == null
+                                    && run.catalystsLoaded.isEmpty() && existing.canTakeStack(mc.thePlayer)) {
+                                run.mountedMold = new MountedMold(machineTile, existing);
+                            }
+                        } else if (!run.catalystsLoaded.contains(cat)) {
                             run.catalystsLoaded.add(cat);
                         }
                         continue;
@@ -2172,6 +2177,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     returnSyncWait = 0;
                     return Status.RUNNING;
                 }
+                if (run.mountedMold != null && run.mountedMold.held()) {
+                    return restoreMountedMold(mc, open, slots);
+                }
                 // 取完主产物后顺手收回本工序的余液，给下一种配方腾槽。没有现成容器就保留原来的复用记录。
                 if (station.type == StationType.GT_SINGLEBLOCK && drainZeroAttempts == 0
                         && MachineTransfer.hasFinishedRemainder(run, te)) {
@@ -2346,13 +2354,84 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return produced >= stage.expectedOutputCount;
     }
 
-    /** 只取本轮装入的工具。发出点击后必须等输入槽确认，满包则由调度器安排卸货和回访。 */
+    /** A permanently mounted mold is on loan only between an acknowledged removal and its return. */
+    public static final class MountedMold {
+        private final TileEntity tile;
+        private final int slotNumber, index;
+        private final ItemStack sample;
+        private int carriedBefore = -1;
+
+        private MountedMold(TileEntity tile, Slot slot) {
+            this.tile = tile;
+            slotNumber = slot.slotNumber;
+            index = slot.getSlotIndex();
+            sample = slot.getStack().copy();
+        }
+
+        public boolean held() { return carriedBefore >= 0; }
+
+        private boolean originalSlot(TileEntity current, Slot slot) {
+            return current == tile && slot != null && slot.slotNumber == slotNumber && slot.getSlotIndex() == index;
+        }
+
+        private boolean installed(TileEntity current, Slot slot) {
+            return !held() && originalSlot(current, slot) && MachineInputCheck.sameStack(sample, slot.getStack())
+                    && slot.getStack().stackSize == 1;
+        }
+    }
+
+    private boolean removableMold(Minecraft mc, ContainerSlotAdapter slots) {
+        var origin = run.mountedMold;
+        if (stage.requiredTools.size() != 1) return false;
+        Slot slot = findLoadedCatalystSlot(slots, stage.requiredTools.get(0));
+        if (slot == null || !slot.canTakeStack(mc.thePlayer) || slot.getStack().stackSize != 1) return false;
+        return origin == null ? run.catalystsLoaded.equals(stage.requiredTools)
+                : run.catalystsLoaded.isEmpty() && origin.installed(machineTile, slot);
+    }
+
+    private static boolean emptyMoldTank(Container open) {
+        var tanks = FluidGuiHelper.findFluidHandlers(open).stream().filter(t -> t.canFillSlot()).toList();
+        return tanks.size() == 1 && tanks.get(0).getFluidTank() != null
+                && tanks.get(0).getFluidTank().getFluidAmount() == 0;
+    }
+
+    private Status restoreMountedMold(Minecraft mc, Container open, ContainerSlotAdapter slots) {
+        MountedMold origin = run.mountedMold;
+        if (!run.isComplete() || !run.solidifierSettled || run.hasFluidReturns() || !sameMachine(mc)
+                || machineTile != origin.tile || isStationWorking(machineTile)) {
+            throw unresolved("原机状态已变化，模具暂留背包，请核对原机");
+        }
+        // Reinstalling into a refilled tank could trigger an unsolicited third cast.
+        if (!emptyMoldTank(open)) {
+            if (++returnSyncWait <= FLUID_SYNC_TICKS) return Status.RUNNING;
+            throw unresolved("原机液槽未确认清空，模具暂留背包");
+        }
+        Slot dst = origin.slotNumber < open.inventorySlots.size() ? open.getSlot(origin.slotNumber) : null;
+        if (!origin.originalSlot(machineTile, dst) || (!slots.machineInputSlots.contains(dst) && dst != slots.specialSlot)
+                || dst.getHasStack() || !dst.isItemValid(origin.sample)) {
+            throw unresolved("原模具槽已占用或不可写，模具暂留背包");
+        }
+        if (MachineTransfer.carried(mc.thePlayer.inventory, origin.sample) != origin.carriedBefore + 1) {
+            throw unresolved("背包模具数量已变化，请核对原机和背包");
+        }
+        for (Slot src : slots.playerSlots) {
+            if (!MachineInputCheck.sameStack(origin.sample, src.getStack()) || !src.canTakeStack(mc.thePlayer)) continue;
+            beginLoad(mc, open, src, dst, Kind.RESTORE_MOLD, stage.requiredTools.get(0), 1, 0);
+            return Status.RUNNING;
+        }
+        throw unresolved("无法确认原机的模具，请核对背包");
+    }
+
+    /** Only take our own tool or the verified mold temporarily needed to stop this cast. */
     private Status retrieveCatalyst(Minecraft mc, Container open, ContainerSlotAdapter slots) {
         ItemKey catalyst = run.catalystsLoaded.get(0);
         Slot slot = findLoadedCatalystSlot(slots, catalyst);
         if (slot == null) {
             if (++catalystPickupAttempts < FLUID_SYNC_TICKS) return Status.RUNNING;
             throw unresolved("原工具已不在机器中，未确认回收 " + catalyst.displayName);
+        }
+        if (run.mountedMold != null && !run.mountedMold.installed(machineTile, slot)) {
+            throw unresolved("原机的模具已变化，请核对输入槽");
         }
         if (!MachineCleanupHelper.canPlayerReceive(slots, slot.getStack())) return closeForOffload();
         beginTake(mc, open, slot, Kind.TOOL_OUT, catalyst);
@@ -2702,6 +2781,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         if (localRefresh != null && pollMachineRefresh(mc, open)) return true;
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+            // Recheck between picking the tool up and placing it. A pipe or another player may have refilled the tank.
+            if (solid.kind == Kind.RESTORE_MOLD && !solid.attempted) {
+                var mounted = run.mountedMold;
+                Slot target = open.getSlot(solid.machineSlot);
+                if (mounted == null || !mounted.held() || !mounted.originalSlot(machineTile, target)
+                        || !sameMachine(mc) || isStationWorking(machineTile) || !emptyMoldTank(open)
+                        || target.getHasStack() || !target.isItemValid(mounted.sample)) {
+                    throw unresolved("原机状态已变化，停止归还模具，请核对背包和原机");
+                }
+            }
             solid.dispatch(mc, open, clicker);
             return true;
         }
@@ -2790,10 +2879,24 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (!run.catalystsLoaded.contains(move.key)) run.catalystsLoaded.add(move.key);
             }
             case TOOL_OUT -> {
+                if (run.mountedMold != null) {
+                    if (amount != 1 || move.machineBefore != 1 || run.mountedMold.tile != machineTile
+                            || move.machineSlot != run.mountedMold.slotNumber || move.index != run.mountedMold.index)
+                        throw unresolved("原模具取回回执不符，请核对背包和原机");
+                    run.mountedMold.carriedBefore = move.playerBefore;
+                }
                 if (amount == move.machineBefore && run.catalystsLoaded.remove(move.key)
                         && run.isDirectSolidifier() && !failureReason.isEmpty() && run.hasRemainingInputsToLoad()
                         && !run.catalystsToLoad.contains(move.key)) run.catalystsToLoad.add(move.key);
                 catalystPickupAttempts = 0;
+            }
+            case RESTORE_MOLD -> {
+                var origin = run.mountedMold;
+                if (origin == null || !origin.held() || origin.tile != machineTile || move.machineSlot != origin.slotNumber
+                        || move.index != origin.index || move.machineBefore != 0 || amount != 1
+                        || move.playerBefore != origin.carriedBefore + 1 || !MachineInputCheck.sameStack(origin.sample, move.sample))
+                    throw unresolved("原模具归还回执不符，请核对背包和原机");
+                run.mountedMold = null;
             }
             case OUTPUT, OVEN_FILLED -> {
                 outputShiftAttempts = 0;
@@ -2930,8 +3033,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
         if (fluid.watchMold && fluid.sent == 0) {
             var slots = ContainerSlotAdapter.inspect(open, station, machineTile);
-            if (!roomForCasting(slots, true) || run.catalystsLoaded.size() != 1
-                    || findLoadedCatalystSlot(slots, run.catalystsLoaded.get(0)) == null
+            if (!roomForCasting(slots, true) || !removableMold(mc, slots)
                     || isStationWorking(machineTile) || !fluidTank.canDrainSlot()
                     || fluid.tankBefore != run.getInitialStandingInputFluidMb(fluid.name)
                     || fluidTank.getFluidTank().getFluidAmount() != fluid.tankBefore)
@@ -2982,6 +3084,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             var empty = move.returnExcess && amount == move.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(move.result)
                     ? ItemKeyAdapter.fromStack(move.result) : null;
             move.confirmInput(run, station.pos, machineTile, amount, empty, station.type == StationType.GT_SINGLEBLOCK);
+            if (move.watchMold && run.mountedMold != null && run.catalystsLoaded.isEmpty()) {
+                run.catalystsLoaded.add(stage.requiredTools.get(0));
+            }
             loadedAnythingThisVisit = true;
         } else {
             drainZeroAttempts = 0;

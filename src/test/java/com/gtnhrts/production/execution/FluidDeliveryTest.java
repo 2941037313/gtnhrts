@@ -66,7 +66,7 @@ class FluidDeliveryTest {
         assertFalse(reserved.hasFluidReturns());
     }
 
-    @Test void aLargeCellRequiresOurRemovableMoldASingleInputAndAnAccurateBaseline() {
+    @Test void aLargeCellRequiresAVerifiedRemovableMoldASingleInputAndAnAccurateBaseline() {
         var run = new ActiveMachineRun(stage(2), 0);
         String name = RUBBER.getFluidName();
         assertFalse(run.canWatchMold(name, 36, 8000)); // not yet installed
@@ -79,7 +79,7 @@ class FluidDeliveryTest {
         run.recordInitialStandingInputFluid(name, 1);
         assertFalse(run.canWatchMold(name, 36, 8000));
         run = new ActiveMachineRun(stage(2), 0);
-        run.catalystsToLoad.clear(); // a preinstalled mold must stay where it was found
+        run.catalystsToLoad.clear(); // An absent requirement alone does not prove a removable mold in the original slot.
         assertFalse(run.canWatchMold(name, 36, 8000));
     }
 
