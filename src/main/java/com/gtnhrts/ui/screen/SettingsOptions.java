@@ -6,6 +6,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.core.settings.SettingsId;
@@ -18,6 +19,8 @@ import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.island.TaskHudPreview;
 import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.world.StorageAccessConfig;
+import net.minecraft.client.Minecraft;
 
 import java.util.function.Consumer;
 
@@ -37,12 +40,74 @@ final class SettingsOptions {
             case CRAFT -> crafting(r, toast);
             case MOVEMENT -> movement(r);
             case CONTROLS -> BuilderPreferences.camera(r);
-            case HELPERS -> BuilderPreferences.storage(r);
+            case HELPERS -> {
+                storageScope(r);
+                r.heading(zhEn("合成归仓", "After crafting"));
+                r.toggle(RETURN_BORROWED_TOOLS, true, () -> RtsConfig.returnBorrowedTools,
+                        v -> { RtsConfig.returnBorrowedTools = v; RtsConfig.save(); });
+                r.link(TOOL_RETURN_LIST, RtsConfig.toolReturnList, () ->
+                        r.owner.edit(TOOL_RETURN_LIST, RtsConfig.toolReturnList, false, 2048, value -> {
+                            var list = com.gtnhrts.production.execution.StorageReturnPolicy.normalize(value);
+                            if (list == null) return zhEn("用逗号分隔 tools、模组名:物品名@数值 或 ore:矿辞名",
+                                    "Separate tools, mod:item@meta or ore:tag with commas");
+                            RtsConfig.toolReturnList = list;
+                            RtsConfig.save();
+                            return "";
+                        }));
+                r.toggle(STORE_BYPRODUCTS, true, () -> RtsConfig.storeByproducts,
+                        v -> { RtsConfig.storeByproducts = v; RtsConfig.save(); });
+                r.heading(zhEn("建造仓储", "Build storage"));
+                BuilderPreferences.storage(r);
+            }
             case SOUND -> BuilderPreferences.sound(r);
             case KEYS -> r.owner.services.keys(r);
             case AI -> r.owner.services.ai(r);
             case SERVER -> r.owner.services.server(r);
             case ABOUT -> r.owner.services.about(r);
+        }
+    }
+
+    static StorageScopeSwitch storageState() {
+        var mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.theWorld.provider == null
+                || mc.thePlayer.dimension != mc.theWorld.provider.dimensionId) return StorageScopeSwitch.UNAVAILABLE;
+        var rules = StorageAccessConfig.get();
+        rules.ensureLoadedCurrent();
+        var tasks = TaskManager.get();
+        return new StorageScopeSwitch(mc.theWorld, rules.worldId(), rules.onlyListedStorage(),
+                tasks.terminalBusy() || tasks.hasWorkspaceOperations());
+    }
+
+    private static void storageScope(SettingsRows r) {
+        var state = storageState();
+        r.heading(zhEn("当前世界", "Current world"));
+        String disabled = !state.available() ? zhEn("进入世界后可设置", "Enter a world to change this setting")
+                : state.busy() ? zhEn("任务结束后才能更改仓储范围", "Finish active tasks before changing storage access") : "";
+        r.disabled(disabled);
+        r.toggle(ONLY_LISTED_STORAGE, disabled.isEmpty() ? SettingsRows.hint(ONLY_LISTED_STORAGE) : disabled,
+                false, state::enabled, desired -> changeStorageScope(r.owner, state, desired, false));
+        r.disabled("");
+    }
+
+    private static void changeStorageScope(CommanderSettings owner, StorageScopeSwitch opened,
+                                           boolean desired, boolean confirmed) {
+        String message = switch (opened.change(storageState(), desired, confirmed, StorageAccessConfig.get()::setOnlyListedStorage)) {
+            case CONFIRM -> {
+                owner.confirm(zhEn("关闭只用指定仓储？", "Turn off designated storage only?"),
+                        zhEn("关闭后，角色也能自动打开工作范围内其他允许访问的普通箱。黑名单仍然生效。",
+                                "This also allows automatic access to other permitted chests in the work area. Blocked storage stays blocked."),
+                        zhEn("确认关闭", "Turn off"), () -> changeStorageScope(owner, opened, false, true));
+                yield null;
+            }
+            case ENABLED -> zhEn("已开启。未指定仓储时不会自动开普通箱。", "Enabled. No designated storage means no automatic chest access.");
+            case DISABLED -> zhEn("已关闭。将按工作范围和黑名单使用仓储。", "Disabled. Work area and blocked storage rules still apply.");
+            case BUSY -> zhEn("任务进行中，未更改仓储范围。", "Storage access unchanged while a task is active.");
+            case STALE, UNAVAILABLE -> zhEn("世界或仓储设置已变化，请重试。", "World or storage settings changed. Try again.");
+            case FAILED -> zhEn("保存失败，仓储范围未更改。", "Save failed. Storage access unchanged.");
+        };
+        if (message != null) {
+            owner.invalidate();
+            owner.message(message);
         }
     }
 

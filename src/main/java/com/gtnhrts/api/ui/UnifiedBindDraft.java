@@ -34,8 +34,8 @@ public final class UnifiedBindDraft {
 
     public enum Mode {
         SELECT("选择设备", "Select devices", 0x4BB5FF),
-        REMOVE("移除", "Remove", 0xFF6B6B),
-        RESTORE("恢复", "Restore", 0x37E39F),
+        REMOVE("拉黑", "Blacklist", 0xFF6B6B),
+        RESTORE("解除拉黑", "Unblock", 0x37E39F),
         IO_INPUT("进料口", "Input", 0x4BB5FF),
         IO_OUTPUT("出料口", "Output", 0x37E39F),
         MB_CONTROLLERS("1. 选控制器", "1. Controllers", 0xBC93FF),

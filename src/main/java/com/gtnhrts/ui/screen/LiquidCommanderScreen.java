@@ -290,6 +290,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return true;
     }
 
+    void openStorageSettings() {
+        ui.setFocusedInputId(null);
+        ui.closePopup();
+        overlays.openSettings(com.gtnhrts.ui.core.settings.SettingsSectionId.HELPERS);
+    }
+
     public void openSettingsModal() {
         ui.setFocusedInputId(null);
         ui.closePopup();
@@ -2663,7 +2669,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "BLUEPRINTS":
                     return "蓝图 流程图 planner blueprint blueprints schematic".contains(q);
                 case "STORAGE":
-                    return "工作区域 机器 权限 仓储 设备 箱子 基地 范围 移除 恢复 产线 被动保护 黑箱 外置 io ae2 storage station stations chest remove restore area machine line lines passive".contains(q);
+                    return "工作区域 机器 权限 仓储 设备 箱子 基地 范围 拉黑 黑名单 解除拉黑 移除 恢复 产线 被动保护 黑箱 外置 io ae2 storage station stations chest blacklist unblock remove restore area machine line lines passive".contains(q);
                 case "LINES":
                     return "产线 黑箱 被动 单机代理 外置 io 输入箱 输出箱 管道 漏斗 line lines production".contains(q);
                 case "SPECIAL":

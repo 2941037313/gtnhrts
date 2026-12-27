@@ -1,7 +1,6 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.building.topdown.util.RtsPinyinSearch;
-import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
@@ -12,7 +11,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -249,21 +247,6 @@ final class DeviceCatalog {
             tiles.add(new Group(key, members));
         });
         return new Result(tiles, null, count, removedCount);
-    }
-
-    /** The planner already filters each source and projects one quantity per network. Never sum mirrors. */
-    static Map<ItemKey, Integer> stock(Device d, Map<BlockPos3, Map<ItemKey, Integer>> snapshot,
-                                       Map<BlockPos3, BlockPos3> networks, Predicate<ItemKey> readable) {
-        if (!d.storage() || !d.fetch || d.removed()) return Map.of();
-        var contents = new LinkedHashMap<ItemKey, Integer>();
-        var current = networks.get(d.station.pos);
-        snapshot.forEach((pos, items) -> {
-            if (!d.at(pos) && (current == null || !current.equals(d.network) || !current.equals(networks.get(pos)))) return;
-            items.forEach((key, count) -> {
-                if (readable.test(key)) contents.putIfAbsent(key, count);
-            });
-        });
-        return contents;
     }
 
     private DeviceCatalog() {}

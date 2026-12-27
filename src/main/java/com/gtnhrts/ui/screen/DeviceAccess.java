@@ -28,14 +28,9 @@ enum DeviceAccess {
     NONE, MACHINES, STORAGE, LINKED;
 
     static DeviceAccess restriction(StorageAccessConfig rules, boolean storage) {
-        MachineMode machines = rules.getMachineMode();
-        if (!storage && machines != MachineMode.LINKED)
-            return machines == MachineMode.WHITELIST ? MACHINES : NONE;
-        boolean limited = rules.getFilterMode() == StorageFilterMode.WHITELIST
-                || rules.getFilterMode() == StorageFilterMode.HYBRID && !rules.isHybridIncludeInRange()
-                && (rules.hasAnyWhitelistEntries() || rules.isWhitelistCovered());
-        if (!limited) return NONE;
-        return machines == MachineMode.LINKED ? LINKED : STORAGE;
+        if (rules.sharedDeviceRestriction()) return LINKED;
+        if (storage) return rules.onlyListedStorage() ? STORAGE : NONE;
+        return rules.getMachineMode() == MachineMode.WHITELIST || rules.linkedMachinesOnlyListed() ? MACHINES : NONE;
     }
 
     String reason() {
@@ -58,16 +53,10 @@ enum DeviceAccess {
 
     boolean restoreDefault(StorageAccessConfig rules) {
         if (this == NONE || restriction(rules, this != MACHINES) != this) return false;
-        if (this == MACHINES) rules.setMachineMode(MachineMode.BLACKLIST);
-        else rules.setFilterMode(StorageFilterMode.BLACKLIST);
+        if (this == MACHINES) return rules.restoreMachineRestriction();
+        if (this == STORAGE) return rules.setOnlyListedStorage(false);
+        rules.setFilterMode(StorageFilterMode.BLACKLIST);
         return true;
-    }
-
-    static DeviceAccess opensOnLastRemoval(StorageAccessConfig rules) {
-        if (rules.getFilterMode() != StorageFilterMode.HYBRID || rules.isHybridIncludeInRange()
-                || rules.isWhitelistCovered()
-                || rules.getWhitelistPositions().size() + rules.getWhitelistRegions().size() != 1) return NONE;
-        return restriction(rules, true);
     }
 
     static boolean allow(StorageAccessConfig rules, WorldStation station, BlockPos3 feet) {
@@ -79,18 +68,20 @@ enum DeviceAccess {
     }
 
     static int allowSelected(StorageAccessConfig rules, List<Device> rows, BlockPos3 feet,
-                             Function<BlockPos3, WorldStation> lookup) {
+                             Function<BlockPos3, WorldStation> lookup, Map<BlockPos3, BlockPos3> networks) {
         var stations = new java.util.ArrayList<WorldStation>();
         for (var row : rows) {
             if (!candidate(row)) continue;
             var st = row.station();
             var current = lookup.apply(st.pos);
-            if (current != null && st.pos.equals(current.pos) && current.type == st.type
-                    && current.metaTileId == st.metaTileId && current.machineId.equals(st.machineId)
-                    && Objects.equals(row.partner(), rules.chestPartner(st.pos))) stations.add(current);
+            if (sameDevice(row, current, rules.chestPartner(st.pos), networks.get(st.pos))) stations.add(current);
         }
         if (stations.size() == 1) return allow(rules, stations.get(0), feet) ? 1 : 0;
         return rules.allowUnlisted(stations, feet);
+    }
+
+    static boolean canInspect(Device row, WorldStation current, BlockPos3 partner, BlockPos3 network) {
+        return row.storage() && row.fetch() && !row.removed() && sameDevice(row, current, partner, network);
     }
 
     static boolean sameDevice(Device row, WorldStation current, BlockPos3 partner, BlockPos3 network) {
@@ -179,10 +170,10 @@ enum DeviceAccess {
             var region = new Region(operation.label(), a.x, a.y, a.z, b.x, b.y, b.z);
             // The exclusion also applies to future blocks, so never carve silent exceptions into it.
             if (remove && occupied.stream().anyMatch(region::contains))
-                return UiActionResult.fail("DEVICE_BUSY", zhEn("区域内有使用中的设备，未移除任何设备",
-                        "Area contains devices in use. Nothing was removed."));
+                return UiActionResult.fail("DEVICE_BUSY", zhEn("区域内有设备正在使用，未拉黑任何设备",
+                        "Area contains devices in use. Nothing was blacklisted."));
             rules.setRemovedArea(region, storage, remove);
-            return UiActionResult.ok(zhEn("区域已更新", "Area updated"));
+            return UiActionResult.ok(operation.label() + zhEn(" · 区域已更新", " · Area updated"));
         }
         var targets = new LinkedHashSet<BlockPos3>();
         for (var pos : positions) {
@@ -195,7 +186,7 @@ enum DeviceAccess {
         int selected = targets.size();
         if (remove) targets.removeAll(occupied);
         if (targets.isEmpty())
-            return UiActionResult.fail("DEVICE_BUSY", zhEn("设备使用中，未移除", "Devices in use. Nothing was removed."));
+            return UiActionResult.fail("DEVICE_BUSY", zhEn("设备正在使用，未拉黑", "Devices in use. Nothing was blacklisted."));
         rules.setRemoved(targets, storage, remove);
         String message = operation.label() + " × " + targets.size();
         if (selected > targets.size()) message += zhEn(" · 使用中，已跳过 ", " · In use, skipped ") + (selected - targets.size());

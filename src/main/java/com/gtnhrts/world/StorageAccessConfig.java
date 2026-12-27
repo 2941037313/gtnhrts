@@ -14,6 +14,7 @@ import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -91,10 +92,17 @@ public final class StorageAccessConfig {
     private final StorageMarks whitelist = new StorageMarks();
     private final StorageMarks blacklist = new StorageMarks();
     private boolean whitelistCovered;
+    // 旧档没有此键时继续按原模式推断。新开关只限制普通仓储，不重写 LINKED 机器的模式。
+    private Boolean onlyListedOverride;
+    private record LinkedAllowList(StorageMarks marks, boolean covered) {}
+    private LinkedAllowList linkedAllowList;
+    private boolean linkedMachineListDisabled;
     private final Map<BlockPos3, BlockPos3> chestPartners = new HashMap<>();
     private final Set<BlockPos3> noFetch = new LinkedHashSet<>();
     private BlockPos3 disposalTank;
     private final Set<BlockPos3> noDeposit = new LinkedHashSet<>();
+    private static final String PRIORITY_PREFIX = "depositPriority.";
+    private final Map<BlockPos3, Integer> depositPriorities = new HashMap<>();
 
     private StorageFilterMode filterMode = StorageFilterMode.BLACKLIST;
     private int storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
@@ -182,10 +190,14 @@ public final class StorageAccessConfig {
         chestPartners.clear();
         noFetch.clear();
         noDeposit.clear();
+        depositPriorities.clear();
         disposalTank = null;
         whitelist.clear();
         blacklist.clear();
         whitelistCovered = false;
+        onlyListedOverride = null;
+        linkedAllowList = null;
+        linkedMachineListDisabled = false;
         filterMode = StorageFilterMode.BLACKLIST;
         storageScanRadius = Math.max(4, Math.min(256, RtsConfig.storageScanRadius));
         storageScanVerticalRadius = Math.max(0, Math.min(128, RtsConfig.storageScanVerticalRadius));
@@ -213,6 +225,11 @@ public final class StorageAccessConfig {
 
     public synchronized String worldId() {
         return loadedWorldKey.isEmpty() ? "" : loadedWorldKey + "#d" + loadedDim;
+    }
+
+    private boolean memoryOnly() {
+        // 无客户端时可以为临时检查指定一个世界名，但没有存档目录可写入。
+        return isolatedTestFile == null && (loadedWorldKey.isEmpty() || Minecraft.getMinecraft() == null);
     }
 
     public synchronized List<WorkArea> getWorkAreas() { return List.copyOf(workAreas); }
@@ -468,6 +485,14 @@ public final class StorageAccessConfig {
     public synchronized boolean removeMark(MarkList list, BlockPos3 pos, PassiveBlacklistStore.Region region) {
         ensureLoadedCurrent();
         StorageMarks marks = marks(list);
+        // 尚未绑定世界的旧名单编辑器只维护内存，此时没有存档文件可写。
+        if (marks == whitelist && !memoryOnly()) {
+            if (pos == null ? !marks.regions.contains(region) : !marks.blocks.contains(pos)) return false;
+            return editStorageList(() -> {
+                if (pos != null) marks.removeSingle(pos);
+                else marks.regions.remove(region);
+            });
+        }
         if (pos != null) {
             if (!marks.removeSingle(pos)) return false;
         } else if (!marks.regions.remove(region)) {
@@ -545,7 +570,9 @@ public final class StorageAccessConfig {
             var pos = st.pos;
             if (st.type == StationType.STORAGE) {
                 var partner = chestPartners.get(pos);
-                if (!inStorageRange(pos, feet) || isManuallyBlocked(pos) || !boxes.add(pos)) continue;
+                if (!inStorageRange(pos, feet) || isManuallyBlocked(pos)
+                        || boxes.contains(pos) || boxes.contains(partner)) continue;
+                if (!whitelist.contains(pos)) boxes.add(pos);
                 if (partner != null && !whitelist.contains(partner)) boxes.add(partner);
             } else {
                 if (WorldStation.isZeroWalkVirtualStorage(pos) || machineAccess(pos, feet) != Access.NOT_LISTED
@@ -554,14 +581,9 @@ public final class StorageAccessConfig {
             accepted++;
         }
         if (accepted == 0) return 0;
-        boolean covered = whitelistCovered;
         machineWhitelist.blocks.addAll(machines);
-        whitelist.blocks.addAll(boxes);
-        if (!boxes.isEmpty()) whitelistCovered = false;
-        if (saveCurrent()) return accepted;
+        if (boxes.isEmpty() ? saveCurrent() : editStorageList(() -> whitelist.blocks.addAll(boxes))) return accepted;
         machineWhitelist.blocks.removeAll(machines);
-        whitelist.blocks.removeAll(boxes);
-        whitelistCovered = covered;
         return 0;
     }
 
@@ -723,9 +745,97 @@ public final class StorageAccessConfig {
         return filterMode;
     }
 
+    private boolean requiresList(StorageMarks marks, boolean covered) {
+        return filterMode == StorageFilterMode.WHITELIST
+                || filterMode == StorageFilterMode.HYBRID && !hybridIncludeInRange && (covered || !marks.isEmpty());
+    }
+
+    public synchronized boolean onlyListedStorage() {
+        return onlyListedOverride != null ? onlyListedOverride : requiresList(whitelist, whitelistCovered);
+    }
+
+    public synchronized boolean linkedMachinesOnlyListed() {
+        return machineMode == MachineMode.LINKED && !linkedMachineListDisabled && (linkedAllowList == null
+                ? requiresList(whitelist, whitelistCovered) : requiresList(linkedAllowList.marks(), linkedAllowList.covered()));
+    }
+
+    /** 只有未曾独立设置仓储开关的旧联动策略，才可提示玩家同时恢复两类设备。 */
+    public synchronized boolean sharedDeviceRestriction() {
+        return onlyListedOverride == null && onlyListedStorage() && linkedMachinesOnlyListed();
+    }
+
+    /** 仅放开机器的允许名单，联动模式下的仓储黑名单仍会通过 machineVeto 生效。 */
+    public synchronized boolean restoreMachineRestriction() {
+        ensureLoadedCurrent();
+        if (sharedDeviceRestriction()) return false;
+        MachineMode old = machineMode;
+        boolean previouslyDisabled = linkedMachineListDisabled;
+        if (machineMode == MachineMode.WHITELIST) machineMode = MachineMode.BLACKLIST;
+        else if (linkedMachinesOnlyListed()) linkedMachineListDisabled = true;
+        else return false;
+        if (saveCurrent()) return true;
+        machineMode = old;
+        linkedMachineListDisabled = previouslyDisabled;
+        return false;
+    }
+
+    public synchronized boolean setOnlyListedStorage(boolean enabled) {
+        ensureLoadedCurrent();
+        Boolean old = onlyListedOverride;
+        onlyListedOverride = enabled;
+        if (saveCurrent()) return true;
+        onlyListedOverride = old;
+        return false;
+    }
+
+    /** 单独指定仓储时不解除任何黑名单、区域排除、方向限制或产线保护。 */
+    public synchronized boolean setStorageListed(BlockPos3 pos, boolean listed) {
+        if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
+        ensureLoadedCurrent();
+        if (listed && isManuallyBlocked(pos)) return false;
+        var parts = storageParts(List.of(pos));
+        return editStorageList(() -> {
+            for (var part : parts) {
+                if (!listed) whitelist.erase(part);
+                else if (!whitelist.contains(part)) whitelist.blocks.add(part);
+            }
+        });
+    }
+
+    private static void copyMarks(StorageMarks from, StorageMarks to) {
+        to.clear();
+        to.blocks.addAll(from.blocks);
+        to.labels.putAll(from.labels);
+        to.regions.addAll(from.regions);
+    }
+
+    /** 仅第一次分开编辑旧联动名单时留存原机器授权。后续仓储增删不改变旧机器的准入。 */
+    private boolean editStorageList(Runnable edit) {
+        var original = new StorageMarks();
+        copyMarks(whitelist, original);
+        var previousLink = linkedAllowList;
+        var previousOverride = onlyListedOverride;
+        boolean covered = whitelistCovered;
+        if (linkedAllowList == null && machineMode == MachineMode.LINKED && filterMode != StorageFilterMode.BLACKLIST)
+            linkedAllowList = new LinkedAllowList(original, covered);
+        boolean wasLimited = onlyListedStorage();
+        edit.run();
+        whitelistCovered = (covered || !original.isEmpty()) && whitelist.isEmpty();
+        if (onlyListedStorage() != wasLimited) onlyListedOverride = wasLimited;
+        if (saveCurrent()) return true;
+        copyMarks(original, whitelist);
+        linkedAllowList = previousLink;
+        onlyListedOverride = previousOverride;
+        whitelistCovered = covered;
+        return false;
+    }
+
     public synchronized void setFilterMode(StorageFilterMode mode) {
         ensureLoadedCurrent();
         this.filterMode = mode != null ? mode : StorageFilterMode.BLACKLIST;
+        onlyListedOverride = null;
+        linkedAllowList = null;
+        linkedMachineListDisabled = false;
         saveCurrent();
     }
 
@@ -828,6 +938,20 @@ public final class StorageAccessConfig {
 
     public synchronized void addWhitelistBlock(BlockPos3 pos) {
         addBlock(whitelist, pos);
+    }
+
+    /** 工作区对整只容器改名单。操作双箱时，两半一起生效，不改变移除、产线或单向存取规则。 */
+    public synchronized void markStorage(BlockPos3 pos, boolean allowed) {
+        if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        ensureLoadedCurrent();
+        var marks = allowed ? whitelist : blacklist;
+        boolean hadWhitelist = !whitelist.isEmpty();
+        BlockPos3 other = chestPartners.get(pos);
+        for (var part : other == null ? List.of(pos) : List.of(pos, other)) {
+            opposite(marks).erase(part);
+            if (!marks.contains(part)) marks.blocks.add(part);
+        }
+        finishPainting(hadWhitelist);
     }
 
     public synchronized void removeWhitelistBlock(BlockPos3 pos) {
@@ -1042,6 +1166,26 @@ public final class StorageAccessConfig {
         DEFAULT, FETCH_ONLY, DEPOSIT_ONLY, DISABLED
     }
 
+    /** 仅在已获准存入的容器间排序。双箱只有一侧设置时沿用该值，两侧曾分别设置时取较高值。 */
+    public synchronized int depositPriority(BlockPos3 pos) {
+        if (pos == null || depositPriorities.isEmpty()) return 0;
+        Integer own = depositPriorities.get(pos);
+        Integer other = depositPriorities.get(chestPartners.get(pos));
+        if (own == null) return other == null ? 0 : other;
+        return other == null ? own : Math.max(own, other);
+    }
+
+    /** Negative when first should be filled before second. Equal priorities leave normal routing intact. */
+    public synchronized int compareDepositPriority(BlockPos3 first, BlockPos3 second) {
+        if (first == null) return second == null ? 0 : 1;
+        if (second == null) return -1;
+        return Integer.compare(depositPriority(second), depositPriority(first));
+    }
+
+    public synchronized void setDepositPriority(BlockPos3 pos, int priority) {
+        if (pos != null) writeStorageOptions(List.of(pos), null, priority, true);
+    }
+
     private boolean restricted(Set<BlockPos3> restrictions, BlockPos3 pos) {
         return !restrictions.isEmpty() && (restrictions.contains(pos) || restrictions.contains(chestPartners.get(pos)));
     }
@@ -1055,12 +1199,52 @@ public final class StorageAccessConfig {
     }
 
     public synchronized void setTransferMode(BlockPos3 pos, TransferMode mode) {
-        if (pos == null || mode == null || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        if (pos != null) writeStorageOptions(List.of(pos), mode, null, true);
+    }
+
+    /** 批量编辑按世界一次落盘，null 保留该项。回滚使用每一半箱子的实际值，避免改写旧档的不对称设置。 */
+    public synchronized boolean setStorageOptions(Collection<BlockPos3> positions, TransferMode mode, Integer priority) {
+        return writeStorageOptions(positions, mode, priority, false);
+    }
+
+    private boolean writeStorageOptions(Collection<BlockPos3> positions, TransferMode mode, Integer priority,
+                                        boolean allowTransient) {
+        if (positions == null || positions.isEmpty() || mode == null && priority == null) return false;
         ensureLoadedCurrent();
-        applyTransferMode(pos, mode);
-        BlockPos3 partner = chestPartners.get(pos);
-        if (partner != null) applyTransferMode(partner, mode);
-        saveCurrent();
+        var targets = storageParts(positions);
+        if (targets.isEmpty()) return false;
+        record Previous(BlockPos3 pos, boolean noFetch, boolean noDeposit, int priority) {}
+        var before = new ArrayList<Previous>(targets.size());
+        for (var part : targets) {
+            before.add(new Previous(part, noFetch.contains(part), noDeposit.contains(part),
+                    depositPriorities.getOrDefault(part, 0)));
+            if (mode != null) applyTransferMode(part, mode);
+            if (priority != null) applyDepositPriority(part, priority);
+        }
+        // 两个旧单项接口支持无世界的临时配置，批量编辑器只认可实际写入。
+        if (saveCurrent() || allowTransient && memoryOnly()) return true;
+        for (var old : before) {
+            if (old.noFetch()) noFetch.add(old.pos()); else noFetch.remove(old.pos());
+            if (old.noDeposit()) noDeposit.add(old.pos()); else noDeposit.remove(old.pos());
+            applyDepositPriority(old.pos(), old.priority());
+        }
+        return false;
+    }
+
+    private Set<BlockPos3> storageParts(Collection<BlockPos3> positions) {
+        var targets = new LinkedHashSet<BlockPos3>();
+        for (var pos : positions) {
+            if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return Set.of();
+            targets.add(pos);
+            var other = chestPartners.get(pos);
+            if (other != null) targets.add(other);
+        }
+        return targets;
+    }
+
+    private void applyDepositPriority(BlockPos3 pos, int priority) {
+        if (priority == 0) depositPriorities.remove(pos);
+        else depositPriorities.put(pos, priority);
     }
 
     private void applyTransferMode(BlockPos3 pos, TransferMode mode) {
@@ -1114,7 +1298,10 @@ public final class StorageAccessConfig {
                 && ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, chestPartners.get(pos), item)) {
             return Access.LINE;
         }
-        boolean listed = whitelist.contains(pos);
+        var partner = chestPartners.get(pos);
+        // 新开关按整箱授权。保留未切换的旧档按单点读取的兼容语义。
+        boolean listed = whitelist.contains(pos) && (partner == null || !Boolean.TRUE.equals(onlyListedOverride)
+                || whitelist.contains(partner));
         boolean hasWhite = !whitelist.isEmpty() || whitelistCovered;
         boolean legacyLimit = workRadius > 0 || storageScanRadius != RtsConfig.DEFAULT_SCAN_RADIUS || storageScanVerticalRadius > 0;
         boolean inRange = inStorageRange(pos, feet);
@@ -1123,7 +1310,18 @@ public final class StorageAccessConfig {
             if (!inRange) return Access.OUT_OF_RANGE;
             inRange = WorldStation.isZeroWalkVirtualStorage(pos) || withinHeight(pos, feet);
         } else if (legacyLimit) {
-            inRange &= isWithinStorageRange(pos, workChunks.center(feet), storageScanRadius, storageScanVerticalRadius);
+            var center = workChunks.center(feet);
+            inRange &= isWithinStorageRange(pos, center, storageScanRadius, storageScanVerticalRadius)
+                    && (partner == null || isWithinStorageRange(partner, center, storageScanRadius, storageScanVerticalRadius));
+        }
+        // 只改未指定实体仓储的准入，已指定容器的距离规则、背包和无线终端仍按旧策略处理。
+        if (!WorldStation.isZeroWalkVirtualStorage(pos) && !listed && onlyListedOverride != null) {
+            if (onlyListedOverride) {
+                // 即使补上指定标记也不可用的越界箱，不给出可直接授权的提示。
+                return storagePolicyAllows(pos, inRange, filterMode, true, false, true, whitelistRespectsRange,
+                        hybridIncludeInRange, allowAe2WirelessInWhitelistMode) ? Access.NOT_LISTED : Access.OUT_OF_RANGE;
+            }
+            return inRange ? Access.ALLOWED : Access.OUT_OF_RANGE;
         }
         if (storagePolicyAllows(pos, inRange, filterMode, listed, false, hasWhite, whitelistRespectsRange, hybridIncludeInRange,
                 allowAe2WirelessInWhitelistMode)) return Access.ALLOWED;
@@ -1214,11 +1412,13 @@ public final class StorageAccessConfig {
         if (!inMachineRange(pos, feet)) return Access.OUT_OF_RANGE;
         if (machineWhitelist.contains(pos)) return Access.ALLOWED;
         if (machineMode == MachineMode.WHITELIST) return Access.NOT_LISTED;
-        if (machineMode == MachineMode.BLACKLIST) return Access.ALLOWED;
-        boolean listed = whitelist.contains(pos);
+        if (machineMode == MachineMode.BLACKLIST || linkedMachineListDisabled) return Access.ALLOWED;
+        var shared = linkedAllowList == null ? whitelist : linkedAllowList.marks();
+        boolean covered = linkedAllowList == null ? whitelistCovered : linkedAllowList.covered();
+        boolean listed = shared.contains(pos);
         boolean within = workChunks.usesClaims() ? withinHeight(pos, feet) : isWithinStorageRange(pos, workChunks.center(feet),
                 Math.max(storageScanRadius, RtsConfig.stationScanRadius), storageScanVerticalRadius);
-        if (stationPolicyAllows(within, filterMode, listed, !whitelist.isEmpty() || whitelistCovered,
+        if (stationPolicyAllows(within, filterMode, listed, !shared.isEmpty() || covered,
                 whitelistRespectsRange, hybridIncludeInRange)) return Access.ALLOWED;
         return listed ? Access.OUT_OF_RANGE : Access.NOT_LISTED;
     }
@@ -1422,6 +1622,12 @@ public final class StorageAccessConfig {
         if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
+        if (onlyListedOverride != null) p.setProperty("onlyListedStorage", onlyListedOverride.toString());
+        if (linkedMachineListDisabled) p.setProperty("linkedMachineListDisabled", "true");
+        if (linkedAllowList != null) {
+            saveMarks(p, "linkedAllow", "linkedAllowBlocks", linkedAllowList.marks());
+            if (linkedAllowList.covered()) p.setProperty("linkedAllowCovered", "true");
+        }
         bindings.forEach((pos, binding) -> p.setProperty("gtPorts." + MultiblockBinding.key(pos), binding.encode()));
         saveMarks(p, "machineWhitelist", "machineWhitelist", machineWhitelist);
         saveMarks(p, "machineBlacklist", "machineBlacklist", machineBlacklist);
@@ -1442,6 +1648,8 @@ public final class StorageAccessConfig {
         p.setProperty("noFetch", serializePositions(noFetch));
         if (disposalTank != null) p.setProperty("disposalTank", serializePositions(Set.of(disposalTank)));
         p.setProperty("noDeposit", serializePositions(noDeposit));
+        depositPriorities.forEach((pos, value) ->
+                p.setProperty(PRIORITY_PREFIX + MultiblockBinding.key(pos), Integer.toString(value)));
 
         try {
             WorkspaceFiles.store(file, p, "GTNH-RTS Work area");
@@ -1509,10 +1717,21 @@ public final class StorageAccessConfig {
 
             loadMarks(p, "whitelist", "whitelistBlocks", whitelist, RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
             loadMarks(p, "blacklist", "blacklistBlocks", blacklist, RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
+            String onlyListed = p.getProperty("onlyListedStorage", "").trim();
+            onlyListedOverride = "true".equalsIgnoreCase(onlyListed) || "false".equalsIgnoreCase(onlyListed)
+                    ? Boolean.valueOf(onlyListed) : null;
+            linkedMachineListDisabled = Boolean.parseBoolean(p.getProperty("linkedMachineListDisabled"));
+            linkedAllowList = null;
+            if (p.containsKey("linkedAllowBlocks")) {
+                var linked = new StorageMarks();
+                loadMarks(p, "linkedAllow", "linkedAllowBlocks", linked, RtsI18n.zhEn("原机器范围", "Linked machines"));
+                linkedAllowList = new LinkedAllowList(linked, Boolean.parseBoolean(p.getProperty("linkedAllowCovered")));
+            }
             noFetch.clear();
             noDeposit.clear();
             parsePositions(p.getProperty("noFetch", ""), noFetch);
             parsePositions(p.getProperty("noDeposit", ""), noDeposit);
+            loadDepositPriorities(p);
             Set<BlockPos3> bound = new LinkedHashSet<>();
             parsePositions(p.getProperty("disposalTank", ""), bound);
             disposalTank = bound.stream().findFirst().orElse(null);
@@ -1547,6 +1766,28 @@ public final class StorageAccessConfig {
             if (name != null && !name.isBlank()) marks.labels.put(pos, name);
         }
         parseRegions(p, prefix + "Region", marks.regions, defaultName);
+    }
+
+    private void loadDepositPriorities(Properties p) {
+        depositPriorities.clear();
+        // 旧档同一点同时出现时优先归仓生效。混合存档逐点以新的数字为准。
+        var old = new LinkedHashSet<BlockPos3>();
+        parsePositions(p.getProperty("deferredDeposit"), old);
+        for (var pos : old) depositPriorities.put(pos, -1);
+        old.clear();
+        parsePositions(p.getProperty("preferredDeposit"), old);
+        for (var pos : old) depositPriorities.put(pos, 1);
+        for (String key : p.stringPropertyNames()) {
+            if (!key.startsWith(PRIORITY_PREFIX)) continue;
+            try {
+                var pos = MultiblockBinding.position(key.substring(PRIORITY_PREFIX.length()));
+                int value = Integer.parseInt(p.getProperty(key).trim());
+                if (value == 0) depositPriorities.remove(pos);
+                else depositPriorities.put(pos, value);
+            } catch (IllegalArgumentException ignored) {
+                // 单条损坏的优先级不影响其他仓储及存取权限。
+            }
+        }
     }
 
     private static String serializePositions(Set<BlockPos3> set) {

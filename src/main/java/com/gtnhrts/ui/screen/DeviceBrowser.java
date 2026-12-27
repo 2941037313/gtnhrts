@@ -192,7 +192,7 @@ final class DeviceBrowser {
         if (result.tiles().isEmpty()) {
             boolean filtered = !filter.equals(Filter.ALL);
             String hint = filtered ? zhEn("没有匹配的设备", "No matches")
-                    : removed ? zhEn("没有已移除的设备", "No removed devices")
+                    : removed ? zhEn("黑名单为空", "Blacklist is empty")
                     : storage ? zhEn("没找到仓储设备", "No storage found") : zhEn("没找到机器", "No machines found");
             var state = grid.below(Math.max(0, (grid.h() - (filtered ? 56 : 24)) / 2));
             if (filtered) k.illustration(grid.top(state.y() - grid.y() - 8),

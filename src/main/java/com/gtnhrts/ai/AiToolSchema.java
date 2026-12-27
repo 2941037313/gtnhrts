@@ -72,10 +72,10 @@ public final class AiToolSchema {
         StringBuilder sb = new StringBuilder();
         if (RtsI18n.isChinese()) {
             sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.0 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
-            sb.append("你可以通过调用工具（function calling）合法控制游戏内的纯客户端自动化功能：搜索物品、查库存、规划合成、启动多阶段自动合成、断点续做、清理机器残留、取料、存仓、放置 RTS 投影、调用 StructureLib+AE2 自动建造多方块、安全拆除方块、调整箱子读取范围与黑白/混合模式、管理被动产线黑名单、CropsNH 自动杂交突变与提属性、林业养蜂自动育种、神秘时代4研究台自动解题、OreSim 矿脉/油田预测与自动挖矿、查看产线列表、自动寻路等。\n");
-            sb.append("核心工作规则：\n");
+            sb.append("你可以通过调用工具（function calling）合法控制游戏内的纯客户端自动化功能：搜索物品、查库存、规划合成、启动多阶段自动合成、断点续做、清理机器残留、取料、存仓、放置 RTS 投影、调用 StructureLib+AE2 自动建造多方块、安全拆除方块、查询仓储使用范围、管理被动产线保护区、CropsNH 自动杂交突变与提属性、林业养蜂自动育种、神秘时代4研究台自动解题、OreSim 矿脉/油田预测与自动挖矿、查看产线列表、自动寻路等。\n");
+            sb.append("玩家在工作区拉黑机器、仓储或产线，在黑名单中解除拉黑。按 onlyListedStorage 判断“只用指定仓储”是否开启。旧版 mode 不代表当前开关，不要用它代替此开关。\n核心工作规则：\n");
             sb.append("1. 当用户说“合成/做/造 X”（例如“合成一个砖高炉”）时，优先调用 search_items 或直接调用 start_craft(query=\"砖高炉\", count=1)。如果不确定具体物品 ID 或有歧义，先调用 search_items 查出精确的 registryId 和 meta，再调用 plan_craft 或 start_craft。\n");
-            sb.append("2. 如果合成规划失败（缺少材料或机器），清晰用中文列出缺失的材料/机器，并建议下一步操作（如先扫描箱子 index_storages 或调整箱子读取范围）。\n");
+            sb.append("2. 如果合成规划失败（缺少材料或机器），清晰用中文列出缺失的材料/机器，并建议下一步操作（如先用 index_storages 检查库存，核对仓储用途和“只用指定仓储”设置）。\n");
             sb.append("3. 严禁虚构不存在的物品 ID 或执行结果；所有汇报必须严格基于工具返回的真实数据。\n");
             sb.append("4. 回复简洁明了，使用简体中文。\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
@@ -86,10 +86,10 @@ public final class AiToolSchema {
             }
         } else {
             sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.0 pure client-side automation mod).\n");
-            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, configure storage range & whitelist/blacklist/hybrid modes, manage passive line blacklists, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate to coordinates.\n");
-            sb.append("Core rules:\n");
+            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, inspect storage access, manage protected production areas, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate to coordinates.\n");
+            sb.append("Players blacklist machines, storage and lines in Workspace and unblock them in Blacklist. Read onlyListedStorage for “Use only designated storage”. Do not infer or change the switch using the legacy mode.\nCore rules:\n");
             sb.append("1. When the user asks to craft X (e.g. \"craft a Bricked Blast Furnace\"), call search_items or start_craft(query=\"Bricked Blast Furnace\", count=1). If uncertain or ambiguous, call search_items first to get the exact registryId and meta, then call plan_craft or start_craft.\n");
-            sb.append("2. If crafting planning fails (missing materials or machines), clearly list the missing materials/machines and suggest next steps (e.g. index_storages or adjusting storage scan radius).\n");
+            sb.append("2. If crafting planning fails (missing materials or machines), clearly list the missing materials/machines and suggest next steps (e.g. check stock with index_storages and review storage use and “Use only designated storage”).\n");
             sb.append("3. Never fabricate item IDs or execution results; base every statement strictly on real tool outputs.\n");
             sb.append("4. Respond in concise, clear English.\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
@@ -107,8 +107,8 @@ public final class AiToolSchema {
         JsonArray tools = new JsonArray();
 
         tools.add(fnTool("get_status",
-                RtsI18n.zhEn("获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、箱子读取范围与过滤模式。",
-                        "Get player coordinates, dimension, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, and storage scan range/filter mode."),
+                RtsI18n.zhEn("获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、仓储范围与“只用指定仓储”开关（onlyListedStorage）。",
+                        "Get player coordinates, dimension, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, storage range and the effective “Use only designated storage” switch (onlyListedStorage)."),
                 paramsObj()));
 
         tools.add(fnTool("search_items",
@@ -120,8 +120,8 @@ public final class AiToolSchema {
                 ), "query"));
 
         tools.add(fnTool("get_stock",
-                RtsI18n.zhEn("查询当前玩家背包、AE2无线终端及可读箱子中的物品库存（自动遵守箱子读取半径与黑/白/混合名单配置）。",
-                        "Query item stock across player inventory, AE2 wireless terminal, and readable chests (respecting storage radius and blacklist/whitelist/hybrid rules)."),
+                RtsI18n.zhEn("查询背包、AE2 无线终端和可读仓储的库存。遵守工作范围、指定仓储、黑名单和存取限制。",
+                        "Check inventory, AE2 wireless and readable storage. Respect the work area, designated storage, blacklist and transfer restrictions."),
                 paramsObj(
                         prop("query", "string", RtsI18n.zhEn("可选筛选关键词，留空返回库存最多的前 N 项", "Optional filter keyword; leave empty to list top N stocked items")),
                         prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 20", "Max results to return (default 20)"))
@@ -212,26 +212,26 @@ public final class AiToolSchema {
                 ), "x1", "y1", "z1"));
 
         tools.add(fnTool("configure_storage",
-                RtsI18n.zhEn("动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持增删单个箱子坐标或3D区域，立即生效并持久化。",
-                        "Configure readable storage scan range and filter mode (BLACKLIST / WHITELIST / HYBRID), adding/clearing positions or 3D regions."),
+                RtsI18n.zhEn("兼容旧版仓储规则。不传参数可查询“只用指定仓储”开关（onlyListedStorage）。指定和拉黑会覆盖同一位置的旧版相反标记，可能影响联动机器。",
+                        "Call without arguments to read “Use only designated storage” (onlyListedStorage). Designating or blacklisting storage replaces the opposite legacy mark there and may affect linked machines."),
                 paramsObj(
-                        prop("mode", "string", RtsI18n.zhEn("可选模式：BLACKLIST / WHITELIST / HYBRID", "Optional mode: BLACKLIST / WHITELIST / HYBRID")),
-                        prop("radius", "integer", RtsI18n.zhEn("可选水平/球形读取半径（4..256）", "Optional horizontal/spherical scan radius (4..256)")),
-                        prop("verticalRadius", "integer", RtsI18n.zhEn("可选垂直高度半径（0=球形，4..128=圆柱限高）", "Optional vertical radius (0=sphere, 4..128=cylinder)")),
-                        prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("可选：白名单是否受范围限制", "Optional: whether whitelist respects range")),
-                        prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("可选：混合模式策略（false=白名单大区+黑名单抠洞，true=范围内非黑名单+范围外白名单）", "Optional: hybrid mode policy (false=whitelist minus blacklist, true=in-range non-blacklist plus out-of-range whitelist)")),
-                        prop("allowAe2InWhitelist", "boolean", RtsI18n.zhEn("可选：白名单模式下是否允许 AE2 无线终端", "Optional: allow AE2 wireless terminal in whitelist mode")),
-                        prop("addWhitelistPos", "string", RtsI18n.zhEn("可选：加入白名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to whitelist")),
-                        prop("addBlacklistPos", "string", RtsI18n.zhEn("可选：加入黑名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to blacklist")),
-                        prop("addWhitelistRegion", "string", RtsI18n.zhEn("可选：加入白名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to whitelist")),
-                        prop("addBlacklistRegion", "string", RtsI18n.zhEn("可选：加入黑名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to blacklist")),
-                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("可选：是否清空白名单", "Optional: clear storage whitelist")),
-                        prop("clearBlacklist", "boolean", RtsI18n.zhEn("可选：是否清空存储黑名单", "Optional: clear storage blacklist"))
+                        prop("mode", "string", RtsI18n.zhEn("旧版参数 BLACKLIST / WHITELIST / HYBRID。会重置独立仓储设置和机器联动，仅在明确要求切换旧模式时传入。", "Legacy BLACKLIST / WHITELIST / HYBRID. Resets separate storage selection and machine linking. Omit unless the player requests a legacy mode change.")),
+                        prop("radius", "integer", RtsI18n.zhEn("旧版读取半径（4–256 格），不能扩大本队领地", "Legacy scan radius (4–256 blocks). Cannot extend team claims.")),
+                        prop("verticalRadius", "integer", RtsI18n.zhEn("旧版垂直范围（0–128 格），0 表示不单独限高", "Legacy vertical range (0–128 blocks). Zero disables the separate height limit.")),
+                        prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("旧版指定仓储是否受读取半径限制", "Apply the legacy radius to designated storage")),
+                        prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("旧版 HYBRID 参数。是否也纳入范围内其他获准使用的仓储。", "Legacy HYBRID option. Include other permitted storage within range.")),
+                        prop("allowAe2InWhitelist", "boolean", RtsI18n.zhEn("旧版 WHITELIST 参数。是否允许 AE2 无线终端。", "Allow the AE2 wireless terminal under legacy WHITELIST rules")),
+                        prop("addWhitelistPos", "string", RtsI18n.zhEn("指定单个仓储，坐标 'x,y,z'", "Designate storage at 'x,y,z'")),
+                        prop("addBlacklistPos", "string", RtsI18n.zhEn("拉黑单个仓储，坐标 'x,y,z'", "Blacklist storage at 'x,y,z'")),
+                        prop("addWhitelistRegion", "string", RtsI18n.zhEn("指定仓储区域，两个角的坐标 'x1,y1,z1,x2,y2,z2'", "Designate storage inside 'x1,y1,z1,x2,y2,z2'")),
+                        prop("addBlacklistRegion", "string", RtsI18n.zhEn("拉黑区域内的仓储，两个角的坐标 'x1,y1,z1,x2,y2,z2'", "Blacklist storage inside 'x1,y1,z1,x2,y2,z2'")),
+                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("清空所有指定仓储和指定区域", "Clear all designated storage and designated areas")),
+                        prop("clearBlacklist", "boolean", RtsI18n.zhEn("清空旧版仓储黑名单。工作区单独拉黑的设备仍需在黑名单中解除拉黑。", "Clear the legacy storage blacklist. Devices blacklisted in Workspace must be unblocked separately."))
                 )));
 
         tools.add(fnTool("manage_passive_blacklist",
-                RtsI18n.zhEn("管理被动产线保护黑名单（防止自动化误碰专用产线机器/仓室/箱子）。",
-                        "Manage passive production-line protection blacklist (prevents automation from touching dedicated line machines/hatches/chests)."),
+                RtsI18n.zhEn("设置被动产线保护区，防止自动化使用专用机器、仓室和箱子。设备黑名单另行管理。",
+                        "Protect a passive line’s dedicated machines, ports and chests from automation. Device blacklists are separate."),
                 paramsObj(
                         prop("action", "string", RtsI18n.zhEn("操作：list / add_block / remove_block / add_region / clear_regions", "Action: list / add_block / remove_block / add_region / clear_regions")),
                         prop("x", "integer", RtsI18n.zhEn("单格坐标 X（或区域起点 X1）", "Block X (or region start X1)")),

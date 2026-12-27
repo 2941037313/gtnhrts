@@ -4,6 +4,7 @@ import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.api.ui.UnifiedBindDraft.Context;
 import com.gtnhrts.api.ui.UnifiedBindDraft.Mode;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.world.BlockPos3;
@@ -91,6 +92,25 @@ class BindingHudTest {
             draft.pick(null, pos);
             draft.pick(null, pos);
             assertEquals(before, BindingHud.hint(draft));
+        }
+    }
+
+    @Test
+    void worldAndOverheadDeviceToolsNameTheBlacklistActionInBothLanguages() {
+        String previous = RtsI18n.getLanguageOverrideForTest();
+        try {
+            for (var language : List.of("zh_CN", "en_US")) {
+                RtsI18n.setLanguageOverrideForTest(language);
+                boolean zh = language.equals("zh_CN");
+                assertEquals(zh ? "拉黑" : "Blacklist", Mode.REMOVE.label());
+                assertEquals(zh ? "解除拉黑" : "Unblock", Mode.RESTORE.label());
+                assertEquals(zh ? "拉黑机器" : "Blacklist machines", RegionAction.REMOVE_MACHINE.label());
+                assertEquals(zh ? "机器解除拉黑" : "Unblock machines", RegionAction.RESTORE_MACHINE.label());
+                assertEquals(zh ? "拉黑仓储" : "Blacklist storage", RegionAction.REMOVE_STORAGE.label());
+                assertEquals(zh ? "仓储解除拉黑" : "Unblock storage", RegionAction.RESTORE_STORAGE.label());
+            }
+        } finally {
+            RtsI18n.setLanguageOverrideForTest(previous);
         }
     }
 

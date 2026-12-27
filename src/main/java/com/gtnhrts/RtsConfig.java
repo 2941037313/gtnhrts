@@ -17,6 +17,9 @@ public final class RtsConfig {
     public static int clickCooldownTicks = 1;
     public static int storageOpenTimeoutTicks = 40;
     public static int storageOpenRetries = 3;
+    public static boolean returnBorrowedTools = true;
+    public static String toolReturnList = "tools";
+    public static boolean storeByproducts = true;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
@@ -171,6 +174,12 @@ public final class RtsConfig {
                     "First storage GUI wait. Each retry adds the same wait, capped at 200 ticks.");
             storageOpenRetries = cfg.getInt("storageOpenRetries", "execution", 3, 0, 5,
                     "Additional attempts for an unopened storage GUI. Does not repeat transfers.");
+            returnBorrowedTools = cfg.getBoolean("returnBorrowedTools", "execution", true,
+                    "Return tools actually fetched for an order to the same container on completion.");
+            toolReturnList = cfg.getString("toolReturnList", "execution", "tools",
+                    "Comma-separated return list: tools = reusable inputs, mod:item, mod:item@meta or ore:tag.");
+            storeByproducts = cfg.getBoolean("storeByproducts", "execution", true,
+                    "Store confirmed solid machine byproducts after crafting, using deposit priorities.");
             machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
                     "Maximum ticks to wait for a single machine processing batch.");
             machineStallTimeoutTicks = cfg.getInt("machineStallTimeoutTicks", "execution", 400, 60, 6000,
@@ -306,6 +315,9 @@ public final class RtsConfig {
             cfg.get("execution", "clickCooldownTicks", 1).set(Math.max(0, Math.min(10, clickCooldownTicks)));
             cfg.get("execution", "storageOpenTimeoutTicks", 40).set(Math.max(10, Math.min(200, storageOpenTimeoutTicks)));
             cfg.get("execution", "storageOpenRetries", 3).set(Math.max(0, Math.min(5, storageOpenRetries)));
+            cfg.get("execution", "returnBorrowedTools", true).set(returnBorrowedTools);
+            cfg.get("execution", "toolReturnList", "tools").set(toolReturnList);
+            cfg.get("execution", "storeByproducts", true).set(storeByproducts);
             cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
             cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
             cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);

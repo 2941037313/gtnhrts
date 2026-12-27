@@ -20,6 +20,7 @@ import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Group;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.ui.screen.StorageListRow.Kind;
+import com.gtnhrts.ui.screen.StorageContents.Status;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -29,7 +30,6 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
-import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 import com.gtnhrts.world.StorageAccessConfig.WorkArea;
 import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.compat.ServerUtilitiesClaims;
@@ -55,6 +55,7 @@ final class WorkAreaPage {
     private final Map<Tab, DeviceBrowser> active = new java.util.EnumMap<>(Tab.class);
     private final Map<Tab, DeviceBrowser> removedBrowsers = new java.util.EnumMap<>(Tab.class);
     private View previousView = View.DEVICES;
+    private boolean listsFromBases;
 
     private final LiquidWidgets ui;
     private final Consumer<String> toast;
@@ -66,6 +67,8 @@ final class WorkAreaPage {
     private Tab tab = Tab.MACHINES;
     private StorageListRow renaming;
     private LiquidWidgets.TextInput rename;
+    private LiquidWidgets.TextInput priorityInput;
+    private StorageOptionsEditor storageEditor;
     private final Map<String, String> lineStates = new HashMap<>();
     private final Map<BlockPos3, String> stationNames = new HashMap<>();
     private final Map<BlockPos3, ProductionLine> proxyByMachine = new HashMap<>();
@@ -88,6 +91,9 @@ final class WorkAreaPage {
     private List<ProductionLine> found = List.of();
     private long nextStock;
     private BlockPos3 stockPos;
+    private Device stockDevice;
+    private Status stockStatus = Status.UNCHECKED;
+    private boolean stockLowerBound;
     private List<Map.Entry<ItemKey, Integer>> stock = List.of();
     private record Ports(BlockPos3 controller, Object choices, List<BlockPos3> positions,
                          Object selected, Object overrides, int revision) {}
@@ -105,10 +111,11 @@ final class WorkAreaPage {
 
     boolean drop(com.gtnhrts.production.recipe.ItemKey key) { return editor.drop(key); }
     boolean back() {
+        if (storageEditor != null) { closeStorageOptions(); return true; }
         if (batch != null) { batch = null; return true; }
         if (renaming != null) { cancelRename(); return true; }
         if (view == View.BASES || view == View.LEGACY) {
-            show(view == View.LEGACY && !areas.isEmpty() ? View.BASES : previousView);
+            show(view == View.LEGACY && listsFromBases && !areas.isEmpty() ? View.BASES : previousView);
             return true;
         }
         if (portEditor) { leavePorts(); return true; }
@@ -118,6 +125,7 @@ final class WorkAreaPage {
 
     void registerInputs() {
         editor.registerInputs();
+        priorityInput = ui.registerInput("wa_priority", "", storageEditor == null ? "0" : priorityInput.placeholder, 32);
         rename = ui.registerInput("wa_rename", "", zhEn("规则名称", "Rule name"), 36);
         rename.onEnter = this::saveRename;
         search = ui.registerInput("wa_search", "", searchHint(), 60);
@@ -161,6 +169,7 @@ final class WorkAreaPage {
         view = View.DEVICES;
         editor.close();
         previousView = View.DEVICES;
+        closeStorageOptions();
         tab = target;
         resetBrowsing();
         lastFilter = null;
@@ -200,15 +209,13 @@ final class WorkAreaPage {
 
     private void hideDetail() {
         drawer().hide();
-        stock = List.of();
-        stockPos = null;
+        clearStock();
     }
 
     private void resetBrowsing() {
         batch = null;
         if (tab != Tab.AREAS) browser().clearGesture();
-        stock = List.of();
-        stockPos = null;
+        clearStock();
     }
 
     private void refresh() {
@@ -218,8 +225,7 @@ final class WorkAreaPage {
         rules.ensureLoadedCurrent();
         ProductionLineStore.get().ensureLoadedCurrent();
         if (worldId != null && !worldId.equals(rules.worldId())) {
-            stock = List.of();
-            stockPos = null;
+            clearStock();
             ui.closePopup();
             active.clear();
             removedBrowsers.clear();
@@ -231,8 +237,7 @@ final class WorkAreaPage {
         scanning = busy;
         refreshAt = now + 850;
         if (revision != rules.getRevision()) {
-            nextStock = 0;
-            stock = List.of();
+            clearStock();
         }
         areas = rules.getWorkAreas();
         allLines = ProductionLineStore.get().forEditing();
@@ -344,6 +349,7 @@ final class WorkAreaPage {
         my = mouseY;
         narrow = width < 600;
         refresh();
+        if (storageEditor != null) return storageEditor.key();
         if (view == View.BASES || view == View.LEGACY)
             return new AreaView(view, areas, areaCounts, marks, renaming, revision);
         if (portEditor) return new Ports(controller, choices, List.copyOf(portRows), Map.copyOf(selectedPorts),
@@ -368,27 +374,47 @@ final class WorkAreaPage {
             }
         }
         var draft = editor.active() ? editor.prepare(mx, my) : null;
-        Object displayed = devices && !editor.active() ? List.of(browser().result(), browser().filter(), stock) : found;
+        Object displayed = devices && !editor.active()
+                ? List.of(browser().result(), browser().filter(), stock, stockStatus, stockLowerBound) : found;
         return new PageKey(tab, view, q, displayed,
                 drawer().selected(), revision, locateRevision, detailOpen(), batch == null ? -1 : batch.revision(),
                 removedLines.size(), scanning, draft);
     }
 
+    private void clearStock() {
+        stock = List.of();
+        stockPos = null;
+        stockDevice = null;
+        stockStatus = Status.UNCHECKED;
+        stockLowerBound = false;
+        nextStock = 0;
+    }
+
     private void refreshStock(Device selected) {
-        var pos = selected.station().pos;
-        long now = System.currentTimeMillis();
-        if (pos.equals(stockPos) && now < nextStock) return;
-        stockPos = pos;
-        nextStock = now + 1100L;
-        var feet = RtsUiApi.world().getPlayerFeet();
-        if (!selected.fetch() || !rules.isStorageReadable(pos, feet)) {
-            stock = List.of();
+        if (selected == null) {
+            clearStock();
             return;
         }
+        var pos = selected.station().pos;
+        long now = System.currentTimeMillis();
+        // A refreshed row may refer to a different tank or network at the same coordinates.
+        if (stockDevice == selected && pos.equals(stockPos) && now < nextStock) return;
+        stockDevice = selected;
+        stockPos = pos;
+        nextStock = now + 1100L;
         var registry = StationRegistry.get();
-        stock = DeviceCatalog.stock(selected, registry.getStorageContentsSnapshot(), registry.networkEntrances(),
-                key -> rules.isStorageReadable(pos, feet, key)).entrySet().stream()
-                .sorted(Map.Entry.<ItemKey,Integer>comparingByValue().reversed()).toList();
+        if (!DeviceAccess.canInspect(selected, registry.discoveredAt(pos), rules.chestPartner(pos),
+                registry.networkEntrances().get(pos))) {
+            stock = List.of();
+            stockStatus = Status.RESTRICTED;
+            stockLowerBound = false;
+            return;
+        }
+        var details = registry.storageDetails(pos, RtsUiApi.world().getPlayerFeet());
+        stockStatus = Status.of(details);
+        stockLowerBound = details.lowerBound();
+        stock = details.contents().entrySet().stream()
+                .sorted(Map.Entry.<ItemKey, Integer>comparingByValue().reversed()).toList();
     }
 
     static CommanderBounds deviceList(CommanderBounds body, boolean split) {
@@ -412,13 +438,17 @@ final class WorkAreaPage {
                         else batch.selectDevices(all ? List.of() : browser().result().tiles());
                     });
             var rest = bar.after(cancel + toggle + 8);
-            String label = (removed ? zhEn("批量恢复", "Restore") : zhEn("批量移除", "Remove")) + " × " + checked;
+            String label = (removed ? zhEn("批量解除拉黑", "Unblock") : zhEn("批量拉黑", "Blacklist")) + " × " + checked;
             k.button(rest.right(146), label, null, removed ? Style.PRIMARY : Style.DANGER, label,
                     checked == 0 ? null : inThisWorld(() -> {
                         if (lines) confirmLines(batch.lines(), !removed);
                         else confirmDevices(batch.devices(), !removed);
                     }));
-            if (rest.w() > 300) {
+            if (!removed && tab == Tab.STORAGE) {
+                var settings = rest.before(150).right(142);
+                k.button(settings, settings.w() < 94 ? zhEn("用途", "Use") : zhEn("用途与优先级", "Use and priority"),
+                        Style.OUTLINE, checked == 0 ? null : inThisWorld(() -> openStorageOptions(batch.devices())));
+            } else if (rest.w() > 300) {
                 String hint = lines ? zhEn("点选产线", "Select lines")
                         : zhEn("点选设备或整组", "Select devices or groups");
                 k.paint(rest.before(152), (w,h,over) -> text(hint, 4, 0, w - 8, h, 12, k.colors.muted));
@@ -442,7 +472,14 @@ final class WorkAreaPage {
                 });
         actions = actions.after(36);
         if (!removed) {
-            k.button(actions.left(primaryWidth), lines ? zhEn("新建产线", "New line") : zhEn("绑定机器", "Bind"),
+            if (tab == Tab.STORAGE)
+                k.button(actions.left(primaryWidth), zhEn("仓储设置", "Storage"), Icon.SETTINGS, Style.OUTLINE,
+                        zhEn("只用指定仓储、工具归还和副产物归仓", "Storage access and returns"),
+                        inThisWorld(() -> {
+                            if (Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen)
+                                screen.openStorageSettings();
+                        }));
+            else k.button(actions.left(primaryWidth), lines ? zhEn("新建产线", "New line") : zhEn("绑定机器", "Bind"),
                     lines ? Icon.PLUS : Icon.MODE_LINK, Style.OUTLINE,
                     lines ? zhEn("新建产线", "New line") : zhEn("点选绑定机器", "Pick a machine to bind"),
                     inThisWorld(lines ? this::newLineMenu : editor::selectMachine));
@@ -450,14 +487,14 @@ final class WorkAreaPage {
         }
         if (!lines) {
             var op = RegionAction.devices(tab == Tab.STORAGE, !removed);
-            k.mouseButton(actions.left(actionWidth), removed ? zhEn("恢复", "Restore") : zhEn("移除", "Remove"),
-                    removed ? Icon.BACK : Icon.TRASH, Style.OUTLINE,
+            k.mouseButton(actions.left(actionWidth), removed ? zhEn("解除拉黑", "Unblock") : zhEn("拉黑", "Blacklist"),
+                    removed ? Icon.UNLOCK : Icon.LOCK, Style.OUTLINE,
                     op.label() + zhEn(" · 左键逐个选择，右键框选区域", " · Left: pick devices · Right: select area")
                             + (removed ? "" : zhEn("（含以后放置的同类设备）", " including future devices")),
                     mouse -> { if (mouse == 0 || mouse == 1) inThisWorld(() -> pickDevices(op, mouse == 1)).run(); });
         }
         k.button(actions.right(actionWidth), zhEn("多选", "Select"), Icon.CHECK, Style.OUTLINE,
-                removed ? zhEn("多选并批量恢复", "Select multiple to restore") : zhEn("多选并批量移除", "Select multiple to remove"),
+                removed ? zhEn("选中多项后解除拉黑", "Unblock selected devices") : zhEn("选中多项后拉黑", "Blacklist selected devices"),
                 count == 0 ? null : () -> {
                     batch = new DeviceSelection();
                     if (!lines) browser().clearGesture();
@@ -465,6 +502,7 @@ final class WorkAreaPage {
     }
 
     void build(CommanderWidgets k) {
+        if (storageEditor != null) { storageEditor.build(k); return; }
         if (view == View.BASES || view == View.LEGACY) { limits(k); return; }
         if (portEditor) { ports(k); return; }
         if (editor.active()) { editor.build(k); return; }
@@ -500,7 +538,7 @@ final class WorkAreaPage {
                 var list = column.below(33);
                 if (batch == null && (removed || !removedLines.isEmpty())) {
                     k.button(list.bottom(26).right(128), removed ? zhEn("返回产线", "Back to lines")
-                                    : zhEn("已移除 ", "Removed ") + removedLines.size(),
+                                    : zhEn("黑名单 ", "Blacklist ") + removedLines.size(),
                             Style.TEXT, () -> show(removed ? View.DEVICES : View.REMOVED));
                     list = list.above(30);
                 }
@@ -511,7 +549,7 @@ final class WorkAreaPage {
                             ? com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_LINES
                             : com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_SEARCH);
                     empty(k, caption, !noLines ? zhEn("没找到匹配的产线", "No matching lines")
-                            : removed ? zhEn("没有已移除的产线", "No removed lines") : zhEn("还没有产线", "No production lines yet"));
+                            : removed ? zhEn("产线黑名单为空", "No blacklisted lines") : zhEn("还没有产线", "No production lines yet"));
                 } else {
                     int width = list.w() - 8;
                     k.list("workspace_list", list, found.size(), i -> lineRow(k, found.get(i), width, UiDensity.current().line));
@@ -554,7 +592,7 @@ final class WorkAreaPage {
         if (row == null) {
             boolean boxes = tab == Tab.STORAGE;
             String title = boxes ? zhEn("选择仓储", "Select storage") : zhEn("选择机器", "Select a machine");
-            String hint = view == View.REMOVED ? zhEn("右键恢复，或多选后批量恢复", "Right-click to restore or select multiple")
+            String hint = view == View.REMOVED ? zhEn("右键解除拉黑，也可多选", "Right-click to unblock or select multiple")
                     : browser().result().tiles().stream().anyMatch(group -> !group.single())
                     ? zhEn("再次点击同一组查看单台", "Select the same group again to view individual devices")
                     : zhEn("点击查看状态，右键打开菜单", "Click for status, right-click for actions");
@@ -622,8 +660,7 @@ final class WorkAreaPage {
     private void previewDevice(Device device) {
         browser().drawer.select(device.station().pos);
         ui.setScrollOffset("workspace_info", 0);
-        stock = List.of();
-        stockPos = null;
+        clearStock();
     }
 
     private void stepDevice(CommanderWidgets k, CommanderBounds bar) {
@@ -682,6 +719,7 @@ final class WorkAreaPage {
     }
 
     private void show(View next) {
+        if (next == View.LEGACY) listsFromBases = view == View.BASES;
         if (view == View.DEVICES || view == View.REMOVED) previousView = view;
         view = next;
         if (renaming != null) cancelRename();
@@ -753,17 +791,21 @@ final class WorkAreaPage {
 
     private void confirmAllow(List<Device> selected) {
         String count = " × " + selected.size();
-        confirm(zhEn("允许使用这些设备？", "Allow these devices?") + count,
-                zhEn("加入允许列表", "Add to allow list") + count,
+        boolean boxes = tab == Tab.STORAGE;
+        confirm((boxes ? zhEn("指定这些仓储？", "Use these storage locations?")
+                        : zhEn("允许使用这些机器？", "Allow these machines?")) + count,
+                (boxes ? zhEn("指定仓储", "Use storage") : zhEn("允许使用", "Allow")) + count,
                 zhEn("仅限当前选择，保留其他限制", "Selected devices only. Keep other restrictions."), Icon.UNLOCK,
                 () -> allowSelected(selected));
     }
 
     private void allowSelected(List<Device> selected) {
+        var registry = StationRegistry.get();
         int allowed = DeviceAccess.allowSelected(rules, selected, RtsUiApi.world().getPlayerFeet(),
-                StationRegistry.get()::discoveredAt);
+                registry::discoveredAt, registry.networkEntrances());
         changed(allowed == 0 ? zhEn("未更改权限，请刷新设备后重试", "No change. Refresh devices and try again.")
-                : zhEn("已允许使用 ", "Allowed ") + allowed + " / " + selected.size()
+                : (tab == Tab.STORAGE ? zhEn("已指定仓储 ", "Selected storage ") : zhEn("已允许使用 ", "Allowed "))
+                + allowed + " / " + selected.size()
                 + zhEn("，其他限制仍然生效", " · Other restrictions still apply"));
     }
 
@@ -773,7 +815,7 @@ final class WorkAreaPage {
     }
 
     private void popup(String title, List<LiquidWidgets.MenuOption> options) {
-        ui.openContextMenu("work_actions", mx, my, title, options);
+        ui.openPointerMenu("work_actions", title, options);
     }
 
     private Runnable inThisWorld(Runnable task) {
@@ -819,7 +861,8 @@ final class WorkAreaPage {
         var boxes = DeviceAccess.restriction(rules, true);
         boolean limited = machines != DeviceAccess.NONE || boxes != DeviceAccess.NONE;
         if (legacy) {
-            k.title(bar.after(40).before(limited ? 120 : 0), zhEn("设备限制", "Device restrictions"));
+            k.title(bar.after(40).before(limited ? 120 : 0), tab == Tab.STORAGE
+                    ? zhEn("指定仓储与限制", "Selected storage and limits") : zhEn("设备限制", "Device restrictions"));
             if (limited) k.button(bar.right(117), zhEn("允许的设备", "Allowed devices"), Style.OUTLINE, () -> {
                 if (machines == DeviceAccess.NONE || machines == boxes) explain(boxes);
                 else if (boxes == DeviceAccess.NONE) explain(machines);
@@ -919,9 +962,9 @@ final class WorkAreaPage {
         })));
         flow.child(icon(k, Icon.TRASH, zhEn("移除规则", "Remove rule"), inThisWorld(() -> {
             int expected = rules.getRevision();
-            var mode = row.kind() == Kind.WHITELIST ? DeviceAccess.opensOnLastRemoval(rules) : DeviceAccess.NONE;
-            String warning = mode == DeviceAccess.NONE ? zhEn("移除这条规则，方块会保留", "Keep the blocks in place")
-                    : zhEn("移除最后一项后将", "Removing the last entry will ") + mode.change();
+            String warning = row.kind() == Kind.WHITELIST && rules.onlyListedStorage()
+                    ? zhEn("取消指定后，其他仓储不会自动获得权限", "Other storage stays restricted.")
+                    : zhEn("移除这条规则，方块会保留", "Keep the blocks in place");
             confirm(label + " " + row.coordinates(), zhEn("移除规则", "Remove rule"), warning, Icon.TRASH, () -> {
                 if (rules.getRevision() != expected) {
                     changed(zhEn("规则已变化，请重新确认", "Rules changed. Review them again."));
@@ -1156,24 +1199,24 @@ final class WorkAreaPage {
         var mode = DeviceAccess.restriction(rules, boxes);
         boolean showRemoved = removed || result.removedCount() > 0 || !regions.isEmpty();
         int end = !showRemoved ? 0 : bar.w() < 350 ? 88 : 118;
-        String button = removed ? zhEn("返回设备", "Back") : zhEn("已移除 ", "Removed ") + result.removedCount()
+        String button = removed ? zhEn("返回设备", "Back") : zhEn("黑名单 ", "Blacklist ") + result.removedCount()
                 + (regions.isEmpty() ? "" : zhEn(" · 含区域", " + areas"));
         if (showRemoved) k.button(bar.right(end), button, null, Style.TEXT, null, () -> show(removed ? View.DEVICES : View.REMOVED));
         var rest = bar.before(end + 3);
         if (removed && !regions.isEmpty()) {
-            k.button(rest.right(98), zhEn("恢复区域 ", "Areas ") + regions.size(), Style.OUTLINE, () -> {
+            k.button(rest.right(126), zhEn("解除区域拉黑 ", "Unblock area ") + regions.size(), Style.OUTLINE, () -> {
                 var options = new ArrayList<LiquidWidgets.MenuOption>();
                 for (var region : regions) options.add(action(StorageListRow.bounds(region), () ->
-                        confirm(zhEn("恢复这个区域？", "Restore this area?"), StorageListRow.bounds(region),
+                        confirm(zhEn("解除这个区域的拉黑？", "Unblock this area?"), StorageListRow.bounds(region),
                                 zhEn("保留其他限制和产线保护", "Keep saved rules and line protection"), Icon.UNLOCK, () -> {
                                     if (rules.removedAreas(boxes).contains(region)) {
                                         rules.setRemovedArea(region, boxes, false);
                                         rescan();
                                     }
                                 })));
-                popup(zhEn("选择要恢复的区域", "Choose an area to restore"), options);
+                popup(zhEn("选择要解除拉黑的区域", "Choose an area to unblock"), options);
             });
-            rest = rest.before(102);
+            rest = rest.before(130);
         } else if (!removed) {
             if (mode != DeviceAccess.NONE || !marks.isEmpty() || !areas.isEmpty()) {
                 int width = rest.w() < 220 ? 32 : 80;
@@ -1187,8 +1230,11 @@ final class WorkAreaPage {
                         .filter(DeviceAccess::candidate).toList();
                 if (!pending.isEmpty()) {
                     int width = rest.w() < 190 ? 32 : 118;
-                    String label = zhEn("允许使用筛选结果", "Allow filtered devices") + " × " + pending.size();
-                    k.button(rest.right(width), width == 32 ? "" : zhEn("允许使用", "Allow") + " × " + pending.size(),
+                    String countLabel = " × " + pending.size();
+                    String label = (boxes ? zhEn("指定筛选出的仓储", "Use filtered storage")
+                            : zhEn("允许使用筛选结果", "Allow filtered machines")) + countLabel;
+                    String action = boxes ? zhEn("指定仓储", "Select storage") : zhEn("允许使用", "Allow");
+                    k.button(rest.right(width), width == 32 ? "" : action + countLabel,
                             Icon.UNLOCK, Style.OUTLINE, label, () -> confirmAllow(pending));
                     rest = rest.before(width + 4);
                 }
@@ -1220,7 +1266,8 @@ final class WorkAreaPage {
                             + zhEn(" 个入口可用", " usable entrances") : group.status();
             if (!group.single()) sub += zhEn(" · 再次点击查看单台", " · Click again for individual devices");
             if (group.members().stream().anyMatch(DeviceAccess::candidate))
-                sub += zhEn(" · Shift + 左键允许使用本组", " · Shift-click to allow group");
+                sub += d.storage() ? zhEn(" · Shift + 左键指定本组", " · Shift-click to select storage")
+                        : zhEn(" · Shift + 左键允许使用本组", " · Shift-click to allow group");
         }
         ui.deferTooltip(title, sub, mx, my);
     }
@@ -1257,6 +1304,10 @@ final class WorkAreaPage {
         previewDevice(member);
     }
 
+    private static String allowGroupLabel(Group group) {
+        return group.first().storage() ? zhEn("指定本组", "Use group") : zhEn("允许使用本组", "Allow group");
+    }
+
     private void groupMenu(Group group) {
         var items = new ArrayList<LiquidWidgets.MenuOption>();
         items.add(action(zhEn("查看单台", "View individual devices"), Icon.CHEVRON_RIGHT, () -> {
@@ -1264,8 +1315,11 @@ final class WorkAreaPage {
             openMember(group, selected == null ? group.first() : selected);
         }));
         var pending = group.members().stream().filter(DeviceAccess::candidate).toList();
-        if (!pending.isEmpty()) items.add(action(zhEn("允许使用本组", "Allow group") + " × " + pending.size(),
+        if (!pending.isEmpty()) items.add(action(allowGroupLabel(group) + " × " + pending.size(),
                 Icon.UNLOCK, () -> confirmAllow(pending)));
+        if (!group.first().removed() && group.first().storage())
+            items.add(action(zhEn("本组用途与优先级", "Group use and priority") + " × " + group.count(),
+                    Icon.SETTINGS, () -> openStorageOptions(group.members())));
         if (!group.first().removed() && group.first().station().type == StationType.GT_MULTIBLOCK) {
             var world = Minecraft.getMinecraft().theWorld;
             var controllers = group.members().stream().filter(row -> row.station().type == StationType.GT_MULTIBLOCK
@@ -1281,8 +1335,8 @@ final class WorkAreaPage {
             }));
         }
         boolean remove = !group.first().removed();
-        items.add(action((remove ? zhEn("移除本组", "Remove group") : zhEn("恢复本组", "Restore group"))
-                + " × " + group.count(), remove ? Icon.TRASH : Icon.BACK, () -> confirmDevices(group.members(), remove)));
+        items.add(action((remove ? zhEn("拉黑本组", "Blacklist group") : zhEn("本组解除拉黑", "Unblock group"))
+                + " × " + group.count(), remove ? Icon.LOCK : Icon.UNLOCK, () -> confirmDevices(group.members(), remove)));
         popup(group.title(), items);
     }
 
@@ -1290,14 +1344,22 @@ final class WorkAreaPage {
         int expected = rules.getRevision();
         var options = new ArrayList<LiquidWidgets.MenuOption>();
         options.add(LiquidWidgets.MenuOption.item(mode.reason(), false, null));
-        options.add(LiquidWidgets.MenuOption.item(zhEn("选择设备后点“允许使用”",
+        options.add(LiquidWidgets.MenuOption.item(tab == Tab.STORAGE ? zhEn("右键仓储后点“指定此仓储”",
+                "Right-click and choose Use this storage") : zhEn("选择设备后点“允许使用”",
                 "Select a device and choose Allow this device"), false, null));
         if (view != View.LEGACY) options.add(action(zhEn("查看设备限制", "View restrictions"), () -> show(View.LEGACY)));
+        if (mode == DeviceAccess.STORAGE || mode == DeviceAccess.LINKED && tab == Tab.STORAGE) {
+            options.add(action(zhEn("仓储设置", "Storage settings"), () -> {
+                if (Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen) screen.openStorageSettings();
+            }));
+            popup(zhEn("只用指定仓储", "Only designated storage"), options);
+            return;
+        }
         options.add(action(zhEn("恢复默认设置…", "Restore defaults…"), () -> {
             var choices = new ArrayList<LiquidWidgets.MenuOption>();
             choices.add(LiquidWidgets.MenuOption.item(mode.change(), false, null));
             choices.add(LiquidWidgets.MenuOption.item(zhEn("保留设备标记、存取限制和产线保护",
-                    "Keep marks, removals, transfer rules and reserved ports"), false, null));
+                    "Keep marks, the blacklist, transfer rules and reserved ports"), false, null));
             if (mode != DeviceAccess.MACHINES) {
                 choices.add(LiquidWidgets.MenuOption.item(zhEn("范围外的仓储将不再可用", "Out-of-range storage will be excluded"), false, null));
                 if (!rules.isAllowAe2WirelessInWhitelistMode())
@@ -1305,6 +1367,10 @@ final class WorkAreaPage {
             }
             choices.add(action(zhEn("取消", "Cancel"), () -> {}));
             choices.add(action(zhEn("确认恢复默认设置", "Confirm restore"), () -> {
+                if (TaskManager.get().terminalBusy() || TaskManager.get().hasWorkspaceOperations()) {
+                    toast.accept(zhEn("任务结束后再修改使用范围", "Wait for the current task to finish."));
+                    return;
+                }
                 if (rules.getRevision() != expected || !mode.restoreDefault(rules)) {
                     changed(zhEn("规则已变化，请重新确认", "Rules changed. Review them again."));
                     return;
@@ -1362,7 +1428,7 @@ final class WorkAreaPage {
         var pending = group.members().stream().filter(DeviceAccess::candidate).toList();
         var list = b.below(80);
         if (!pending.isEmpty()) {
-            k.button(list.bottom(26), zhEn("允许使用本组", "Allow group") + " × " + pending.size(),
+            k.button(list.bottom(26), allowGroupLabel(group) + " × " + pending.size(),
                     Style.PRIMARY, inThisWorld(() -> confirmAllow(pending)));
             list = list.above(30);
         }
@@ -1398,25 +1464,26 @@ final class WorkAreaPage {
         if (!removed) k.icon(title.right(30), Icon.MORE, zhEn("更多操作", "More"),
                 inThisWorld(() -> stationMenu(row)));
         var footer = b.bottom(26);
-        String removal = removed ? zhEn("恢复使用", "Restore") : boxes ? zhEn("移除仓储", "Remove storage") : zhEn("移除机器", "Remove machine");
+        String removal = removed ? zhEn("解除拉黑", "Unblock") : boxes ? zhEn("拉黑仓储", "Blacklist storage") : zhEn("拉黑机器", "Blacklist machine");
         k.button(removed || boxes && row.reason() != Access.NOT_LISTED ? footer : footer.cell(0,2,4),
                 removal, removed ? Style.OUTLINE : Style.DANGER, inThisWorld(() -> changeDevices(List.of(row), !removed)));
         b = b.below(hero + 4).above(30);
         if (removed) {
             empty(k, b, rules.removed(pos, boxes)
-                    ? zhEn("恢复后仍遵守原有权限和产线保护", "Saved permissions and protection still apply")
-                    : zhEn("恢复后会解除对这台设备的限制", "Restore to lift the block on this device"));
+                    ? zhEn("解除拉黑后仍遵守原有权限和产线保护", "Saved permissions and protection still apply")
+                    : zhEn("解除本次拉黑，保留其他限制", "Unblock this device and keep other restrictions"));
             return;
         }
         var action = footer.cell(1,2,4);
         if (row.reason() == Access.NOT_LISTED) {
             var mode = DeviceAccess.restriction(rules, boxes);
-            k.button(action, zhEn("允许使用", "Allow this device"), Style.PRIMARY, inThisWorld(() -> allow(row)));
+            k.button(action, boxes ? zhEn("指定此仓储", "Use this storage") : zhEn("允许使用", "Allow this device"),
+                    Style.PRIMARY, inThisWorld(() -> allow(row)));
             k.paint(b.top(26), (w,h,over) -> {
                 center(mode.reason(), 0,0,w,h,12,p.trmWarn());
                 if (over) k.tooltip(mode.reason());
             });
-            k.button(b.below(27).top(28), zhEn("查看限制或恢复默认设置", "Review limits or restore defaults"),
+            k.button(b.below(27).top(28), zhEn("查看使用限制", "Review restrictions"),
                     Style.OUTLINE, () -> explain(mode));
             return;
         }
@@ -1438,22 +1505,43 @@ final class WorkAreaPage {
 
     private void stockDetails(CommanderWidgets k, CommanderBounds b) {
         var p = k.colors;
-        k.title(b.top(26).before(116), zhEn("库存记录", "Stock record"));
+        String title = switch (stockStatus) {
+            case HISTORICAL -> zhEn("上次库存", "Last stock");
+            case PARTIAL -> zhEn("可见库存", "Visible stock");
+            default -> zhEn("库存记录", "Stock record");
+        };
+        k.title(b.top(26).before(116), title);
         k.button(b.top(26).right(112), zhEn("检查库存", "Check stock"), Icon.SCAN_STORAGE, Style.OUTLINE,
                 zhEn("逐个打开工作范围内的容器", "Visit each container in range"), () -> checkStock(mx, my));
         var list = b.below(30);
-        if (stock.isEmpty()) { empty(k, list, zhEn("还没检查库存", "Stock not checked yet")); return; }
+        if (stock.isEmpty()) {
+            empty(k, list, switch (stockStatus) {
+                case EMPTY -> zhEn("库存为空", "Empty");
+                case PARTIAL -> zhEn("没有可见的库存记录", "No visible stock records");
+                case RESTRICTED -> zhEn("无法读取此仓储", "Storage unavailable");
+                default -> zhEn("暂无库存记录", "No stock record yet");
+            });
+            return;
+        }
+        if (list.h() >= 52 && list.w() >= 150 && StorageContents.singleFluid(stock, stockStatus)) {
+            StorageContents.tank(k, list, stock.get(0), stockLowerBound);
+            return;
+        }
         int height = 26;
         var entries = stock;
+        boolean minimum = stockLowerBound;
         int art = height - 6;
         k.virtualList("workspace_info", list, entries.size(), height, i -> entries.get(i).getKey(),
                 (index, w, h, over) -> {
                     var item = entries.get(index);
                     var key = item.getKey();
                     rect(0, h - 1, w, 1, 0, p.trmHairline());
-                    text(key.displayName, art + 8, 0, w - art - 93, h, 12, p.ink);
-                    right(OrderMaterials.amount(key, item.getValue()), w - 86, 0, 84, h, 12, p.muted);
-                    if (over) k.tooltip(key.displayName + " × " + OrderMaterials.amount(key, item.getValue()));
+                    var amount = minimum ? StorageContents.litres(item.getValue(), true)
+                            : OrderMaterials.amount(key, item.getValue());
+                    int width = minimum ? 116 : 84;
+                    text(key.displayName, art + 8, 0, w - art - width - 9, h, 12, p.ink);
+                    right(amount, w - width - 2, 0, width, h, 12, p.muted);
+                    if (over) k.tooltip(key.displayName + " × " + amount);
                 }, null);
     }
 
@@ -1557,18 +1645,18 @@ final class WorkAreaPage {
         var actions = new ArrayList<LiquidWidgets.MenuOption>();
         actions.add(action(zhEn("详情", "Details"), Icon.INFO, () -> openLine(line)));
         if (!removed) actions.add(action(zhEn("编辑产线", "Edit line"), Icon.EDIT, () -> editLine(line)));
-        actions.add(action(removed ? zhEn("恢复产线", "Restore line") : zhEn("移除产线", "Remove line"),
-                removed ? Icon.BACK : Icon.TRASH, () -> confirmLines(List.of(line), !removed)));
+        actions.add(action(removed ? zhEn("解除拉黑", "Unblock line") : zhEn("拉黑产线", "Blacklist line"),
+                removed ? Icon.UNLOCK : Icon.LOCK, () -> confirmLines(List.of(line), !removed)));
         popup(lineTitle(line), actions);
     }
 
     private void confirmLines(List<ProductionLine> lines, boolean remove) {
         if (lines.isEmpty()) return;
         String title = lines.size() == 1 ? lineTitle(lines.get(0)) : zhEn("已选产线", "Selected lines") + " × " + lines.size();
-        confirm(title, (remove ? zhEn("移除产线", "Remove lines") : zhEn("恢复产线", "Restore lines")) + " × " + lines.size(),
-                remove ? zhEn("解除设备和区域占用，配置可在「已移除」中恢复", "Release devices and areas. Restore the setup under Removed.")
+        confirm(title, (remove ? zhEn("拉黑产线", "Blacklist lines") : zhEn("解除拉黑", "Unblock lines")) + " × " + lines.size(),
+                remove ? zhEn("释放占用的设备和区域，保留配置，可在黑名单解除拉黑", "Release devices and areas. Unblock under Blacklist to reuse this setup.")
                         : zhEn("重新检查设备和区域占用，保留原启停状态", "Recheck reservations and keep the original run state"),
-                remove ? Icon.TRASH : Icon.BACK, () -> {
+                remove ? Icon.LOCK : Icon.UNLOCK, () -> {
                     var result = lineApi.setLinesRemoved(lines, remove);
                     if (result.ok) batch = null;
                     changed(result.message);
@@ -1603,7 +1691,7 @@ final class WorkAreaPage {
             if (stack == null) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.LINES, 8 + art / 2.0, h / 2d, 20, p.muted);
             rect(0, h - 1, w, 1, 0, p.trmHairline());
             int x = art + 14;
-            String status = removed ? zhEn("已移除", "Removed")
+            String status = removed ? zhEn("已拉黑", "Blacklisted")
                     : lineStates.computeIfAbsent(line.id, ignored -> LineDiagram.status(line));
             if (batch != null && chosen) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.CHECK, w - 14, h / 4d, 14, p.accent);
             strong(title, x, 3, w - x - 27, h / 2, 13, p.ink);
@@ -1633,12 +1721,12 @@ final class WorkAreaPage {
         var title = b.top(34);
         boolean removed = view == View.REMOVED;
         k.title(title.before(116), lineTitle(line));
-        k.paint(title.right(112), (w,h,over) -> right(removed ? zhEn("已移除", "Removed")
+        k.paint(title.right(112), (w,h,over) -> right(removed ? zhEn("已拉黑", "Blacklisted")
                         : lineStates.computeIfAbsent(line.id, ignored -> LineDiagram.status(line)), 0, 0, w, h, 12,
                 pending ? p.trmWarn() : !removed && line.enabled ? p.accent : p.muted));
         var footer = b.bottom(32);
         if (removed) {
-            k.button(footer.right(118), zhEn("恢复产线", "Restore line"), Style.PRIMARY,
+            k.button(footer.right(118), zhEn("解除拉黑", "Unblock line"), Style.PRIMARY,
                     inThisWorld(() -> confirmLines(List.of(line), false)));
         } else if (pending) {
             k.paint(footer, (w,h,over) -> text(zhEn("合成结束后更新，离开世界前请确认已生效",
@@ -1650,7 +1738,7 @@ final class WorkAreaPage {
                         if (lineApi.getLine(line.id) == line) changed(lineApi.setLineEnabled(line.id, !line.enabled).message);
                     }));
             k.button(footer.right(102), zhEn("编辑产线", "Edit line"), Style.PRIMARY, inThisWorld(() -> editLine(line)));
-            k.icon(footer.before(108).right(29), Icon.TRASH, zhEn("移除产线", "Remove line"),
+            k.icon(footer.before(108).right(29), Icon.LOCK, zhEn("拉黑产线", "Blacklist line"),
                     inThisWorld(() -> confirmLines(List.of(line), true)));
         }
         var center = b.below(38).above(41);
@@ -1692,7 +1780,7 @@ final class WorkAreaPage {
 
     private String deviceState(Device row) {
         String state = switch (row.state()) {
-            case REMOVED -> zhEn("已移除", "Removed");
+            case REMOVED -> zhEn("已拉黑", "Blacklisted");
             case RUNNING -> zhEn("运行中", "Running");
             case UNKNOWN -> zhEn("状态未知", "No signal");
             case FAULT -> row.station().inspectionFailed() ? row.station().blast.description()
@@ -1712,10 +1800,10 @@ final class WorkAreaPage {
         if (devices.isEmpty()) return;
         boolean boxes = devices.get(0).storage();
         String caption = RegionAction.devices(boxes, remove).label() + " × " + devices.size();
-        String effect = remove ? zhEn("保留方块，可在「已移除」中恢复", "Keep blocks in place. Restore under Removed.")
-                : zhEn("只恢复选中的设备，仍受其他限制和产线保护", "Only restore selected devices. Other restrictions stay.");
+        String effect = remove ? zhEn("保留方块，可在黑名单解除拉黑", "Keep blocks in place. Unblock under Blacklist.")
+                : zhEn("仅解除选中设备的拉黑，保留其他限制和产线保护", "Unblock this selection only. Other restrictions stay.");
         confirm(devices.size() == 1 ? devices.get(0).name() : caption, caption, effect,
-                remove ? Icon.TRASH : Icon.BACK, () -> changeDevices(devices, remove));
+                remove ? Icon.LOCK : Icon.UNLOCK, () -> changeDevices(devices, remove));
     }
 
     private Set<BlockPos3> occupiedDevices(boolean storage) {
@@ -1738,7 +1826,7 @@ final class WorkAreaPage {
         boolean boxes = devices.get(0).storage();
         var result = DeviceAccess.changeRemoved(rules, devices, boxes, remove, RtsUiApi.world().getPlayerFeet(), registry::discoveredAt,
                 boxes ? registry.networkEntrances() : Map.of(), occupiedDevices(boxes)::contains);
-        String message = (remove ? zhEn("已移除", "Removed") : zhEn("已恢复", "Restored")) + " × " + result.changed();
+        String message = (remove ? zhEn("已拉黑", "Blacklisted") : zhEn("已解除拉黑", "Unblocked")) + " × " + result.changed();
         if (result.stale() > 0) message += zhEn(" · 设备有变化，已跳过 ", " · Changed, skipped ") + result.stale();
         if (result.busy() > 0) message += zhEn(" · 使用中，已跳过 ", " · In use, skipped ") + result.busy();
         if (result.restricted() > 0) message += zhEn(" · 仍受其他限制 ", " · Still restricted ") + result.restricted();
@@ -1770,15 +1858,89 @@ final class WorkAreaPage {
             case MACHINE_DENIED, STORAGE_DENIED -> zhEn("已停用", "Denied");
             case PROTECTED -> zhEn("受保护", "Protected");
             case LINE -> zhEn("产线专用", "Reserved");
-            case NOT_LISTED -> zhEn("尚未允许使用", "Not allowed yet");
+            case NOT_LISTED -> row.storage() ? zhEn("未指定", "Not selected") : zhEn("尚未允许使用", "Not allowed yet");
             case OUT_OF_RANGE -> zhEn("超出范围", "Too far");
             case ATTACHMENT -> zhEn("仓室不可用", "Port blocked");
             case TRANSFER_DISABLED -> zhEn("禁止存取", "Disabled");
             case WIRELESS_DISABLED -> zhEn("无线终端已关闭", "Offline");
             case UNKNOWN -> zhEn("待确认", "Unknown");
             case ALLOWED -> row.fetch() != row.deposit()
-                    ? (row.fetch() ? zhEn("只能取出", "Take") : zhEn("只能存入", "Put")) : zhEn("可用", "Usable");
+                    ? (row.fetch() ? zhEn("只取", "Take only") : zhEn("只存", "Put only")) : zhEn("可用", "Usable");
         };
+    }
+
+    private void closeStorageOptions() {
+        storageEditor = null;
+        if (priorityInput != null) {
+            priorityInput.onEnter = null;
+            if (priorityInput.id.equals(ui.getFocusedInputId())) ui.setFocusedInputId(null);
+        }
+    }
+
+    private void openStorageOptions(List<Device> targets) {
+        if (targets.isEmpty()) return;
+        if (targets.stream().anyMatch(row -> !row.storage() || row.removed()
+                || WorldStation.isZeroWalkVirtualStorage(row.station().pos))) {
+            toast.accept(zhEn("请只选择实体仓储", "Select physical storage only"));
+            return;
+        }
+        String openedIn = worldId;
+        ui.setFocusedInputId(null);
+        storageEditor = new StorageOptionsEditor(List.copyOf(targets), rules, priorityInput, this::closeStorageOptions,
+                (mode, priority) -> {
+                    if (storageEditor == null) return;
+                    rules.ensureLoadedCurrent();
+                    if (!java.util.Objects.equals(openedIn, rules.worldId())) {
+                        closeStorageOptions();
+                        return;
+                    }
+                    var registry = StationRegistry.get();
+                    var occupied = occupiedDevices(true);
+                    var networks = registry.networkEntrances();
+                    for (Device row : targets) {
+                        var pos = row.station().pos;
+                        if (!DeviceAccess.sameDevice(row, registry.discoveredAt(pos), rules.chestPartner(pos), networks.get(pos))
+                                || rules.isRemovedHere(pos, true)) {
+                            closeStorageOptions();
+                            changed(zhEn("容器已变化，请重新选择", "Storage changed. Select again."));
+                            return;
+                        }
+                        if (occupied.contains(pos) || row.partner() != null && occupied.contains(row.partner())) {
+                            toast.accept(zhEn("容器使用中，请稍后重试", "Container in use. Try again later."));
+                            return;
+                        }
+                    }
+                    if (!rules.setStorageOptions(targets.stream().map(row -> row.station().pos).toList(), mode, priority)) {
+                        toast.accept(zhEn("未能保存仓储设置", "Could not save storage settings"));
+                        return;
+                    }
+                    closeStorageOptions();
+                    batch = null;
+                    rescan();
+                }, toast);
+    }
+
+    private void storageOptions(Device row, List<LiquidWidgets.MenuOption> options) {
+        var pos = row.station().pos;
+        String label = zhEn("用途与优先级", "Use and priority") + " · " + StorageOptionsEditor.label(rules.transferMode(pos))
+                + " · " + rules.depositPriority(pos);
+        options.add(action(label, Icon.SETTINGS, () -> openStorageOptions(List.of(row))));
+        if (rules.onlyListedStorage() && row.reason() != Access.NOT_LISTED && rules.isInStorageWhitelist(pos)) {
+            options.add(action(zhEn("取消指定", "Unselect storage"), () -> {
+                var registry = StationRegistry.get();
+                if (TaskManager.get().terminalBusy() || TaskManager.get().hasWorkspaceOperations()
+                        || !rules.onlyListedStorage() || !rules.isInStorageWhitelist(pos)
+                        || !DeviceAccess.sameDevice(row, registry.discoveredAt(pos), rules.chestPartner(pos),
+                                registry.networkEntrances().get(pos))) {
+                    changed(zhEn("仓储状态有变化或正在使用，请稍后重试", "Storage changed or is in use. Try again."));
+                    return;
+                }
+                if (rules.setStorageListed(pos, false)) {
+                    changed(zhEn("已取消指定，其他仓储权限不变", "Unselected. Other storage permissions are unchanged."));
+                    rescan();
+                } else toast.accept(zhEn("未能保存指定仓储", "Could not save storage selection"));
+            }));
+        }
     }
 
     private void stationMenu(Device row) {
@@ -1794,13 +1956,12 @@ final class WorkAreaPage {
                 options.add(action(zhEn("解除废液罐绑定", "Unbind waste tank"), () -> rules.setDisposalTank(null)));
             if (box) {
                 if (row.fetch()) options.add(action(zhEn("查看库存", "Show observed stock"), () -> showDevice(st)));
-                if (rules.transferMode(st.pos) != TransferMode.DEFAULT)
-                    options.add(action(zhEn("解除存取限制", "Remove transfer restriction"), () ->
-                            storage.setTransferMode(st.pos, TransferMode.DEFAULT)));
+                if (!WorldStation.isZeroWalkVirtualStorage(st.pos)) storageOptions(row, options);
             }
             if (row.reason() == Access.NOT_LISTED) {
-                options.add(action(zhEn("允许使用", "Allow this device"), () -> allow(row)));
-                options.add(action(zhEn("查看限制或恢复默认设置", "Review limits or restore defaults"),
+                options.add(action(box ? zhEn("指定此仓储", "Use this storage") : zhEn("允许使用", "Allow this device"),
+                        () -> allow(row)));
+                options.add(action(zhEn("查看使用限制", "Review restrictions"),
                         () -> explain(DeviceAccess.restriction(rules, box))));
             }
             if (!WorldStation.isZeroWalkVirtualStorage(st.pos)) {
@@ -1811,8 +1972,8 @@ final class WorkAreaPage {
                                 }))));
             }
         }
-        options.add(action(row.removed() ? zhEn("恢复", "Restore") : zhEn("移除", "Remove"),
-                row.removed() ? Icon.BACK : Icon.TRASH, () -> changeDevices(List.of(row), !row.removed())));
+        options.add(action(row.removed() ? zhEn("解除拉黑", "Unblock") : zhEn("拉黑", "Blacklist"),
+                row.removed() ? Icon.UNLOCK : Icon.LOCK, () -> changeDevices(List.of(row), !row.removed())));
         popup(row.name(), options);
     }
 

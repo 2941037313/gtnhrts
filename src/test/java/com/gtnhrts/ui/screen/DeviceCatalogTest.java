@@ -1,6 +1,5 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
@@ -363,7 +362,7 @@ class DeviceCatalogTest {
         assertEquals("LV", machine(steam,State.READY).tier());
     }
 
-    @Test void doubleChestIsOneTargetSearchableByEitherHalfAndEmptyPlaceholderDoesNotHideStock() {
+    @Test void doubleChestIsOneTargetSearchableByEitherHalfAndChecksReadablePartner() {
         var other = BASE.offset(1,0,0);
         var a = storage(BASE, other, null, false);
         var b = storage(other, BASE, null, true);
@@ -372,10 +371,9 @@ class DeviceCatalogTest {
         var matches = DeviceCatalog.group(devices, true, false, Filter.ALL.search(BASE.toString()), null);
         assertSame(b, matches.find(BASE));
         assertSame(b, matches.find(other));
-        ItemKey item = ItemKey.of("test:part",1);
-        Map<BlockPos3, Map<ItemKey,Integer>> snapshot = Map.of(BASE, Map.of(item, 123456), other, Map.of());
-        assertEquals(Map.of(item, 123456), DeviceCatalog.stock(b,snapshot,Map.of(), key -> true));
-        assertTrue(DeviceCatalog.stock(a,snapshot,Map.of(), key -> true).isEmpty());
+        assertTrue(DeviceAccess.canInspect(b,b.station(),BASE,null));
+        assertFalse(DeviceAccess.canInspect(a,a.station(),other,null));
+        assertFalse(DeviceAccess.canInspect(b,b.station(),null,null), "half removed while the drawer was open");
     }
 
     @Test void onlyKnownNetworkMirrorsCollapseAndStockUsesSelectedEntrancePermissions() {
@@ -388,15 +386,10 @@ class DeviceCatalogTest {
         var groups = DeviceCatalog.group(List.of(a,b,denied,unknown,distinct),true,false,Filter.ALL,null);
         assertEquals(List.of(3,1,1), groups.tiles().stream().map(Group::count).toList());
         assertTrue(List.of("3口", "3 in").contains(groups.tiles().get(0).badge()));
-        var network = Map.of(BASE,BASE,second,BASE,BASE.up(2),BASE);
-        var liquid = ItemKey.fluid("water");
-        var hidden = ItemKey.of("test:reserved",0);
-        var snapshot = Map.of(BASE,Map.of(liquid,123456789,hidden,45), second,Map.of(liquid,123456789),
-                BASE.up(3),Map.of(hidden,90));
-        assertEquals(Map.of(liquid,123456789), DeviceCatalog.stock(b,snapshot,network,k -> !k.equals(hidden)));
-        assertTrue(DeviceCatalog.stock(b,Map.of(BASE,snapshot.get(BASE)),Map.of(BASE,BASE,second,second),
-                k -> true).isEmpty(), "an entrance moved to another network must not expose its former peers");
-        assertTrue(DeviceCatalog.stock(denied,snapshot,network,k -> true).isEmpty());
-        assertEquals(Map.of(hidden,90), DeviceCatalog.stock(unknown,snapshot,network,k -> true));
+        assertTrue(DeviceAccess.canInspect(b,b.station(),null,BASE));
+        assertFalse(DeviceAccess.canInspect(b,b.station(),null,second),
+                "a moved entrance must not expose its former peers");
+        assertFalse(DeviceAccess.canInspect(denied,denied.station(),null,BASE));
+        assertTrue(DeviceAccess.canInspect(unknown,unknown.station(),null,null));
     }
 }

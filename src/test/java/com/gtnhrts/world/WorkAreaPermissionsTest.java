@@ -56,6 +56,26 @@ class WorkAreaPermissionsTest {
     }
 
     @Test
+    void rejectedDoubleChestCannotBeRetriedAtTheOtherHalfUntilSeparated() {
+        access.rememberChestPartner(a, b);
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
+        registry.markStorageReadOnlyForDeposit(a);
+        for (var part : List.of(a, b)) {
+            assertFalse(registry.acceptsTerminalDeposit(part, a, true));
+            assertEquals(0, registry.getKnownFreeSlots(part));
+            assertTrue(access.isStorageReadable(part, a));
+        }
+        assertTrue(registry.acceptsTerminalDeposit(c, a, true));
+        access.rememberChestPartner(b, null);
+        assertFalse(registry.acceptsTerminalDeposit(a, a, true));
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
+        assertEquals(-1, registry.getKnownFreeSlots(b));
+        access.rememberChestPartner(b, c);
+        assertTrue(registry.acceptsTerminalDeposit(c, a, true));
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
+    }
+
+    @Test
     void scanningCraftingTerminalKeepsOneStockEndpointAndOneGrid() {
         access.setMachineMode(MachineMode.BLACKLIST);
         access.setFilterMode(StorageFilterMode.BLACKLIST);

@@ -223,12 +223,11 @@ final class TaskIslandPanel {
         if (body.width(open) > room) open = zhEn("走近后手动打开", "Move closer and open it");
         body.draw(body.trim(open, room), x, y + 35 - body.height() / 2, p.ink);
 
-        String skip = zhEn("本次跳过", "Skip once"), exclude = zhEn("移出工作区", "Remove from workspace");
+        String skip = zhEn("本次跳过", "Skip once"), exclude = zhEn("拉黑", "Blacklist");
         double gap = width < 240 ? 8 : 18;
         if (CommanderSkin.shortcutWidth(keys, box.skip(), skip)
                 + CommanderSkin.shortcutWidth(keys, box.exclude(), exclude) + gap > room) {
             skip = zhEn("跳过", "Skip");
-            exclude = zhEn("移出", "Remove");
         }
         double first = Math.min(CommanderSkin.shortcutWidth(keys, box.skip(), skip), (room - gap) / 2);
         CommanderSkin.shortcut(p, keys, box.skip(), skip, x, y + 50, first, p.trmAccentText());

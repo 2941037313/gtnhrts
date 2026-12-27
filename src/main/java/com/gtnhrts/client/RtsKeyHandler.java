@@ -85,7 +85,7 @@ public final class RtsKeyHandler {
     public static String inspectionKeys() {
         String unbound = RtsI18n.zhEn("未绑定", "Unbound");
         return "[" + keyLabel(KEY_SKIP_STORAGE, unbound) + "] " + RtsI18n.zhEn("本次跳过", "Skip once")
-                + " · [" + keyLabel(KEY_EXCLUDE_STORAGE, unbound) + "] " + RtsI18n.zhEn("移出工作区", "Remove from workspace");
+                + " · [" + keyLabel(KEY_EXCLUDE_STORAGE, unbound) + "] " + RtsI18n.zhEn("拉黑", "Blacklist");
     }
 
     // 直接处理本次按下，不能延迟消费 KeyBinding.isPressed() 中积压的次数。

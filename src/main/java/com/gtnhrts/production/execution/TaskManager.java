@@ -944,7 +944,7 @@ public final class TaskManager {
         if (request.entry != null && ProductionQueue.get().getLastDiagnosticEntry() == request.entry)
             ProductionQueue.get().clearLastDiagnosticPlan();
         replanningReport = null;
-        activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes);
+        activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes, activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
         rememberOrder(mc, checkpointJob());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
@@ -1115,8 +1115,8 @@ public final class TaskManager {
         Minecraft mc = Minecraft.getMinecraft();
         if (pos == null || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         if (!DemolitionManager.isDemolishableWorldBlock(mc.theWorld, pos)) {
-            setNotice(RtsI18n.zhEn("该方块不可拆除或已被被动黑名单保护 @",
-                    "Block cannot be demolished or is protected by passive blacklist @") + pos);
+            setNotice(RtsI18n.zhEn("该方块不可拆除或受被动产线保护 @",
+                    "Block cannot be demolished or is protected by a passive line @") + pos);
             return false;
         }
         stopAll(false);
@@ -1197,7 +1197,7 @@ public final class TaskManager {
 
     public boolean skipInspection(Minecraft mc, boolean exclude) {
         if (activeChestIndex == null || !activeChestIndex.skip(mc, exclude)) return false;
-        String notice = exclude ? RtsI18n.zhEn("已移除，可在工作区的“已移除”中恢复", "Removed · Restore in Workspace → Removed")
+        String notice = exclude ? RtsI18n.zhEn("已拉黑，可在工作区的“黑名单”中解除拉黑", "Blacklisted · Unblock in Workspace → Blacklist")
                 : RtsI18n.zhEn("本次跳过，下次仍会检查", "Skipped for this check only");
         setNotice(notice);
         MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("检查库存", "Check stock"), notice, "info");
@@ -1609,6 +1609,11 @@ public final class TaskManager {
 
         if (needed <= 0) {
             pendingPlan = null;
+            if (ghost == null && request.recovery != null && request.recovery.returns.hasReceipts()) {
+                // Recovery may have harvested the last target. Finish outstanding returns without crafting again.
+                applyRecoveryPlan(mc, request, ProductionPlan.ok(request.target, 0, List.of(), Map.of(), stock, null), index);
+                return;
+            }
             if (ghost != null) releaseCraftProjection(null);
             else {
                 String id = request.entry != null ? request.entry.entryId
@@ -1767,7 +1772,7 @@ public final class TaskManager {
         ProductionQueue.get().flushQueue();
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue,
                 request.pins).bind(entry.entryId);
-        activeJob = new ProductionJob(plan);
+        activeJob = new ProductionJob(plan, Collections.emptyMap(), activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
         JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);
         setNotice(plan.summary);
@@ -3047,7 +3052,9 @@ public final class TaskManager {
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false, request.pins);
         replanningReport = null;
         stoppedReport.clear();
-        activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes);
+        if (request.recovery != null) activeOrder = activeOrder.withReturns(request.recovery.returns);
+        activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes,
+                activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));
         setNotice(plan.summary);

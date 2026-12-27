@@ -8,10 +8,10 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** Device actions have the same name and direction in both world views. */
 enum RegionAction {
-    RESTORE_MACHINE("恢复机器", "Restore machines", "restore"),
-    REMOVE_MACHINE("移除机器", "Remove machines", "remove"),
-    RESTORE_STORAGE("恢复仓储", "Restore storage", "restore"),
-    REMOVE_STORAGE("移除仓储", "Remove storage", "remove"),
+    RESTORE_MACHINE("机器解除拉黑", "Unblock machines", "restore"),
+    REMOVE_MACHINE("拉黑机器", "Blacklist machines", "remove"),
+    RESTORE_STORAGE("仓储解除拉黑", "Unblock storage", "restore"),
+    REMOVE_STORAGE("拉黑仓储", "Blacklist storage", "remove"),
     PROTECT("保护区域", "Protect area", "passive"),
     LINE("产线区域", "Production area", "line");
 

@@ -49,13 +49,14 @@ final class CommanderSettings {
         }
     }
     private record View(int tab, int revision, String lang, ToolMaterialPicker picker, String selected, String query,
-                        GtCraftTools tools, boolean hud, boolean locked) {}
+                        GtCraftTools tools, boolean hud, boolean locked, StorageScopeSwitch storage) {}
 
     Object view() {
         return new View(page, revision, RtsI18n.activeLanguageCode(), picker,
                 picker == null ? "" : picker.selection(), picker == null ? query() : picker.query(),
                 ProductionQueue.get().toolPreferences(),
-                RtsConfig.showHud, RtsConfig.uiLayoutLocked);
+                RtsConfig.showHud, RtsConfig.uiLayoutLocked,
+                page == GROUPS.indexOf(SettingsSectionId.HELPERS) || !query().isEmpty() ? SettingsOptions.storageState() : null);
     }
 
     void open(SettingsSectionId section) {

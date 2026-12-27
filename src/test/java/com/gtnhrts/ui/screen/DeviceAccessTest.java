@@ -6,6 +6,7 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.StationDiagnostics;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.gtnhrts.client.RtsI18n.zhEn;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeviceAccessTest {
@@ -48,9 +50,9 @@ class DeviceAccessTest {
         rules.setRemoved(java.util.List.of(here.up(29)), false, true);
         rows.add(rows.get(0));
         int revision = rules.getRevision();
-        assertEquals(26, DeviceAccess.allowSelected(rules, rows, here, stations::get));
+        assertEquals(26, DeviceAccess.allowSelected(rules, rows, here, stations::get, Map.of()));
         assertEquals(revision + 1, rules.getRevision());
-        assertEquals(0, DeviceAccess.allowSelected(rules, rows, here, stations::get));
+        assertEquals(0, DeviceAccess.allowSelected(rules, rows, here, stations::get, Map.of()));
         assertEquals(revision + 1, rules.getRevision());
         var saved = StorageAccessConfig.createIsolatedForTest(file);
         assertEquals(26, saved.machineMarks(MachineRule.WHITELIST).size());
@@ -98,10 +100,10 @@ class DeviceAccessTest {
         rules.setFilterMode(StorageFilterMode.HYBRID);
         assertEquals(DeviceAccess.NONE,DeviceAccess.restriction(rules,true));
         rules.addWhitelistBlock(chest.pos);
-        assertEquals(DeviceAccess.STORAGE, DeviceAccess.opensOnLastRemoval(rules));
+        assertEquals(DeviceAccess.STORAGE, DeviceAccess.restriction(rules,true));
         rules.addBlacklistBlock(chest.pos);
         assertTrue(rules.isWhitelistCovered());
-        assertEquals(DeviceAccess.NONE, DeviceAccess.opensOnLastRemoval(rules));
+        assertTrue(rules.onlyListedStorage());
         assertEquals(DeviceAccess.MACHINES,DeviceAccess.restriction(rules,false));
         assertEquals(DeviceAccess.STORAGE,DeviceAccess.restriction(rules,true));
         assertFalse(DeviceAccess.LINKED.restoreDefault(rules));
@@ -180,10 +182,12 @@ class DeviceAccessTest {
         var blocked = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, false, List.of(here), live::get, busy);
         assertFalse(blocked.ok);
         assertEquals("DEVICE_BUSY", blocked.code);
+        assertTrue(blocked.message.contains(zhEn("未拉黑", "Nothing was blacklisted")));
         assertEquals(revision, rules.getRevision());
         var mixed = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, false,
                 List.of(here, peer.pos), live::get, busy);
         assertTrue(mixed.ok);
+        assertTrue(mixed.message.startsWith(zhEn("拉黑机器", "Blacklist machines")));
         assertTrue(mixed.message.contains("× 1"));
         assertEquals(Set.of(peer.pos), rules.removedPositions(false));
         assertEquals(revision + 1, rules.getRevision());
@@ -210,6 +214,7 @@ class DeviceAccessTest {
         var hit = DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, true,
                 List.of(peer.pos, here), pos -> null, machines);
         assertFalse(hit.ok);
+        assertTrue(hit.message.contains(zhEn("未拉黑任何设备", "Nothing was blacklisted")));
         assertFalse(rules.isRemovedHere(peer.pos, false), "a rejected rectangle must not mark its other end");
         assertFalse(DeviceAccess.changePicked(rules, RegionAction.REMOVE_STORAGE, true,
                 List.of(partner.up(), partner), pos -> null, storage).ok);
@@ -224,9 +229,12 @@ class DeviceAccessTest {
         assertTrue(DeviceAccess.changePicked(rules, RegionAction.REMOVE_MACHINE, true,
                 List.of(peer.pos, chest.pos), pos -> null, machines).ok);
         assertTrue(rules.isRemovedHere(peer.pos, false));
+        assertTrue(StationDiagnostics.restriction(peer, rules, here).contains(zhEn("拉黑", "blacklisted")));
         assertFalse(rules.isRemovedHere(here, false));
-        assertTrue(DeviceAccess.changePicked(rules, RegionAction.RESTORE_MACHINE, true,
-                List.of(here, chest.pos), pos -> null, machines).ok);
+        var cleared = DeviceAccess.changePicked(rules, RegionAction.RESTORE_MACHINE, true,
+                List.of(here, chest.pos), pos -> null, machines);
+        assertTrue(cleared.ok);
+        assertTrue(cleared.message.startsWith(zhEn("机器解除拉黑", "Unblock machines")));
         assertFalse(rules.isRemovedHere(peer.pos, false));
     }
 
@@ -289,5 +297,37 @@ class DeviceAccessTest {
     private DeviceAccess.Changes change(StorageAccessConfig rules, List<DeviceCatalog.Device> rows,
                                         boolean remove, WorldStation machine) {
         return DeviceAccess.changeRemoved(rules, rows, false, remove, here, p -> machine, Map.of(), p -> false);
+    }
+
+    @Test void changedContainerOrNetworkIsNotGrantedStorageAccess(@TempDir Path dir) {
+        var rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("storage-change.properties").toFile());
+        assertTrue(rules.setOnlyListedStorage(true));
+        var rows = List.of(new DeviceCatalog.Device(chest, DeviceCatalog.Category.CHEST, Access.NOT_LISTED,
+                false, false, null, null, DeviceCatalog.State.RESTRICTED, ""));
+        var replacement = WorldStation.storage(chest.pos, "储罐");
+        assertEquals(0, DeviceAccess.allowSelected(rules, rows, here, p -> replacement, Map.of()));
+        assertEquals(0, DeviceAccess.allowSelected(rules, rows, here, p -> chest, Map.of(chest.pos, here)));
+        assertEquals(Access.NOT_LISTED, rules.stationAccess(chest, here));
+        assertEquals(1, DeviceAccess.allowSelected(rules, rows, here, p -> chest, Map.of()));
+        assertEquals(Access.ALLOWED, rules.stationAccess(chest, here));
+    }
+
+    @Test void emptySelectionDoesNotReleaseOtherStorageOrAffectMachines(@TempDir Path dir) {
+        var file = dir.resolve("storage-only.properties").toFile();
+        var rules = StorageAccessConfig.createIsolatedForTest(file);
+        rules.setMachineMode(MachineMode.LINKED);
+        assertTrue(rules.setOnlyListedStorage(true));
+        assertEquals(DeviceAccess.STORAGE, DeviceAccess.restriction(rules, true));
+        assertEquals(DeviceAccess.NONE, DeviceAccess.restriction(rules, false));
+        assertEquals(Access.NOT_LISTED, rules.stationAccess(chest, here));
+        assertTrue(DeviceAccess.allow(rules, chest, here));
+        assertTrue(rules.isStorageReadable(chest.pos, here));
+        assertTrue(rules.setStorageListed(chest.pos, false));
+        var after = StorageAccessConfig.createIsolatedForTest(file);
+        assertEquals(Access.NOT_LISTED, after.stationAccess(chest, here));
+        assertEquals(Access.ALLOWED, after.stationAccess(machine, here));
+        assertFalse(DeviceAccess.LINKED.restoreDefault(after));
+        assertTrue(DeviceAccess.STORAGE.restoreDefault(after));
+        assertTrue(after.isStorageReadable(chest.pos, here));
     }
 }

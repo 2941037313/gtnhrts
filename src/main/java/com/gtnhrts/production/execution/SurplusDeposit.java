@@ -106,7 +106,7 @@ public final class SurplusDeposit {
                     mc.thePlayer.inventory, snap.get(pos), keep);
             candidates.add(new StorageSelector.DepositCandidate(pos, free > 0 ? free : 27, affinity));
         }
-        return candidates.isEmpty() ? StorageSelector.selectBestDeposit(mergeOnly, feet, 1)
-                : StorageSelector.selectBestDeposit(candidates, feet, goal);
+        var open = StorageSelector.selectBestDeposit(candidates, feet, goal);
+        return StorageSelector.considerMergeOnly(open, mergeOnly, feet, access);
     }
 }

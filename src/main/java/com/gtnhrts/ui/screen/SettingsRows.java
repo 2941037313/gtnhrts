@@ -62,12 +62,16 @@ final class SettingsRows {
     static String title(SettingsId id) { return RtsI18n.tr(id.labelKey, id.name()); }
     static String hint(SettingsId id) { return RtsI18n.tr(id.hintKey, ""); }
 
+    static boolean matchesQuery(SettingsId id, String group, String heading, String label, String hint, String query) {
+        String haystack = group + " " + heading + " " + id.name().replace('_', ' ') + " " + label + " " + hint;
+        return haystack.toLowerCase(Locale.ROOT).contains(query)
+                || com.gtnhrts.building.topdown.util.RtsPinyinSearch.matchesPinyin(label, query);
+    }
+
     boolean accept(SettingsId id, String label, String hint) {
         String name = heading.isEmpty() || !query.isEmpty() ? group : heading;
         if (!query.isEmpty()) {
-            String haystack = group + " " + heading + " " + id.name().replace('_', ' ') + " " + label + " " + hint;
-            if (!haystack.toLowerCase(Locale.ROOT).contains(query)
-                    && !com.gtnhrts.building.topdown.util.RtsPinyinSearch.matchesPinyin(label, query)) return false;
+            if (!matchesQuery(id, group, heading, label, hint, query)) return false;
             if (!heading.isEmpty()) name += "  /  " + heading;
         }
         if (!name.equals(previous)) {
@@ -124,11 +128,15 @@ final class SettingsRows {
     void toggle(SettingsId id, String note, boolean def, BooleanSupplier get, Consumer<Boolean> set) {
         var l = label(id, note);
         if (!accept(id, l.title, l.note)) return;
-        boolean changed = get.getAsBoolean() != def;
+        boolean resettable = id.supportsDefaultReset();
+        boolean changed = resettable && get.getAsBoolean() != def;
         int h = l.height(), w = width - 26;
         var row = Flow.row().size(width, h);
         var widget = new ToggleButton().size(w, h).invisible().value(new BoolValue.Dynamic(get, v -> {
-            if (l.enabled() && get.getAsBoolean() != v) { owner.changed(); set.accept(v); }
+            if (l.enabled() && get.getAsBoolean() != v) {
+                if (resettable) owner.changed();
+                set.accept(v);
+            }
         }));
         widget.background((ctx,x,y,ww,hh,t) -> {
             boolean over = widget.isBelowMouse() && !k.ui.isPopupOpen();
@@ -137,7 +145,8 @@ final class SettingsRows {
             CommanderSkin.toggle(p, ww - 40, hh / 2d, get.getAsBoolean() ? 1 : 0, l.enabled());
         });
         row.child(widget);
-        reset(row, h, changed, () -> set.accept(def), l.enabled());
+        if (resettable) reset(row, h, changed, () -> set.accept(def), l.enabled());
+        else rows.add(row);
     }
 
     /** Keep the presets together, even if the player has a separate row of custom palettes. */

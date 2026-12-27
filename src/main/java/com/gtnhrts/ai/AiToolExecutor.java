@@ -168,11 +168,20 @@ public final class AiToolExecutor {
         sb.append(RtsI18n.zhEn(" | 已发现站点: ", " | Discovered Stations: ")).append(StationRegistry.get().getStations().size());
         sb.append(RtsI18n.zhEn(" | 待建投影: ", " | Queued Projections: ")).append(ProjectionManager.get().size());
         sb.append(RtsI18n.zhEn(" | 待拆队列: ", " | Queued Demolitions: ")).append(DemolitionManager.get().size());
-        sb.append(RtsI18n.zhEn(" | 箱子配置: ", " | Storage Config: ")).append(StorageAccessConfig.get().getStatusSummary());
+        var storage = StorageAccessConfig.get();
+        sb.append(RtsI18n.zhEn(" | 只用指定仓储 onlyListedStorage=", " | Use only designated storage onlyListedStorage="))
+                .append(storage.onlyListedStorage())
+                .append(RtsI18n.zhEn(" | 旧版仓储参数 ", " | Legacy storage settings ")).append(storage.getStatusSummary());
         if (tm.getActiveJob() != null) {
             sb.append(RtsI18n.zhEn(" | 当前合成: ", " | Active Craft: ")).append(tm.getActiveJob().getCurrentStepText());
         }
         return sb.toString();
+    }
+
+    /** Keep storageConfig stable for old clients. A per-world override can differ from the old mode. */
+    static void addStorageStatus(JsonObject out, StorageAccessConfig cfg) {
+        out.addProperty("storageConfig", cfg.getStatusSummary());
+        out.addProperty("onlyListedStorage", cfg.onlyListedStorage());
     }
 
     private static String toolGetStatus(Minecraft mc) {
@@ -193,7 +202,7 @@ public final class AiToolExecutor {
         out.addProperty("readableStorageCount", StationRegistry.get().getStorageContentsSnapshot().size());
         out.addProperty("queuedProjections", ProjectionManager.get().size());
         out.addProperty("queuedDemolitions", DemolitionManager.get().size());
-        out.addProperty("storageConfig", StorageAccessConfig.get().getStatusSummary());
+        addStorageStatus(out, StorageAccessConfig.get());
         out.addProperty("hasRecoverableJob", tm.hasRecoverableJob());
         if (tm.hasRecoverableJob()) {
             out.addProperty("recoverableSummary", tm.getRecoverySummary());
@@ -499,13 +508,13 @@ public final class AiToolExecutor {
         BlockPos3 blPos = parsePosCsv(getString(args, "addBlacklistPos", ""));
         if (blPos != null) cfg.addBlacklistBlock(blPos);
         PassiveBlacklistStore.Region wlReg = parseRegionCsv(
-                getString(args, "addWhitelistRegion", ""), RtsI18n.zhEn("AI白名单区", "AI Whitelist Zone"));
+                getString(args, "addWhitelistRegion", ""), RtsI18n.zhEn("AI 指定仓储区", "AI designated storage"));
         if (wlReg != null) cfg.addWhitelistRegion(wlReg);
         PassiveBlacklistStore.Region blReg = parseRegionCsv(
-                getString(args, "addBlacklistRegion", ""), RtsI18n.zhEn("AI黑名单区", "AI Blacklist Zone"));
+                getString(args, "addBlacklistRegion", ""), RtsI18n.zhEn("AI 仓储黑名单区", "AI storage blacklist"));
         if (blReg != null) cfg.addBlacklistRegion(blReg);
         JsonObject out = okObj();
-        out.addProperty("storageConfig", cfg.getStatusSummary());
+        addStorageStatus(out, cfg);
         out.addProperty("readableStorageCount", StationRegistry.get().getStorageContentsSnapshot().size());
         return out.toString();
     }

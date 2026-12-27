@@ -55,7 +55,7 @@ class TaskPanelTextTest {
         var summary = new MuoniumIslandBridge.RtsSummarySnapshot("自动开箱失败", "Test", "", "",
                 MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING, true, 0);
         var slot = new IslandLayout.Slot(12, 110, 210, 74);
-        var info = new TaskHudDetails("[J] 本次跳过 · [X] 移出工作区", List.of(),
+        var info = new TaskHudDetails("[J] 本次跳过 · [X] 拉黑", List.of(),
                 new TaskHudDetails.Inspection("箱子", "(1, 2, 3)", "J", "X"));
         assertEquals(74, panel.prepare(summary, info, slot, "notice", "warn"));
         assertFalse(panel.click(40, 160, 0));

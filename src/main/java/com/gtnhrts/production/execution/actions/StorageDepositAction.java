@@ -203,6 +203,12 @@ public final class StorageDepositAction implements IExecutionStep {
 
     private final BlockPos3 chestPos;
     private final Set<ItemKey> keepForNextStage;
+    private java.util.function.Predicate<ItemStack> protectedLoan;
+
+    /** Never evict either a borrowed tool or a matching personal tool as a duplicate. */
+    public void protectBorrowedTools(java.util.function.Predicate<ItemStack> predicate) {
+        protectedLoan = predicate;
+    }
     private final int targetFreeSlots;
     private boolean waterFill;
     private boolean recovery;
@@ -612,6 +618,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
+                    if (protectedLoan != null && protectedLoan.test(st)) { skipProtected++; continue; }
 
                     if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
                             ps.getSlotIndex(), surplusSolidInputs)) { skipFiltered++; continue; }
@@ -924,6 +931,7 @@ public final class StorageDepositAction implements IExecutionStep {
     }
 
     private boolean shouldKeep(ItemStack st) {
+        if (protectedLoan != null && protectedLoan.test(st)) return true;
         for (ItemKey k : keepForNextStage) {
             if (ItemKeyAdapter.stackMatches(st, k)) {
                 return true;

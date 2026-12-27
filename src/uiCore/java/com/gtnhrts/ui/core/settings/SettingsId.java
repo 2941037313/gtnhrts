@@ -52,7 +52,11 @@ public enum SettingsId {
     KEYBOARD_BATCH_CONFIRM(SettingsSectionId.CONTROLS, SettingsRowKind.HINT_TOGGLE, true),
     DAMAGE_AUTO_RETURN(SettingsSectionId.CONTROLS, SettingsRowKind.SIMPLE_TOGGLE),
     TOOL_PROTECTION(SettingsSectionId.CONTROLS, SettingsRowKind.SIMPLE_TOGGLE),
+    ONLY_LISTED_STORAGE(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     CONTAINER_OVERLAY(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
+    RETURN_BORROWED_TOOLS(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
+    TOOL_RETURN_LIST(SettingsSectionId.HELPERS, SettingsRowKind.ACTION, true),
+    STORE_BYPRODUCTS(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_STORE(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     SHIFT_IMPORT(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     STORAGE_AUTO_REFRESH(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
@@ -122,6 +126,11 @@ public enum SettingsId {
     public final SettingsRowKind kind;
     public final String labelKey;
     public final String hintKey;
+
+    /** 放宽世界仓储访问范围只能由玩家单独确认。 */
+    public boolean supportsDefaultReset() {
+        return this != ONLY_LISTED_STORAGE;
+    }
 
     SettingsId(SettingsSectionId section, SettingsRowKind kind) {
         this(section, kind, false);

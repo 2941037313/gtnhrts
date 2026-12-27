@@ -72,6 +72,12 @@ public final class PutItemAction implements IExecutionStep {
             return Math.min(remainingNeed, Math.min(sourceStackSize, space));
         }
 
+        /** Return transfers require matching changes in the selected slot, the whole bag and the destination. */
+        public static boolean confirmedReturn(int requested, int playerDecrease, int slotDecrease, long storageIncrease) {
+            return playerDecrease > 0 && playerDecrease <= requested
+                    && playerDecrease == slotDecrease && playerDecrease == storageIncrease;
+        }
+
         /** 根据点击同步前后玩家侧（主背包+光标）持有的目标物品实测差额，计算真实入槽数量，杜绝未入槽乐观虚报完成。 */
         public static int computeVerifiedMovedCount(int playerBefore, int playerAfter, int requestedMove) {
             if (requestedMove <= 0 || playerBefore <= playerAfter) {
@@ -147,6 +153,52 @@ public final class PutItemAction implements IExecutionStep {
         terminalStack = stack.copy();
         walkAction.reservePlayerSlot(slot);
     }
+
+    /** Order returns move at most the credited portion of one specific stack. Never retry an uncertain click. */
+    public static PutItemAction orderReturn(BlockPos3 pos, ItemKey key, ItemStack stack, int slot, int count,
+                                             java.util.function.BooleanSupplier valid) {
+        if (count <= 0 || count > stack.stackSize) throw new IllegalArgumentException("Invalid order return count");
+        var action = new PutItemAction(pos, key, stack, slot);
+        action.returnValid = java.util.Objects.requireNonNull(valid);
+        action.remainingCount = count;
+        return action;
+    }
+
+    private java.util.function.BooleanSupplier returnValid;
+    private Container returnWindow;
+    private int returnWindowId, returnChecks;
+    private long destinationBefore, networkRevision;
+    private boolean attemptedReturn;
+
+    public boolean attemptedReturn() { return attemptedReturn; }
+    public boolean hasPendingReturn() {
+        return returnValid != null && (awaitingMoveVerify || !clicker.isIdle() || drawer != null && drawer.pending());
+    }
+
+    private int exactCount(ItemStack stack) {
+        return stack != null && terminalStack.isItemEqual(stack)
+                && ItemStack.areItemStackTagsEqual(terminalStack, stack) ? stack.stackSize : 0;
+    }
+
+    private long networkCount(UnifiedStorageBridge.Ae2Snapshot snapshot) {
+        long count = 0;
+        for (var entry : snapshot.entries()) if (exactCount(entry.template) > 0) count += entry.count;
+        return count;
+    }
+
+    private boolean receivedReturn(Minecraft mc, Container open, boolean ae, int decrease) {
+        long increase;
+        if (ae) {
+            var sync = UnifiedStorageBridge.readAe2Snapshot(mc, open);
+            increase = sync.available() && sync.inventoryRevision() > networkRevision
+                    ? networkCount(sync) - destinationBefore : -1L;
+        } else {
+            Slot dest = open.getSlot(pendingMoveDstSlotNumber);
+            increase = exactCount(dest.getStack()) - destinationBefore;
+        }
+        int slotDecrease = terminalStack.stackSize - movedTotal - exactCount(mc.thePlayer.inventory.mainInventory[terminalSlot]);
+        return PutSlotPolicy.confirmedReturn(pendingMoveRequested, decrease, slotDecrease, increase);
+    }
     private final ItemKey itemKey;
     private int remainingCount;
     private final WalkAndOpenAction walkAction;
@@ -186,6 +238,12 @@ public final class PutItemAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (fluidRecheck != null) return fluidRecheck.tick(mc);
+        if (returnValid != null && phase != Phase.CLOSING && !returnValid.getAsBoolean()) {
+            if (hasPendingReturn()) throw new ClickReceipts.Hold("归仓过程中容器或权限变化，请核对背包和容器");
+            failureReason = RtsI18n.zhEn("归仓容器或权限已变化", "Return destination or permission changed");
+            cancel(mc);
+            return Status.FAILED;
+        }
         if ((drain == null || drainDrawer) && drawer == null && phase == Phase.WALK_AND_OPEN
                 && !WorldStation.isZeroWalkVirtualStorage(targetPos)) {
             TileEntity host = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
@@ -202,6 +260,7 @@ public final class PutItemAction implements IExecutionStep {
         }
         if (drawer != null) {
             Status result = drawer.tick(mc);
+            if (returnValid != null && drawer.pending()) attemptedReturn = true;
             failureReason = drawer.failure();
             return result;
         }
@@ -224,6 +283,10 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 if (st == Status.DONE) {
                     Container opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (returnValid != null && opened != null) {
+                        returnWindow = opened;
+                        returnWindowId = opened.windowId;
+                    }
                     if (UnifiedStorageBridge.isAe2MonitorableContainer(opened)) aeWindow = opened;
                     phase = Phase.INSERTING;
                 }
@@ -232,6 +295,11 @@ public final class PutItemAction implements IExecutionStep {
 
             case INSERTING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (returnValid != null && (open == null || open != returnWindow || open.windowId != returnWindowId)) {
+                    if (awaitingMoveVerify) throw new ClickReceipts.Hold("归仓窗口在确认前已变化，请核对背包和容器");
+                    failureReason = RtsI18n.zhEn("归仓窗口已变化", "Return window changed");
+                    return Status.FAILED;
+                }
                 boolean ae = UnifiedStorageBridge.isAe2MonitorableContainer(open);
                 if ((aeWindow != null && (aeWindow != open || !network.matches(mc, open, targetPos)))
                         || ((drain != null || WorldStation.AE2_WIRELESS_POS.equals(targetPos)) && !ae)) {
@@ -331,15 +399,21 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 if (awaitingMoveVerify) {
                     int currentNow = countMatchingInPlayerAndCursor(mc, open);
+                    if (returnValid != null && (++returnChecks < 3 || ClickReceipts.live().unsettled()
+                            || !receivedReturn(mc, open, ae, pendingMovePlayerBefore - currentNow))) {
+                        if (--pendingMoveSettleTicks > 0) return Status.RUNNING;
+                        throw new ClickReceipts.Hold("归仓尚未核对到相同的背包减少量和容器增加量，请核对后再继续");
+                    }
                     if (pendingMoveSettleTicks > 0 && currentNow >= pendingMovePlayerBefore) {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
-                    if (!ae && pendingMoveSettleTicks > 1) {
+                    if (returnValid == null && !ae && pendingMoveSettleTicks > 1) {
                         pendingMoveSettleTicks--;
                         return Status.RUNNING;
                     }
                     awaitingMoveVerify = false;
+                    returnChecks = 0;
                     int actualMoved = PutSlotPolicy.computeVerifiedMovedCount(
                             pendingMovePlayerBefore, currentNow, pendingMoveRequested);
                     if (actualMoved > 0) {
@@ -402,6 +476,11 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 ItemStack sample = src.getStack();
+                if (returnValid != null && sample.stackSize != terminalStack.stackSize - movedTotal) {
+                    failureReason = RtsI18n.zhEn("原槽数量变化，已停止归仓", "Stack changed. Return stopped.");
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
                 // ME storage is not a physical slot. Never put items into the matrix or upgrade slots.
                 if (ae) {
                     if (sample.stackSize > remainingCount || !UnifiedStorageBridge.canShiftToMeNetwork(open, sample)) {
@@ -410,9 +489,16 @@ public final class PutItemAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (!network.prepareDeposit(mc, open, targetPos)) return Status.RUNNING;
+                    if (returnValid != null) {
+                        var before = UnifiedStorageBridge.readAe2Snapshot(mc, open);
+                        if (!before.available()) return Status.RUNNING;
+                        destinationBefore = networkCount(before);
+                        networkRevision = before.inventoryRevision();
+                        attemptedReturn = true;
+                    }
                     pendingMovePlayerBefore = countMatchingInPlayerAndCursor(mc, open);
                     pendingMoveRequested = sample.stackSize;
-                    pendingMoveSettleTicks = 20;
+                    pendingMoveSettleTicks = returnValid == null ? 20 : 80;
                     awaitingMoveVerify = true;
                     clicker.enqueueShiftClick(open, src.slotNumber);
                     return Status.RUNNING;
@@ -432,6 +518,12 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 Slot dst = pickBestDestSlot(destSlots, sample, targetTe, rejectedDestSlotNumbers);
+                if (dst == null && returnValid != null) {
+                    // A solid order return must never fall through to filling a tank from the player's container.
+                    failureReason = RtsI18n.zhEn("容器没有可用物品槽", "No writable item slot");
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
                 if (dst == null) {
                     // Bug #111：GT5u ModularUI 的发电机 / 储罐 / 流体仓暴露的是 FluidSlotSyncHandler 而非普通物品 Slot！
                     // 若玩家手持流体容器（GT 单元 / 通用流体单元 UFC / 桶），直接倾倒进流体同步槽！
@@ -480,7 +572,11 @@ public final class PutItemAction implements IExecutionStep {
                 pendingMoveDstSlotNumber = dst.slotNumber;
                 pendingMoveRequested = move;
                 pendingMovePlayerBefore = countMatchingInPlayerAndCursor(mc, open);
-                pendingMoveSettleTicks = 3;
+                pendingMoveSettleTicks = returnValid == null ? 3 : 40;
+                if (returnValid != null) {
+                    destinationBefore = exactCount(dst.getStack());
+                    attemptedReturn = true;
+                }
                 awaitingMoveVerify = true;
                 clicker.enqueueMoveExact(open, src, dst, move);
                 attempts++;

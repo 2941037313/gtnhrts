@@ -81,7 +81,7 @@ public final class ProductionLineUiApi {
         var store = ProductionLineStore.get();
         store.ensureLoadedCurrent();
         if (store.getRemovedLine(line.id) != null)
-            return UiActionResult.fail(RtsI18n.zhEn("请先从已移除列表恢复这条产线", "Restore this line before editing it"));
+            return UiActionResult.fail(RtsI18n.zhEn("请在黑名单中解除拉黑，再编辑这条产线", "Unblock this line in the blacklist before editing it"));
         if (store.pending(line.id))
             return UiActionResult.fail(RtsI18n.zhEn("已有更改待生效", "Changes are already pending"));
         if (!corrections.keySet().stream().allMatch(line::ownsMachine)
@@ -343,7 +343,7 @@ public final class ProductionLineUiApi {
             return UiActionResult.fail(RtsI18n.zhEn("未能保存，产线未更改，请刷新后重试",
                     "No lines changed. Refresh and retry."));
         int skipped = candidates.size() - accepted.size();
-        String message = (removed ? RtsI18n.zhEn("已移除产线", "Lines removed") : RtsI18n.zhEn("已恢复产线", "Lines restored"))
+        String message = (removed ? RtsI18n.zhEn("已拉黑产线", "Lines blacklisted") : RtsI18n.zhEn("产线已解除拉黑", "Lines unblocked"))
                 + " × " + accepted.size();
         if (skipped > 0) message += RtsI18n.zhEn(" · 跳过 ", " · Skipped ") + skipped + " · " + reason;
         return accepted.isEmpty() ? UiActionResult.fail(message) : UiActionResult.ok(message);

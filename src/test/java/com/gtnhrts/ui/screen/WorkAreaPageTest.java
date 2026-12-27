@@ -15,6 +15,18 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkAreaPageTest {
+    @Test void typedPriorityAcceptsSignedValuesAndNeverWrapsAtTheLimits() {
+        assertEquals(0, StorageOptionsEditor.parse("0"));
+        assertEquals(-27, StorageOptionsEditor.parse(" −27 "));
+        assertEquals(135, StorageOptionsEditor.parse("+135"));
+        assertNull(StorageOptionsEditor.parse("2147483648"));
+        assertNull(StorageOptionsEditor.parse("1.0"));
+        assertNull(StorageOptionsEditor.parse(""));
+        assertEquals(Integer.MIN_VALUE, StorageOptionsEditor.step(Integer.MIN_VALUE, -1));
+        assertEquals(Integer.MAX_VALUE, StorageOptionsEditor.step(Integer.MAX_VALUE, 1));
+        assertEquals(-1, StorageOptionsEditor.step(0, -1));
+    }
+
     private static Device machine(int x, String type, int meta) {
         var station = WorldStation.gtMachine(new BlockPos3(x, 64, 7), type, type, 2, meta, -1);
         return new Device(station, Category.SINGLE, Access.ALLOWED, false, false, null, null, State.READY, "");

@@ -1,0 +1,367 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.compat.FunctionalDrawer;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.PutItemAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntity;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
+/** One order, including its in-session replans. An inventory increase by itself never authorizes a return. */
+final class OrderStorageReturns {
+    private record Kind(ItemKey key, NBTTagCompound tags) {
+        static Kind of(ItemStack stack) {
+            if (stack == null || stack.stackSize <= 0) return null;
+            ItemKey key = ItemKeyAdapter.fromStack(stack);
+            if (key == null || key.isFluid() || key.isSmelteryFluid()) return null;
+            return new Kind(key, identityTags(key, stack.getTagCompound()));
+        }
+    }
+
+    static NBTTagCompound identityTags(ItemKey key, NBTTagCompound original) {
+        if (original == null) return null;
+        var tag = (NBTTagCompound) original.copy();
+        // Wear may change while crafting. Preserve material, names, enchantments, upgrades and all other tags.
+        if (GtCraftTools.ID.equals(key.registryId)) tag.getCompoundTag("GT.ToolStats").removeTag("Damage");
+        if (key.registryId.contains("#tic=")) tag.getCompoundTag("InfiTool").removeTag("Damage");
+        return tag;
+    }
+
+    static final class Counts {
+        final int[] slots = new int[36];
+        private ItemStack[] originalTools;
+        int total;
+
+        void observe(int slot, ItemStack stack) {
+            slots[slot] = stack.stackSize;
+            total += stack.stackSize;
+            // ItemKey groups ordinary tools regardless of wear. Preserve the original metadata
+            // and NBT locally, just as we preserve GT and Tinkers' raw tool data before use.
+            var item = stack.getItem();
+            var tag = stack.getTagCompound();
+            boolean metadataWear = item.isDamageable() && !item.getHasSubtypes();
+            if (!metadataWear && (tag == null || !tag.hasKey("GT.ToolStats") && !tag.hasKey("InfiTool"))) return;
+            if (originalTools == null) originalTools = new ItemStack[slots.length];
+            originalTools[slot] = stack.copy();
+        }
+
+        // The loan can wear during crafting. A personal tool of the same type must remain identifiable,
+        // even after the player swaps slots or a worn tool breaks while the order is paused.
+        boolean originalToolsIntact(Counts now, int outstanding) {
+            // A second tool picked up since the loan is not interchangeable with the one we borrowed.
+            if (now.originalTools != null && now.total - total != outstanding) return false;
+            if (originalTools == null) return true;
+            if (now.originalTools == null) return false;
+            for (int slot = 0; slot < slots.length; slot++) {
+                if (originalTools[slot] != null
+                        && !ItemStack.areItemStacksEqual(originalTools[slot], now.originalTools[slot])) return false;
+            }
+            return true;
+        }
+    }
+
+    private static Map<Kind, Counts> inventory(Minecraft mc) {
+        var counts = new LinkedHashMap<Kind, Counts>();
+        var bag = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; slot < ProductionInventory.limit(bag); ++slot) {
+            Kind kind = Kind.of(bag[slot]);
+            if (kind == null) continue;
+            var count = counts.computeIfAbsent(kind, ignored -> new Counts());
+            count.observe(slot, bag[slot]);
+        }
+        return counts;
+    }
+
+    /** Replacing a block, changing dimensions or changing the linked terminal must invalidate the loan. */
+    private record Source(BlockPos3 pos, BlockPos3 partner, WeakReference<TileEntity> tile,
+                          WeakReference<TileEntity> other, Object link, WeakReference<Object> grid) {
+        private static TileEntity tileAt(Minecraft mc, BlockPos3 pos) {
+            return pos == null || WorldStation.isZeroWalkVirtualStorage(pos) ? null
+                    : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        }
+
+        static Source observe(Minecraft mc, BlockPos3 pos) {
+            var partner = StorageAccessConfig.get().chestPartner(pos);
+            Object link = WorldStation.AE2_WIRELESS_POS.equals(pos)
+                    ? UnifiedStorageBridge.wirelessLinkIdentity(UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer))
+                    : null;
+            return new Source(pos, partner, new WeakReference<>(tileAt(mc, pos)),
+                    new WeakReference<>(tileAt(mc, partner)), link, null);
+        }
+
+        Source onReceipt(Minecraft mc) {
+            var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (!UnifiedStorageBridge.isAe2MonitorableContainer(open)
+                    || !pos.equals(UnifiedStorageBridge.openedTerminal(mc, open, null))) return this;
+            Object id = UnifiedStorageBridge.clientGrid(open);
+            return id == null ? this : new Source(pos, partner, tile, other, link, new WeakReference<>(id));
+        }
+
+        boolean valid(Minecraft mc) {
+            if (!permitted(mc, pos)) return false;
+            // The inventory cache is intentionally invalidated during an ME transfer. Compare the live
+            // grid when the original window exposed one, never a cached representative's coordinates.
+            if (grid != null) {
+                var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (UnifiedStorageBridge.isAe2MonitorableContainer(open)
+                        && pos.equals(UnifiedStorageBridge.openedTerminal(mc, open, null))
+                        && (grid.get() == null || grid.get() != UnifiedStorageBridge.clientGrid(open))) return false;
+            }
+            if (WorldStation.AE2_WIRELESS_POS.equals(pos))
+                return link != null && link.equals(UnifiedStorageBridge.wirelessLinkIdentity(
+                        UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer)));
+            return tile.get() != null && tile.get() == tileAt(mc, pos) && !tile.get().isInvalid()
+                    && Objects.equals(partner, StorageAccessConfig.get().chestPartner(pos))
+                    && (partner == null || other.get() != null && other.get() == tileAt(mc, partner)
+                    && !other.get().isInvalid());
+        }
+    }
+
+    private static boolean permitted(Minecraft mc, BlockPos3 pos) {
+        var registry = StationRegistry.get();
+        if (pos == null || WorldStation.isVirtualBackpackPos(pos)
+                || !registry.acceptsTerminalDeposit(pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return false;
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
+        var tile = Source.tileAt(mc, pos);
+        return tile != null && !tile.isInvalid()
+                && (FunctionalDrawer.isDrawer(tile) || !UnifiedStorageBridge.isRestrictedNonDepositTile(tile))
+                && !registry.isAutomationBufferStorage(mc.theWorld, pos);
+    }
+
+    private static final class Receipt {
+        final Kind kind;
+        final Counts before;
+        final Source borrowedFrom;
+        final boolean reusable;
+        final Set<BlockPos3> refused = new HashSet<>();
+        int remaining;
+
+        Receipt(Kind kind, Counts before, Source borrowedFrom, boolean reusable, int remaining) {
+            this.kind = kind;
+            this.before = before;
+            this.borrowedFrom = borrowedFrom;
+            this.reusable = reusable;
+            this.remaining = remaining;
+        }
+
+        boolean enabled() {
+            return borrowedFrom == null ? RtsConfig.storeByproducts : RtsConfig.returnBorrowedTools
+                    && StorageReturnPolicy.applies(RtsConfig.toolReturnList, kind.key, reusable);
+        }
+    }
+
+    private final ArrayList<Receipt> receipts = new ArrayList<>();
+    private String world;
+    private Map<Kind, Counts> before;
+    private Map<ItemKey, Integer> priorExtras;
+    private ActiveMachineRun collecting;
+    private Receipt pending;
+    private int requested, beforePut;
+    private BlockPos3 destination;
+    private int skipped;
+
+    boolean hasReceipts() { return !receipts.isEmpty(); }
+
+    private boolean currentWorld() {
+        return Objects.equals(world, StorageAccessConfig.get().worldId());
+    }
+
+    void begin(IExecutionStep step, ProductionPlan plan) {
+        before = null;
+        collecting = null;
+        priorExtras = null;
+        if (step instanceof StorageFetchAction fetch && RtsConfig.returnBorrowedTools
+                && !RtsConfig.toolReturnList.isBlank() && !WorldStation.isVirtualBackpackPos(fetch.getChestPos())) {
+            var mc = Minecraft.getMinecraft();
+            if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+            if (world == null) world = StorageAccessConfig.get().worldId();
+            before = inventory(mc);
+            var source = Source.observe(mc, fetch.getChestPos());
+            fetch.onSolidReceipt((key, count) -> {
+                if (before == null || !currentWorld() || key.matches(plan.target)) return;
+                boolean reusable = plan.stages.stream().anyMatch(stage -> stage.requiredTools.stream().anyMatch(key::matches)
+                        || stage.recipe.inputs.stream().anyMatch(spec -> spec.nonConsumed && !spec.isProgrammedCircuit && spec.accepts(key)));
+                if (!StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable)) return;
+                var now = inventory(mc);
+                credit(key, count, now, source.onReceipt(mc), reusable);
+                before = now;
+            });
+        } else if (step instanceof IExecutionStep.FluidCollector collector && RtsConfig.storeByproducts
+                && !collector.getRun().stage.recipe.extraOutputs.isEmpty()) {
+            var mc = Minecraft.getMinecraft();
+            if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+            if (world == null) world = StorageAccessConfig.get().worldId();
+            collecting = collector.getRun();
+            priorExtras = Map.copyOf(collecting.receivedByproducts);
+            before = inventory(mc);
+        }
+    }
+
+    void finish(Minecraft mc, IExecutionStep step, ItemKey target) {
+        if (step instanceof StorageFetchAction fetch) fetch.onSolidReceipt(null);
+        if (collecting != null && step instanceof IExecutionStep.FluidCollector collector
+                && collecting == collector.getRun() && currentWorld()) {
+            var now = inventory(mc);
+            for (var extra : collecting.receivedByproducts.entrySet()) {
+                int delta = extra.getValue() - priorExtras.getOrDefault(extra.getKey(), 0);
+                if (delta > 0 && !extra.getKey().matches(target)) credit(extra.getKey(), delta, now, null, false);
+            }
+        }
+        collecting = null;
+        before = null;
+        priorExtras = null;
+    }
+
+    private void credit(ItemKey key, int count, Map<Kind, Counts> now, Source source, boolean reusable) {
+        // An unrelated pickup, an ambiguous NBT variant or an unsettled receipt must not create credit.
+        Kind received = null;
+        Counts baseline = null;
+        for (var entry : now.entrySet()) {
+            Kind kind = entry.getKey();
+            if (!kind.key.matches(key)) continue;
+            Counts old = before.getOrDefault(kind, new Counts());
+            int increase = entry.getValue().total - old.total;
+            if (increase <= 0) continue;
+            if (received != null || increase != count) return;
+            received = kind;
+            baseline = old;
+        }
+        if (received != null) receipts.add(new Receipt(received, baseline, source, reusable, count));
+    }
+
+    void protectLoans(Set<ItemKey> protectedItems) {
+        for (var item : receipts) if (item.borrowedFrom != null) protectedItems.add(item.kind.key);
+    }
+
+    boolean protects(ItemStack stack) {
+        for (var item : receipts) {
+            if (item.borrowedFrom != null && ItemKeyAdapter.stackMatches(stack, item.kind.key)) return true;
+        }
+        return false;
+    }
+
+    private static BlockPos3 selectDestination(Minecraft mc, Receipt item, ItemStack stack, int amount) {
+        if (item.borrowedFrom != null)
+            return item.borrowedFrom.valid(mc) ? item.borrowedFrom.pos : null;
+        var registry = StationRegistry.get();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var known = registry.getStorageContentsSnapshot();
+        var choices = new ArrayList<DepositCandidate>();
+        for (var device : registry.getStationsOfType(StationType.STORAGE)) {
+            BlockPos3 pos = device.pos;
+            if (item.refused.contains(pos) || device.naturalWater || !permitted(mc, pos)) continue;
+            var tile = Source.tileAt(mc, pos);
+            if (FunctionalDrawer.isDrawer(tile)) {
+                var batch = stack.copy();
+                batch.stackSize = amount;
+                var drawer = FunctionalDrawer.destination(tile, batch);
+                if (drawer != null) choices.add(new DepositCandidate(pos, 1, drawer.empty() ? 0 : 1));
+                continue;
+            }
+            if (amount != stack.stackSize && (WorldStation.AE2_WIRELESS_POS.equals(pos)
+                    || UnifiedStorageBridge.isAe2TerminalOrChest(tile))) continue;
+            int matching = known.getOrDefault(pos, Map.of()).getOrDefault(item.kind.key, 0);
+            choices.add(byproductCandidate(pos, registry.getKnownFreeSlots(pos), matching, stack.getMaxStackSize(), amount));
+        }
+        return StationRegistry.StorageSelector.selectByproductDeposit(choices, feet, StorageAccessConfig.get());
+    }
+
+    /** Once a click is sent we cannot retry a partial return in another chest. Require room for the whole receipt. */
+    static DepositCandidate byproductCandidate(BlockPos3 pos, int free, int matching, int limit, int amount) {
+        int slots = ProductionJob.StorageFullGuardPolicy.terminalDepositSlots(free, matching, limit, amount);
+        return new DepositCandidate(pos, slots, matching > 0 ? 1 : 0);
+    }
+
+    PutItemAction next(Minecraft mc, ItemKey target) {
+        pending = null;
+        if (receipts.isEmpty()) return null;
+        var bag = inventory(mc);
+        while (!receipts.isEmpty()) {
+            // Newest first: each receipt protects the stock already in the bag at the time it arrived.
+            Receipt item = receipts.get(receipts.size() - 1);
+            Counts counts = bag.get(item.kind);
+            if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= item.before.total
+                    || item.kind.key.matches(target) || !item.enabled()) {
+                receipts.remove(receipts.size() - 1);
+                continue;
+            }
+            if (!item.before.originalToolsIntact(counts, item.remaining)) {
+                skipped++;
+                receipts.remove(receipts.size() - 1);
+                continue;
+            }
+            for (int slot = 0; slot < counts.slots.length; ++slot) {
+                if (TaskManager.isReservedProductionHotbarSlot(slot)) continue;
+                int amount = StorageReturnPolicy.available(item.remaining, counts.total, item.before.total,
+                        counts.slots[slot], item.before.slots[slot]);
+                if (amount <= 0) continue;
+                var stack = mc.thePlayer.inventory.mainInventory[slot];
+                BlockPos3 selected = selectDestination(mc, item, stack, amount);
+                if (selected == null) continue;
+                var source = item.borrowedFrom != null ? item.borrowedFrom : Source.observe(mc, selected);
+                pending = item;
+                destination = selected;
+                requested = amount;
+                beforePut = counts.total;
+                // Reserve before dispatch. An interrupted click is never dispatched a second time by a replan.
+                item.remaining -= amount;
+                return PutItemAction.orderReturn(selected, item.kind.key, stack, slot, amount,
+                        () -> currentWorld() && item.enabled() && source.valid(mc));
+            }
+            skipped++;
+            receipts.remove(receipts.size() - 1);
+        }
+        return null;
+    }
+
+    BlockPos3 destination() { return destination; }
+
+    void settled(Minecraft mc, PutItemAction action, boolean success) {
+        var item = pending;
+        pending = null;
+        if (item == null) return;
+        var count = inventory(mc).get(item.kind);
+        int decrease = beforePut - (count == null ? 0 : count.total);
+        if (success) {
+            if (decrease != requested) throw new ClickReceipts.Hold("归仓回执与背包不符，请核对原容器");
+        } else if (!action.attemptedReturn() && item.borrowedFrom == null && decrease == 0) {
+            item.refused.add(destination);
+            item.remaining += requested;
+        } else {
+            skipped++;
+            item.remaining = 0;
+        }
+    }
+
+    void reportSkipped() {
+        if (skipped > 0) TaskManager.sendChat(zhEn("部分工具或副产物未确认归仓，请检查背包和原容器。涉及 ",
+                "Some returns were not confirmed. Check your inventory and containers. Entries: ") + skipped);
+        skipped = 0;
+    }
+}

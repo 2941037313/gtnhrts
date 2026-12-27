@@ -84,7 +84,7 @@ public final class Builder3DHud {
         WRENCH(RtsIcons.Icon.WRENCH, "扳手", "Wrench",
                 "选择连接面，再点管道或线缆", "Select a face, then a pipe or cable"),
         REGION(RtsIcons.Icon.REGION, "划区", "Regions",
-                "移除或恢复设备、划定产线和保护区", "Remove or restore devices, mark lines and protected areas"),
+                "拉黑设备或解除拉黑，划定产线和保护区", "Blacklist or unblock devices, mark lines and protected areas"),
         NAV(RtsIcons.Icon.NAVIGATE, "导航", "Navigate",
                 "前往目标位置或使用方块", "Walk to a destination or use a block");
 
@@ -2957,8 +2957,8 @@ public final class Builder3DHud {
         if (regionAction == RegionAction.PROTECT) {
             return RtsI18n.zhEn("点击方块开启或关闭保护", "Single block · Click to toggle passive protection");
         }
-        return RtsI18n.zhEn("单格模式 · 左键应用 · 右键恢复此设备",
-                "Single block · LMB apply · RMB restore");
+        return RtsI18n.zhEn("单格模式 · 左键应用 · 右键解除拉黑",
+                "Single block · LMB apply · RMB unblock");
     }
 
     private void returnToCommander(LiquidCommanderScreen.Route targetRoute) {
@@ -3100,7 +3100,7 @@ public final class Builder3DHud {
                             boolean remove = button == 0 && regionAction.removing();
                             var rules = com.gtnhrts.world.StorageAccessConfig.get();
                             rules.setRemoved(List.of(pos), !regionAction.machines(), remove);
-                            showToast((remove ? RtsI18n.zhEn("已移除 ", "Removed ") : RtsI18n.zhEn("已恢复 ", "Restored ")) + pos);
+                            showToast((remove ? RtsI18n.zhEn("已拉黑 ", "Blacklisted ") : RtsI18n.zhEn("已解除拉黑 ", "Unblocked ")) + pos);
                         }
                         invalidateHudDataCaches();
                     } else if (activeTool == Tool.NAV) {

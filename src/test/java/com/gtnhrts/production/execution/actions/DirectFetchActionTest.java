@@ -31,6 +31,24 @@ class DirectFetchActionTest {
         assertFalse(visit.hasPendingTransfer());
     }
 
+    @Test void orderReturnsObserveOnlyConfirmedSolidWithdrawals() {
+        var received = new java.util.LinkedHashMap<ItemKey, Integer>();
+        var visit = new StorageFetchAction(FIRST, Map.of(IRON, 10, WATER, 1000));
+        visit.onSolidReceipt((key, count) -> received.merge(key, count, Integer::sum));
+        visit.beginStorageMove(IRON, 6, 4, 4);
+        assertEquals(RUNNING, visit.confirmStorageMove(6));
+        assertEquals(RUNNING, visit.confirmStorageMove(10));
+        assertTrue(received.isEmpty(), "an unsettled move cannot authorize a return");
+        assertEquals(DONE, visit.confirmStorageMove(10));
+        assertEquals(Map.of(IRON, 4), received);
+        receive(visit, WATER, 0, 1, 1000);
+        assertEquals(Map.of(IRON, 4), received, "fluid containers have their own return protocol");
+        visit.beginStorageMove(IRON, 10, 6, 6);
+        for (int tick = 1; tick < 40; ++tick) assertEquals(RUNNING, visit.confirmStorageMove(10));
+        assertEquals(FAILED, visit.confirmStorageMove(10));
+        assertEquals(Map.of(IRON, 4), received);
+    }
+
     @Test void takesExactly64FromTwo32ItemChestsWithPreexistingInventory() {
         var request = new DirectFetchAction(IRON, 64);
         assertEquals(FIRST, request.select(TWO_BOXES, FEET, p -> true));

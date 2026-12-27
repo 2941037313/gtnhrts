@@ -360,6 +360,17 @@ public final class StorageFetchAction implements IExecutionStep {
     private int lastMoveAmount;
     private int ae2PacketsSent;
     private int totalFetchedCount;
+    private java.util.function.ObjIntConsumer<ItemKey> solidReceipt;
+
+    /** Production orders track only settled withdrawals. GUI requests and fluid containers are not tool loans. */
+    public void onSolidReceipt(java.util.function.ObjIntConsumer<ItemKey> observer) {
+        solidReceipt = observer;
+    }
+
+    private void receivedSolid(ItemKey key, int count) {
+        if (solidReceipt != null && count > 0 && !key.isFluid() && !key.isSmelteryFluid())
+            solidReceipt.accept(key, count);
+    }
     private int digitalTankWaitTicks;
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     private ItemStack tankInput;
@@ -950,6 +961,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     pendingWithdrawal = null;
                     remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
                     totalFetchedCount += key.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+                    receivedSolid(key, gained);
                     fetchedAnything = true;
                 }
 
@@ -1870,6 +1882,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private void finishSplit(int moved, int available) {
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - available));
         totalFetchedCount += moved;
+        receivedSolid(lastSolidKey, moved);
         fetchedAnything |= moved > 0;
         com.gtnhrts.FailureLog.event("中断取料已核对 " + chestPos + " " + lastSolidKey
                 + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 背包净增=" + available
@@ -1891,8 +1904,10 @@ public final class StorageFetchAction implements IExecutionStep {
             return unknown("仓储实收与本次移动不符，请核对 " + lastSolidKey.displayName);
         gained = Math.min(lastMoveAmount, gained);
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - gained));
-        totalFetchedCount += (int) Math.min(lastSolidMoveSize,
+        int items = (int) Math.min(lastSolidMoveSize,
                 ((long) gained * lastSolidMoveSize + lastMoveAmount - 1) / lastMoveAmount);
+        totalFetchedCount += items;
+        receivedSolid(lastSolidKey, items);
         fetchedAnything = true;
         reconcileSolidMove = false;
         lastSolidKey = null;
@@ -1980,6 +1995,7 @@ public final class StorageFetchAction implements IExecutionStep {
             com.gtnhrts.FailureLog.event("AE2_CONFIRMED " + chestPos + " gained=" + gained + " requested=" + need);
             remainingToTake.put(ae2LastKey, Math.max(0, need - gained));
             totalFetchedCount += ae2LastKey.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+            receivedSolid(ae2LastKey, gained);
             fetchedAnything = true;
         } else {
             if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
@@ -2046,6 +2062,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 return unknown("木桶实收与请求不符，请核对 " + drawerLastKey.displayName);
             remainingToTake.computeIfPresent(drawerLastKey, (key, need) -> Math.max(0, need - gain));
             totalFetchedCount += drawerLastKey.isFluid() ? 1 : gain;
+            receivedSolid(drawerLastKey, Math.min(expectedBarrelUnits, gain));
             fetchedAnything = true;
             drawerLastKey = null;
             drawerPendingSyncTicks = 0;
