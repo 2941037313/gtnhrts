@@ -331,6 +331,7 @@ public final class PinnedRecipeSpec {
         if (step.shaped) {
             for (IngredientSpec slot : step.craftingGrid) parts.add(ingredientSignature(slot));
         }
+        if (step.primarySlots() > 1) parts.add("primary-slots=" + step.primarySlots());
         List<String> outputs = new ArrayList<>();
         for (RecipeStep.ItemAmount extra : step.extraOutputs) outputs.add(extra.item.canonicalKey() + "=" + extra.count);
         Collections.sort(outputs);

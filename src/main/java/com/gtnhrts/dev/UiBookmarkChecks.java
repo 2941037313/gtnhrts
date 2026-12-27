@@ -93,7 +93,10 @@ final class UiBookmarkChecks {
             if (saved != null) queue.removePattern(product.canonicalKey(), saved);
         }
         checkFavoriteBatch(check, furnace, card);
-        if (cpw.mods.fml.common.Loader.isModLoaded("gregtech")) checkAssemblerHeart(check);
+        if (cpw.mods.fml.common.Loader.isModLoaded("gregtech")) {
+            checkAssemblerHeart(check);
+            checkSplitMixerOutputs(check, log);
+        }
     }
 
     /** Run only in the isolated Ender IO scenario. Keep the card's material choices for the actual order. */
@@ -128,6 +131,39 @@ final class UiBookmarkChecks {
         }
         check.accept(false, "No matching NEI heart for " + expected.machineId + " " + target);
         return fallback;
+    }
+
+    /** Use GT's real NEI card, including circuit and focused ingredients, without changing the user's favorites. */
+    private static void checkSplitMixerOutputs(BiConsumer<Boolean, String> check, Consumer<String> log) {
+        int tested = 0;
+        for (var category : gregtech.api.recipe.RecipeMaps.mixerRecipes.getAssociatedCategories()) {
+            var handler = new gregtech.nei.GTNEIDefaultHandler(category);
+            String machine = RtsRecipeButton.resolveMachineId(handler);
+            for (var card : handler.getCache()) {
+                var recipe = card.mRecipe;
+                if (recipe == null || !recipe.mEnabled || recipe.mHidden || recipe.mFakeRecipe
+                        || recipe.mOutputs == null || recipe.mOutputs.length < 2 || recipe.mOutputs[0] == null) continue;
+                var output = recipe.mOutputs[0];
+                if (!"gt.bwMetaGenerateddust.102".equals(output.getUnlocalizedName())) continue;
+                var target = ItemKeyAdapter.fromStack(output);
+                int amount = 0;
+                for (var stack : recipe.mOutputs) {
+                    if (stack != null && target.equals(ItemKeyAdapter.fromStack(stack))) amount += stack.stackSize;
+                }
+                int expected = amount;
+                handler.arecipes.clear();
+                handler.arecipes.add(card);
+                var ref = codechicken.nei.recipe.RecipeHandlerRef.of(handler, 0);
+                var pin = RtsRecipeButton.resolvePinSpec(ref, machine, target, null);
+                check.accept(expected > output.stackSize && pin != null && !pin.isBlank()
+                                && InGameRecipeSource.get().findRecipesProducing(target).stream().anyMatch(step ->
+                                machine.equals(step.machineId) && step.primaryOutputCount == expected
+                                && step.extraOutputs.stream().noneMatch(extra -> target.equals(extra.item))
+                                && PinnedRecipeSpec.matchesExactRecipe(step, pin)),
+                        "NEI raw fluorophlogopite mixer card " + (++tested) + " selects the complete yield of " + expected);
+            }
+        }
+        if (tested == 0) log.accept("No split raw fluorophlogopite mixer cards in this pack");
     }
 
     private static void checkAssemblerHeart(BiConsumer<Boolean, String> check) {

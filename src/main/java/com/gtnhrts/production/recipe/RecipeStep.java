@@ -297,6 +297,16 @@ public final class RecipeStep {
     public final int actualFluidOutputSlots;
     /** Bug #97b：在 GT5U mOutputs 中的 0 基物品输出槽位下标（例如 1+ 槽位要求 HV 研磨机或多输出槽机器！）。 */
     public final int primaryOutputSlotIndex;
+    private int primarySlots = 1;
+
+    /** Multiple guaranteed GT stacks can represent a single logical yield. */
+    RecipeStep withPrimarySlots(int slots) {
+        primarySlots = Math.max(1, slots);
+        return this;
+    }
+
+    int primarySlots() { return primarySlots; }
+
     public final int durationTicks;
     private EnderIoRecipe.Layout enderIo;
 
@@ -415,6 +425,7 @@ public final class RecipeStep {
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
+        step.primarySlots = primarySlots;
         step.enderIo = enderIo;
         step.controllerItems = controllerItems;
         step.toolMaterial = toolMaterial;
@@ -471,6 +482,7 @@ public final class RecipeStep {
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.appliedSlotSignature = slotSignature;
+        copy.primarySlots = primarySlots;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
@@ -490,6 +502,7 @@ public final class RecipeStep {
                 pinnedOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.appliedSlotSignature = appliedSlotSignature;
+        copy.primarySlots = primarySlots;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;

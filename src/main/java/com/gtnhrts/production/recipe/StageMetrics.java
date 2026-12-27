@@ -247,7 +247,7 @@ public final class StageMetrics {
     }
 
     static int countDistinctItemOutputs(RecipeStep step) {
-        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 0 : 1;
+        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 0 : step.primarySlots();
         for (RecipeStep.ItemAmount ex : step.extraOutputs) {
             if (!ex.item.isFluid()) c++;
         }
