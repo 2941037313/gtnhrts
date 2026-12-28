@@ -21,8 +21,40 @@ public final class ProductionDriverImpl implements ProductionDriver {
     private static final class Run {
         ProductionOrder order; Plan plan; List<StageRun> stages = List.of(); long waitingSince = -1L;
         int runSequence, replans; boolean pauseRequested;
+        final Map<Integer, SliceSet> sliceSets = new LinkedHashMap<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
+        Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Run(ProductionOrder order) { this.order = order; }
+    }
+    /** One stage's immutable slice plan plus its currently in-flight machine runs (P074 never sees this). */
+    private static final class SliceSet {
+        final List<BatchAllocator.MachineSlice> slices;
+        final int concurrency;
+        int next;
+        final TreeMap<Integer, MachineRun> active = new TreeMap<>();
+        SliceSet(List<BatchAllocator.MachineSlice> slices, int concurrency) {
+            this.slices = List.copyOf(slices);
+            this.concurrency = Math.max(1, concurrency);
+        }
+        SliceSet copy() {
+            SliceSet copy = new SliceSet(slices, concurrency);
+            copy.next = next;
+            copy.active.putAll(active);
+            return copy;
+        }
+        boolean allCompleted() { return next >= slices.size() && active.isEmpty(); }
+        int completed() { return next - active.size(); }
+    }
+    private static Map<Integer, SliceSet> copySlices(Map<Integer, SliceSet> source) {
+        Map<Integer, SliceSet> copy = new LinkedHashMap<>();
+        for (Map.Entry<Integer, SliceSet> entry : source.entrySet()) copy.put(entry.getKey(), entry.getValue().copy());
+        return copy;
+    }
+    private void clearPlanWork(Run run) {
+        run.plan = null;
+        run.stages = List.of();
+        run.sliceSets.clear();
+        run.waitingSince = -1L;
     }
     public ProductionDriverImpl(DriverWiring wiring) { this.wiring = Objects.requireNonNull(wiring, "wiring"); }
     private long now() { long tick = wiring.ticker.getAsLong(); if (tick < 0L) throw new IllegalArgumentException("negative tick"); return tick; }
@@ -54,7 +86,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 produced, state, generation, p.baselineRef(), p.openedTick());
     }
     private void checkpoint(Run run) {
-        run.txActive = true; run.txOrder = run.order; run.txPlan = run.plan; run.txStages = run.stages; run.txWaitingSince = run.waitingSince;
+        run.txActive = true; run.txOrder = run.order; run.txPlan = run.plan; run.txStages = run.stages;
+        run.txWaitingSince = run.waitingSince; run.txSliceSets = copySlices(run.sliceSets);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -66,7 +99,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
         }
         catch (DriverPersistence.Failure | RuntimeException failure) {
             if (run.txActive) {
-                run.order = run.txOrder; run.plan = run.txPlan; run.stages = run.txStages; run.waitingSince = run.txWaitingSince;
+                run.order = run.txOrder; run.plan = run.txPlan; run.stages = run.txStages;
+                run.waitingSince = run.txWaitingSince; run.sliceSets.clear(); run.sliceSets.putAll(copySlices(run.txSliceSets));
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -90,7 +124,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         if (terminal(run.order.state())) return;
         if (run.order.state() == OrderState.PAUSED) { pausedTick(run, tick); return; }
         if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
-        if (run.order.state() == OrderState.RECOVERING) { run.plan = null; run.stages = List.of(); }
+        if (run.order.state() == OrderState.RECOVERING) clearPlanWork(run);
         if (run.plan == null) {
             if (!plan(run, tick)) return;
             return;
@@ -99,67 +133,104 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 false, run.plan.worldRevision() >= 0L);
         if (!gate.executable()) { attention(run, gate.code(), "plan_gate_" + gate.kind().name().toLowerCase(Locale.ROOT), true); return; }
         boolean changed = false;
-        // Advance every already-touched run; stages are independent and may finish together.
+        // Advance every active machine slice; slices of one stage run independently and aggregate once.
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
             if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED || stage.state() == StageState.DONE) continue;
+            if (stage.state() == StageState.PENDING) {
+                replace(run, sequencer.move(stage, StageState.READY, tick)); changed = true; continue;
+            }
             if (stage.machineRun().isEmpty()) {
-                if (stage.state() == StageState.PENDING) { replace(run, sequencer.move(stage, StageState.READY, tick)); changed = true; continue; }
                 if (stage.state() == StageState.READY) continue;
                 attention(run, "RTS-EXEC-030", "missing_machine_run", true); return;
             }
-            MachineRun before = stage.machineRun().get();
-            if (before.phase() == MachinePhase.DONE) { collect(run, i, stage, spec, before, tick); if (run.order.state() == OrderState.NEEDS_ATTENTION) return; continue; }
-            MachineRun advanced = wiring.machines.advance(before, tick);
-            if (advanced == null) { if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick); return; }
-            if (advanced.phase() == MachinePhase.FAILED) {
-                replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
-                if (tryReplan(run, tick, "machine_failed")) plan(run, tick); return;
+            SliceSet set = run.sliceSets.get(i);
+            if (set == null) {
+                MachineRun carried = stage.machineRun().get();
+                set = new SliceSet(List.of(new BatchAllocator.MachineSlice(0, Math.max(1, carried.batches()), 1)), 1);
+                set.next = 1; set.active.put(0, carried); run.sliceSets.put(i, set);
             }
-            StageRun updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapPhase(advanced.phase()), stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount());
-            replace(run, updated); changed = true;
-            if (advanced.phase() == MachinePhase.DONE) { collect(run, i, updated, spec, advanced, tick); if (run.order.state() == OrderState.NEEDS_ATTENTION) return; }
+            for (Map.Entry<Integer, MachineRun> active : new ArrayList<>(set.active.entrySet())) {
+                int sliceIndex = active.getKey(); MachineRun before = active.getValue();
+                MachineRun advanced = wiring.machines.advance(before, tick);
+                if (advanced == null) {
+                    if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick);
+                    return;
+                }
+                if (advanced.phase() == MachinePhase.FAILED) {
+                    set.active.put(sliceIndex, advanced);
+                    replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(),
+                            StageState.FAILED, stage.assignedStation(), stage.deviation(), Optional.of(advanced),
+                            stage.receipts(), stage.retryCount()));
+                    if (tryReplan(run, tick, "machine_failed")) plan(run, tick);
+                    return;
+                }
+                set.active.put(sliceIndex, advanced); changed = true;
+                if (advanced.phase() == MachinePhase.DONE) {
+                    if (!collectSlice(run, i, sliceIndex, spec, stage, advanced, tick, set)) return;
+                    stage = run.stages.get(i);
+                    if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
+                }
+            }
+            stage = run.stages.get(i);
+            if (!set.allCompleted()) syncStage(run, i, stage, set);
         }
         if (sequencer.firstPending(run.stages) < 0) { finishIfComplete(run, tick); return; }
         if (changed) { if (!persist(run)) return; }
         Set<String> busy = new HashSet<>();
-        for (StageRun s : run.stages) if (s.machineRun().isPresent()) {
-            MachinePhase p = s.machineRun().get().phase();
-            if (p != MachinePhase.DONE && p != MachinePhase.FAILED) busy.add(s.machineRun().get().stationId());
-        }
+        for (SliceSet set : run.sliceSets.values())
+            for (MachineRun active : set.active.values())
+                if (active.phase() != MachinePhase.DONE && active.phase() != MachinePhase.FAILED) busy.add(active.stationId());
         boolean dispatched = false, waited = false;
         for (int i = 0; i < run.stages.size(); i++) {
-            StageRun stage = run.stages.get(i); if (stage.state() != StageState.READY) continue;
+            StageRun stage = run.stages.get(i);
+            if (stage.state() == StageState.DONE || stage.state() == StageState.FAILED
+                    || stage.state() == StageState.CANCELLED) continue;
             PlanStage spec = run.plan.stages().get(i);
+            SliceSet set = run.sliceSets.get(i);
+            if (set == null) {
+                if (stage.state() != StageState.READY) continue;
+                set = createSliceSet(run, i, spec); if (set == null) return;
+                stage = run.stages.get(i);
+            }
+            if (set.next >= set.slices.size() || set.active.size() >= set.concurrency) continue;
             boolean sharedPort = spec.flags().contains(StageFlag.SHARED_PORT);
-            BatchAllocator.Allocation allocation = new BatchAllocator().allocate(spec, 1, Math.max(1, spec.batches()),
-                    MachineRunCoordinator.MAX_CONCURRENT, sharedPort);
-            if (!allocation.code().isEmpty()) { attention(run, allocation.code(), "batch_capacity_rejected", true); return; }
             if (sharedPort && !busy.isEmpty()) {
                 waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "shared_port_single_feed_serialized"); continue;
             }
-            if (run.waitingSince < 0L) run.waitingSince = tick;
-            DispatchDecision dispatch = wiring.machines.dispatch(stage, Collections.unmodifiableSet(busy), Map.of(), tick);
-            MachineRunCoordinator.Decision decision = machineDecision.consider(stage, dispatch, busy.size(), run.waitingSince, tick);
-            if (!decision.dispatch()) {
-                waited = true;
-                if (!decision.waitRequired() || "RTS-EXEC-024".equals(decision.code())) { attention(run, "RTS-EXEC-024".equals(decision.code()) ? "RTS-EXEC-024" : decision.code().isEmpty() ? "RTS-EXEC-004" : decision.code(), "machine_dispatch_wait", false); return; }
-                wiring.evidence.emit(orderId, spec.stageId(), decision.code(), "machine_dispatch_backoff"); continue;
+            while (set.next < set.slices.size() && set.active.size() < set.concurrency) {
+                if (run.waitingSince < 0L) run.waitingSince = tick;
+                StageRun sliceView = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(),
+                        StageState.READY, Optional.empty(), Optional.empty(), Optional.empty(), stage.receipts(), stage.retryCount());
+                DispatchDecision dispatch = wiring.machines.dispatch(sliceView, Collections.unmodifiableSet(busy), Map.of(), tick);
+                MachineRunCoordinator.Decision decision = machineDecision.consider(sliceView, dispatch, busy.size(), run.waitingSince, tick);
+                if (!decision.dispatch()) {
+                    waited = true;
+                    if (!decision.waitRequired() || "RTS-EXEC-024".equals(decision.code())) { attention(run, "RTS-EXEC-024".equals(decision.code()) ? "RTS-EXEC-024" : decision.code().isEmpty() ? "RTS-EXEC-004" : decision.code(), "machine_dispatch_wait", false); return; }
+                    wiring.evidence.emit(orderId, spec.stageId(), decision.code(), "machine_dispatch_backoff"); break;
+                }
+                String station = dispatch.stationId().orElseThrow();
+                if (busy.contains(station) || busy.size() >= MachineRunCoordinator.MAX_CONCURRENT) { waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "physical_port_or_machine_busy"); break; }
+                BatchAllocator.MachineSlice slice = set.slices.get(set.next);
+                String runId = orderId + ":" + i + ":" + run.order.planGeneration() + ":" + (++run.runSequence);
+                Optional<PlanDeviation> deviation = Optional.empty();
+                if (spec.preferredStation().isPresent() && !spec.preferredStation().get().value().equals(station)) {
+                    deviation = Optional.of(new PlanDeviation(spec.preferredStation().get().value(), station, "RTS-EXEC-006", tick));
+                    wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-006", "station_changed_within_same_generation");
+                }
+                MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), slice.batches(), MachinePhase.PREPARE,
+                        List.of(), new OutputOwner(orderId, i, runId), Map.of(), Map.of(), Map.of(), tick);
+                int sliceIndex = set.next++;
+                set.active.put(sliceIndex, machine);
+                Optional<String> assigned = stage.assignedStation().isPresent() ? stage.assignedStation() : Optional.of(station);
+                Optional<PlanDeviation> firstDeviation = stage.deviation().isPresent() ? stage.deviation() : deviation;
+                replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.CLAIMED,
+                        assigned, firstDeviation, Optional.of(machine), stage.receipts(), stage.retryCount()));
+                if (!wiring.lifecycle.executing(run.order.scope(), run.order.entryId(), orderId)) { attention(run, "RTS-EXEC-030", "executing_callback_rejected", true); return; }
+                wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-005", "dispatched_neutral_station"); busy.add(station); dispatched = true;
+                stage = run.stages.get(i);
             }
-            String station = dispatch.stationId().orElseThrow();
-            if (busy.contains(station) || busy.size() >= MachineRunCoordinator.MAX_CONCURRENT) { waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "physical_port_or_machine_busy"); continue; }
-            String runId = orderId + ":" + i + ":" + run.order.planGeneration() + ":" + (++run.runSequence);
-            Optional<PlanDeviation> deviation = Optional.empty();
-            if (spec.preferredStation().isPresent() && !spec.preferredStation().get().value().equals(station)) {
-                deviation = Optional.of(new PlanDeviation(spec.preferredStation().get().value(), station, "RTS-EXEC-006", tick));
-                wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-006", "station_changed_within_same_generation");
-            }
-            MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), spec.batches(), MachinePhase.PREPARE,
-                    List.of(), new OutputOwner(orderId, i, runId), Map.of(), Map.of(), Map.of(), tick);
-            replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.CLAIMED,
-                    Optional.of(station), deviation, Optional.of(machine), stage.receipts(), stage.retryCount()));
-            if (!wiring.lifecycle.executing(run.order.scope(), run.order.entryId(), orderId)) { attention(run, "RTS-EXEC-030", "executing_callback_rejected", true); return; }
-            wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-005", "dispatched_neutral_station"); busy.add(station); dispatched = true;
+            if (set.next < set.slices.size()) waited = true;
         }
         if (dispatched) run.waitingSince = waited ? run.waitingSince : -1L;
         if (waited && !dispatched) { if (run.order.state() != OrderState.NEEDS_ATTENTION) run.order = withState(run.order, OrderState.WAITING); persist(run); return; }
@@ -172,29 +243,67 @@ public final class ProductionDriverImpl implements ProductionDriver {
             case DONE -> StageState.COLLECTING; case FAILED -> StageState.FAILED;
         };
     }
+    private SliceSet createSliceSet(Run run, int index, PlanStage spec) {
+        boolean shared = spec.flags().contains(StageFlag.SHARED_PORT);
+        int quantum = Math.max(1, wiring.machines.batchQuantum(spec));
+        int capacity = Math.max(1, wiring.machines.machineSlotCapacity(spec));
+        BatchAllocator allocator = new BatchAllocator();
+        BatchAllocator.Allocation allocation = allocator.allocate(spec, quantum, capacity,
+                MachineRunCoordinator.MAX_CONCURRENT, shared);
+        if (!allocation.code().isEmpty()) { attention(run, allocation.code(), "batch_capacity_rejected", true); return null; }
+        List<BatchAllocator.MachineSlice> slices = allocator.slices(spec, quantum, capacity,
+                MachineRunCoordinator.MAX_CONCURRENT, shared);
+        if (slices.isEmpty()) { attention(run, "RTS-RES-016", "batch_slice_unavailable", true); return null; }
+        SliceSet set = new SliceSet(slices, allocation.concurrency());
+        run.sliceSets.put(index, set);
+        return set;
+    }
+    private static Optional<MachineRun> firstActive(SliceSet set) {
+        return set.active.isEmpty() ? Optional.empty() : Optional.of(set.active.values().iterator().next());
+    }
+    private void syncStage(Run run, int index, StageRun stage, SliceSet set) {
+        if (set.allCompleted()) return;
+        Optional<MachineRun> representative = firstActive(set);
+        StageState state = representative.isPresent() ? mapPhase(representative.get().phase()) : StageState.READY;
+        replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), state,
+                stage.assignedStation(), stage.deviation(), representative, stage.receipts(), stage.retryCount()));
+    }
     /** Pause/emergency only finishes an already-touched run through host finishSafely; never dispatches. */
     private void pausedTick(Run run, long tick) {
         if (run.plan == null) return;
-        for (StageRun stage : run.stages) {
-            if (stage.machineRun().isEmpty()) continue;
-            MachineRun before = stage.machineRun().get();
-            if (before.phase() == MachinePhase.DONE || before.phase() == MachinePhase.FAILED) continue;
-            MachineRun safe = wiring.machines.finishSafely(before, tick);
-            if (safe == null) { attention(run, "RTS-EXEC-027", "safe_finish_unconfirmed", false); return; }
-            if (safe.phase() == before.phase()) return;
-            StageState mapped = mapPhase(safe.phase());
-            StageRun updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapped,
-                    stage.assignedStation(), stage.deviation(), Optional.of(safe), stage.receipts(), stage.retryCount());
-            replace(run, updated);
-            if (safe.phase() == MachinePhase.FAILED) { attention(run, "RTS-EXEC-027", "safe_finish_failed_evidence_retained", false); return; }
-            if (safe.phase() == MachinePhase.DONE) collect(run, stage.stageIndex(), updated, run.plan.stages().get(stage.stageIndex()), safe, tick);
-            else persist(run);
-            return;
+        for (int i = 0; i < run.stages.size(); i++) {
+            StageRun stage = run.stages.get(i);
+            SliceSet set = run.sliceSets.get(i);
+            if (set == null || set.active.isEmpty()) continue;
+            for (Map.Entry<Integer, MachineRun> entry : new ArrayList<>(set.active.entrySet())) {
+                int sliceIndex = entry.getKey(); MachineRun before = entry.getValue();
+                if (before.phase() == MachinePhase.FAILED) continue;
+                if (before.phase() == MachinePhase.DONE) {
+                    if (collectSlice(run, i, sliceIndex, run.plan.stages().get(i), stage, before, tick, set)) persist(run);
+                    return;
+                }
+                MachineRun safe = wiring.machines.finishSafely(before, tick);
+                if (safe == null) { attention(run, "RTS-EXEC-027", "safe_finish_unconfirmed", false); return; }
+                if (safe.phase() == before.phase()) return;
+                set.active.put(sliceIndex, safe);
+                if (safe.phase() == MachinePhase.FAILED) {
+                    replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED,
+                            stage.assignedStation(), stage.deviation(), Optional.of(safe), stage.receipts(), stage.retryCount()));
+                    attention(run, "RTS-EXEC-027", "safe_finish_failed_evidence_retained", false); return;
+                }
+                if (safe.phase() == MachinePhase.DONE) {
+                    if (!collectSlice(run, i, sliceIndex, run.plan.stages().get(i), stage, safe, tick, set)) return;
+                } else {
+                    syncStage(run, i, stage, set);
+                }
+                persist(run);
+                return;
+            }
         }
     }
     private boolean tryReplan(Run run, long tick, String reason) {
         if (run.replans >= ReplanTrigger.ORDER_REPLANS) { attention(run, "RTS-EXEC-016", "replan_budget_exhausted", true); return false; }
-        run.replans++; run.plan = null; run.stages = List.of(); run.waitingSince = -1L;
+        run.replans++; clearPlanWork(run);
         run.order = withState(run.order, OrderState.RECOVERING);
         wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-006", "replan_" + reason);
         return true;
@@ -224,6 +333,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
             if (submitted == null || submitted.status() != PlanStatus.READY) wiring.lifecycle.waitingManual(run.order.scope(), run.order.entryId(), run.order.orderId(), "RTS-EXEC-002");
             wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-018", "submitted_plan_not_executable"); return false;
         }
+        run.sliceSets.clear();
         run.plan = submitted; run.stages = sequencer.planStages(submitted, run.order.state());
         int generation = Math.max(0, (int) Math.min(Integer.MAX_VALUE, submitted.generation()));
         run.order = withProgress(run.order, run.order.confirmedProduced(), OrderState.RUNNING, generation);
@@ -231,25 +341,38 @@ public final class ProductionDriverImpl implements ProductionDriver {
             { attention(run, "RTS-EXEC-030", "order_binding_rejected", true); return false; }
         persist(run); return false;
     }
-    private void collect(Run run, int index, StageRun stage, PlanStage spec, MachineRun machine, long tick) {
+    private boolean collectSlice(Run run, int stageIndex, int sliceIndex, PlanStage spec, StageRun stage,
+            MachineRun machine, long tick, SliceSet set) {
         CollectionResult result;
         try { result = wiring.machines.collect(machine, new OutputPolicy(OutputDisposition.COLLECT_AND_COUNT, OutputDisposition.COLLECT_AND_COUNT,
                 OutputDisposition.COLLECT_OBSERVED, TailingsDisposition.RETURN_TO_SOURCE, true, 8, 10)); }
-        catch (RuntimeException failure) { attention(run, "RTS-RES-015", "collection_failed", true); return; }
-        if (result == null) { attention(run, "RTS-RES-015", "collection_missing", true); return; }
+        catch (RuntimeException failure) { attention(run, "RTS-RES-015", "collection_failed", true); return false; }
+        if (result == null) { attention(run, "RTS-RES-015", "collection_missing", true); return false; }
         CollectionCoordinator.Decision decision = collections.evaluate(result, 0);
         if (!decision.needsAttention() && decision.releaseAllowed()) {
             List<Receipt> receipts = new ArrayList<>(stage.receipts()); receipts.addAll(result.receipts());
-            int produced = (int) Math.min(run.order.targetCount(), (long) run.order.confirmedProduced() + decision.confirmedDelta());
-            StageRun done = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE, stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
-            replace(run, done);
+            set.active.remove(sliceIndex);
+            StageRun updated;
+            if (set.allCompleted()) {
+                updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
+                        stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
+            } else {
+                Optional<MachineRun> representative = firstActive(set);
+                StageState state = representative.isPresent() ? mapPhase(representative.get().phase()) : StageState.READY;
+                updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), state,
+                        stage.assignedStation(), stage.deviation(), representative, receipts, stage.retryCount());
+            }
+            replace(run, updated);
+            int previousProduced = run.order.confirmedProduced();
+            int produced = (int) Math.min(run.order.targetCount(), (long) previousProduced + decision.confirmedDelta());
             run.order = withProgress(run.order, produced, run.order.state() == OrderState.PAUSED ? OrderState.PAUSED : OrderState.RUNNING, run.order.planGeneration());
-            if (decision.confirmedDelta() > 0L && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
-                { attention(run, "RTS-EXEC-030", "progress_callback_rejected", true); return; }
-            persist(run);
+            if (produced > previousProduced && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
+                { attention(run, "RTS-EXEC-030", "progress_callback_rejected", true); return false; }
+            return true;
         } else {
             replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.COLLECTING, stage.assignedStation(), stage.deviation(), Optional.of(machine), stage.receipts(), stage.retryCount()));
             attention(run, decision.code().isEmpty() ? "RTS-RES-015" : decision.code(), "collection_or_release_blocked", true);
+            return false;
         }
     }
     private void finishIfComplete(Run run, long tick) {

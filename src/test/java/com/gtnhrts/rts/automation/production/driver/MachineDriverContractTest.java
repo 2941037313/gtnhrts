@@ -44,11 +44,18 @@ final class DriverFixture {
     final Plans plans = new Plans();
     boolean dispatchWait, advanceFails, collectUnconfirmed;
     int failAdvanceTimes;
+    int batchQuantum = 1;
+    Integer machineSlotCapacity;
+    boolean rotatingStations, scaledReceipts;
+    int stationSequence;
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
+        public int batchQuantum(PlanStage spec) { return batchQuantum; }
+        public int machineSlotCapacity(PlanStage spec) { return machineSlotCapacity == null ? Math.max(1, spec.batches()) : machineSlotCapacity; }
         public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
             calls.add("dispatch");
             return dispatchWait ? new DispatchDecision(Optional.empty(), true, "RTS-EXEC-005")
+                    : rotatingStations ? new DispatchDecision(Optional.of("station-rot-" + (++stationSequence)), false, "")
                     : new DispatchDecision(Optional.of(perStageStations ? "station-" + st.stageIndex() : "station-a"), false, "");
         }
         public MachineRun advance(MachineRun run, long tick) {
@@ -74,7 +81,8 @@ final class DriverFixture {
         }
         public CollectionResult collect(MachineRun run, OutputPolicy policy) {
             calls.add("collect");
-            Receipt receipt = new Receipt("collect-" + run.runId(), ReceiptKind.COLLECT, STONE.canonical(), 5, 5,
+            int amount = scaledReceipts ? Math.max(1, run.batches()) : 5;
+            Receipt receipt = new Receipt("collect-" + run.runId(), ReceiptKind.COLLECT, STONE.canonical(), amount, amount,
                     collectUnconfirmed ? ReceiptStatus.UNCONFIRMED : ReceiptStatus.CONFIRMED, run.runId(), clock, "{}");
             return new CollectionResult(true, List.of(receipt), "");
         }
@@ -195,5 +203,77 @@ final class MachineDriverContractTest {
         assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
         assertEquals(0, f.lifecycleCalls.stream().filter(s -> s.startsWith("progress")).count());
         assertEquals(1, f.calls.stream().filter("collect"::equals).count()); int calls = f.calls.size(); f.tick(id); assertEquals(calls, f.calls.size());
+    }
+    @Test void sameStageSlicesDispatchAdvanceCollectInParallelAndAggregateConfirmedOnce() {
+        DriverFixture f = new DriverFixture(); String id = "order-same-stage-slices";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 7, Map.of(DriverFixture.STONE, 14),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 2; f.machineSlotCapacity = 4; f.rotatingStations = true; f.scaledReceipts = true;
+        for (int i = 0; i < 80; i++) {
+            f.clock++; f.tick(id);
+            Optional<DriverPersistence.Record> current = f.persistence.load(id);
+            if (current.isPresent() && (current.get().order().state() == OrderState.COMPLETED
+                    || current.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        DriverPersistence.Record rec = f.persistence.load(id).orElseThrow();
+        assertEquals(OrderState.COMPLETED, rec.order().state(), f.evidence.toString());
+        assertEquals(5, rec.order().confirmedProduced());
+        assertEquals(1, f.calls.stream().filter("submit"::equals).count());
+        assertEquals(4, f.calls.stream().filter("dispatch"::equals).count(), "7 batches / 2 per machine = four slices");
+        assertEquals(4, f.calls.stream().filter("collect"::equals).count());
+        assertEquals(32, f.calls.stream().filter(s -> s.startsWith("advance:")).count(), "four slices x eight phases");
+        List<MachineRun> firstPhase = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(4, firstPhase.stream().map(MachineRun::runId).distinct().count());
+        assertEquals(4, firstPhase.stream().map(MachineRun::stationId).distinct().count());
+        assertEquals(1L, firstPhase.stream().map(MachineRun::startedTick).distinct().count(),
+                "all ready slices of the stage dispatch in the same tick on distinct stations");
+        assertEquals(Set.of(1, 2), firstPhase.stream().map(MachineRun::batches).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(4, rec.receipts().size());
+        assertEquals(7, rec.receipts().stream().mapToInt(DriverPersistence.ReceiptRef::observed).sum(),
+                "per-slice receipts are recorded once each");
+        assertEquals(List.of("progress:2", "progress:4", "progress:5"),
+                f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList(),
+                "confirmed totals aggregate monotonically once and clamp at target");
+        assertEquals(1, f.lifecycleCalls.stream().filter("completed:5"::equals).count());
+        assertEquals(4, firstPhase.stream().map(MachineRun::outputOwner).map(OutputOwner::claimId).distinct().count());
+        int calls = f.calls.size(); f.tick(id); assertEquals(calls, f.calls.size(), "terminal slices never replay");
+    }
+    @Test void sameStationSerializesStageSlicesAndGlobalMachineBoundIsThirtyTwo() {
+        DriverFixture serial = new DriverFixture(); String sid = "order-serial-station";
+        serial.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 4, Map.of(DriverFixture.STONE, 8),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        serial.batchQuantum = 2; serial.machineSlotCapacity = 2; serial.rotatingStations = false;
+        for (int i = 0; i < 100; i++) {
+            serial.clock++; serial.tick(sid);
+            Optional<DriverPersistence.Record> current = serial.persistence.load(sid);
+            if (current.isPresent() && (current.get().order().state() == OrderState.COMPLETED
+                    || current.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.COMPLETED, serial.persisted(sid).state(), serial.evidence.toString());
+        assertEquals(4, serial.calls.stream().filter("collect"::equals).count());
+        List<MachineRun> serialPrepare = serial.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(4, serialPrepare.size(), "four slices eventually acquire the shared station");
+        assertEquals(1, serialPrepare.stream().map(MachineRun::stationId).distinct().count(),
+                "all slices share the single physical station");
+        assertEquals(4L, serialPrepare.stream().map(MachineRun::startedTick).distinct().count(),
+                "same station is never dispatched twice in parallel");
+        assertEquals(1, serial.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).count(),
+                "each confirmed receipt aggregates once; capped total does not duplicate progress");
+        assertEquals(5, serial.persisted(sid).confirmedProduced());
+
+        DriverFixture capped = new DriverFixture(); String cid = "order-concurrency-cap";
+        capped.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 40, Map.of(DriverFixture.STONE, 80),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        capped.batchQuantum = 1; capped.machineSlotCapacity = 1; capped.rotatingStations = true; capped.scaledReceipts = true;
+        capped.clock++; capped.tick(cid);
+        capped.clock++; capped.tick(cid);
+        capped.clock++; capped.tick(cid);
+        assertEquals(32, capped.calls.stream().filter("dispatch"::equals).count(),
+                "maxConcurrentMachines caps same-stage slice dispatch at 32");
+        assertEquals(32, capped.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).map(MachineRun::runId).distinct().count());
+        assertEquals(32, capped.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE)
+                .map(MachineRun::stationId).distinct().count());
+        assertEquals(32, capped.calls.stream().filter("dispatch"::equals).count(),
+                "no further slice dispatches while thirty-two are active");
     }
 }

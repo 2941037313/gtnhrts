@@ -37,3 +37,11 @@
 
 - **多阶段并行初版已接入**：ProductionDriverImpl现在逐tick推进所有未终态MachineRun，并可在同一tick为多个独立READY PlanStage各派一个MachineRun（busy station物理互斥、最大32）；r2新增 `twoIndependentStagesRunParallelMachinesWithinOneTickAndCompleteTogether` 实测两独立stage同tick派发、两run同tick推进、两收据CONFIRMED、总confirmed封顶5、COMPLETED、2次collect、1次submit。持久化顺序调整为先持久化PENDING→READY成功后才dispatch，失败仍checkpoint回滚，下一tick重做后正常dispatch/advance；r2定向 **13/13**、整树 **2731/0**（纯1398+r2Test1333）。但每Stage仍只1个MachineRun：同stage多批拆多run、BatchAllocator接入、batchQuantum/槽容量实际分批、共享输入singleFeed合并、OutputOwner per批/共享输出聚合、P068 claim/共享能源模型仍未完成；真实P066-P072公开接口调用、完整重规划触发/本地补投/材料预算、急停/cancel安全收尾和释放、真实P065 adapter实例、真实P009Store注入driver重启全链也仍未完成。仍不能作为DONE_WITH_CAVEAT全量候选；继续施工。
 - 最新小步：dispatch前已实际调用`BatchAllocator.allocate(spec,1,max(1,batches),32,sharedPort)`校验容量/错误码；`StageFlag.SHARED_PORT`阶段在已有busy run时强制等待不并发并证据007（同stage多批拆多run仍待做）。r2定向仍13/13 BUILD SUCCESSFUL 34s。
+
+## 7. 增量：同stage多MachineRun并行切片（接管owner年糕，2026-12-28）
+
+- `DriverMachinePort` 新增默认策略缝 `batchQuantum(PlanStage)`/`machineSlotCapacity(PlanStage)`（P073自有文件；默认1与`stage.batches`保持旧单切片，host需按C04 policy/机槽容量覆盖才能实际拆片）。
+- `ProductionDriverImpl` 已实际调用 `BatchAllocator.allocate/slices`：每stage内部 `SliceSet` 保存计划切片(索引/batches/batchSize)、concurrency、next游标与活跃 `TreeMap<Integer,MachineRun>`；不再把每stage限制为1个machineRun。StageRun聚合状态/代表机器仍按C05记录，控制/持久化均来自内部切片集（不做API变更）。
+- 同tick可连续派发同stage多个ready切片直到该stage `allocation.concurrency` 与全局32/物理station busy约束；每片独立runId/OutputOwner/批次、逐片`advance`与`collect`；全部切片都已派发且已成功collect才将StageRun置DONE并推进/结束订单。部分片collect成功只追加自己的receipts/confirmed增量并按目标上限聚合；monotonic progress，避免重复/未增加进度回调；任意片`advance null`/FAILED仍走既有有界replan/attention，未重放旧片。检查点/回滚包含sliceSets深拷贝，persist失败不会留下幽灵active切片；pause `finishSafely`遍历当前活跃切片逐片安全收尾。
+- 新增r2测试2项（`MachineDriverContractTest` 6→8，总r2 13→15）：①同stage 7批、quantum2/槽4→4切片[2,2,2,1]同tick不同station派发、32次advance、4收据各一次(observed合计7)、confirmed封顶5且progress仅`2,4,5`、completed一次、终态不重放；②同station串行4片(不同startedTick、confirmed5仅一次progress) + 40批stage全局上限只派32片且已32 active不再派新片。
+- 本轮定向：`rtsPureTest --tests "com.gtnhrts.rts.test.autocore.production.driver.*"` **18/18**；`r2Test --tests "com.gtnhrts.rts.automation.production.driver.*"` **15/15**（8+7）；BUILD SUCCESSFUL。**仍为PARTIAL**：真实P066–P072/P068 claims、OutputOwner共享输出聚合、Phase/Priority/全约束/重规划预算/急停cancel收尾释放/真实P065 adapter/P009Store注入driver重启等未完成，不得记P073全量DONE。

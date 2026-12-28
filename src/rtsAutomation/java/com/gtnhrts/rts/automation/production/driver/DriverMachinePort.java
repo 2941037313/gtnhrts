@@ -9,6 +9,10 @@ import java.util.*;
  * a machine/world directly.
  */
 public interface DriverMachinePort extends MachineRunPort {
+    /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
+    default int batchQuantum(PlanStage stage) { return 1; }
+    /** Host machine slot capacity in batch units; default all stage batches in one slice. */
+    default int machineSlotCapacity(PlanStage stage) { return Math.max(1, stage == null ? 1 : stage.batches()); }
     /** Advance in-flight machine one bounded step; returns updated run or null for a failed bridge. */
     MachineRun advance(MachineRun run, long tick);
     /**
