@@ -1,0 +1,18 @@
+# P110 recipe page labels. All strings are localization keys owned by rts.ui.recipe.*.
+rts.ui.recipe.title=Recipe
+rts.ui.recipe.tab.tree=Recipe Tree
+rts.ui.recipe.tab.search=Search
+rts.ui.recipe.tab.favorites=Favorites
+rts.ui.recipe.search.placeholder=Search items, recipes and fluids (NEI is optional)
+rts.ui.recipe.search.unavailable=Search is temporarily unavailable. Try again, or results may be truncated.
+rts.ui.recipe.search.truncated=Results truncated; refine the query to narrow them.
+rts.ui.recipe.empty.noMatch=No matches
+rts.ui.recipe.action.select=Select recipe
+rts.ui.recipe.action.pick=Pick manually
+rts.ui.recipe.action.preview=Preview
+rts.ui.recipe.action.order=Submit order (requires confirmation)
+rts.ui.recipe.favorite.add=Add to favorites
+rts.ui.recipe.favorite.remove=Remove from favorites
+rts.ui.recipe.state.pending=Request pending
+rts.ui.recipe.state.outcomeUnknown=Outcome unknown; refresh and verify
+rts.ui.recipe.confirm.order=Submit this recipe order? Materials may be consumed and cannot be undone without confirmation.

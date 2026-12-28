@@ -1,0 +1,18 @@
+# P110 配方页文案。所有键均由 rts.ui.recipe.* 拥有。
+rts.ui.recipe.title=配方
+rts.ui.recipe.tab.tree=合成树
+rts.ui.recipe.tab.search=搜索
+rts.ui.recipe.tab.favorites=收藏
+rts.ui.recipe.search.placeholder=搜索物品、配方与流体（NEI 可选）
+rts.ui.recipe.search.unavailable=搜索暂不可用，可重试；结果也可能已被截断。
+rts.ui.recipe.search.truncated=结果已截断，请细化查询条件。
+rts.ui.recipe.empty.noMatch=没有匹配项
+rts.ui.recipe.action.select=选定配方
+rts.ui.recipe.action.pick=手动选择
+rts.ui.recipe.action.preview=预览
+rts.ui.recipe.action.order=提交下单（需要确认）
+rts.ui.recipe.favorite.add=加入收藏
+rts.ui.recipe.favorite.remove=取消收藏
+rts.ui.recipe.state.pending=请求处理中
+rts.ui.recipe.state.outcomeUnknown=结果未知，请刷新核对
+rts.ui.recipe.confirm.order=确认提交此配方订单？材料可能被消耗，未经确认不会执行。
