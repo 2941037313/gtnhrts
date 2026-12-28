@@ -18,3 +18,8 @@
 - `QueueImporter` 对每个已接受旧条目除可读 Manifest 外，构造真实既有 `api.plan.ProductionQueue(queueId,scope,selectedEntryId,List<QueueEntry>,running=false,paused=false,revision)` / `QueueEntry(entryId,targetKey,displayKey,count,tags,manualTree,pins,confirmedDone,state,orderIndex)`，其中旧 RUNNING/EXECUTING/PLANNING→`QueueEntryState.WAITING_MANUAL`、queue `running=false`、保留 confirmedDone/count/orderIndex；用同文件 nested `ProductionQueueCodec` 经真实 `ImportContext.put` 写 `migrate-legacy` scoped `queue-record-*` key。确认真实类型结果/真实store落盘，不再只有neutral manifest。该codec只作写入归档，decode不声称P065正式读回。
 - 验证：`r2Test --tests LegacyQueueImportTest` **BUILD SUCCESSFUL1m7s，2/2 PASSED**（fake ctx断言新增真实ProductionQueue put，writes由1升2；真实P143 end-to-end仍通过）。
 - 仍缺：未写入P065正式queue store/key（现有`ProductionQueue`无公开持久化codec，P065 store内部key属他包未改；当前真实类型经neutral `migrate-legacy`归档，正式消费需P065 adapter=NEED_SHARED_CHANGE）；FavoriteStore/PolicyRules/Line/Crop/Blueprint真实类型仍neutral manifests；冲突SKIP/KEEP_BOTH专项/更多边界/整树强制r2Check仍未完成。未merge/push。
+
+## 第四批：已有目标冲突 SKIP 实测
+
+- `QueueImporter`现检查`ImportContext.put`的`WriteResult.written()`：manifest或真实`ProductionQueue`任一因已有key冲突未写时不记accepted，而记skipped，不伪覆盖。真实集成`LegacyQueueImportTest`新增已有key后同源再次discover/dry-run/apply并`ConflictPolicy.SKIP`：报告accepted=0、冲突/跳过≥1，原真实store Manifest保持等价、不被覆盖；随后rollback首个导入仍清新key保留源，回滚后再导入成功。真实旧`source`仍只读。
+- `r2Test --tests LegacyQueueImportTest` → **BUILD SUCCESSFUL in44s，2/2 PASSED**（fake+真实P143冲突/回滚集成）。KEEP_BOTH尚未专项；其它importer返回计数仍未消费WriteResult冲突，尚非最终候选。整树强制fresh r2Check仍未跑，仍需继续真实目标映射/更多测试/整树。

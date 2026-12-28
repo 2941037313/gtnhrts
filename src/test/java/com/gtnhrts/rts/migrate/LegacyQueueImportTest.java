@@ -57,6 +57,16 @@ final class LegacyQueueImportTest {
         assertTrue(manifest.lines().get(0).contains("running=false"));
         assertEquals(1, manifest.lines().size());
         assertArrayEquals(before, Files.readAllBytes(old));
+        framework.discover(source);
+        ImportReport skipDry = framework.dryRun("p144-skip", new ImportDecision("p144-skip", ImportMode.DRY_RUN,
+                policies, ConflictPolicy.SKIP, ScopeKey.of(target).value(), null, false));
+        ImportReport skipped = framework.apply(new ImportDecision("p144-skip", ImportMode.APPLY, policies,
+                ConflictPolicy.SKIP, ScopeKey.of(target).value(), skipDry.dryRunDigest(), true));
+        assertTrue(skipped.applyAllowed(), skipped.diagnostics().toString());
+        assertEquals(0, skipped.accepted().get(ImportKind.QUEUE), "existing target key is not overwritten");
+        assertTrue(skipped.conflicts().get(ImportKind.QUEUE) >= 1 || skipped.skipped().get(ImportKind.QUEUE) >= 1);
+        assertEquals(manifest, store.handle(key, new LegacyQueueCodec.ManifestCodec()).load().orElseThrow(),
+                "skip conflict keeps pre-existing value byte/record equivalent");
         ImportReport rolled = framework.rollback("p144-real");
         assertTrue(rolled.applyAllowed());
         assertTrue(store.handle(key, new LegacyQueueCodec.ManifestCodec()).load().isEmpty(), "rollback removes only new key");

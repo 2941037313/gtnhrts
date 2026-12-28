@@ -54,7 +54,8 @@ public final class QueueImporter implements Importer {
                             + "|orderIndex=" + integer(old.get("orderIndex"), total - 1) + "|state=" + mapped
                             + "|manualTree=" + Boolean.parseBoolean(old.getOrDefault("manualTree", "false"))
                             + "|running=false|autoStart=false";
-                    put(ctx, "queue-" + hit.index() + "-" + total, "legacy-queue-waiting-manual-v1", hit.sha256(), List.of(line));
+                    ImportContext.WriteResult manifestWrite = put(ctx, "queue-" + hit.index() + "-" + total,
+                            "legacy-queue-waiting-manual-v1", hit.sha256(), List.of(line));
                     QueueEntryState stateValue = QueueEntryState.valueOf(mapped);
                     QueueEntry entry = new QueueEntry(old.getOrDefault("entryId", old.getOrDefault("id", "legacy-" + total)),
                             target, old.getOrDefault("title", old.getOrDefault("displayKey", target)),
@@ -63,9 +64,10 @@ public final class QueueImporter implements Importer {
                             integer(old.get("orderIndex"), total - 1));
                     ProductionQueue migrated = new ProductionQueue("legacy-queue-" + hit.index() + "-" + total,
                             ctx.targetScopeId(), entry.entryId(), List.of(entry), false, false, total);
-                    ctx.put(new DataKey(ctx.targetScopeId(), DataKey.NO_DIMENSION, "migrate-legacy",
+                    ImportContext.WriteResult recordWrite = ctx.put(new DataKey(ctx.targetScopeId(), DataKey.NO_DIMENSION, "migrate-legacy",
                                     "queue-record-" + hit.index() + "-" + total),
                             new ProductionQueueCodec(), migrated);
+                    if (!manifestWrite.written() || !recordWrite.written()) { skipped++; continue; }
                     accepted++;
                 }
             }
@@ -94,8 +96,8 @@ public final class QueueImporter implements Importer {
         }
         return n;
     }
-    static void put(ImportContext ctx, String name, String schema, String hash, List<String> lines) {
-        ctx.put(new DataKey(ctx.targetScopeId(), DataKey.NO_DIMENSION, "migrate-legacy", safe(name)),
+    static ImportContext.WriteResult put(ImportContext ctx, String name, String schema, String hash, List<String> lines) {
+        return ctx.put(new DataKey(ctx.targetScopeId(), DataKey.NO_DIMENSION, "migrate-legacy", safe(name)),
                 new LegacyQueueCodec.ManifestCodec(), new LegacyQueueCodec.Manifest(schema, hash, lines));
     }
     static String safe(String value) {
