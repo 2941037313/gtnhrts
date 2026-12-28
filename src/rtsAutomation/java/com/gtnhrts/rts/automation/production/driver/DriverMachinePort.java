@@ -11,6 +11,11 @@ import java.util.*;
 public interface DriverMachinePort extends MachineRunPort {
     /** Advance in-flight machine one bounded step; returns updated run or null for a failed bridge. */
     MachineRun advance(MachineRun run, long tick);
+    /**
+     * Pause/emergency safe completion only for an already-touched run. Must never start a new
+     * machine action or replay an unconfirmed receipt; host returns the same run if unsafe.
+     */
+    default MachineRun finishSafely(MachineRun run, long tick) { return run; }
     /** Outstanding external requests (AE2/LP etc.) for truthful CancelReport; host supplied. */
     default List<String> outstandingOrders(String orderId) { return List.of(); }
     /** Stable ids of claims already released before cancellation; never used to release anew. */

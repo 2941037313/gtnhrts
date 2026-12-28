@@ -3,6 +3,7 @@ package com.gtnhrts.rts.automation.production.driver;
 import static org.junit.jupiter.api.Assertions.*;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.api.machine.PortTopology;
+import com.gtnhrts.rts.api.machine.StationId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.recipe.RecipeId;
 import com.gtnhrts.rts.api.recipe.RecipeCatalog;
@@ -15,8 +16,12 @@ import org.junit.jupiter.api.Test;
 final class DriverFixture {
     static final ItemKey STONE = ItemKey.of("minecraft:stone", 0, "");
     final ScopeId scope = ScopeId.solo("solo");
-    final PlanStage stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
+    PlanStage stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
             Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+    void preferStation() {
+        stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
+                Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.of(new StationId("preferred-station")), Set.of(), Set.of());
+    }
     final PlanPolicy policy = new PlanPolicy(PlanMode.AUTO, Map.of(), false, false, false, List.of(CostTerm.MATERIAL, CostTerm.RECIPE_ID), "v1");
     final PlanRequest request;
     int planSeq; final List<String> calls = new ArrayList<>(); final List<String> evidence = new ArrayList<>();
@@ -35,6 +40,7 @@ final class DriverFixture {
     }
     final Plans plans = new Plans();
     boolean dispatchWait, advanceFails, collectUnconfirmed;
+    int failAdvanceTimes;
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
         public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
@@ -44,6 +50,10 @@ final class DriverFixture {
         }
         public MachineRun advance(MachineRun run, long tick) {
             calls.add("advance:" + run.phase()); seen.add(run); if (advanceFails) return null;
+            if (failAdvanceTimes > 0) { failAdvanceTimes--; return null; }
+            return next(run);
+        }
+        private MachineRun next(MachineRun run) {
             MachinePhase next = switch (run.phase()) {
                 case PREPARE -> MachinePhase.LOAD; case LOAD -> MachinePhase.CONFIGURE; case CONFIGURE -> MachinePhase.START;
                 case START -> MachinePhase.WAIT; case WAIT -> MachinePhase.COLLECT; case COLLECT -> MachinePhase.DRAIN;
@@ -51,6 +61,13 @@ final class DriverFixture {
             };
             return new MachineRun(run.runId(), run.stationId(), run.recipeRef(), run.batches(), next, run.claims(), run.outputOwner(),
                     run.expectedOutputs(), run.receivedOutputs(), run.receivedExtras(), run.startedTick());
+        }
+        public MachineRun finishSafely(MachineRun run, long tick) {
+            calls.add("finish:" + run.phase());
+            return switch (run.phase()) {
+                case WAIT, COLLECT, DRAIN, RELEASE -> next(run);
+                default -> run;
+            };
         }
         public CollectionResult collect(MachineRun run, OutputPolicy policy) {
             calls.add("collect");
@@ -60,7 +77,13 @@ final class DriverFixture {
         }
     }
     final Machines machines = new Machines();
-    final DriverPersistence.InMemory persistence = new DriverPersistence.InMemory();
+    static final class FailingStore implements DriverPersistence {
+        final DriverPersistence.InMemory delegate = new DriverPersistence.InMemory();
+        boolean failSave;
+        public Optional<Record> load(String orderId) { return delegate.load(orderId); }
+        public void save(Record record) throws Failure { if (failSave) throw new Failure("RTS-EXEC-025"); delegate.save(record); }
+    }
+    final FailingStore persistence = new FailingStore();
     final List<String> lifecycleCalls = new ArrayList<>();
     boolean rejectLifecycle;
     final DriverWiring.LifecycleBridge lifecycle = new DriverWiring.LifecycleBridge() {
@@ -116,6 +139,14 @@ final class MachineDriverContractTest {
         for (var component : DriverPersistence.Record.class.getRecordComponents())
             assertFalse(component.getType().getName().contains("Stage"), component.getName());
     }
+    @Test void preferredStationChangeIsReportedAsDeviationOnSamePlanGeneration() {
+        DriverFixture f = new DriverFixture(); f.preferStation(); String id = "order-deviation";
+        f.driveToComplete(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state());
+        assertTrue(f.seen.stream().allMatch(run -> run.stationId().equals("station-a")));
+        assertTrue(f.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-006:station_changed_within_same_generation")));
+        assertEquals(1, f.calls.stream().filter("submit"::equals).count(), "deviation does not edit or recompute the Plan");
+    }
     @Test void budgetExhaustedPreviewCallsNoSubmitNoMachineAndNoShortageExecution() {
         DriverFixture f = new DriverFixture(); f.previewStatus = PlanStatus.BUDGET_EXHAUSTED; String id = "order-budget";
         f.tick(id);
@@ -132,8 +163,10 @@ final class MachineDriverContractTest {
         assertTrue(f.calls.stream().filter("dispatch"::equals).count() >= 3); assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("advance:") || s.equals("collect")));
         assertTrue(f.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-005")));
         DriverFixture bad = new DriverFixture(); bad.advanceFails = true; String bid = "order-bad";
-        for (int i = 0; i < 4; i++) bad.tick(bid);
+        for (int i = 0; i < 90 && (!bad.persistence.load(bid).isPresent() || bad.persisted(bid).state() != OrderState.NEEDS_ATTENTION); i++) { bad.clock++; bad.tick(bid); }
         assertEquals(OrderState.NEEDS_ATTENTION, bad.persisted(bid).state()); assertEquals(0, bad.persisted(bid).confirmedProduced());
+        assertTrue(bad.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-016")));
+        assertTrue(bad.calls.stream().filter("submit"::equals).count() <= 11, "initial plan plus at most ten bounded replans");
         int calls = bad.calls.size(); bad.tick(bid); assertEquals(calls, bad.calls.size(), "attention state retries nothing");
         assertFalse(bad.lifecycleCalls.stream().anyMatch(s -> s.startsWith("completed")));
     }

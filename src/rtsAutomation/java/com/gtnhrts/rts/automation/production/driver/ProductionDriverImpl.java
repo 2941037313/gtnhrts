@@ -20,7 +20,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
     private final Map<String,Run> runs = new LinkedHashMap<>();
     private static final class Run {
         ProductionOrder order; Plan plan; List<StageRun> stages = List.of(); long waitingSince = -1L;
-        int runSequence; boolean pauseRequested;
+        int runSequence, replans; boolean pauseRequested;
+        boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Run(ProductionOrder order) { this.order = order; }
     }
     public ProductionDriverImpl(DriverWiring wiring) { this.wiring = Objects.requireNonNull(wiring, "wiring"); }
@@ -52,30 +53,43 @@ public final class ProductionDriverImpl implements ProductionDriver {
         return new ProductionOrder(p.orderId(), p.taskId(), p.entryId(), p.scope(), p.targetKey(), p.targetCount(),
                 produced, state, generation, p.baselineRef(), p.openedTick());
     }
-    private void persist(Run run) {
+    private void checkpoint(Run run) {
+        run.txActive = true; run.txOrder = run.order; run.txPlan = run.plan; run.txStages = run.stages; run.txWaitingSince = run.waitingSince;
+    }
+    private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
         for (StageRun stage : run.stages) for (Receipt r : stage.receipts())
             refs.add(new DriverPersistence.ReceiptRef(r.receiptId(), r.kind(), r.key(), r.expected(), r.observed(), r.status(), r.observedTick()));
-        try { wiring.persistence.save(new DriverPersistence.Record(run.order, refs)); }
+        try {
+            wiring.persistence.save(new DriverPersistence.Record(run.order, refs));
+            run.txActive = false; return true;
+        }
         catch (DriverPersistence.Failure | RuntimeException failure) {
+            if (run.txActive) {
+                run.order = run.txOrder; run.plan = run.txPlan; run.stages = run.txStages; run.waitingSince = run.txWaitingSince;
+                run.txActive = false;
+            }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
             wiring.evidence.emit(run.order.orderId(), "", code.matches("RTS-[A-Z]+-[0-9]{3}") ? code : "RTS-EXEC-025", "persistence_failed");
+            return false;
         }
     }
     private static boolean terminal(OrderState s) { return s == OrderState.COMPLETED || s == OrderState.FAILED || s == OrderState.CANCELLED; }
-    private boolean lifecycle(java.util.function.BiPredicate<String,Integer> never) { return false; }
     private void attention(Run run, String code, String reason, boolean queueFailed) {
         run.order = withState(run.order, OrderState.NEEDS_ATTENTION);
         wiring.evidence.emit(run.order.orderId(), "", code, reason); persist(run);
         if (queueFailed) wiring.lifecycle.failed(run.order.scope(), run.order.entryId(), run.order.orderId(), code);
     }
     @Override public void tick(String orderId) {
-        synchronized (this) { tickInternal(orderId); }
+        synchronized (this) {
+            Run run = run(orderId); if (run == null) return; checkpoint(run); tickInternal(run);
+        }
     }
-    private void tickInternal(String orderId) {
-        Run run = run(orderId); if (run == null) return; long tick = now();
+    private void tickInternal(Run run) {
+        String orderId = run.order.orderId(); long tick = now();
         if (terminal(run.order.state())) return;
-        if (run.order.state() == OrderState.PAUSED || run.order.state() == OrderState.NEEDS_ATTENTION) return;
+        if (run.order.state() == OrderState.PAUSED) { pausedTick(run, tick); return; }
+        if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
         if (run.order.state() == OrderState.RECOVERING) { run.plan = null; run.stages = List.of(); }
         if (run.plan == null) {
             if (!plan(run, tick)) return;
@@ -107,10 +121,15 @@ public final class ProductionDriverImpl implements ProductionDriver {
             run.waitingSince = -1L;
             String station = dispatch.stationId().orElseThrow();
             String runId = orderId + ":" + index + ":" + run.order.planGeneration() + ":" + (++run.runSequence);
+            Optional<PlanDeviation> deviation = Optional.empty();
+            if (spec.preferredStation().isPresent() && !spec.preferredStation().get().value().equals(station)) {
+                deviation = Optional.of(new PlanDeviation(spec.preferredStation().get().value(), station, "RTS-EXEC-006", tick));
+                wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-006", "station_changed_within_same_generation");
+            }
             MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), spec.batches(), MachinePhase.PREPARE,
                     List.of(), new OutputOwner(orderId, index, runId), Map.of(), Map.of(), Map.of(), tick);
             StageRun claimed = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.CLAIMED,
-                    Optional.of(station), Optional.empty(), Optional.of(machine), stage.receipts(), stage.retryCount());
+                    Optional.of(station), deviation, Optional.of(machine), stage.receipts(), stage.retryCount());
             replace(run, claimed);
             if (!wiring.lifecycle.executing(run.order.scope(), run.order.entryId(), orderId))
                 attention(run, "RTS-EXEC-030", "executing_callback_rejected", true);
@@ -122,11 +141,11 @@ public final class ProductionDriverImpl implements ProductionDriver {
         MachineRun before = stage.machineRun().get();
         if (before.phase() == MachinePhase.DONE) { collect(run, index, stage, spec, before, tick); return; }
         MachineRun advanced = wiring.machines.advance(before, tick);
-        if (advanced == null) { attention(run, "RTS-EXEC-025", "machine_advance_failed", true); return; }
+        if (advanced == null) { if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick); return; }
         StageState mapped = mapPhase(advanced.phase());
         if (advanced.phase() == MachinePhase.FAILED) {
             replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
-            attention(run, "RTS-EXEC-025", "machine_failed_evidence_retained", true); return;
+            if (tryReplan(run, tick, "machine_failed")) plan(run, tick); else return; return;
         }
         replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapped, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
         if (advanced.phase() == MachinePhase.DONE) collect(run, index, stage, spec, advanced, tick); else persist(run);
@@ -138,10 +157,38 @@ public final class ProductionDriverImpl implements ProductionDriver {
             case DONE -> StageState.COLLECTING; case FAILED -> StageState.FAILED;
         };
     }
+    /** Pause/emergency only finishes an already-touched run through host finishSafely; never dispatches. */
+    private void pausedTick(Run run, long tick) {
+        if (run.plan == null) return;
+        for (StageRun stage : run.stages) {
+            if (stage.machineRun().isEmpty()) continue;
+            MachineRun before = stage.machineRun().get();
+            if (before.phase() == MachinePhase.DONE || before.phase() == MachinePhase.FAILED) continue;
+            MachineRun safe = wiring.machines.finishSafely(before, tick);
+            if (safe == null) { attention(run, "RTS-EXEC-027", "safe_finish_unconfirmed", false); return; }
+            if (safe.phase() == before.phase()) return;
+            StageState mapped = mapPhase(safe.phase());
+            StageRun updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapped,
+                    stage.assignedStation(), stage.deviation(), Optional.of(safe), stage.receipts(), stage.retryCount());
+            replace(run, updated);
+            if (safe.phase() == MachinePhase.FAILED) { attention(run, "RTS-EXEC-027", "safe_finish_failed_evidence_retained", false); return; }
+            if (safe.phase() == MachinePhase.DONE) collect(run, stage.stageIndex(), updated, run.plan.stages().get(stage.stageIndex()), safe, tick);
+            else persist(run);
+            return;
+        }
+    }
+    private boolean tryReplan(Run run, long tick, String reason) {
+        if (run.replans >= ReplanTrigger.ORDER_REPLANS) { attention(run, "RTS-EXEC-016", "replan_budget_exhausted", true); return false; }
+        run.replans++; run.plan = null; run.stages = List.of(); run.waitingSince = -1L;
+        run.order = withState(run.order, OrderState.RECOVERING);
+        wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-006", "replan_" + reason);
+        return true;
+    }
     private void replace(Run run, StageRun updated) {
         List<StageRun> next = new ArrayList<>(run.stages); next.set(updated.stageIndex(), updated); run.stages = List.copyOf(next);
     }
     private boolean plan(Run run, long tick) {
+        OrderState priorState = run.order.state();
         Optional<PlanRequest> request = wiring.requests.latest(run.order, tick);
         if (request == null || request.isEmpty()) { wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-001", "plan_request_missing"); if (run.order.state() != OrderState.PLANNING) run.order = withState(run.order, OrderState.PLANNING); persist(run); return false; }
         Plan preview;
@@ -165,7 +212,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.plan = submitted; run.stages = sequencer.planStages(submitted, run.order.state());
         int generation = Math.max(0, (int) Math.min(Integer.MAX_VALUE, submitted.generation()));
         run.order = withProgress(run.order, run.order.confirmedProduced(), OrderState.RUNNING, generation);
-        if (!wiring.lifecycle.opened(run.order.scope(), run.order.entryId(), run.order.orderId()))
+        if (run.replans == 0 && priorState == OrderState.PLANNING && !wiring.lifecycle.opened(run.order.scope(), run.order.entryId(), run.order.orderId()))
             { attention(run, "RTS-EXEC-030", "order_binding_rejected", true); return false; }
         persist(run); return false;
     }
@@ -181,7 +228,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
             int produced = (int) Math.min(run.order.targetCount(), (long) run.order.confirmedProduced() + decision.confirmedDelta());
             StageRun done = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE, stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
             replace(run, done);
-            run.order = withProgress(run.order, produced, OrderState.RUNNING, run.order.planGeneration());
+            run.order = withProgress(run.order, produced, run.order.state() == OrderState.PAUSED ? OrderState.PAUSED : OrderState.RUNNING, run.order.planGeneration());
             if (decision.confirmedDelta() > 0L && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
                 { attention(run, "RTS-EXEC-030", "progress_callback_rejected", true); return; }
             persist(run);
@@ -198,21 +245,21 @@ public final class ProductionDriverImpl implements ProductionDriver {
     }
     @Override public void pause(String orderId) {
         synchronized (this) {
-            Run run = run(orderId); if (run == null) return; PauseResumePolicy.Decision d = pauses.pause(run.order);
+            Run run = run(orderId); if (run == null) return; checkpoint(run); PauseResumePolicy.Decision d = pauses.pause(run.order);
             if (d.accepted()) { run.pauseRequested = true; run.order = withState(run.order, d.nextState()); persist(run); }
             else if (!d.code().isEmpty() && !d.code().equals("RTS-EXEC-028")) wiring.evidence.emit(orderId, "", d.code(), "pause_rejected");
         }
     }
     @Override public void resume(String orderId) {
         synchronized (this) {
-            Run run = run(orderId); if (run == null) return; PauseResumePolicy.Decision d = pauses.resume(run.order);
+            Run run = run(orderId); if (run == null) return; checkpoint(run); PauseResumePolicy.Decision d = pauses.resume(run.order);
             if (!d.accepted()) { if (!d.code().isEmpty()) wiring.evidence.emit(orderId, "", d.code(), "resume_rejected"); return; }
             run.pauseRequested = false; run.order = withState(run.order, run.plan == null ? OrderState.RECOVERING : OrderState.RUNNING); persist(run);
         }
     }
     @Override public void emergencyStop(String orderId) {
         synchronized (this) {
-            Run run = run(orderId); if (run == null) return; PauseResumePolicy.Decision d = pauses.emergencyStop(run.order);
+            Run run = run(orderId); if (run == null) return; checkpoint(run); PauseResumePolicy.Decision d = pauses.emergencyStop(run.order);
             if (d.accepted()) { run.pauseRequested = true; run.order = withState(run.order, OrderState.NEEDS_ATTENTION); wiring.evidence.emit(orderId, "", d.code(), "emergency_stop_new_actions_halted"); persist(run); }
         }
     }
@@ -220,6 +267,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         synchronized (this) {
             Run run = run(orderId);
             if (run == null) return new CancelReport(List.of(), List.of(), List.of(), List.of(), false);
+            checkpoint(run);
             List<String> outstanding = new ArrayList<>(wiring.machines.outstandingOrders(orderId));
             DriverCancelPolicy.Decision d = cancels.cancel(run.order, new DriverCancelPolicy.Facts(run.stages,
                     wiring.machines.releasedClaims(orderId), List.of(), outstanding, List.of()));

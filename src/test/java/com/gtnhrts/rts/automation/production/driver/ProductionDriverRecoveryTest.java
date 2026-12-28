@@ -12,13 +12,15 @@ final class ProductionDriverRecoveryTest {
     @Test void pauseHaltsDispatchAndRetainsInFlightThenResumeContinuesWithoutRestartOrReplay() {
         DriverFixture f = new DriverFixture(); String id = "order-pause";
         tickUntil(f, id, f.driver, "advance:WAIT");
-        assertEquals(OrderState.RUNNING, f.persisted(id).state()); int calls = f.calls.size(); int collects = (int) f.calls.stream().filter("collect"::equals).count();
+        assertEquals(OrderState.RUNNING, f.persisted(id).state()); int machineActions = (int) f.calls.stream().filter(s -> s.startsWith("advance:") || "dispatch".equals(s)).count(); int collects = (int) f.calls.stream().filter("collect"::equals).count();
         f.driver.pause(id); assertEquals(OrderState.PAUSED, f.persisted(id).state());
-        f.clock++; f.tick(id); f.tick(id);
-        assertEquals(calls, f.calls.size(), "paused driver neither dispatches nor replays in-flight actions");
-        assertEquals(OrderState.PAUSED, f.persisted(id).state()); assertEquals(collects, f.calls.stream().filter("collect"::equals).count());
+        for (int i = 0; i < 6; i++) { f.clock++; f.tick(id); }
+        assertEquals(machineActions, f.calls.stream().filter(s -> s.startsWith("advance:") || "dispatch".equals(s)).count(), "paused driver issues no new machine phases or dispatch");
+        assertTrue(f.calls.stream().anyMatch(s -> s.startsWith("finish:")), "already-touched run safely finishes through neutral seam");
+        assertEquals(OrderState.PAUSED, f.persisted(id).state()); assertEquals(5, f.persisted(id).confirmedProduced(), "confirmed collection counts while paused but order stays paused");
+        assertEquals(collects + 1, f.calls.stream().filter("collect"::equals).count());
         f.driver.resume(id); assertEquals(OrderState.RUNNING, f.persisted(id).state());
-        f.driveToComplete(id); assertEquals(OrderState.COMPLETED, f.persisted(id).state()); assertEquals(5, f.persisted(id).confirmedProduced());
+        f.clock++; f.tick(id); assertEquals(OrderState.COMPLETED, f.persisted(id).state()); assertEquals(5, f.persisted(id).confirmedProduced());
         assertEquals(1, f.calls.stream().filter("submit"::equals).count(), "pause/resume keeps the same plan, not replan");
         assertEquals(1, f.calls.stream().filter("collect"::equals).count(), "collection happened once after resume");
     }
@@ -72,5 +74,27 @@ final class ProductionDriverRecoveryTest {
             assertFalse(rc.getType().getName().contains("Stage"), rc.getName());
         }
         assertEquals(2, DriverPersistence.Record.class.getRecordComponents().length, "record contains only ProductionOrder + receipt refs");
+    }
+    @Test void failedMachineReplansWithinBoundWithFreshPlanGenerationAndNewRunId() {
+        DriverFixture f = new DriverFixture(); f.failAdvanceTimes = 1; String id = "order-replan";
+        f.driveToComplete(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state()); assertEquals(5, f.persisted(id).confirmedProduced());
+        assertEquals(2, f.calls.stream().filter("preview"::equals).count()); assertEquals(2, f.calls.stream().filter("submit"::equals).count());
+        assertEquals(2, f.persisted(id).planGeneration());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-006:replan_machine_advance_unconfirmed")));
+        assertTrue(f.seen.stream().anyMatch(r -> r.runId().startsWith(id + ":0:2:")));
+        assertTrue(f.evidence.stream().noneMatch(s -> s.startsWith("RTS-EXEC-016")), "first retry remains inside frozen budget");
+        assertEquals(1, f.calls.stream().filter("collect"::equals).count());
+    }
+    @Test void persistenceFailureRollsBackMemoryAndNextTickRetriesSameTransition() {
+        DriverFixture f = new DriverFixture(); String id = "order-persist-fail";
+        f.clock++; f.tick(id); assertEquals(OrderState.RUNNING, f.persisted(id).state());
+        f.persistence.failSave = true; f.clock++; f.tick(id);
+        assertTrue(f.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-025:persistence_failed")));
+        assertTrue(f.seen.isEmpty(), "failed first persist must not dispatch after rollback");
+        f.persistence.failSave = false; f.clock++; f.tick(id);
+        assertTrue(f.seen.isEmpty(), "PENDING->READY transition is repeated once; no premature dispatch");
+        assertEquals(0, f.calls.stream().filter("dispatch"::equals).count());
+        f.clock++; f.tick(id); assertEquals(1, f.calls.stream().filter("dispatch"::equals).count());
     }
 }
