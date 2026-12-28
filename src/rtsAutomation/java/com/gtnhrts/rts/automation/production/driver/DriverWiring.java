@@ -4,6 +4,7 @@ import com.gtnhrts.rts.api.ledger.ReservationLedger;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.automation.production.queue.QueueDriverCallbacks;
+import com.gtnhrts.rts.automation.production.ae2.Ae2RequestPort;
 import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import java.util.*;
 import java.util.function.LongSupplier;
@@ -24,11 +25,15 @@ public final class DriverWiring {
         boolean failed(ScopeId scope, String entryId, String orderId, String reasonCode);
         boolean cancelled(ScopeId scope, String entryId, String orderId, boolean partialOrUnconfirmed);
     }
+    @FunctionalInterface public interface Ae2Continuation {
+        Optional<Ae2Request> continueRequest(String originalId, String nextRequestId, String nextTerminalRef, boolean automatic);
+    }
     public final PlanService plans; public final DriverMachinePort machines; public final DriverPersistence persistence;
     public final DriverEvidenceSink evidence; public final OrderSource orders; public final RequestSource requests;
     public final LifecycleBridge lifecycle; public final LongSupplier ticker;
     public QueueService queue; public PortScheduler portScheduler; public Ae2Port ae2; public LpPort lp; public ReservationLedger ledger;
     public PortClaimScheduler portClaims;
+    public Ae2Continuation ae2Continuation;
     public DriverWiring(PlanService plans, DriverMachinePort machines, DriverPersistence persistence,
             DriverEvidenceSink evidence, OrderSource orders, RequestSource requests, LifecycleBridge lifecycle, LongSupplier ticker) {
         this.plans = Objects.requireNonNull(plans, "plans"); this.machines = Objects.requireNonNull(machines, "machines");
@@ -39,8 +44,12 @@ public final class DriverWiring {
     public DriverWiring withQueue(QueueService value) { this.queue = value; return this; }
     public DriverWiring withPorts(PortScheduler ports, Ae2Port ae2, LpPort lp, ReservationLedger ledger) {
         this.portScheduler = ports; if (ports instanceof PortClaimScheduler actual) this.portClaims = actual;
+        if (ae2 instanceof Ae2RequestPort actualAe2)
+            this.ae2Continuation = (originalId, nextRequestId, nextTerminalRef, automatic) ->
+                    actualAe2.continueRequest(originalId, nextRequestId, nextTerminalRef, automatic);
         this.ae2 = ae2; this.lp = lp; this.ledger = ledger; return this;
     }
+    public DriverWiring withAe2Continuation(Ae2Continuation value) { this.ae2Continuation = value; return this; }
     public DriverWiring withPortClaims(PortClaimScheduler actual) {
         this.portClaims = actual; this.portScheduler = actual; return this;
     }

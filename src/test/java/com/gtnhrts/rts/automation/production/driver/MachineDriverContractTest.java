@@ -367,12 +367,14 @@ final class RecordingAe2Port implements Ae2Port {
 }
 final class RecordingLpPort implements LpPort {
     int submits, polls; boolean hidden;
+    boolean rejectOutstanding;
     LpOrder current, draft;
     public LpOrder submit(LpOrder value) {
+        if (rejectOutstanding) return value;
         submits++; if (submits == 1) { draft = value; current = copy(value, LpOrderState.SUBMITTED, value.remaining(), 1L); }
         return current;
     }
-    public LpOrder poll(String orderId) { polls++; return hidden ? null : current; }
+    public LpOrder poll(String orderId) { polls++; return hidden || current == null ? null : current; }
     void set(LpOrderState state, int remaining) { current = copy(current, state, remaining, current.lastConfirmedTick() + 1); }
     private static LpOrder copy(LpOrder value, LpOrderState state, int remaining, long confirmedTick) {
         return new LpOrder(value.orderId(), value.worldKey(), value.playerKey(), value.itemKey(), remaining,
@@ -863,9 +865,6 @@ final class MachineDriverContractTest {
         assertEquals(1, fake.submits, "unknown poll never resubmits");
         assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
         fake.hidden = false;
-        fake.set(Ae2RequestState.PARTIAL, 2); f.clock++; f.tick(id);
-        assertEquals(1, fake.submits);
-        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "PARTIAL AE2 is not completion");
         fake.set(Ae2RequestState.CONFIRMED, 5); f.clock++; f.tick(id);
         assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
         assertEquals(1, fake.submits);
@@ -1118,5 +1117,78 @@ final class MachineDriverContractTest {
         for (int i = 0; i < 6; i++) { f.clock++; f.tick(id); }
         assertEquals(submits, f.calls.stream().filter("submit"::equals).count(), "STALE preview is not adopted as executable plan");
         assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+    }
+    @Test void ae2WindowInterruptedKeepsPollingAndPartialContinuesOnceWithoutResubmit() {
+        DriverFixture f = new DriverFixture(); RecordingAe2Port fake = new RecordingAe2Port(); String id = "order-ae2-hotfix";
+        f.ae2Drafts.put(f.stage, new Ae2Request("ae2-1", id, "stage-0", null, Ae2RequestKind.WITHDRAW_EXISTING,
+                "grid", "terminal", DriverFixture.STONE.canonical(), 5, 0, Ae2RequestState.DRAFT, 0L, "draft"));
+        f.wiring.withPorts(null, fake, null, null);
+        for (int i = 0; i < 16; i++) { f.clock++; f.tick(id); }
+        int polls = fake.polls;
+        fake.set(Ae2RequestState.WINDOW_INTERRUPTED, 0); f.clock++; f.tick(id);
+        assertNotEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(fake.polls > polls, "WINDOW_INTERRUPTED is polled again like P071 pollInFlight");
+        assertTrue(f.evidence.stream().noneMatch(s -> s.contains("ae2_request_WINDOW_INTERRUPTED")), f.evidence.toString());
+        fake.set(Ae2RequestState.CONFIRMED, 5); f.clock++; f.tick(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+
+        DriverFixture c = new DriverFixture(); RecordingAe2Port cf = new RecordingAe2Port(); String cid = "order-ae2-continuation";
+        c.ae2Drafts.put(c.stage, new Ae2Request("ae2-1", cid, "stage-0", null, Ae2RequestKind.WITHDRAW_EXISTING,
+                "grid", "terminal", DriverFixture.STONE.canonical(), 5, 0, Ae2RequestState.DRAFT, 0L, "draft"));
+        List<String> continued = new ArrayList<>();
+        c.wiring.withPorts(null, cf, null, null).withAe2Continuation((originalId, nextId, terminalRef, automatic) -> {
+            continued.add(originalId + "->" + nextId + ":" + automatic + ":" + terminalRef);
+            Ae2Request next = new Ae2Request(nextId, cid, "stage-0", originalId, Ae2RequestKind.WITHDRAW_EXISTING,
+                    "grid", terminalRef, DriverFixture.STONE.canonical(), 3, 0, Ae2RequestState.SUBMITTED, 1L, "continued");
+            cf.current = next;
+            return Optional.of(next);
+        });
+        for (int i = 0; i < 16; i++) { c.clock++; c.tick(cid); }
+        cf.set(Ae2RequestState.PARTIAL, 2); c.clock++; c.tick(cid); c.clock++; c.tick(cid);
+        assertEquals(List.of("ae2-1->ae2-1.r:true:terminal"), continued, c.evidence.toString());
+        assertEquals(1, cf.submits, "continuation never resubmits original AE2 request");
+        assertNotEquals(OrderState.NEEDS_ATTENTION, c.persisted(cid).state(), c.evidence.toString());
+        assertNotEquals(OrderState.COMPLETED, c.persisted(cid).state());
+        cf.set(Ae2RequestState.CONFIRMED, 3); c.clock++; c.tick(cid);
+        assertEquals(OrderState.COMPLETED, c.persisted(cid).state(), c.evidence.toString());
+
+        DriverFixture n = new DriverFixture(); RecordingAe2Port nf = new RecordingAe2Port(); String nid = "order-ae2-partial-no-continuation";
+        n.ae2Drafts.put(n.stage, new Ae2Request("ae2-1", nid, "stage-0", null, Ae2RequestKind.CRAFT_REQUEST,
+                "grid", "terminal", DriverFixture.STONE.canonical(), 5, 0, Ae2RequestState.DRAFT, 0L, "draft"));
+        n.wiring.withPorts(null, nf, null, null);
+        for (int i = 0; i < 16; i++) { n.clock++; n.tick(nid); }
+        nf.set(Ae2RequestState.PARTIAL, 2); n.clock++; n.tick(nid); int nPolls = nf.polls; n.clock++; n.tick(nid);
+        assertEquals(OrderState.NEEDS_ATTENTION, n.persisted(nid).state(), n.evidence.toString());
+        assertTrue(n.evidence.stream().anyMatch(s -> s.contains("ae2_continuation_unavailable")), n.evidence.toString());
+        assertEquals(nPolls, nf.polls, "PARTIAL without host continuation fails closed instead of polling forever");
+    }
+    @Test void lpOutstandingSubmitReturningRecordedFailsClosedWithoutPollingUnregisteredOrder() {
+        DriverFixture f = new DriverFixture(); RecordingLpPort fake = new RecordingLpPort(); fake.rejectOutstanding = true;
+        String id = "order-lp-outstanding-hotfix"; GridPos table = new GridPos(0, 0, 0);
+        f.lpDrafts.put(f.stage, new LpOrder("lp-1", "world", "player", DriverFixture.STONE.canonical(), 5, table,
+                LpOrderState.RECORDED, 0L, 0L, "orders/lp-1.order"));
+        f.wiring.withPorts(null, null, fake, null);
+        for (int i = 0; i < 8; i++) { f.clock++; f.tick(id); }
+        assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("RTS-EXEC-023") && s.contains("lp_submit_outstanding_unregistered")), f.evidence.toString());
+        assertEquals(0, fake.polls, "unregistered RECORDED draft is never polled");
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        int polls = fake.polls; f.clock++; f.tick(id); assertEquals(polls, fake.polls);
+    }
+    @Test void p078MultipleAssignmentsBuildMatchingParallelSlicesPerStationBatchCount() {
+        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true;
+        String id = "order-p078-multi-assignment";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 4, Map.of(DriverFixture.STONE, 8),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        driveP067(f, id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size(), "one MachineRun per SiteDispatcher assignment");
+        assertEquals(Set.of(2), prepares.stream().map(MachineRun::batches).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of("s-first", "s-second"), prepares.stream().map(MachineRun::stationId).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1L, prepares.stream().map(MachineRun::startedTick).distinct().count(), "assigned stations run in parallel");
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-first:batches=2")), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-second:batches=2")), f.evidence.toString());
+        assertTrue(f.calls.stream().noneMatch("dispatch"::equals));
     }
 }
