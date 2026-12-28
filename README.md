@@ -1,170 +1,68 @@
-# GTNH RTS Commander (`gtnhrts`)
+# GTNH RTS Commander (`gtnhrts`) — R2 工程状态与使用入口
 
-> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & ore prospecting for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.x** (Java 17–26).
-> 面向 **GT: New Horizons 2.9.x**（Java 17–26）的纯客户端 RTS 自动化指挥、多阶段合成、3D 上帝视角建造与种子雷达模组。
+> **先看状态**：本仓库是 GTNH 2.9.x / Minecraft 1.7.10 纯客户端模组的 **R2 工程候选**。`VERSION` 仍为 `0.1.15.1`，**`0.2.0.0` 尚未发布、未打包、未安装、未打标签**。P147 的 S01–S18 实机验收证据全部 `NOT_RUN`（0/18），发布建议仍是 **NO-GO / 未验证**；逻辑测试通过不等于实机通过。详见 [验收 README](docs/r2/acceptance/README.md)、[支持矩阵](docs/r2/acceptance/support-matrix.md)、[已知限制](docs/r2/known-limits.md) 与 [安全签核](docs/r2/security/release-signoff.md)。
 
-[![Build & Test](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
-[![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](LICENSE)
+## 运行环境
 
----
+- GTNH 2.9.x（Minecraft 1.7.10 / Forge），纯客户端；不需要服务端组件。
+- 构建/测试使用 JDK 17–26（Gradle 工具链以仓库配置为准）；运行游戏使用该实例既定 Java。
+- 只有单 JAR：`gtnhrts`（`mcmod.info` 仅保留 `gtnhrts` 条目，P146 已清理旧入口/旧 rtsbuilding 条目）。旧 `0.1.x` 入口、类、配置与说明已归档，仅见 git 历史与历史发布说明；不再作为当前行为承诺。
 
-## 核心特性 / Key Features
+## 安装、更新与回退（操作手册，非已演练记录）
 
-- **纯客户端免服务端依赖**：无任何服务端类/发包耦合，所有自动化均通过原版玩家点击与界面协议完成。
-- **多阶段全自动合成调度（Production Planner & Queue）**
-  - 支持可解析的 GT5u 单方块和多方块配方、工作台、熔炉、匠魂加工和 Railcraft 焦炉。装配线不开放自动下单。电路组装线和细菌培养缸需要预先配置控制器，无法确认时会停止投料。
-  - 直接调度的 GT 多方块收齐主产物后，会逐个检查本单关联的输出总线，收取余料和副产物，确认空槽后再释放机器。同一总线只查一次，背包满会先尝试卸货。相邻箱子只按本单增量取货。独立绑定的产线沿用自己的端口规则。
-  - 单方块岩破机读取实际配方，支持带电路、每轮消耗一件输入物的路线，放料前核对上下和四周方块。树场需要一个独立输入总线、输出总线和预先放好普通树苗的控制器。每轮投入工具，检测到启动或等待 40 tick 后收回。按实际收货量决定是否再投。暂不自动处理林业基因树苗和无耗材连续造石。
-  - 机器容量造成的分块可以独立调度。超过 2,048 道原始工序时请拆单。概率产物按实际收货量结算。概率消耗优先按每批都消耗备料，备料不足且有其他固定消耗限制批数时可按估算值规划，实际消耗较多时需补料。
-  - 对 GT 要求精确 NBT 的已登记带标签物品核对标签。自定义工作台配方需有静态产物、可识别的材料和明确布局。工作台工具按库存中可读的剩余耐久估算，执行时仍需核对实际工具。
-  - 匠魂熔液订单按可用冶炼炉内的存量计数。焦炉剩余不足一桶的杂酚油需要能部分装液的容器。共墙机器独立进液时，如果无法按整单元分配，会减少同时进料的控制器数量。
-  - 排队列表按存档或服务器保存到游戏实例的 `config/gtnhrts/queues/<世界标识>.json`，包含数量、顺序、手选配方和工具升级选择。重进后保留队列，启动时重新核对库存和剩余任务。
-  - AE2 多个终端优先按可读取的网络身份去重。读不到时用相同库存或短时间内仅有少量差异的大库存估算。两个独立网络的库存十分接近时可能被合并，同一网络变化很大时仍可能重复计数。网络繁忙或权限受限时可刷新终端。
-  - 运行中可追加独立订单，开启队列后自动衔接。预览和轮到该单时核对材料，执行中按实际库存复核。熔炉按 GTNH 燃烧时间计算，开窗后核对起炉燃料。匠魂冶炼炉需准备燃料，配方树不包含自动制造燃料的步骤。
-  - AE2 通过后台打开已绑定的无线终端并等待库存同步来读写物品，需要可用电量、网络覆盖及权限。
-  - 结构预览和批量投影支持可解析的 GT5u 控制器及内置的 Railcraft 模板，暂不支持匠魂冶炼炉结构。外壳占位需要核对仓室、线圈及朝向。StructureLib 生存自动建造另需全息投影仪、无线 AE2 和材料，投影入队后仍需确认结构成型。
-- **新版合成树与基地总览**
-  - 合成树使用不同节点和连线区分固体、液体、气体与加工工序，支持分支收放、重复材料跳转、路径高亮、缩放平移和按机器选择配方。
-  - 基地总览集中展示生产队列、常用样板、基地统计和机器实况，支持快捷下单、查看缺料或缺机器原因以及窄窗口分页。
-- **实时任务诊断灵动岛**
-  - 显示当前工序、操作目标、阻塞原因、处理建议、收料进度以及机器和端口状态，区分等待、自动重试、手动暂停、订单暂停和未完成，并同步显示在配方树底部。
-- **NEI 深度联动**
-  - 配方界面 `[R]` 按钮在 NEI 上层直接弹出轻量化选数浮窗；支持直接钉选指定机器配方、快捷加入队列。
-- **3D RTS 上帝视角建造（内置 Hcrab / RTSbuilding）**
-  - 按下并松开 `G` 切换俯视。单格右键沿命中面追加投影。可展开整机或已选蓝图用右键钉选，按 `R` 旋转，再次右键或按 `Enter` 确认，按 `Esc` 取消。默认 `P` 控制自动任务，`Shift+P` 急停。隐藏投影时，已排队建造仍受自动建造开关控制。
-  - 电力高炉预览使用白铜线圈和 LV 消声仓，真空冷冻机采用防冻机械方块。橙色位置用外壳占位，请按产线需要安排仓室。整批存在位置冲突时不会覆盖旧任务。
-  - 拆除队列按维度、方块、元数据和 GT 机型复核目标。默认避开已识别的范围工具。暂停拆除会中断当前操作，无法撤回已经送达服务器的点击。被动保护可阻止拆除，普通仓储名单决定取料权限。
-  - 框选仓储白名单后，如需只用名单内的普通箱，请在工作区选择白名单模式，再在终端巡查仓库。新建被动产线先隔离区域。手持产物样品对准区内独立输出箱，打开产线页点 `+` 绑定。重划区域保留原有配置。
-- **生态与辅助子系统**
-  - **CropsNH 农业育种 & 林业/Gendustry 养蜂**、**Thaumcraft 4 研究台自动解题**。
-  - **匠魂定制工坊**优先升级手持或背包中的旧工具，只制作需要更换的部件，也可选择新造。
-  - **矿脉和油田雷达**核对 RWG 与 RWG2 地形，结合已探明的矿种和高度复核预测。油田预测需要完整世界种子。
-  - **本地 HTTP+JSON AI API（端口 `127.0.0.1:25575`）**：参见 [UI_API_REFERENCE.md](UI_API_REFERENCE.md)。
+本仓库**不会自动下载、自动更新或自动替换 JAR**，当前也**未执行真实打包/安装/回退**：
 
----
+- 正式候选须先通过 P148 发布门禁与 P149 打包校验；当前 `VERSION=0.1.15.1` 不是 `0.2.0.0` 发布候选。
+- 仅当用户明确要求安装时，按 [安装、卸载与回退](docs/r2/operations/install-uninstall-rollback.md) 在已确认的 GTNH 实例手动操作：停游戏、让游戏进程自然退出、备份旧 JAR、校验 SHA-256、只保留一个启用的 `gtnhrts` JAR。脚本不杀进程、不改启动器。
+- 卸载只移出本模组 JAR，保留 `config/gtnhrts/**`、`config/gtnhrts/r2/**`、蓝图与存档；不得自动清理数据或密钥。
+- 数据备份/恢复见 [数据备份与恢复](docs/r2/operations/backup-and-restore.md)，玩家操作见 [玩家指南](docs/r2/operations/player-guide.md)。回退使用上一版 JAR + 对应数据备份，不把新数据强行降级给旧版读写。
+- 旧数据只读导入，不覆盖源文件；操作与安全边界见 [迁移指南](docs/r2/operations/migration-guide.md)。坏数据保留原件，不确定时不要覆盖或删除。
 
-## 让 CropsNH 按目标育种
+## 游戏入口与模块
 
-1. 打开 **农业 · 养蜂 · TC4 → CropsNH**。在 **农田** 里用 **3D 框选** 指定范围，或者站在平地上点 **脚下 7×7**。选择作物架所在的高度。每个世界和维度分别保存选择。
-2. 勾选允许使用的田，点名称可设优先田。只给一块田也能按顺序育种。圈进来的土地会用于建田，程序可能更换土壤、挖开下层或开挖水坑，请把建筑和展示作物留在范围外。
-3. 选择目标作物，打开 **排田** 查看亲本、预计轮次和材料。默认 **获取新品种**，点 **开始育种** 后会自动补前置，收到目标种子即停。也可选 **杂交并提属性**、**仅提属性** 或 **批量繁殖**。后两项需要已有原种或植株，批量数量指背包里的目标总数。
-4. 保持农田区块加载，备好作物架、园艺铲和背包空位。按提示补齐缺少的种子、土壤或关键方块。光照不合适时需要调整遮光或照明。**暂停并保存** 可以恢复，**停止** 会清除任务进度。
+- `B`：指挥台；`G`：俯视建造视图；`P`：暂停/继续；`Shift+P`：急停；`/rts2 status`、`/rts2 stop` 提供无 UI 兜底。文本输入框/IME 聚焦时按键与字符属于输入，不应触发全局快捷键（真实实机/IME 行为未验收）。
+- 标准模块：automation（生产/任务/队列）、architect（蓝图/结构/投影/布线/施工）、ui（UI 运行时/页面/覆盖层）。
+- 可选模块（默认关闭、缺前置模组显示 `UNAVAILABLE`、禁用不删数据）：exploration、seed、crops、bees、research、quest、ai、devtools。实际可用性以模块探测与支持矩阵为准，未实机验证。
+- 团队协作/服务端增强（D01–D07）为 **EXPLICITLY DEFERRED**，不是 2.0 可选能力；不开放 P2P/服务端网络，不提供服务端安装。
 
-例如要培育盆栽橡胶树，可从盆栽橡树、藤蔓和南瓜开始。有两块田但只有一袋盆栽橡树时，会先扩种，再分别培育盆栽丛林树和盆栽云杉，最后用这两种亲本杂交。程序每轮都核对背包、可访问的仓储和已选田里的植株，种子库里的历史记录只供查询。
+## AI 与安全边界
 
-作物架下第一层 `Y-1` 是土壤，第二层 `Y-2` 是关键方块。每株亲本和中间杂交位分别检查。例如铁齿蕨可以用石质土壤，下方还需铁类方块。固定配方仍可能出现亲本扩散。突变池的产物随机，同品种两株也能参与。低抗性作物用强化园艺铲可能需要多次收获才会掉种。带刺作物附近请留出安全空地供角色离开。
+- R2 AI 默认关闭（`enabled=false`），仅本机 loopback；启用后需要 token，工具动作走显式审批与取消；仅取消未发送动作，不重放未确认动作。
+- 旧 v0.1 `RtsUiApi.ai()` / 本地 HTTP 25575 是旧接口说明，已不再作为当前 API；见 [UI API 参考（R2 重定向）](UI_API_REFERENCE.md) 与 [C08 安全契约](docs/r2/contracts/C08-AI、HTTP与扩展模块安全契约.md)、[P150 安全签核](docs/r2/security/release-signoff.md)。
+- 不宣称“绝对安全”，不把未启用/未接线的 AI 组件当作已集成能力；不要提交 token/密钥/玩家数据。
 
-开发者可查看[育种调用顺序与回归场景](docs/crops.md)。
+## 构建与验证（只读说明）
 
-## 用外置箱批量加工
-
-在 **产线管理** 中选择 **外置 IO**，点 **3D 绑定外置 IO**。依次左键点选机器或多方块控制器、输入箱、输出箱，按 Enter 保存。右键撤回上一次点选。要换一个箱子，在原产线上点 **绑定 IO**，再点对应的按钮重新选址。
-
-```text
-输入箱（蓝） → 物品管道、Ender IO 导管或漏斗 → 机器（紫） → 输出箱（绿）
+```powershell
+.\gradlew.bat rtsPureTest --console=plain
+.\gradlew.bat r2Test --console=plain
+.\gradlew.bat r2Check --offline --no-daemon --console=plain
 ```
 
-- 支持 GT 单方块、GT 多方块控制器和普通熔炉。两个箱子可以离机器一段距离，但玩家必须能走到并打开它们。大箱子的两半算一个箱子。
-- 先接好运输方向、抽取、过滤和供能。熔炉燃料、常驻模具、电路设置和流体管路由玩家安排。建议先手动放一份原料，确认成品能送到输出箱。
-- 订单分配到绑定的机器后，角色先核对输出箱里的旧货，再去输入箱投料。输入箱满了会稍后补料。机器加工和管道运输期间会间隔验货，收到足量成品才完成工序。
-- 给每台机器留独立的输入箱和输出箱。运行中不要让其他产线向同一个输出箱送同名成品，也不要让其他管道抽走成品，否则仅凭箱内数量无法区分货物归属。
+开发者架构、source set、模块开发、测试分层、数据/诊断/排障与 PR 流程见 [DEVELOPMENT.md](DEVELOPMENT.md)。非 ASCII 路径的环境请先按 [开发指南](DEVELOPMENT.md) 使用纯 ASCII 镜像；不要将 Gradle 缓存或完整源码镜像提交到 git worktree。
 
-## 通过 LogisticsPipes 请求桌取料
+## 数据、迁移与诊断
 
-在 `config/gtnhrts.cfg` 的 `scanner` 分组设置 `B:useLpRequestTable=true`，重启客户端。默认关闭，只建议在自己管理的管网中开启。
+- R2 新数据根：`config/gtnhrts/r2/`；旧配置/旧数据源只读，不在导入中修改源；失败保留原件与现场。
+- 新数据按 C09 DataStore 信封/校验/备份策略处理；损坏按真实 `load`/隔离语义，不把坏文件当空数据覆盖。
+- 诊断/脱敏/隐私边界见 [已知限制](docs/r2/known-limits.md) 与 [C09](docs/r2/contracts/C09-数据、作用域与迁移契约.md)；不向日志输出原始 NBT、异常栈或密钥。
 
-- 把供货管道或带供货模块的底盘直接接到抽屉。RTS 根据客户端可见的双向连接，在同一管网中选择最近的可读请求桌。实际供货由 LP 服务端决定，客户端无法验证供货模块的过滤配置。
-- 只处理普通物品。未加载的连接、无法核对的控制器和远程桥、无权取料的抽屉等情况会让 RTS 放弃这条 LP 路线。没有在途订单时会沿用普通取料。工作区和名单仍然生效。
-- 暂停或取消 RTS 任务不会撤销 LP 订单。重新取料会优先等待原桌到货，背包满时自动合成会先腾空间。不要让其他玩家或管道同时取走桌上的货。
-- 若已手动取走货物或确定 LP 拒绝了请求，先核实没有在途物品，再退出游戏，备份并移走 `config/gtnhrts/lp_orders/` 下对应的 `.order` 文件。首行是请求桌 X、Y、Z 和未收数量，第二行是物品标识。误清记录可能造成重复下单。
+## 已知限制摘要
 
-## 运行环境与安装 / Requirements & Installation
+支持矩阵目前全部为“未验证”（逻辑/无头测试通过只算 L，不是 R 实机证据）。真实 MC 宿主/UI 网络/世界交互、AE2/LP、外部 IO、部分可选模组、安装/回退实机等均存在 `BLOCKED_MC_TEST_HARNESS` 或 `NEED_SHARED_CHANGE` 的包级 caveat。完整清单、证据口径与禁止过度承诺见 [docs/r2/known-limits.md](docs/r2/known-limits.md) 与 [docs/r2/acceptance/support-matrix.md](docs/r2/acceptance/support-matrix.md)。本 README 不构成发布批准。
 
-- [下载正式版](https://github.com/2941037313/gtnhrts/releases/latest) · [v0.1.15 更新说明](docs/releases/v0.1.15.md) · [历史版本](https://github.com/2941037313/gtnhrts/releases)
-- **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0 – 2.9.2+**（LWJGL3ify / Java 17–26）
-- **安装方式**　退出游戏，把旧版移出客户端的 `.minecraft/mods/`，再放入 [`gtnhrts-0.1.15.jar`](https://github.com/2941037313/gtnhrts/releases/download/v0.1.15/gtnhrts-0.1.15.jar)。只保留一个版本，服务端无需安装。
+## 仓库与文档索引
 
----
+- R2 总索引：[docs/r2/README.md](docs/r2/README.md)
+- 验收手册/支持矩阵：[docs/r2/acceptance/README.md](docs/r2/acceptance/README.md)、[docs/r2/acceptance/support-matrix.md](docs/r2/acceptance/support-matrix.md)
+- 发布与安全：[docs/releases/v0.2.0.0.md](docs/releases/v0.2.0.0.md)（待发布）、[docs/r2/security/release-signoff.md](docs/r2/security/release-signoff.md)
+- 操作手册：[docs/r2/operations/](docs/r2/operations/)
+- 契约与工程包：[docs/r2/contracts/](docs/r2/contracts/)、[docs/r2/packages/](docs/r2/packages/)
 
-## 从源码构建与测试 / Build & Headless Tests
+## 历史版本
 
-Gradle 守护进程使用 **Java 25**，项目编译工具链和测试进程使用 **Java 17**。详见[中文开发指南](DEVELOPMENT.md)。
+- v0.1.x 的公开发布说明保留在 [docs/releases/](docs/releases/)；旧 v0.1 产品特性/入口/AI API 仅作历史参考，**不是 R2 当前承诺**。R2 首个目标版本四段号为 `0.2.0.0`，但截至 P151 仍未发布。
 
-```bash
-# Linux / macOS
-./gradlew test build --no-daemon
+## 许可与致谢
 
-# Windows PowerShell
-.\gradlew.bat test build --no-daemon
-```
-
-- 构建产物位于 `build/libs/`，版本号默认读取 [VERSION](VERSION)。
-- `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，无需启动游戏客户端即可验证规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
-
----
-
-## 仓库目录结构 / Repository Structure
-
-```text
-gtnhrts/
-├── src/main/java/com/gtnhrts/       # 模组入口、代理和全局配置
-│   ├── client/                     # 快捷键、输入保护、事件注册和数据预热
-│   ├── world/                      # 通用坐标、机器识别、工作站和仓储
-│   ├── navigation/                 # 寻路目标、路径计算、移动控制和路线绘制
-│   ├── production/                 # recipe 规划配方，execution 执行任务，lines 管理产线
-│   ├── building/                   # topdown 俯视建造，projection 投影和拆除
-│   ├── features/                   # mining 矿脉和挖矿，crops 作物，bees 蜜蜂，thaumcraft 神秘时代
-│   ├── ui/                         # 指挥界面、叠加提示、主题和动画
-│   ├── api/ui/                     # 界面调用各项功能的公开接口
-│   ├── ai/                         # 指挥官和本地工具接口
-│   ├── compat/                     # 外部模组适配和可选注入加载器
-│   ├── mixin/                      # early 启动时注入，late 按模组加载情况注入
-│   ├── network/                    # 网络接口
-│   └── dev/                        # 开发调试和实机测试
-├── src/uiCore/java/com/gtnhrts/ui/core/  # 通用界面基础能力
-├── src/uiKit/java/com/gtnhrts/ui/kit/    # 可复用界面组件和布局
-├── src/main/resources/              # Mixin 配置、mcmod.info、zh_CN / en_US 本地化文件
-├── src/test/java/com/gtnhrts/       # 无头 JUnit 5 回归测试套件
-├── ui-template/                     # UI 设计稿原型与样式参考
-└── UI_API_REFERENCE.md              # UI & HTTP API 接口参考文档
-```
-
-从具体功能找代码，可以从这些入口读起。下表中的包都位于 `src/main/java/com/gtnhrts/`。
-
-| 想看什么 | 从哪里开始 |
-| --- | --- |
-| 游戏启动和事件监听 | 从 [ClientProxy](src/main/java/com/gtnhrts/ClientProxy.java) 进入 [ClientEventRegistrar](src/main/java/com/gtnhrts/client/lifecycle/ClientEventRegistrar.java)。俯视建造由 [BuildingModule](src/main/java/com/gtnhrts/building/topdown/BuildingModule.java) 单独初始化。两个入口共用 Forge 的 `ASMDataTable`，分开注册各自的 `@SubscribeEvent` 监听器。 |
-| 点击坐标后发生了什么 | [WorldNavUiApi](src/main/java/com/gtnhrts/api/ui/WorldNavUiApi.java) 和 [AiToolExecutor](src/main/java/com/gtnhrts/ai/AiToolExecutor.java) 都调用 `TaskManager.walkTo`。半径为零时走到目标格，有半径时到附近即可。 |
-| 玩家如何找路、沿路移动 | [NavigationEngine](src/main/java/com/gtnhrts/navigation/NavigationEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/navigation/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/navigation/pathing/PathExecutor.java) 执行每一步。 |
-| 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/navigation/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/navigation/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
-| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 执行取料。 |
-| 生产计划和任务调度 | [用一笔合成订单读懂代码](DEVELOPMENT.md) 介绍各模块和测试入口。[ProductionPlanner](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 管理执行。 |
-| 矿脉预测 | [features/mining](src/main/java/com/gtnhrts/features/mining) 包含预测逻辑，从 `MiningManager` 开始读。 |
-| 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
-| 指挥界面 | [ui/screen](src/main/java/com/gtnhrts/ui/screen) 负责页面和交互，规划树布局在 [ui/planner](src/main/java/com/gtnhrts/ui/planner)。 |
-
----
-
-## 反馈 Bug 与参与贡献 / Bug Reports & Contributing
-
-欢迎通过 GitHub **Issues** 提交 Bug 复现、优化建议或直接提交 **Pull Request**！
-
-在启动器里打开出问题的游戏实例目录，进入 `logs/gtnhrts/`。首次记录任务失败或合成连续重试时，客户端会创建 `failures.log`。正常操作只在内存中保留最近 48 条，退出世界后清空。日志按约 8 MiB 轮换，旧记录依次保存在 `failures.1.log` 到 `failures.3.log`。
-
-按出错时间找到对应记录，从带有时间和 `GTNH-RTS` 的首行复制到下一条记录前。寻路记录包含起点、目标和重算位置。合成记录包含当时的配方树和工序依赖，可以按 `parent` 找到上级节点，按工序号核对实际投料和收货。规划提前中断时可能还没有树。日志会包含世界坐标和物品名称，公开提交前请检查要分享的内容。
-
-- 提交 Bug 时，请尽量使用 Issue 模板并提供以下信息。
-  1. GTNH 版本及 `gtnhrts` JAR 版本或构建 SHA。
-  2. 对应的完整失败记录。没有生成该文件时，可提供 `logs/fml-client-latest.log` 的相关片段。
-  3. 触发步骤、配方、机器、截图或短视频。
-- 开发和测试方法见[中文开发指南](DEVELOPMENT.md)，自动检查项见 [CI 工作流](.github/workflows/ci.yml)。
-
----
-
-## 开源协议与致谢 / License & Credits
-
-- 本项目采用 **GNU Lesser General Public License v3.0 (LGPL-3.0)** 开源，详见 [LICENSE](LICENSE)。选用 LGPL-3.0 以保持与内置的 [Hcrab/RTSbuilding](https://github.com/Hcrab/RTSbuilding)（LGPL-3.0）及 GTNH 官方社区协议完全兼容。
-- **Credits**：
-  - [Hcrab / JerryLunar](https://github.com/Hcrab/RTSbuilding) — 原版 *RTS Building: Build From Above* 模组与俯视建造设计；
-  - [GTNewHorizons](https://github.com/GTNewHorizons) — GTNH 2.9.0 整合包、Forge/Mixin/RFB 构建链与开源社区；
-  - [Kiwi233/Translation-of-GTNH](https://github.com/Kiwi233/Translation-of-GTNH) — GTNH 中文译名参考标准。
+项目采用 **GNU Lesser General Public License v3.0 (LGPL-3.0)**，详见 [LICENSE](LICENSE)。保留 Hcrab / JerryLunar 的 RTSbuilding 设计来源致谢（LGPL-3.0）、GTNH 社区、翻译与依赖第三方许可；历史文档与致谢不删除。
