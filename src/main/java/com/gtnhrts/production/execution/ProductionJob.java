@@ -1562,6 +1562,7 @@ public final class ProductionJob {
                 return;
             }
             StorageFetchAction chainedSweep = stepToResume != null || fetchDone.stoppedByInventorySpace()
+                    || usesUnifiedPlanner()
                     ? null : tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
                 currentSweepStops++;
@@ -2394,17 +2395,33 @@ public final class ProductionJob {
             }
 
             @Override
-            public void executePrepareAheadFetch(DispatchIntent.FetchSupplies fetchIntent) {
-                if (snapCtx.rawChestSnap == null || snapCtx.rawChestSnap.isEmpty()) return;
+            public boolean executePlannedFetch(DispatchIntent.FetchSupplies fetchIntent) {
+                if (snapCtx.rawChestSnap == null || !snapCtx.rawChestSnap.containsKey(fetchIntent.storagePos())
+                        || fetchIntent.itemsToTake().isEmpty()) {
+                    return false;
+                }
+                int neededSlots = estimateInputSlotsNeeded(mc, fetchIntent.itemsToTake(), false);
+                if (!fetchIntent.prepareAhead() && freeSlots <= Math.max(1, neededSlots)) {
+                    ProductionPlan.PlannedStage refStage = fetchIntent.primaryStageIndex() >= 0
+                            && fetchIntent.primaryStageIndex() < plan.stages.size()
+                            ? plan.stages.get(fetchIntent.primaryStageIndex()) : null;
+                    StorageDepositAction deposit = createStorageDepositIfNeeded(
+                            mc, refStage, fetchIntent.itemsToTake(), Math.max(4, neededSlots + 2));
+                    if (deposit != null) {
+                        startStep(deposit, -1, false, false, deposit.getChestPos());
+                        return true;
+                    }
+                }
                 Map<ItemKey, Integer> localChestReserve = FluidContainerReservationPolicy
                         .computeLocalChestSolidReservations(
                                 snapCtx.rawChestSnap, fetchIntent.storagePos(), snapCtx.globalSolidReserve);
                 StorageFetchAction fetchStep = ActionAssembler.assembleFetch(fetchIntent, localChestReserve);
-                if (fetchStep != null) {
-                    GtnhRtsMod.LOG.info("[Scheduler] Idle Prepare-Ahead fetching downstream supplies @{}: {}",
-                            fetchIntent.storagePos(), fetchIntent.itemsToTake());
-                    startStep(fetchStep, fetchIntent.primaryStageIndex(), false, false, fetchIntent.storagePos());
-                }
+                if (fetchStep == null) return false;
+                GtnhRtsMod.LOG.info("[Scheduler] Planned {} fetch @{} (stage #{}): {}",
+                        fetchIntent.prepareAhead() ? "prepare-ahead" : "multi-chest",
+                        fetchIntent.storagePos(), fetchIntent.primaryStageIndex() + 1, fetchIntent.itemsToTake());
+                startStep(fetchStep, fetchIntent.primaryStageIndex(), false, false, fetchIntent.storagePos());
+                return true;
             }
 
             @Override
@@ -5607,6 +5624,66 @@ public final class ProductionJob {
      *   <li>仅在所有前沿都在等机器且空档充裕（{@code >= 70 tick}）时按需采集未预留箱存与下游静态缺口供闲时备料。</li>
      * </ol>
      */
+    private boolean usesUnifiedPlanner() {
+        return scheduler instanceof com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner
+                || scheduler instanceof OrToolsJobScheduler;
+    }
+
+    /** 汇总当前订单所有未完成工序涉及的固体非热物品/工具键，用于按需裁剪喂给规划器的箱存快照。 */
+    private Set<ItemKey> collectOrderRelevantSolidKeys() {
+        Set<ItemKey> keys = new LinkedHashSet<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+                ItemKey k = e.getKey();
+                if (k != null && e.getValue() != null && e.getValue() > 0
+                        && !k.isFluid() && !k.isSmelteryFluid()
+                        && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
+                    keys.add(k);
+                }
+            }
+            for (ItemKey tool : s.requiredTools) {
+                if (tool != null && !tool.isFluid() && !tool.isSmelteryFluid()
+                        && !fetchOnlyForCurrentStage(tool) && !HotItemSafetyHelper.isHotKey(tool)) {
+                    keys.add(tool);
+                }
+            }
+        }
+        return keys;
+    }
+
+    /** 从全部未预留箱存中仅保留包含本订单相关固体物料的箱子与对应条目，保证快照轻量且精准。 */
+    private static Map<BlockPos3, Map<ItemKey, Integer>> filterOrderRelevantChestSnapshots(
+            Map<BlockPos3, Map<ItemKey, Integer>> unreservedChests,
+            Set<ItemKey> relevantKeys) {
+        if (unreservedChests == null || unreservedChests.isEmpty() || relevantKeys == null || relevantKeys.isEmpty()) {
+            return Map.of();
+        }
+        Map<BlockPos3, Map<ItemKey, Integer>> filtered = new LinkedHashMap<>();
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : unreservedChests.entrySet()) {
+            BlockPos3 pos = entry.getKey();
+            Map<ItemKey, Integer> stock = entry.getValue();
+            if (pos == null || stock == null || stock.isEmpty()) continue;
+            Map<ItemKey, Integer> kept = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> item : stock.entrySet()) {
+                ItemKey k = item.getKey();
+                Integer qty = item.getValue();
+                if (k == null || qty == null || qty <= 0 || k.isFluid() || k.isSmelteryFluid()) continue;
+                for (ItemKey want : relevantKeys) {
+                    if (k.matches(want) || want.matches(k)) {
+                        kept.put(k, qty);
+                        break;
+                    }
+                }
+            }
+            if (!kept.isEmpty()) {
+                filtered.put(pos, kept);
+            }
+        }
+        return filtered;
+    }
+
     private SnapshotContext buildSchedulingSnapshot(Minecraft mc,
                                                     BlockPos3 feet,
                                                     int freeSlots,
@@ -5650,54 +5727,60 @@ public final class ProductionJob {
         }
 
         boolean hasAnyReadyPending = !pendingViews.isEmpty();
+        boolean idlePrepareAheadWindow = !pauseNewDispatches && !runningStages.isEmpty()
+                && !runningResult.hasAnyReadyVisit && !hasAnyReadyPending && readySmelteryIdx < 0
+                && freeSlots >= SupplyBatchPlanner.MIN_FREE_SLOTS_FOR_PREPARE_AHEAD
+                && runningResult.minTicksUntilMachineDue >= MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD
+                && HotItemSafetyHelper.unprotectedHotSlots(mc).isEmpty();
+        boolean wantChestSnapshot = !pauseNewDispatches && (usesUnifiedPlanner() || idlePrepareAheadWindow);
+
         boolean allowPrepareAhead = false;
         Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = Map.of();
         Map<ItemKey, Integer> globalSolidReserve = Map.of();
         Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = Map.of();
         Map<ItemKey, Integer> playerInv = Map.of();
 
-        // 仅在无立即可访问机器、无就绪工序且距离最近机器到期有充裕空档时，才按需采集闲时提前备料快照
-        if (!pauseNewDispatches && !runningStages.isEmpty()
-                && !runningResult.hasAnyReadyVisit && !hasAnyReadyPending && readySmelteryIdx < 0
-                && freeSlots >= SupplyBatchPlanner.MIN_FREE_SLOTS_FOR_PREPARE_AHEAD
-                && runningResult.minTicksUntilMachineDue >= MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD
-                && HotItemSafetyHelper.unprotectedHotSlots(mc).isEmpty()) {
+        if (wantChestSnapshot) {
             playerInv = reservations.playerStock(mc);
-            rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
-            if (!rawChestSnap.isEmpty()) {
-                globalSolidReserve = FluidContainerReservationPolicy
-                        .computeLocalSolidReservationsAfterElsewhereStock(reservations.reservedSolidItems(), playerInv);
-                chestSnap = FluidContainerReservationPolicy
-                        .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
-                if (!chestSnap.isEmpty()) {
-                    for (int i = 0; i < plan.stages.size(); i++) {
-                        if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
-                        ProductionPlan.PlannedStage s = plan.stages.get(i);
-                        if (areDependenciesComplete(s)) continue;
-                        boolean depsRunningOrDone = true;
-                        for (int dep : s.dependsOn) {
-                            if (dep >= 0 && dep < completedStages.length
-                                    && !completedStages[dep] && !runningStages.containsKey(dep)) {
-                                depsRunningOrDone = false;
-                                break;
-                            }
-                        }
-                        Map<ItemKey, Integer> stageInv = reservations.playerStockForStage(mc, s);
-                        Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
-                        StageSupplies.deficits(stageInv, requirements(s, Scope.FETCH), s).forEach((k, v) -> {
-                            if (k != null && v != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()
-                                    && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
-                                deficits.put(k, v);
-                            }
-                        });
-                        if (deficits.isEmpty()) continue;
-                        pendingViews.add(new SchedulingSnapshot.PendingStageView(
-                                i, s, false, depsRunningOrDone, null, 1, false, false, true, false, "",
-                                deficits, s.recipe.durationTicks, plan.getCriticalPathTicks(i), 0L,
-                                0, 0, false, plan.dependencyLayer(i), 0.0D, false));
-                    }
-                    allowPrepareAhead = true;
+            Set<ItemKey> relevantKeys = collectOrderRelevantSolidKeys();
+            if (!relevantKeys.isEmpty()) {
+                rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
+                if (!rawChestSnap.isEmpty()) {
+                    globalSolidReserve = FluidContainerReservationPolicy
+                            .computeLocalSolidReservationsAfterElsewhereStock(reservations.reservedSolidItems(), playerInv);
+                    Map<BlockPos3, Map<ItemKey, Integer>> unreserved = FluidContainerReservationPolicy
+                            .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
+                    chestSnap = filterOrderRelevantChestSnapshots(unreserved, relevantKeys);
                 }
+            }
+            if (idlePrepareAheadWindow && !chestSnap.isEmpty()) {
+                for (int i = 0; i < plan.stages.size(); i++) {
+                    if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+                    ProductionPlan.PlannedStage s = plan.stages.get(i);
+                    if (areDependenciesComplete(s)) continue;
+                    boolean depsRunningOrDone = true;
+                    for (int dep : s.dependsOn) {
+                        if (dep >= 0 && dep < completedStages.length
+                                && !completedStages[dep] && !runningStages.containsKey(dep)) {
+                            depsRunningOrDone = false;
+                            break;
+                        }
+                    }
+                    Map<ItemKey, Integer> stageInv = reservations.playerStockForStage(mc, s);
+                    Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
+                    StageSupplies.deficits(stageInv, requirements(s, Scope.FETCH), s).forEach((k, v) -> {
+                        if (k != null && v != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()
+                                && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
+                            deficits.put(k, v);
+                        }
+                    });
+                    if (deficits.isEmpty()) continue;
+                    pendingViews.add(new SchedulingSnapshot.PendingStageView(
+                            i, s, false, depsRunningOrDone, null, 1, false, false, true, false, "",
+                            deficits, s.recipe.durationTicks, plan.getCriticalPathTicks(i), 0L,
+                            0, 0, false, plan.dependencyLayer(i), 0.0D, false));
+                }
+                allowPrepareAhead = true;
             }
         }
 

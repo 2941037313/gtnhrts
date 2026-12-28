@@ -100,8 +100,9 @@ public final class StandardConstraints {
                 int idx = action.stageIndex();
                 ProductionPlan.PlannedStage stage = snapshot.plan().stages.get(idx);
                 // 若在起始快照已标记可直接开机/合成（例如流式首波，或运行期未展开每箱明细的快速快照），按快照可用性放行
-                if (state.currentTick == snapshot.jobTick()) {
-                    SchedulingSnapshot.PendingStageView view = findPendingView(snapshot, idx);
+                boolean rootTick = state.currentTick == snapshot.jobTick();
+                SchedulingSnapshot.PendingStageView view = rootTick ? findPendingView(snapshot, idx) : null;
+                if (rootTick) {
                     if (view != null) {
                         if (view.blockedByPowerOrTool() || !view.inputsPhysicallyAvailable()) return false;
                         if (view.canLoadNow()) return true;
@@ -111,11 +112,22 @@ public final class StandardConstraints {
                     }
                 }
                 for (Map.Entry<ItemKey, Integer> req : stage.consumedInputs.entrySet()) {
-                    if (req.getKey() == null || req.getValue() == null || req.getValue() <= 0) continue;
-                    if (PlanningState.countMatching(state.bagStock, req.getKey()) < req.getValue()) return false;
+                    ItemKey key = req.getKey();
+                    int need = req.getValue() == null ? 0 : req.getValue();
+                    if (key == null || need <= 0) continue;
+                    if (PlanningState.countMatching(state.bagStock, key) < need) {
+                        // 若该项属于流体或未放入固体箱存快照的特化原料（如水桶/高温物品），且根节点已确认物理可用，交由执行层处理
+                        boolean unmodeledAtRoot = rootTick && view != null && view.inputsPhysicallyAvailable()
+                                && (key.isFluid() || key.isSmelteryFluid() || !existsInAnyChest(state.chestStocks, key));
+                        if (!unmodeledAtRoot) return false;
+                    }
                 }
                 for (ItemKey tool : stage.requiredTools) {
-                    if (tool != null && PlanningState.countMatching(state.bagStock, tool) < 1) return false;
+                    if (tool != null && PlanningState.countMatching(state.bagStock, tool) < 1) {
+                        boolean unmodeledAtRoot = rootTick && view != null && view.inputsPhysicallyAvailable()
+                                && !existsInAnyChest(state.chestStocks, tool);
+                        if (!unmodeledAtRoot) return false;
+                    }
                 }
                 return true;
             }
@@ -217,6 +229,14 @@ public final class StandardConstraints {
             if (v.stageIndex() == stageIndex) return v;
         }
         return null;
+    }
+
+    private static boolean existsInAnyChest(Map<com.gtnhrts.world.BlockPos3, Map<ItemKey, Integer>> chests, ItemKey key) {
+        if (chests == null || chests.isEmpty() || key == null) return false;
+        for (Map<ItemKey, Integer> stock : chests.values()) {
+            if (PlanningState.countMatching(stock, key) > 0) return true;
+        }
+        return false;
     }
 
     private static boolean matchesAny(ItemKey candidate, Set<ItemKey> set) {

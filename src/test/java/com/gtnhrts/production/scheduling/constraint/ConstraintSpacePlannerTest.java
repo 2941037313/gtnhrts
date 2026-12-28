@@ -281,6 +281,61 @@ class ConstraintSpacePlannerTest {
                 safeState, new PlannedAction.LoadMachine(0, tank), toSnapshot(plan, safeState)));
     }
 
+    @Test
+    void plannerPlansMultiChestFetchSequenceNativelyAndPicksShortestPathOrder() {
+        // 玩家站在 (0,64,0)，箱子 A 在 (3,64,0) 存有锻铁板，箱子 B 在 (12,64,0) 存有铜板与锤子，工作台在 (14,64,0)
+        // 最短路径应先拿近处箱 A，再顺路拿远处箱 B，最后直达工作台合成（无需粘性锁或外部连扫）
+        RecipeStep craft = new RecipeStep(
+                "craft_multi_chest", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(
+                        IngredientSpec.consumed(WROUGHT_PLATE, 4),
+                        IngredientSpec.consumed(COPPER_PLATE, 6),
+                        IngredientSpec.nonConsumedCatalyst(HAMMER_TOOL)),
+                List.of(), false, BOILER, 1, List.of());
+
+        BlockPos3 chestA = new BlockPos3(3, 64, 0);
+        BlockPos3 chestB = new BlockPos3(12, 64, 0);
+        BlockPos3 tablePos = new BlockPos3(14, 64, 0);
+        WorldStation table = WorldStation.craftingStation(tablePos, "Crafting Table");
+
+        ProductionPlan.PlannedStage s0 = new ProductionPlan.PlannedStage(
+                0, craft, table, 1, 1, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 6), List.of(HAMMER_TOOL));
+        ProductionPlan plan = ProductionPlan.ok(BOILER, 1, List.of(s0), Map.of(), Map.of(), null);
+
+        PlanningState sim = new PlanningState(
+                0L, new BlockPos3(0, 64, 0), 20, Map.of(),
+                Map.of(
+                        chestA, Map.of(WROUGHT_PLATE, 16),
+                        chestB, Map.of(COPPER_PLATE, 16, HAMMER_TOOL, 1)),
+                Set.of(), Map.of(), 0);
+
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner();
+        List<BlockPos3> visitedChests = new ArrayList<>();
+        boolean crafted = false;
+
+        for (int step = 0; step < 6 && sim.completedStages.isEmpty(); step++) {
+            SchedulingSnapshot snap = toSnapshot(plan, sim);
+            DispatchIntent intent = planner.decide(snap);
+            if (intent instanceof DispatchIntent.FetchSupplies fetch) {
+                assertEquals("CONSTRAINT_FETCH", fetch.trace().selectedRule());
+                visitedChests.add(fetch.storagePos());
+                sim = sim.apply(new PlannedAction.FetchFromChest(
+                        fetch.storagePos(), fetch.itemsToTake(), fetch.primaryStageIndex(), fetch.prepareAhead()), snap);
+            } else if (intent instanceof DispatchIntent.CraftStage craftIntent) {
+                assertEquals("CONSTRAINT_CRAFT", craftIntent.trace().selectedRule());
+                sim = sim.apply(new PlannedAction.CraftAtStation(
+                        craftIntent.stageIndex(), craftIntent.station(), craftIntent.reuseOpenWindow()), snap);
+                crafted = true;
+            } else {
+                fail("Unexpected intent: " + intent);
+            }
+        }
+
+        assertTrue(crafted, "规划器应依次完成两只箱子取料并直接合成");
+        assertEquals(List.of(chestA, chestB), visitedChests, "应优先顺路访问近处箱 A 再访问工作台旁的箱 B");
+        assertEquals(1, PlanningState.countMatching(sim.bagStock, BOILER));
+    }
+
     private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state) {
         List<SchedulingSnapshot.RunningMachineView> running = new ArrayList<>();
         for (PlanningState.ActiveMachine m : state.runningMachines.values()) {

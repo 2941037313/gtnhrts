@@ -25,7 +25,7 @@ final class ActionAssembler {
 
         void topUpSmeltery(int stageIndex, BlockPos3 smelteryPos);
 
-        void executePrepareAheadFetch(DispatchIntent.FetchSupplies intent);
+        boolean executePlannedFetch(DispatchIntent.FetchSupplies intent);
 
         void executeDeposit(StorageDepositAction deposit);
 
@@ -62,9 +62,7 @@ final class ActionAssembler {
             callbacks.launchStage(craft.stageIndex());
         } else if (intent instanceof DispatchIntent.FetchSupplies fetch) {
             recordSelection(recorder, trace);
-            if (fetch.prepareAhead()) {
-                callbacks.executePrepareAheadFetch(fetch);
-            } else {
+            if (!callbacks.executePlannedFetch(fetch) && !fetch.prepareAhead() && fetch.primaryStageIndex() >= 0) {
                 callbacks.launchStage(fetch.primaryStageIndex());
             }
         } else if (intent instanceof DispatchIntent.DepositBag deposit) {

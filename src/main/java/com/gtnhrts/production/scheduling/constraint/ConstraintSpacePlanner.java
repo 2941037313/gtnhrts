@@ -218,7 +218,9 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
         }
 
-        // 2. 前置已完成的工序：启动机器 / 执行合成 / 开箱取料（含同箱静态拼单）
+        // 2. 前置已完成的工序：启动机器 / 执行合成，并汇总所有就绪工序缺失的固体原料用于统一多箱取货规划
+        Map<ItemKey, Integer> readyMissingAgg = new LinkedHashMap<>();
+        Map<ItemKey, Integer> keyToReadyStage = new LinkedHashMap<>();
         for (ProductionPlan.PlannedStage stage : snapshot.plan().stages) {
             int idx = stage.stageIndex;
             if (state.completedStages.contains(idx) || state.runningMachines.containsKey(idx)) continue;
@@ -239,15 +241,33 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 }
             }
 
-            // 若当前背包尚缺该就绪工序的原料且箱存可用，生成统一取货（含同箱跨工序顺手拼单）候选
             if (!state.chestStocks.isEmpty() && areDepsComplete(state, stage)) {
                 Map<ItemKey, Integer> deficits = computeMissingSolidAndToolDeficits(state.bagStock, stage);
-                if (!deficits.isEmpty()) {
-                    PlannedAction.FetchFromChest fetch = buildBestChestFetch(
-                            state, snapshot, deficits, idx, false);
-                    if (fetch != null && isActionLegal(state, fetch, snapshot)) {
-                        candidates.add(fetch);
+                for (Map.Entry<ItemKey, Integer> e : deficits.entrySet()) {
+                    readyMissingAgg.merge(e.getKey(), e.getValue(), Integer::sum);
+                    keyToReadyStage.putIfAbsent(e.getKey(), idx);
+                }
+            }
+        }
+
+        // 2b. 多箱取货候选生成：对每只命中就绪工序缺口的箱子生成同箱拼单取货动作，由搜索统一决定多箱访问顺序
+        if (!readyMissingAgg.isEmpty() && !state.chestStocks.isEmpty()) {
+            for (BlockPos3 chestPos : state.chestStocks.keySet()) {
+                Map<ItemKey, Integer> stock = state.chestStocks.get(chestPos);
+                if (stock == null || stock.isEmpty()) continue;
+                int primaryStage = -1;
+                Map<ItemKey, Integer> matchedDeficits = new LinkedHashMap<>();
+                for (Map.Entry<ItemKey, Integer> e : readyMissingAgg.entrySet()) {
+                    if (PlanningState.countMatching(stock, e.getKey()) > 0) {
+                        matchedDeficits.put(e.getKey(), e.getValue());
+                        if (primaryStage < 0) primaryStage = keyToReadyStage.getOrDefault(e.getKey(), -1);
                     }
+                }
+                if (matchedDeficits.isEmpty()) continue;
+                PlannedAction.FetchFromChest fetch = buildFetchForChest(
+                        state, snapshot, chestPos, matchedDeficits, primaryStage, false);
+                if (fetch != null && isActionLegal(state, fetch, snapshot)) {
+                    candidates.add(fetch);
                 }
             }
         }
@@ -461,8 +481,18 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
         }
         if (bestChest == null) return null;
+        return buildFetchForChest(state, snapshot, bestChest, primaryDeficits, primaryStageIdx, prepareAhead);
+    }
 
-        Map<ItemKey, Integer> stock = state.chestStocks.get(bestChest);
+    /** 针对指定箱子构建取货清单（严格受背包槽位约束，自动拼单同箱内其余未完成工序的静态非在途原料）。 */
+    private static PlannedAction.FetchFromChest buildFetchForChest(PlanningState state,
+                                                                   SchedulingSnapshot snapshot,
+                                                                   BlockPos3 chestPos,
+                                                                   Map<ItemKey, Integer> primaryDeficits,
+                                                                   int primaryStageIdx,
+                                                                   boolean prepareAhead) {
+        Map<ItemKey, Integer> stock = state.chestStocks.get(chestPos);
+        if (stock == null || stock.isEmpty()) return null;
         int minSpare = prepareAhead
                 ? StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS
                 : StandardConstraints.REGULAR_FETCH_MIN_SPARE_SLOTS;
@@ -508,7 +538,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
         }
 
-        return new PlannedAction.FetchFromChest(bestChest, take, primaryStageIdx, prepareAhead);
+        return new PlannedAction.FetchFromChest(chestPos, take, primaryStageIdx, prepareAhead);
     }
 
     private static boolean shouldDelegateToFallback(SchedulingSnapshot snapshot) {
