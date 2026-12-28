@@ -28,6 +28,9 @@ final class StageBatchSequencerTest {
         assertEquals("RTS-RES-016", a.allocate(normal, 0, 64, 32, false).code());
         assertEquals(4, a.waves(normal, 16, 40, 32, true).size());
         assertEquals(7, a.waves(normal, 16, 40, 32, true).stream().mapToInt(BatchAllocator.Wave::batches).sum());
+        List<BatchAllocator.MachineSlice> slices = a.slices(normal, 16, 40, 32, false);
+        assertEquals(4, slices.size()); assertEquals(7, slices.stream().mapToInt(BatchAllocator.MachineSlice::batches).sum());
+        assertEquals(16, slices.get(0).batchSize()); assertEquals(List.of(2, 2, 2, 1), slices.stream().map(BatchAllocator.MachineSlice::batches).toList());
     }
     @Test void dispatchUsesP078StationButHonoursWaitBackoffTimeoutAndConcurrencyCeiling() {
         MachineRunCoordinator c = new MachineRunCoordinator(); StageRun ready = stage(0, StageState.READY);
