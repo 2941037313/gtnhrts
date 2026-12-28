@@ -1,14 +1,16 @@
 # P150 · 发布安全建议与签核（最终基线 b0aee6ab；初始工作基线 439faf6f）
 
-- 状态：**DONE_WITH_CAVEAT**（审计/报告/回归测试已自验；最终已对齐最新主线 b0aee6ab；存在未修风险与未落盘后继，**不是安全认证，不是总控的发布批准**）
+- 状态：**DONE_WITH_CAVEAT**（审计/报告/回归测试已自验；最终**审计基线** b0aee6ab；存在未修风险与未真实测试/未实机后继，**不是安全认证，不是总控的发布批准**）
 - 审计执行：面包（dsh-4rxv8）；总控/终审：山楂；副队预复核：豆沙。
 - **总控复核/接收（2026-12-25 19:29，山楂）**：已独立合并 P150 至 rewrite-v2 @ d5f8cfd3（与P060/P044同批；最新主线整树 fresh ASCII镜像 `r2Check` **1689 PASSED/0 FAILED** = 纯1019 + r2Test670（含P1506类26用例全绿）；P016全绿）。本审计交付按 **DONE_WITH_CAVEAT** 接收并计入第86包：4份报告（threat-model/checklist/findings/release-signoff）+6测试类26（AiApproval4/AiCancel3/AiHttp6/ImportPath5/LogRedaction4/UpdateUrl4）+证据，§3合规、不改实现/他包/构建。**NO-GO/风险清单继续有效，不因接收即关闭**：High0/Medium5/Low7未修；F-150-01/03条件风险，F-150-02 P143路径逃逸证据、F-150-04同token审批residual hardening非违约、F-150-05 P132审计完整性缺口需后续安全整改；F-150-06..12低危/未接线/不可达遗留需排期或发布接受人书面接受；不得将本审计计作安全认证、P148/P149发布/打包批准或已修复；后续修复由总控另派owner并复审，不轻率打包/启用AI。
 - 审计快照：初始工作基线 `rewrite-v2 @ 439faf6f`；**最终对齐基线 `rewrite-v2 @ b0aee6ab`**（本地/远端 `origin/rewrite-v2` 同 tip；其祖先包含总控18:15提示的 `59445942`/`02a84cbd` 及后续 P058/P035/P088/P101 合入）。`439faf6f..b0aee6ab` 对 P150 写集无修改；rebase 2个提交后新增一个小修正（见 §4）。未改实现/他包/构建；未 merge/push/打包/实机。
 - 范围：本地 AI/HTTP（新 P132 组件）、P130 审批/取消、P131 provider URL/错误、P010 脱敏/日志/导出、P143/P145 导入/备份/路径、P009 密钥存储、打包脚本静态；仅确认没有团队/服务端协议/通道预埋，**不审计团队/服务端本身**。
 
+> **后续落盘状态（2026-12-28 文档一致性后记；不修改本报告 b0aee6ab 审计快照、原发现统计或任何残余风险 disposition）**：P148 更新流程已合入 `rewrite-v2 @ 48feb6d1`；P149 打包/安装脚本与 operations 文档已合入 `rewrite-v2 @ 27564388`（随后 docs-only `f70d60a6` 仅对齐 P149 checklist 的 P146 合入状态）。两包已合入/落盘但**未真实发布、未真实打包、未真实安装/回退、未实机回测**：P149 仅 PowerShell AST/参数解析/`-DryRun`/mock JAR/静态契约自测，未运行正式 `package.ps1`/`package-r2.ps1`/`install-r2.ps1`/`reobfJar`，`VERSION` 仍 `0.1.15.1`，没有真实候选 JAR/SHA、未打 `v0.2.0.0` tag；P148 也未真实发布/上传/更新。本文前文及文末历史 hardening 记录中“P148/P149 未落盘/未完成/未测试/待 P149 验证”等表述应读作 **b0aee6ab 审计时点快照**；当前状态是“已合入/已落盘但未真实测试/回测、未实机”。F-150-14 仍为 **not verified/不能安全签核**；F-150-12 的旧 AI 源码已由 P146 `468df34e` 清理，但真实 JAR 白名单/旧 AI 残留仍未打包核实。**P150 原 NO-GO / 非安全认证、Medium/Low 残余风险、未实机及未接受结论均不变，不因 P148/P149 落盘而弱化或解除，也不表示安全通过或发布批准。**
+
 ## 1. 结论（建议）
 
-1. **最终 2.0 发布：当前快照 NO-GO（不建议签发最终安全通过）**。原因不是发现了活跃未鉴权高危，而是：**按严重度统计 Medium 5 项（F-150-01..05；其中 F-04 是 C08 允许的 residual hardening，非违约漏洞；F-01/F-03 为条件风险）未修/未接受，且没有书面风险接受人**；P148 更新、P149 打包/安装、真实 AI 启用/UI/执行器接线未落盘或未实机；当前不能证明完整发布交付安全。
+1. **最终 2.0 发布：当前快照 NO-GO（不建议签发最终安全通过）**。原因不是发现了活跃未鉴权高危，而是：**按严重度统计 Medium 5 项（F-150-01..05；其中 F-04 是 C08 允许的 residual hardening，非违约漏洞；F-01/F-03 为条件风险）未修/未接受，且没有书面风险接受人**；P148 更新、P149 打包/安装已落盘但未真实发布/打包/安装/回测，真实 AI 启用/UI/执行器接线未实机；当前不能证明完整发布交付安全。
 2. **若总控仅发布当前已审、未启用 AI/导入/备份/更新/打包面的纯客户端核心：可有条件 GO（仅限该范围）**。必须明确写入发布说明：新 AI 仅为独立组件、未接线；不声称 AI/HTTP、更新、打包/安装、团队/服务端安全已验收；本报告 Medium 项作为已知残余由指定发布接受人书面接受或修复后再发布。
 3. **AI/HTTP 功能启用（或对外提供本地 HTTP token）前：NO-GO until F-150-01..05 关闭/接受及真实集成补审**。F-150-12 旧 AI 残留应在 JAR 中排除；F-150-06..12 列为低危，发布前完成排期或由接受人明确接受。
 4. 本结论只覆盖 **b0aee6ab** 的源码和本地 fake/嵌入式回环测试；未做真实游戏实机、真实外部 provider/TLS、真实安装/JAR、渗透或公网攻击。**“未发现活跃高危”不等于已证明安全**。按性质，发现包括 confirmed evidence / conditional risk / contract conflict / unreachable legacy / not verified（以及非违约 residual hardening，详见 findings）。
@@ -19,8 +21,8 @@
 |---|---:|---|---|
 | High/Critical 活跃可利用 | 0 | — | 未确认；新 AI 组件未接入 `R2Boot/R2Runtime`，旧 AI 不在活跃 `@Mod` 入口 |
 | Medium | 5 | 全部未修/未接受 | F-150-01 Redactor 复合键（conditional risk）；F-150-02 BackupStore 路径越界（confirmed evidence）；F-150-03 Windows 密钥 ACL/DPAPI（conditional risk）；F-150-04 同 token 自批/身份/decidedBy（residual hardening，非违约）；F-150-05 HTTP 审计缺字段（confirmed evidence） |
-| Low | 7 | 全部未修 | F-150-06 token 强度/失败限流；F-150-07 Host 端口；F-150-08 start 线程池泄漏；F-150-09 SourceScanner 截断非确定；F-150-10 导出 preview/delete 缺 API；F-150-11 token key 不一致；F-150-12 旧 AI 不可达遗留（待 P149 清理核实） |
-| INFO/合同/范围 | 2 | contract conflict / not verified | F-150-13 C08 CONTROL vs P150 摘要（待契约裁决，不擅改 P132）；F-150-14 P148/P149/真实集成未落盘/未接线（不能认证） |
+| Low | 7 | 全部未修 | F-150-06 token 强度/失败限流；F-150-07 Host 端口；F-150-08 start 线程池泄漏；F-150-09 SourceScanner 截断非确定；F-150-10 导出 preview/delete 缺 API；F-150-11 token key 不一致；F-150-12 旧 AI 不可达遗留（P146 `468df34e` 已清源；真实 JAR 尚未打包核实） |
+| INFO/合同/范围 | 2 | contract conflict / not verified | F-150-13 C08 CONTROL vs P150 摘要（待契约裁决，不擅改 P132）；F-150-14 P148/P149 已落盘但未真实测试/回测、真实集成未接线（后记；不能认证） |
 | 本包已实施修复 | 0 | — | P150 不改实现；修复交总控另派 owner |
 
 **接受人**：截至本报告提交，未收到总控/发布负责人对任何 Medium 的书面风险接受。因此所有 Medium 按“未接受、阻断最终签核”处理；不得把本报告当成默认接受。可接受权限建议为总控（山楂）+ 用户/发布负责人，各自书面记录 ID、接受理由、补偿控制、到期/复审触发。C08 明确接受的“同登录用户恶意进程可读同用户内存/文件（OS 边界）”仅作为范围假设记录，不豁免 F-150-03 的跨用户/共享目录 ACL 问题。
@@ -53,7 +55,7 @@
 | 本机临时探针 `AuditProbeTest`（仅镜像，不提交/不计数；最终全树前已删除） | 红复合键/下划线键漏遮、`isStrongToken` 低熵样例、`HttpAudit.Entry` 拒绝 `ai.write`、`BackupStore.manifest("../outside")` 读根外、Windows secret 无 POSIX view 且继承 ACL：详见 `findings.md`；输出仅用合成值/临时目录，无真实密钥/地址/玩家数据 |
 | 静态只读扫描 | R2 生产源无 ProcessBuilder/Runtime.exec/taskkill/自动更新下载；唯一 `HttpClient.newBuilder` 在 `JdkProviderTransport`（`Redirect.NEVER`）；无 `new AiHttpServer/AiHttpBackend` 在 R2 Boot/Runtime；依赖无 Netty/OkHttp/BouncyCastle，Gson 2.2.4；旧 AI 仅在旧 `src/main` 源且无活跃 proxy 引用（详见 checklist/findings） |
 
-**未运行/不能声称**：没有打包/启动游戏/实机 UI/真实 command runner/真实 TLS HTTP/外部 LLM/网络渗透；没有测试 P148/P149（未落盘）；没有运行 `package.ps1` 以免改变版本/生成正式包；没有对真实 JAR 做 SHA/白名单检查；没有验证跨 Linux 的 POSIX 实际权限（仅 Windows 实测 + 源码静态）；没有做长期运行/并发压力/模糊测试。历史初始基线曾运行定向安全 26/26；终验以 b0aee6ab 的全树 XML 中 26/0 为准。
+**未运行/不能声称**：没有打包/启动游戏/实机 UI/真实 command runner/真实 TLS HTTP/外部 LLM/网络渗透；没有测试 P148/P149（审计时未落盘；后续已合入/落盘，仍未真实打包/安装/回退/回测）；没有运行 `package.ps1` 以免改变版本/生成正式包；没有对真实 JAR 做 SHA/白名单检查；没有验证跨 Linux 的 POSIX 实际权限（仅 Windows 实测 + 源码静态）；没有做长期运行/并发压力/模糊测试。历史初始基线曾运行定向安全 26/26；终验以 b0aee6ab 的全树 XML 中 26/0 为准。
 
 ## 5. 残余风险（即使关闭 C1–C10 仍存在）
 
@@ -62,7 +64,7 @@
 - **本机 loopback 控制面**：强 token 是 bearer 能力；token 泄露即可在有效期内调用（并可能按 C08 自批，见 F-150-04）；本机恶意进程不在 token 防线下。
 - **旧 AI 残留/未来打包**：未打包验证前不能确认 JAR 不含旧 AI 源；旧默认即使不可达，若被反射/误改恢复会重新引入默认 on、空 token、CORS `*`、GET 写风险。
 - **合同/文档歧义**：CONTROL 审批冲突（F-150-13）可能被误读；需要总控修订文档并确认是否改变 C08。
-- **未覆盖包**：P148/P149/P133/真实 UI/真实任务执行/团队/服务端/第三方模组；发布门禁不可把本报告当这些对象的验收。
+- **未覆盖包**：P148/P149/P133/真实 UI/真实任务执行/团队/服务端/第三方模组（P148/P149 后续已落盘，但仍未真实打包/安装/回退/回测，不能作为已验收；见文首后记）；发布门禁不可把本报告当这些对象的验收。
 
 ## 6. 审计声明
 

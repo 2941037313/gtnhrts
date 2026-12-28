@@ -1,6 +1,6 @@
 # R2 验收（P147）— 端到端验收场景与实机测试手册（交接）
 
-- 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · 验收框架/手册/无头契约回归已落盘 · 已合入本地 `rewrite-v2` @ `45ced1f2`**；S01–S18 实机全部 NOT_RUN（0/18），当前发布建议：**NO-GO / 未验证**。最终clean候选 `pkg/P147-acceptance @ 3b5b9cd2`（基61720d10）；提交3062f932 test/3b5b9cd2 docs；总控2026-12-28独立复核：首次整树因构建镜像未同步docs→Acceptance tests read docs失败11（环境非验收逻辑），同步docs/r2后定向acceptance 20/20绿；再fresh `r2Check --offline --no-daemon` BUILD SUCCESSFUL2m33s **2899 PASSED/0 FAILED=纯1407+r2Test1492**（331纯/313 r2套件bad0；P147 acceptance4类20全绿；P016/语言/源规则全绿）；14路径=6 docs/r2/acceptance/**（README/evidence/README/manual/scenarios/support-matrix/templates/result）+6 src/test/java/.../acceptance/**（4测试类+AcceptanceTestSupport）+3 src/test/resources/acceptance/{evidence-example,gates,scenarios}.psv；无实现/API/build/CI/07标准/VERSION/总览/他包改；handoff即acceptance/README.md，不新增progress文档。**caveat**：仅验收矩阵/人工实机手册/证据模板/门禁checklist/脱敏合成fixtures/无头契约测试（只测台账/证据规则）；全部S01–S18 R实机证据NOT_RUN/BLOCKED、未打包/未安装/未启动客户端/未执行真实验收；真实宿主/UI/世界/AE2/LP/性能/安装回退未验证，不得将L当R或据无头结果建议GO；P144/P146/P148/P149/P150/P151完成后需按本手册实机并更新，当前NO-GO保持。
+- 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · 验收框架/手册/无头契约回归已落盘 · 已合入本地 `rewrite-v2` @ `45ced1f2`**；S01–S18 实机全部 NOT_RUN（0/18），当前发布建议：**NO-GO / 未验证**。最终clean候选 `pkg/P147-acceptance @ 3b5b9cd2`（基61720d10）；提交3062f932 test/3b5b9cd2 docs；总控2026-12-28独立复核：首次整树因构建镜像未同步docs→Acceptance tests read docs失败11（环境非验收逻辑），同步docs/r2后定向acceptance 20/20绿；再fresh `r2Check --offline --no-daemon` BUILD SUCCESSFUL2m33s **2899 PASSED/0 FAILED=纯1407+r2Test1492**（331纯/313 r2套件bad0；P147 acceptance4类20全绿；P016/语言/源规则全绿）；14路径=6 docs/r2/acceptance/**（README/evidence/README/manual/scenarios/support-matrix/templates/result）+6 src/test/java/.../acceptance/**（4测试类+AcceptanceTestSupport）+3 src/test/resources/acceptance/{evidence-example,gates,scenarios}.psv；无实现/API/build/CI/07标准/VERSION/总览/他包改；handoff即acceptance/README.md，不新增progress文档。**caveat**：仅验收矩阵/人工实机手册/证据模板/门禁checklist/脱敏合成fixtures/无头契约测试（只测台账/证据规则）；全部S01–S18 R实机证据NOT_RUN/BLOCKED、未打包/未安装/未启动客户端/未执行真实验收；真实宿主/UI/世界/AE2/LP/性能/安装回退未验证，不得将L当R或据无头结果建议GO。**后续状态（2026-12-28 文档一致性更新）**：P144/P146/P148/P149/P150/P151 均已合入/落盘（见“当前结论”与“真实缺口”更新），但实机仍全部未执行、NO-GO/未验证保持。
 - 分支 / worktree：`pkg/P147-acceptance` @ `.agents/worktrees/P147-acceptance`，基线 `rewrite-v2 @ 61720d10`（docs；代码 `e5635a03`）。
 - 写集仅三处：`docs/r2/acceptance/**`、`src/test/java/com/gtnhrts/rts/acceptance/**`、`src/test/resources/acceptance/**`。本交接即 `docs/r2/acceptance/README.md`（在写集内；按总控裁决不额外创建 progress 文件）。不改实现/API/build/CI/`07-验收与发布.md`/VERSION/总览。
 - 本轮只写验收文档、合成脱敏 fixtures 与无头契约回归；**未打包、未安装、未启动客户端、未做任何实机场景**。
@@ -9,8 +9,8 @@
 
 - **当前没有 PASS_R 记录；18/18 场景的实机证据均为 NOT_RUN（0/18 已通过）**，支持矩阵所有实机列均为“未验证”。
 - **发布建议：NO-GO / 未验证。** 10 条发布门禁均为 `PENDING`；不得把本框架落盘当成发布通过，也不得把无头测试/契约回归写成实机通过。
-- 事实背景：P144 未合、P146 未做，P148/P149/P150/P151 未完成；已合入的 P073/P074/P075/P103/P111/P112/P116 等包交接均为 `DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS`（真实宿主/UI 源/命令 handler 未接）。当前没有可执行的 0.2.0.0 发布候选与真实场景证据。
-- 本包交付的是**验收框架与执行手册**：待 P144/P146 合入及真实宿主具备后，按 `manual.md` 在独立实例逐项执行并回收脱敏证据，再由总控/复核者更新 README 与 `support-matrix.md`。P147 不修业务；发现失败只记 FAIL/BLOCKED 并开修复包。
+- 事实背景（**2026-12-28 后续一致性更新；P147 审计时点为历史快照**）：P144（`5a0ad19d`）、P146（`468df34e`）、P148（`48feb6d1`）、P149（`27564388`）、P150（`d5f8cfd3`）、P151（`253e4d8f`）均已合入 `rewrite-v2`，有效工程包 **144/144** 已合入、文档收口完成；不再存在“P144 未合/P146 未做/P148–P151 未完成”。已合入的 P073/P074/P075/P103/P111/P112/P116 等包交接仍为 `DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS`（真实宿主/UI 源/命令 handler 仍未接）。当前仍没有可执行的 `0.2.0.0` 发布候选（`VERSION=0.1.15.1`，未打包/未发布）与真实场景证据。**S01–S18 实机仍 0/18 NOT_RUN，10 门禁 PENDING，NO-GO/未验证不变。**
+- 本包交付的是**验收框架与执行手册**：P144/P146 已合入，待真实宿主具备后，按 `manual.md` 在独立实例逐项执行并回收脱敏证据，再由总控/复核者更新 README 与 `support-matrix.md`。P147 不修业务；发现失败只记 FAIL/BLOCKED 并开修复包。
 
 ## 文件导航
 
@@ -90,9 +90,9 @@
 
 2.0 是纯客户端模组：可在普通服务器以原版能力使用，各客户端独立任务/预留，不跨客户端锁物、不设服务端模块/网络通道/权限/数据。此段仅作延期排除声明，不产生任何实现或验收要求。
 
-## 真实缺口与后续动作（本包不修）
+## 真实缺口与后续动作（本包不修；P147 时点记录 + 2026-12-28 状态更新）
 
-1. P144 未合（分支仅到 `7567359d`）；P146 尚未创建/合入；P148/P149/P150/P151 未完成 → 无候选冻结/发布同源/安装演练前提。
+1. **前置合入/落盘状态已更新（P147 时点为：P144 未合/P146 未创建/P148–P151 未完成；该旧状态已过时）**：P144 `5a0ad19d`、P146 `468df34e`、P148 `48feb6d1`、P149 `27564388`、P150 `d5f8cfd3`、P151 `253e4d8f` 均已合入 `rewrite-v2`，有效工程包 **144/144**；P148/P149 已落盘但**未真实发布/打包/安装/回退**，`VERSION=0.1.15.1`、未发布/未打 `v0.2.0.0` tag，当前仍无 `0.2.0.0` 发布候选/真实场景证据（`NOT_RUN`/NO-GO 保持）。
 2. P073/P074/P075/P103/P111/P112/P116 等已合入切片的真实宿主、P066–P078 装配、P009/C02 true binding、P108/P113/P104/P015 handler、NEI/IME/真实 Tannery 等未接；各包交接的 `NEED_SHARED_CHANGE` 未清 → 没有可执行的端到端真实场景。
-3. 因此当前支持矩阵所有实机组合为“未验证”；P147 不伪造 PASS_R/截图/日志。P146 合入并真实宿主具备后，再按本手册逐场景采集；失败或阻塞记 FAIL/BLOCKED + issue，修复后只重跑受影响场景及全量无头并写候选版本，不复用旧证据。
+3. 因此当前支持矩阵所有实机组合为“未验证”；P147 不伪造 PASS_R/截图/日志。P146 已合入；待真实宿主具备后，再按本手册逐场景采集；失败或阻塞记 FAIL/BLOCKED + issue，修复后只重跑受影响场景及全量无头并写候选版本，不复用旧证据。
 4. P147 不修改实现/测试来掩盖失败，不改 07 标准，不删除失败记录，不把无头结果写成实机。
