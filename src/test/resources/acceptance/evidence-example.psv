@@ -1,0 +1,2 @@
+scenarioId|status|lEvidenceRef|rEvidencePath|mEvidenceRef|operator|date|candidateSha|jarSha|environment|redacted|issueRef|reason
+S01|PASS_R|r2Test:com.gtnhrts.rts.acceptance.AcceptanceMatrixTest; scenario-L|docs/r2/acceptance/evidence/0.2.0.0-2026-01-01/S01/result.md||synthetic-operator|2026-01-01|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|GTNH 2.9.x; MC 1.7.10; Java 17; dedicated test save copy|true||

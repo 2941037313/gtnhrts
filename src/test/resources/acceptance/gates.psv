@@ -1,0 +1,11 @@
+gate|title|status
+G01|构建与边界|PENDING
+G02|旧路径清理|PENDING
+G03|验收场景|PENDING
+G04|导入与回退|PENDING
+G05|性能|PENDING
+G06|安全与隐私|PENDING
+G07|发布同源|PENDING
+G08|安装/卸载/回退演练|PENDING
+G09|文档与支持清单|PENDING
+G10|范围|PENDING
