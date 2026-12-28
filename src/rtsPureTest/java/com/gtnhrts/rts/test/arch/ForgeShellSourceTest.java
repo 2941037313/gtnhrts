@@ -33,8 +33,7 @@ public final class ForgeShellSourceTest {
     private static final Pattern MIXIN_OR_PROXY = Pattern.compile("@\\s*(?:Mixin|SidedProxy)\\b");
 
     private static final List<String> BASELINE_MOD_FILES = List.of(
-            "src/main/java/com/gtnhrts/GtnhRtsMod.java",
-            "src/main/java/com/gtnhrts/building/topdown/BuildingModule.java");
+            "src/main/java/com/gtnhrts/GtnhRtsMod.java");
 
     @Test
     void nonMainRtsRootsContainNoForgeAnnotationsEventsOrForgeConfig() {

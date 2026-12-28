@@ -131,7 +131,13 @@ public final class SourceRulesTest {
         }
         assertEquals(List.of(), violations,
                 ArchTestSupport.forRule("P016-ARCH-PACKAGE-01 package/source-root mismatch", violations));
-        assertTrue(ArchTestSupport.javaFiles(root.resolve("src/main/java")).size() > 1000);
+        assertTrue(Files.isRegularFile(root.resolve("src/main/java/com/gtnhrts/GtnhRtsMod.java")));
+        assertFalse(ArchTestSupport.javaFiles(root.resolve("src/main/java/com/gtnhrts/forge")).isEmpty(),
+                "retained forge host sources must exist");
+        assertFalse(Files.exists(root.resolve("src/main/java/com/gtnhrts/building")));
+        assertFalse(Files.exists(root.resolve("src/main/java/com/gtnhrts/features")));
+        assertFalse(Files.exists(root.resolve("src/main/java/com/gtnhrts/api")));
+        assertFalse(ArchTestSupport.javaFiles(root.resolve("src/rtsApi/java")).isEmpty());
     }
 
     @Test
