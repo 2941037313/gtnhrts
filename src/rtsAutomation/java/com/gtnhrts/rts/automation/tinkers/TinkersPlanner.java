@@ -42,61 +42,61 @@ public final class TinkersPlanner {
         long rev = ctx.revision();
         if (ctx.status() != TinkersStatus.AVAILABLE) {
             return simple(TinkersPlan.Status.UNAVAILABLE, request.operation(), "", rev,
-                    "rts.tinkers.reason.unavailable", "TOOL", request.toolId().isEmpty()
+                    "rts.automation.tinkers.reason.unavailable", "TOOL", request.toolId().isEmpty()
                             ? request.toolClass() : request.toolId());
         }
         TinkersToolState selected = findTool(ctx.tools(), request.toolId());
         if (request.operation() == ToolOperation.INSPECT) {
             if (selected == null) {
                 return simple(TinkersPlan.Status.NEEDS_SELECTION, ToolOperation.INSPECT, "", rev,
-                        "rts.tinkers.reason.selectTool", "TOOL", request.toolId());
+                        "rts.automation.tinkers.reason.selectTool", "TOOL", request.toolId());
             }
             if (!selected.safe()) {
                 return simple(TinkersPlan.Status.UNSAFE_TOOL, ToolOperation.INSPECT, selected.toolId(), rev,
-                        "rts.tinkers.reason.toolUnsafe", "TOOL", selected.toolId());
+                        "rts.automation.tinkers.reason.toolUnsafe", "TOOL", selected.toolId());
             }
             return new TinkersPlan(TinkersPlan.Status.READY, ToolOperation.INSPECT, selected.toolId(),
-                    List.of(), Map.of(), Map.of(), List.of(), "rts.tinkers.reason.inspectOnly", rev);
+                    List.of(), Map.of(), Map.of(), List.of(), "rts.automation.tinkers.reason.inspectOnly", rev);
         }
         if (request.operation() == ToolOperation.BUILD_NEW) {
             if (!request.newBuildConfirmed()) {
                 return simple(TinkersPlan.Status.NEEDS_CONFIRMATION, ToolOperation.BUILD_NEW, "", rev,
-                        "rts.tinkers.reason.newBuildNeedsConfirmation", "RECIPE", request.toolClass());
+                        "rts.automation.tinkers.reason.newBuildNeedsConfirmation", "RECIPE", request.toolClass());
             }
             TinkersRecipe recipe = findRecipe(ctx.recipes(), request);
             if (recipe == null) {
                 return simple(TinkersPlan.Status.BLOCKED, ToolOperation.BUILD_NEW, "", rev,
-                        "rts.tinkers.reason.noRecipe", "RECIPE", request.toolClass());
+                        "rts.automation.tinkers.reason.noRecipe", "RECIPE", request.toolClass());
             }
             return readyOrGap(request, recipe, ctx, "", rev);
         }
         // REPLACE_PART (also the frozen mapping for an upgrade request carrying upgradeId).
         if (selected == null) {
             return simple(TinkersPlan.Status.NEEDS_SELECTION, request.operation(), "", rev,
-                    "rts.tinkers.reason.toolMissing", "TOOL", request.toolId());
+                    "rts.automation.tinkers.reason.toolMissing", "TOOL", request.toolId());
         }
         if (!selected.safe()) {
             return simple(TinkersPlan.Status.UNSAFE_TOOL, request.operation(), selected.toolId(), rev,
-                    "rts.tinkers.reason.toolUnsafe", "TOOL", selected.toolId());
+                    "rts.automation.tinkers.reason.toolUnsafe", "TOOL", selected.toolId());
         }
         boolean upgrade = !request.upgradeId().isEmpty();
         if (upgrade) {
             if (selected.freeUpgradeSlots() <= 0 && !selected.hasModifier(request.upgradeId())) {
                 return simple(TinkersPlan.Status.BLOCKED, request.operation(), selected.toolId(), rev,
-                        "rts.tinkers.reason.upgradeSlotFull", "RECIPE", request.upgradeId());
+                        "rts.automation.tinkers.reason.upgradeSlotFull", "RECIPE", request.upgradeId());
             }
         } else {
             TinkersToolState.Part current = selected.part(request.targetSlot());
             if (current != null && current.materialId().equals(request.targetMaterial())) {
                 return new TinkersPlan(TinkersPlan.Status.UNCHANGED, request.operation(), selected.toolId(),
-                        List.of(), Map.of(), Map.of(), List.of(), "rts.tinkers.reason.noChange", rev);
+                        List.of(), Map.of(), Map.of(), List.of(), "rts.automation.tinkers.reason.noChange", rev);
             }
         }
         TinkersRecipe recipe = findRecipe(ctx.recipes(), request);
         if (recipe == null) {
             String key = upgrade ? request.upgradeId() : request.targetSlot() + ":" + request.targetMaterial();
             return simple(TinkersPlan.Status.BLOCKED, request.operation(), selected.toolId(), rev,
-                    "rts.tinkers.reason.noRecipe", "RECIPE", key);
+                    "rts.automation.tinkers.reason.noRecipe", "RECIPE", key);
         }
         return readyOrGap(request, recipe, ctx, selected.toolId(), rev);
     }
@@ -111,7 +111,7 @@ public final class TinkersPlanner {
             for (TinkersStation station : ctx.stations()) {
                 if (station.type() == type && station.usable()) { present = true; break; }
             }
-            if (!present) gaps.add(new TinkersPlan.Gap("STATION", type.name(), 1, "rts.tinkers.reason.stationMissing"));
+            if (!present) gaps.add(new TinkersPlan.Gap("STATION", type.name(), 1, "rts.automation.tinkers.reason.stationMissing"));
         }
         Map<ItemKey, Integer> neededItems = new LinkedHashMap<>();
         Map<FluidKey, Integer> neededFluids = new LinkedHashMap<>();
@@ -127,7 +127,7 @@ public final class TinkersPlanner {
             if (missing > 0) {
                 missingMaterial = true;
                 gaps.add(new TinkersPlan.Gap("ITEM", entry.getKey().canonical(), missing,
-                        "rts.tinkers.reason.missingMaterial"));
+                        "rts.automation.tinkers.reason.missingMaterial"));
             }
         }
         for (Map.Entry<FluidKey, Integer> entry : neededFluids.entrySet()) {
@@ -135,7 +135,7 @@ public final class TinkersPlanner {
             if (missing > 0) {
                 missingMaterial = true;
                 gaps.add(new TinkersPlan.Gap("FLUID", entry.getKey().canonical(), missing,
-                        "rts.tinkers.reason.missingMaterial"));
+                        "rts.automation.tinkers.reason.missingMaterial"));
             }
         }
         if (!gaps.isEmpty()) {
@@ -143,15 +143,15 @@ public final class TinkersPlanner {
             for (TinkersPlan.Gap gap : gaps) if (!"STATION".equals(gap.kind())) onlyStations = false;
             TinkersPlan.Status status = missingMaterial ? TinkersPlan.Status.MISSING_MATERIALS
                     : TinkersPlan.Status.MISSING_STATION;
-            String reason = missingMaterial ? "rts.tinkers.reason.missingMaterial"
-                    : "rts.tinkers.reason.stationMissing";
-            if (!onlyStations && missingMaterial) reason = "rts.tinkers.reason.missingMaterial";
+            String reason = missingMaterial ? "rts.automation.tinkers.reason.missingMaterial"
+                    : "rts.automation.tinkers.reason.stationMissing";
+            if (!onlyStations && missingMaterial) reason = "rts.automation.tinkers.reason.missingMaterial";
             return new TinkersPlan(status, request.operation(), targetToolId, List.of(), neededItems,
                     neededFluids, gaps, reason, rev);
         }
-        String reason = request.operation() == ToolOperation.BUILD_NEW ? "rts.tinkers.reason.newBuildReady"
-                : (request.upgradeId().isEmpty() ? "rts.tinkers.reason.replaceReady"
-                : "rts.tinkers.reason.upgradeReady");
+        String reason = request.operation() == ToolOperation.BUILD_NEW ? "rts.automation.tinkers.reason.newBuildReady"
+                : (request.upgradeId().isEmpty() ? "rts.automation.tinkers.reason.replaceReady"
+                : "rts.automation.tinkers.reason.upgradeReady");
         return new TinkersPlan(TinkersPlan.Status.READY, request.operation(), targetToolId, recipe.steps(),
                 neededItems, neededFluids, List.of(), reason, rev);
     }

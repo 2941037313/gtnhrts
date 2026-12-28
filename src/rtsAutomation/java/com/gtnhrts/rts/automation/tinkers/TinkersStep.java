@@ -38,7 +38,7 @@ public record TinkersStep(
         if (operation == ToolOperation.INSPECT) throw new IllegalArgumentException("a step cannot be INSPECT");
         Objects.requireNonNull(stationType, "stationType");
         Objects.requireNonNull(actionKey, "actionKey");
-        if (!actionKey.startsWith("rts.tinkers.")) throw new IllegalArgumentException("actionKey must be an rts.tinkers key");
+        if (!actionKey.startsWith("rts.automation.tinkers.")) throw new IllegalArgumentException("actionKey must be an rts.tinkers key");
         targetSlot = optionalToken(targetSlot, "targetSlot");
         targetMaterial = optionalToken(targetMaterial, "targetMaterial");
         targetUpgrade = optionalToken(targetUpgrade, "targetUpgrade");

@@ -71,7 +71,7 @@ final class TinkersWorkshopDriverTest {
         assertEquals(ReceiptKind.COLLECT, receipt.kind());
         assertEquals(1, receipt.observed());
         assertEquals("tinkers:TOOL_STATION", receipt.sourceRef());
-        assertEquals("rts.tinkers.receipt.verified", receipt.evidence());
+        assertEquals("rts.automation.tinkers.receipt.verified", receipt.evidence());
         assertTrue(fake.closeReasons.contains(CloseReason.NORMAL));
         assertEquals(ToolJobState.DONE, driver.advance(105L).state());
         assertEquals(1, fake.clicks.size(), "a completed job never sends another click");
@@ -89,7 +89,7 @@ final class TinkersWorkshopDriverTest {
                 new TinkersJobRequest("", "pickaxe", ToolOperation.BUILD_NEW, "", "", "", false), 100L);
         assertEquals(ToolJobState.FAILED, refused.state());
         assertEquals("RTS-EXEC-029", refused.failureCode());
-        assertEquals("rts.tinkers.reason.newBuildNeedsConfirmation", refused.failureKey());
+        assertEquals("rts.automation.tinkers.reason.newBuildNeedsConfirmation", refused.failureKey());
         assertEquals(0, denied.opens);
         assertTrue(denied.clicks.isEmpty());
 
@@ -157,7 +157,7 @@ final class TinkersWorkshopDriverTest {
         TinkersWorkshopPorts.TinkersJobRecord failed = driver.advance(104L);
         assertEquals(ToolJobState.FAILED, failed.state());
         assertEquals("RTS-EXEC-008", failed.failureCode());
-        assertEquals("rts.tinkers.reason.verifyFailed", failed.failureKey());
+        assertEquals("rts.automation.tinkers.reason.verifyFailed", failed.failureKey());
         assertTrue(failed.receipts().isEmpty());
         assertTrue(fake.reservations.confirmed.isEmpty(), "unconfirmed reservation is not consumed");
         assertTrue(fake.reservations.active.contains("job-verify:0"), "unknown consumption stays reserved for audit");
@@ -183,13 +183,13 @@ final class TinkersWorkshopDriverTest {
             assertTrue(fake.reservations.confirmed.isEmpty());
             if (status == ClickStatus.PARTIAL) {
                 assertEquals("RTS-EXEC-009", failed.failureCode());
-                assertEquals("rts.tinkers.reason.clickPartial", failed.failureKey());
+                assertEquals("rts.automation.tinkers.reason.clickPartial", failed.failureKey());
             } else if (status == ClickStatus.REJECTED || status == ClickStatus.NOT_SENT) {
                 assertEquals("RTS-EXEC-008", failed.failureCode());
-                assertEquals("rts.tinkers.reason.clickRejected", failed.failureKey());
+                assertEquals("rts.automation.tinkers.reason.clickRejected", failed.failureKey());
             } else {
                 assertEquals("RTS-EXEC-008", failed.failureCode());
-                assertEquals("rts.tinkers.reason.clickUnknown", failed.failureKey());
+                assertEquals("rts.automation.tinkers.reason.clickUnknown", failed.failureKey());
             }
             assertEquals(ToolJobState.FAILED, driver.advance(103L).state());
             assertEquals(1, fake.clicks.size(), "no automatic retry for " + status);
@@ -208,7 +208,7 @@ final class TinkersWorkshopDriverTest {
         fake.yieldOnNextRead = true;
         TinkersWorkshopPorts.TinkersJobRecord yielded = driver.advance(102L);
         assertEquals(ToolJobState.PLANNED, yielded.state());
-        assertEquals("rts.tinkers.reason.windowNotReady", yielded.failureKey());
+        assertEquals("rts.automation.tinkers.reason.windowNotReady", yielded.failureKey());
         assertTrue(fake.clicks.isEmpty(), "a yielded window never receives a click");
         assertTrue(fake.closeReasons.contains(CloseReason.YIELD));
         assertEquals(ToolJobState.AT_STATION, driver.advance(103L).state(), "it reopens and re-reads");
@@ -231,7 +231,7 @@ final class TinkersWorkshopDriverTest {
         TinkersWorkshopPorts.TinkersJobRecord cancelled = idle.cancel(101L);
         assertEquals(ToolJobState.FAILED, cancelled.state());
         assertEquals("RTS-EXEC-027", cancelled.failureCode());
-        assertEquals("rts.tinkers.reason.cancelled", cancelled.failureKey());
+        assertEquals("rts.automation.tinkers.reason.cancelled", cancelled.failureKey());
         assertTrue(fresh.clicks.isEmpty());
 
         TinkersTestSupport.FakeWorkshop fake = replaceFake(before, TinkersTestSupport.withHead(before, "diamond"));
@@ -264,7 +264,7 @@ final class TinkersWorkshopDriverTest {
         assertNotNull(recovered);
         assertEquals(ToolJobState.FAILED, recovered.state());
         assertEquals("RTS-EXEC-025", recovered.failureCode());
-        assertEquals("rts.tinkers.reason.recoveryAttention", recovered.failureKey());
+        assertEquals("rts.automation.tinkers.reason.recoveryAttention", recovered.failureKey());
         assertEquals(1, fake.clicks.size(), "pending click is never sent again after reload");
         assertEquals(ToolJobState.FAILED, reloaded.advance(201L).state());
         assertEquals(1, fake.clicks.size());
@@ -285,6 +285,6 @@ final class TinkersWorkshopDriverTest {
     @Test
     void taskDriverKindIsStable() {
         assertEquals("tinkers.workshop", TinkersWorkshopDriver.KIND.id());
-        assertEquals("rts.tinkers.task.title", TinkersWorkshopDriver.TITLE_KEY);
+        assertEquals("rts.automation.tinkers.task.title", TinkersWorkshopDriver.TITLE_KEY);
     }
 }

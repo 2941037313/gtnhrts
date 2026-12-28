@@ -28,7 +28,7 @@ final class TinkersWorkshopBoundaryTest {
             TinkersWorkshopPorts.TinkersJobRecord record = driver.begin("job-unavailable", replace(), 100L);
             assertEquals(ToolJobState.FAILED, record.state(), status.name());
             assertEquals("RTS-EXEC-004", record.failureCode());
-            assertEquals("rts.tinkers.reason.unavailable", record.failureKey());
+            assertEquals("rts.automation.tinkers.reason.unavailable", record.failureKey());
             assertEquals(0, fake.opens);
             assertTrue(fake.clicks.isEmpty());
             assertEquals(ToolJobState.FAILED, driver.advance(101L).state());
@@ -46,7 +46,7 @@ final class TinkersWorkshopBoundaryTest {
         TinkersWorkshopPorts.TinkersJobRecord missing = d1.begin("job-no-station", replace(), 100L);
         assertEquals(ToolJobState.FAILED, missing.state());
         assertEquals("RTS-EXEC-004", missing.failureCode());
-        assertEquals("rts.tinkers.reason.stationMissing", missing.failureKey());
+        assertEquals("rts.automation.tinkers.reason.stationMissing", missing.failureKey());
         assertEquals(0, noStation.opens);
         assertTrue(noStation.clicks.isEmpty());
 
@@ -61,7 +61,7 @@ final class TinkersWorkshopBoundaryTest {
         TinkersWorkshopPorts.TinkersJobRecord reservationFailed = d2.advance(102L);
         assertEquals(ToolJobState.FAILED, reservationFailed.state());
         assertEquals("RTS-EXEC-005", reservationFailed.failureCode());
-        assertEquals("rts.tinkers.reason.reservationFailed", reservationFailed.failureKey());
+        assertEquals("rts.automation.tinkers.reason.reservationFailed", reservationFailed.failureKey());
         assertTrue(denied.clicks.isEmpty(), "no click is sent when the reservation seam denies the step");
         assertTrue(denied.reservations.confirmed.isEmpty());
         assertTrue(denied.closeReasons.contains(CloseReason.ERROR));

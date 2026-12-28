@@ -34,7 +34,7 @@ import java.util.Set;
  */
 public final class TinkersWorkshopDriver implements TaskDriver {
     public static final TaskKind KIND = TaskKind.of("tinkers.workshop");
-    public static final String TITLE_KEY = "rts.tinkers.task.title";
+    public static final String TITLE_KEY = "rts.automation.tinkers.task.title";
 
     private final TinkersWorkshopPorts ports;
     private final TinkersActions actions;
@@ -77,7 +77,7 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         this.startToolIds.clear();
         TinkersWorkshopPorts.TinkersObservation obs = observeSafely();
         if (obs == null) {
-            return failedNew(jobId, "RTS-EXEC-004", "rts.tinkers.reason.unavailable", tick);
+            return failedNew(jobId, "RTS-EXEC-004", "rts.automation.tinkers.reason.unavailable", tick);
         }
         for (TinkersToolState tool : obs.tools()) startToolIds.add(tool.toolId());
         this.startTool = findTool(obs.tools(), request.toolId());
@@ -105,7 +105,7 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         if (paused || !record.active()) return record;
         TinkersWorkshopPorts.TinkersObservation obs = observeSafely();
         if (obs == null || obs.status() != TinkersStatus.AVAILABLE) {
-            return fatal("RTS-EXEC-004", "rts.tinkers.reason.unavailable", tick);
+            return fatal("RTS-EXEC-004", "rts.automation.tinkers.reason.unavailable", tick);
         }
         if (plan == null) {
             plan = TinkersPlanner.plan(request, context(obs));
@@ -134,9 +134,9 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         for (TinkersStation candidate : obs.stations()) {
             if (candidate.type() == step.stationType() && candidate.usable()) { station = candidate; break; }
         }
-        if (station == null) return fatal("RTS-EXEC-004", "rts.tinkers.reason.stationMissing", tick);
+        if (station == null) return fatal("RTS-EXEC-004", "rts.automation.tinkers.reason.stationMissing", tick);
         session = actions.open(station);
-        if (session == null) return fatal("RTS-EXEC-005", "rts.tinkers.reason.stationUnavailable", tick);
+        if (session == null) return fatal("RTS-EXEC-005", "rts.automation.tinkers.reason.stationUnavailable", tick);
         window = actions.readSynced(session);
         if (window == null) return yieldAndReset(tick);
         return transition(ToolJobState.AT_STATION, record.stepIndex(), "", "", "", record.receipts(), tick);
@@ -153,33 +153,33 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         } catch (RuntimeException failure) {
             reserved = false;
         }
-        if (!reserved) return fatal("RTS-EXEC-005", "rts.tinkers.reason.reservationFailed", tick);
+        if (!reserved) return fatal("RTS-EXEC-005", "rts.automation.tinkers.reason.reservationFailed", tick);
         String opId = record.jobId() + ":s" + record.stepIndex() + ":" + (++opSequence);
         ClickReceipt receipt = actions.click(session, window, opId, step.windowSlot(), step.clickKind(),
                 step.button(), step.expectedCount());
         if (receipt == null) {
-            actions.abortPending(session, "rts.tinkers.reason.clickUnknown");
-            return fatal("RTS-EXEC-008", "rts.tinkers.reason.clickUnknown", tick, opId);
+            actions.abortPending(session, "rts.automation.tinkers.reason.clickUnknown");
+            return fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.clickUnknown", tick, opId);
         }
         if (!opId.equals(receipt.opId()) || !window.identity().equals(receipt.window())) {
-            actions.abortPending(session, "rts.tinkers.reason.clickUnknown");
-            return fatal("RTS-EXEC-008", "rts.tinkers.reason.clickUnknown", tick, opId);
+            actions.abortPending(session, "rts.automation.tinkers.reason.clickUnknown");
+            return fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.clickUnknown", tick, opId);
         }
         return switch (receipt.status()) {
             case ACCEPTED -> transition(ToolJobState.EXECUTING, record.stepIndex(), opId, "", "",
                     record.receipts(), tick);
             case REJECTED, NOT_SENT -> {
-                actions.abortPending(session, "rts.tinkers.reason.clickRejected");
-                releaseStepQuietly("rts.tinkers.reason.clickRejected");
-                yield fatal("RTS-EXEC-008", "rts.tinkers.reason.clickRejected", tick, opId);
+                actions.abortPending(session, "rts.automation.tinkers.reason.clickRejected");
+                releaseStepQuietly("rts.automation.tinkers.reason.clickRejected");
+                yield fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.clickRejected", tick, opId);
             }
             case PARTIAL -> {
-                actions.abortPending(session, "rts.tinkers.reason.clickPartial");
-                yield fatal("RTS-EXEC-009", "rts.tinkers.reason.clickPartial", tick, opId);
+                actions.abortPending(session, "rts.automation.tinkers.reason.clickPartial");
+                yield fatal("RTS-EXEC-009", "rts.automation.tinkers.reason.clickPartial", tick, opId);
             }
             case TIMEOUT, UNKNOWN -> {
-                actions.abortPending(session, "rts.tinkers.reason.clickUnknown");
-                yield fatal("RTS-EXEC-008", "rts.tinkers.reason.clickUnknown", tick, opId);
+                actions.abortPending(session, "rts.automation.tinkers.reason.clickUnknown");
+                yield fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.clickUnknown", tick, opId);
             }
         };
     }
@@ -187,21 +187,21 @@ public final class TinkersWorkshopDriver implements TaskDriver {
     private TinkersWorkshopPorts.TinkersJobRecord verify(TinkersStep step, long tick) {
         TinkersWorkshopPorts.TinkersObservation obs = observeSafely();
         if (obs == null || obs.status() != TinkersStatus.AVAILABLE) {
-            return fatal("RTS-EXEC-004", "rts.tinkers.reason.unavailable", tick);
+            return fatal("RTS-EXEC-004", "rts.automation.tinkers.reason.unavailable", tick);
         }
         if (!verified(step, obs)) {
-            actions.abortPending(session, "rts.tinkers.reason.verifyFailed");
-            return fatal("RTS-EXEC-008", "rts.tinkers.reason.verifyFailed", tick);
+            actions.abortPending(session, "rts.automation.tinkers.reason.verifyFailed");
+            return fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.verifyFailed", tick);
         }
         try {
             ports.reservations().confirmStep(record.jobId(), record.stepIndex(), step);
         } catch (RuntimeException failure) {
-            return fatal("RTS-EXEC-008", "rts.tinkers.reason.reservationConfirmFailed", tick);
+            return fatal("RTS-EXEC-008", "rts.automation.tinkers.reason.reservationConfirmFailed", tick);
         }
         closeSession(CloseReason.NORMAL);
         Receipt receipt = new Receipt(record.jobId() + ":receipt:" + record.stepIndex(),
                 ReceiptKind.COLLECT, receiptKey(step, obs), 1, 1, ReceiptStatus.CONFIRMED,
-                "tinkers:" + step.stationType().name(), tick, "rts.tinkers.receipt.verified");
+                "tinkers:" + step.stationType().name(), tick, "rts.automation.tinkers.receipt.verified");
         List<Receipt> receipts = new ArrayList<>(record.receipts());
         receipts.add(receipt);
         int nextIndex = record.stepIndex() + 1;
@@ -247,10 +247,10 @@ public final class TinkersWorkshopDriver implements TaskDriver {
     public TinkersWorkshopPorts.TinkersJobRecord cancel(long tick) {
         if (record == null) return null;
         if (!record.active()) return record;
-        if (record.pendingOpId().isEmpty()) releaseStepQuietly("rts.tinkers.reason.cancelled");
+        if (record.pendingOpId().isEmpty()) releaseStepQuietly("rts.automation.tinkers.reason.cancelled");
         closeSession(CloseReason.ERROR);
         return transition(ToolJobState.FAILED, record.stepIndex(), record.pendingOpId(), "RTS-EXEC-027",
-                "rts.tinkers.reason.cancelled", record.receipts(), tick);
+                "rts.automation.tinkers.reason.cancelled", record.receipts(), tick);
     }
 
     /**
@@ -275,12 +275,12 @@ public final class TinkersWorkshopDriver implements TaskDriver {
                 old.targetMaterial(), old.upgradeId(), old.newBuildConfirmed());
         TinkersWorkshopPorts.TinkersObservation obs = observeSafely();
         if (obs == null || obs.status() != TinkersStatus.AVAILABLE) {
-            return fatal("RTS-EXEC-004", "rts.tinkers.reason.unavailable", tick);
+            return fatal("RTS-EXEC-004", "rts.automation.tinkers.reason.unavailable", tick);
         }
         if (!old.active()) return old;
         if (!old.pendingOpId().isEmpty() || old.state() == ToolJobState.EXECUTING
                 || old.state() == ToolJobState.VERIFY_OUTPUT) {
-            return fatal("RTS-EXEC-025", "rts.tinkers.reason.recoveryAttention", tick);
+            return fatal("RTS-EXEC-025", "rts.automation.tinkers.reason.recoveryAttention", tick);
         }
         for (TinkersToolState tool : obs.tools()) startToolIds.add(tool.toolId());
         this.startTool = findTool(obs.tools(), request.toolId());
@@ -291,7 +291,7 @@ public final class TinkersWorkshopDriver implements TaskDriver {
 
     private TinkersWorkshopPorts.TinkersJobRecord yieldAndReset(long tick) {
         closeSession(CloseReason.YIELD);
-        return transition(ToolJobState.PLANNED, record.stepIndex(), "", "", "rts.tinkers.reason.windowNotReady",
+        return transition(ToolJobState.PLANNED, record.stepIndex(), "", "", "rts.automation.tinkers.reason.windowNotReady",
                 record.receipts(), tick);
     }
 
@@ -384,7 +384,7 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         try {
             parsed = TinkersJobRequest.parseParams(c.spec().params());
         } catch (RuntimeException invalid) {
-            c.fail(new TaskFailure("RTS-EXEC-029", "rts.tinkers.reason.invalidParams", java.util.Map.of(), false));
+            c.fail(new TaskFailure("RTS-EXEC-029", "rts.automation.tinkers.reason.invalidParams", java.util.Map.of(), false));
             return;
         }
         TinkersWorkshopPorts.TinkersJobRecord result = begin(c.taskId().canonical(), parsed, c.tick());
@@ -424,7 +424,7 @@ public final class TinkersWorkshopDriver implements TaskDriver {
             report(c, recovered);
         } else {
             report(c, recovered);
-            c.await("rts.tinkers.reason.recovery", c.tick() + 1L);
+            c.await("rts.automation.tinkers.reason.recovery", c.tick() + 1L);
         }
     }
 
@@ -432,17 +432,17 @@ public final class TinkersWorkshopDriver implements TaskDriver {
         if (r == null) return;
         if (r.state() == ToolJobState.DONE) {
             int total = Math.max(1, r.receipts().size());
-            c.reportProgress(new TaskProgress(total, total, "rts.tinkers.progress.done"));
+            c.reportProgress(new TaskProgress(total, total, "rts.automation.tinkers.progress.done"));
             c.complete();
             return;
         }
         if (r.state() == ToolJobState.FAILED) {
             String code = r.failureCode().isBlank() ? "RTS-EXEC-030" : r.failureCode();
-            String key = r.failureKey().isBlank() ? "rts.tinkers.reason.failed" : r.failureKey();
+            String key = r.failureKey().isBlank() ? "rts.automation.tinkers.reason.failed" : r.failureKey();
             c.fail(new TaskFailure(code, key, java.util.Map.of(), false));
             return;
         }
         int total = plan == null ? Math.max(1, r.stepIndex() + 1) : Math.max(1, plan.steps().size());
-        c.reportProgress(new TaskProgress(Math.min(r.stepIndex(), total), total, "rts.tinkers.progress.step"));
+        c.reportProgress(new TaskProgress(Math.min(r.stepIndex(), total), total, "rts.automation.tinkers.progress.step"));
     }
 }
