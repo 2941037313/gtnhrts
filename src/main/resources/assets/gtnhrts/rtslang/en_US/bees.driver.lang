@@ -1,0 +1,17 @@
+rts.bees.driver.diag.params=Invalid bees task parameters.
+rts.bees.driver.diag.hiveUnavailable=The beehive is unavailable or unreadable.
+rts.bees.driver.diag.sourceMissing=A required bee source is missing.
+rts.bees.driver.diag.noRoute=No executable bee route is available.
+rts.bees.driver.diag.waitExhausted=The bounded breeding or product wait budget was exhausted.
+rts.bees.driver.diag.collectFailed=Collecting bee products failed or was not confirmed.
+rts.bees.driver.diag.lastSourceProtected=The last protected bee source was not consumed.
+rts.bees.driver.diag.fieldConflict=The observed beehive does not match the confirmed receipt.
+rts.bees.driver.diag.resumedUncertain=A bee action is uncertain; review the hive before resuming.
+rts.bees.driver.diag.recordInvalid=The bees run record is damaged or uses a newer schema.
+rts.bees.driver.wait.product=Waiting for an observed bee product.
+rts.bees.driver.wait.breed=Waiting for an observed breeding outcome.
+rts.bees.driver.progress.check=Checking configured beehives.
+rts.bees.driver.progress.collect=Confirmed collected bee products.
+rts.bees.driver.progress.breed=Preparing a breeding pair.
+rts.bees.driver.progress.complete=Bee task goal reached.
+rts.bees.driver.store.failed=The bees run record could not be read safely.
