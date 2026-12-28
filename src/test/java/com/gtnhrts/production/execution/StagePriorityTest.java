@@ -35,6 +35,24 @@ class StagePriorityTest {
                 count, count, Map.of(sand, count), List.of(), Set.of(dependencies));
     }
 
+    @Test void emptyBusVisitsAreSpacedAndActivityRestartsTheIdleWindow() {
+        var run = new ActiveMachineRun(stage(0, 1, true), 0);
+        for (int tick : List.of(10, 12, 20, 35, 41, 50, 60)) {
+            run.observeActivity(0, tick);
+            run.countEmptyMultiblockVisit();
+        }
+        assertEquals(2, run.emptyCollectVisits);
+        run.observeActivity(1, 65);
+        run.observeActivity(0, 120);
+        assertFalse(run.countEmptyMultiblockVisit());
+        assertEquals(0, run.emptyCollectVisits);
+        for (int tick = 125; tick <= 285; tick += 40) {
+            run.observeActivity(0, tick);
+            assertTrue(run.countEmptyMultiblockVisit());
+        }
+        assertEquals(5, run.emptyCollectVisits);
+    }
+
     private StagePriority rank(ProductionPlan plan, int index, boolean carried, int bucket, boolean supply) {
         var step = plan.stages.get(index);
         return StagePriority.pending(plan, step, ProductionTimeline.duration(step, step.station, 1), carried, bucket, supply,

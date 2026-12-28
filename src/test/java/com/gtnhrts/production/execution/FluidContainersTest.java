@@ -11,6 +11,24 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class FluidContainersTest {
+    @Test void separateOutputKindsRequireDistinctCarriersEvenBelowOneBucket() {
+        var water = ItemKey.fluid("water");
+        var oxygen = ItemKey.fluid("oxygen");
+        var stage = stage(water, 500, 2, List.of(new RecipeStep.ItemAmount(oxygen, 72),
+                new RecipeStep.ItemAmount(water, 5)));
+        assertEquals(java.util.Map.of(water, 510, oxygen, 144), FluidContainers.drainDemand(stage, 500));
+        assertEquals(java.util.Map.of(water, 10, oxygen, 144), FluidContainers.drainDemand(stage, 1000));
+    }
+
+    @Test void aLargeCarrierCanCollectEvenDuringCellBootstrap() {
+        assertEquals(true, com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy
+                .canVisitWithCarriers(false, 8000, 0, 1, true, false));
+        assertEquals(false, com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy
+                .canVisitWithCarriers(false, 8000, 0, 0, false, false));
+        assertEquals(false, com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy
+                .canVisitWithCarriers(false, 8000, 1, 0, true, false));
+    }
+
     @Test void fetchEnoughEmptiesForTheWholeTankLoadLessTheCellsAlreadyInTheBag() {
         assertEquals(1, FluidContainers.carrierCount(1_152_000, 4_000_000, 64, 64));
         assertEquals(2, FluidContainers.carrierCount(4000 - 2 * 1000, 1000, 64, 64));

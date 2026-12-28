@@ -1432,7 +1432,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         run.emptyCollectVisits = 0;
                         return Status.DONE;
                     }
-                    run.emptyCollectVisits++;
+                    if (!run.countEmptyMultiblockVisit()) return Status.DONE;
                     if (run.inaccessibleOutputBox != null && run.emptyCollectVisits >= 2) {
                         failureReason = AdjacentOutput.denied(run.inaccessibleOutputBox);
                         return Status.FAILED;
@@ -1452,11 +1452,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.DONE;
                     }
                     if (run.emptyCollectVisits >= 5) {
-                    if (stage.recipe.hasChancedInputs()) {
-                        failureReason = station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
-                                + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
-                        return Status.FAILED;
-                    }
+                        if (run.hasRemainingInputsToLoad()) {
+                            // Let the scheduler fetch the next wave. Do not label a starved machine as stalled.
+                            run.emptyCollectVisits = 0;
+                            return Status.DONE;
+                        }
+                        if (stage.recipe.hasChancedInputs()) {
+                            failureReason = station.displayName + " 未收齐产物，请核对概率消耗的原料 " + stage.recipe.inputs
+                                    + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
+                            return Status.FAILED;
+                        }
                         failureReason = station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check energy/maintenance/coils/hatches)" + run.busDiagnostic();
                         return Status.FAILED;

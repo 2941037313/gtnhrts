@@ -218,6 +218,19 @@ public final class ActiveMachineRun {
     /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
     public boolean lastFluidLoadStoppedByTankFull;
     public int emptyCollectVisits;
+    private long activityTick, lastMultiblockVisit = -1, lastMultiblockActivity = -1;
+
+    /** The run outlives individual bus windows. Only spaced, idle observations count toward a stall. */
+    public boolean countEmptyMultiblockVisit() {
+        if (activeControllers > 0 || lastMultiblockActivity >= 0 && activityTick - lastMultiblockActivity < 60) {
+            emptyCollectVisits = 0;
+            return false;
+        }
+        if (lastMultiblockVisit >= 0 && activityTick - lastMultiblockVisit < 40) return false;
+        lastMultiblockVisit = activityTick;
+        emptyCollectVisits++;
+        return true;
+    }
     /** 上次开窗确认未烧完且已断火的输入数量。用于下次收料前按实际缺口取燃料。 */
     public int unlitFurnaceInputs;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
@@ -950,6 +963,11 @@ public final class ActiveMachineRun {
     }
 
     void observeActivity(int count, long nowTick) {
+        activityTick = nowTick;
+        if (count > 0) {
+            lastMultiblockActivity = nowTick;
+            if (isMultiblock()) emptyCollectVisits = 0;
+        }
         if (count < activeControllers) controllerStoppedAt = nowTick;
         // 相邻两批之间可能短暂熄灯，重新启动后旧的停机时间不能触发整批验货。
         if (steamWaveEnd >= 0 && count == controllerCount()) controllerStoppedAt = -1;

@@ -77,6 +77,17 @@ class MixedRouteTest {
         assertEquals(upper, path.dest());
     }
 
+    @Test void forcedWalkFirstLandsSafelyThenTraversesTheFactoryWithoutTakingOff() {
+        var world = new Floor();
+        var landing = route(world, WALK, true, true, START.up(2), END);
+        assertEquals(LAND, landing.transition);
+        assertEquals(START, landing.dest());
+        var walk = route(world, WALK, false, true, landing.dest(), END);
+        assertEquals(NONE, walk.transition);
+        assertTrue(walk.reachedGoal);
+        assertEquals(END, walk.dest());
+    }
+
     @Test void strategiesConsiderShortTripsHeightAndAvailableEquipment() {
         var floor = new Floor();
         assertEquals(NONE,route(floor,SMART,false,true,START,START.offset(5,0,0)).transition);

@@ -111,6 +111,11 @@ public final class NavigationEngine {
     private FlightSafety routeSafety;
     private List<FlightZone> routeZones = List.of();
     private boolean mustLand;
+    private boolean walkFallback;
+
+    static boolean retryOnFoot(boolean flying, boolean landing, boolean alreadyTried) {
+        return flying && !landing && !alreadyTried;
+    }
     private int takeoffStartTick;
     private FlightStateTracker flightTracker = new FlightStateTracker();
     private TakeoffInput.InFlightJump inFlightJump = new TakeoffInput.InFlightJump();
@@ -304,7 +309,7 @@ public final class NavigationEngine {
         lastEndpoint = null;
         noPath = false;
         takeoffTicks = 0;
-        takeoffFailed = mustLand = false;
+        takeoffFailed = mustLand = walkFallback = false;
         confirmingTicks = settleTicks = 0;
         manualOverride = false;
         flightRoute = false;
@@ -548,6 +553,10 @@ public final class NavigationEngine {
         }
         EntityPlayerSP player = mc.thePlayer;
         if (!InputOverrideHandler.isStandableTile(mc.theWorld,feet.x,feet.y,feet.z) || ++settleTicks > 75) {
+            if (walkFallback) {
+                failSearch("Could not land safely before walking at " + feet);
+                return;
+            }
             currentExecutor = null;
             input.stopAll(mc);
             startPathCalculation(mc, feet, activeGoal);
@@ -654,7 +663,7 @@ public final class NavigationEngine {
         if (prev != null) {
             prev.cancel();
         }
-        mustLand = flightRoute && !permitsFlight(start.x,start.y,start.z);
+        mustLand = flightRoute && (walkFallback || !permitsFlight(start.x,start.y,start.z));
         calculateSegment(mc, start, goal, null);
     }
 
@@ -676,10 +685,11 @@ public final class NavigationEngine {
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, false);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
-        boolean mayLaunch = allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
+        boolean mayLaunch = !walkFallback && allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
                 && goal.allowsStep(start.y, start.y + 1) && flightEquipment(mc.thePlayer)
                 && mc.thePlayer.ridingEntity == null;
-        FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start, routeStrategy, routeSafety,
+        FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start,
+                walkFallback ? MovementStrategy.WALK : routeStrategy, routeSafety,
                 flightRoute, mayLaunch, routeZones, walkArea) : null;
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea, flight);
         if (owner == null) {
@@ -727,7 +737,15 @@ public final class NavigationEngine {
                     return;
                 }
                 if (inProgress != finder || activeGoal != goal) return;
-                if (!result.isPresent()) {
+                if (result.isEmpty()) {
+                    if (retryOnFoot(flying, mustLand, walkFallback) && mc.theWorld == planningWorld && mc.thePlayer != null) {
+                        // Reuse the normal landing search. Only switch to ground movement after observing touchdown.
+                        walkFallback = true;
+                        flightRoute = isActuallyFlying(mc);
+                        input.stopAll(mc);
+                        startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), goal);
+                        return;
+                    }
                     noPath = true;
                     failSearch("No valid path found to " + goal);
                     return;

@@ -121,6 +121,12 @@ class FunctionalDrawerTest {
                 assertTrue(score(partial, 1_152_000, 1_152_000) > score(empty, 1_152_000, 1_152_000));
                 assertTrue(score(empty, 35_216, 4_608) > score(small, 1000, 4_608));
             }
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "AUTO";
+            assertTrue(com.gtnhrts.production.recipe.FluidCarrierChoice.tankScore(empty, 8000, 2000, true)
+                    < score(small, 1000, 2000));
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "TANK";
+            assertTrue(com.gtnhrts.production.recipe.FluidCarrierChoice.tankScore(empty, 8000, 1000, true)
+                    > score(small, 1000, 1000));
             com.gtnhrts.RtsConfig.preferredFluidContainer = "UFC";
             assertTrue(score(small, 1000, 4_608) > score(empty, 35_216, 4_608));
         } finally {

@@ -30,7 +30,6 @@ import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.StatCollector;
 import net.minecraftforge.fluids.FluidStack;
-import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.GL11;
 
 import java.util.ArrayList;
@@ -38,24 +37,30 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NEI 配方卡片上的「+」左键预览，Shift 左键直接入队。在合成树选配方模式下显示勾号。
+ * 星号预览或查看合成树，加号入队或开工。在合成树选配方模式下显示勾号。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
     private final boolean resolveMode;
+    final boolean preview;
     private final ItemKey resolveTarget;
     private boolean resolveMismatch;
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
-        this(handlerRef, x, y, resolveMode, null);
+        this(handlerRef, x, y, resolveMode, null, false);
     }
 
     RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, ItemKey target) {
-        this(handlerRef, x, y, true, target);
+        this(handlerRef, x, y, true, target, false);
     }
 
-    private RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, ItemKey target) {
-        super(handlerRef, x, y, BUTTON_ID_OFFSET + handlerRef.recipeIndex, "");
+    static RtsRecipeButton star(RecipeHandlerRef ref, int x, int y) {
+        return new RtsRecipeButton(ref, x, y, false, null, true);
+    }
+
+    private RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode, ItemKey target, boolean preview) {
+        super(handlerRef, x, y, BUTTON_ID_OFFSET + 2 * handlerRef.recipeIndex + (preview ? 1 : 0), "");
+        this.preview = preview;
         this.resolveMode = resolveMode;
         this.resolveTarget = target;
     }
@@ -75,15 +80,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     @Override
     protected void drawContent(Minecraft mc, int mouseX, int mouseY, boolean mouseOver) {
         // Keep NEI's 12px hit target. An extra, subpixel copy blurs the pixel outline.
-        var icon = resolveMode ? RtsIcons.Icon.CHECK : RtsIcons.Icon.PLUS;
-        var palette = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
-        int ink = !enabled ? com.gtnhrts.ui.theme.RtsTheme.withAlpha(
-                com.gtnhrts.ui.kit.theme.UiTone.DISABLED_TEXT.color.toArgb(), .55f)
-                : mouseOver ? palette.accentHover : palette.ink;
+        var icon = resolveMode ? RtsIcons.Icon.CHECK : preview ? RtsIcons.Icon.STAR : RtsIcons.Icon.PLUS;
+        int ink = !enabled ? 0x88999999 : resolveMode ? (mouseOver ? 0xff9bffb0 : 0xff39d766)
+                : preview ? (mouseOver ? 0xffffed99 : 0xffffc43d) : (mouseOver ? 0xff9ceaff : 0xff409cff);
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT);
         try {
             double cx = xPosition + width * .5, cy = yPosition + height * .5;
-            int size = Math.max(1, Math.min(width, height) - 1);
+            int size = Math.max(1, Math.min(width, height));
             RtsIcons.draw(icon, cx, cy, size, ink);
         } finally {
             GL11.glPopAttrib();
@@ -115,7 +118,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         activate(false);
     }
 
-    private void activate(boolean tree) {
+    private void activate(boolean right) {
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
 
@@ -174,12 +177,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (outStack == null) {
             outStack = ItemKeyAdapter.toStack(cardOutKey);
         }
-        if (tree) {
-            String pin = selectPin(handlerRef, machineId, cardOutKey, null, true);
-            if (pin != null) RecipeButtonOrder.showTree(cardOutKey, outStack, pin);
-        } else {
-            orderFromCard(handlerRef, machineId, cardOutKey, outStack, false);
-        }
+        String pin = selectPin(handlerRef, machineId, cardOutKey, null, preview && right);
+        if (pin == null) return;
+        if (!preview) RecipeButtonOrder.order(cardOutKey, outStack, pin, right);
+        else if (right) RecipeButtonOrder.showTree(cardOutKey, outStack, pin);
+        else RecipeButtonOrder.preview(cardOutKey, outStack, pin, GuiScreen.isCtrlKeyDown());
     }
 
     static void returnToTree(Minecraft mc, LiquidCommanderScreen original, ProductionQueue.QueueEntry order,
@@ -204,14 +206,6 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     private ItemKey queriedProduct(GuiScreen screen) {
         ItemKey item = NeiBridge.queriedProduct(screen);
         return item != null && RtsRecipeButtonHandler.recipeProduces(handlerRef, item) ? item : null;
-    }
-
-    // 本单固定配方，配方内允许替换的材料仍按库存选取。
-    private static void orderFromCard(RecipeHandlerRef ref, String machineId, ItemKey key, ItemStack stack,
-                                      boolean fromHotkey) {
-        String pin = selectPin(ref, machineId, key, null, false);
-        if (pin == null) return;
-        RecipeButtonOrder.submitCard(key, stack, pin, fromHotkey, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown());
     }
 
     /** 快捷键只认鼠标下的产物，不能把侧栏、原料或同页另一张配方误锁到本单。 */
@@ -243,7 +237,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if ("tconstruct:smeltery".equals(machine) && key.isFluid()) {
             key = ItemKey.smelteryFluid(key.getFluidName(), key.displayName);
         }
-        orderFromCard(card, machine, key, stack, true);
+        String pin = selectPin(card, machine, key, null, false);
+        if (pin != null) {
+            int count = RecipeButtonOrder.quickCount(key, stack);
+            if (count > 0) RecipeButtonOrder.quickCraft(key, stack, count, pin);
+            else RecipeButtonOrder.preview(key, stack, pin, false);
+        }
         return true;
     }
 
@@ -284,10 +283,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } else {
             ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
-            String title = tr("gui.gtnhrts.nei_btn.add_title", "Crafting preview");
+            String title = preview ? tr("gui.gtnhrts.nei_btn.preview_title", "Crafting preview")
+                    : tr("gui.gtnhrts.nei_btn.add_title", "Quick order");
             if (key != null) title += " · " + key.displayName;
             currenttip.add("\u00a7b" + title);
-            String hint = tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN);
+            String hint = preview ? tr("gui.gtnhrts.nei_btn.preview_desc", RtsRecipeButtonHandler.ButtonPolicy.PREVIEW_HINT_EN)
+                    : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN);
             for (String line : hint.split(" · ")) currenttip.add("\u00a77" + line);
         }
         if (resolveMachineId(handlerRef.handler).startsWith("unsupported:")) {

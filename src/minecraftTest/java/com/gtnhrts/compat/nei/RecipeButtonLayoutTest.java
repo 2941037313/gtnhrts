@@ -31,6 +31,21 @@ class RecipeButtonLayoutTest {
                 ButtonPosition.forCard(166, 67, List.of(button(154, 48), button(0, 0), button(12, 9))));
     }
 
+    @Test void plusThenStarUseNeiStackingOrSuccessiveLegacyRows() {
+        var ref = codechicken.nei.recipe.RecipeHandlerRef.of(
+                org.mockito.Mockito.mock(codechicken.nei.recipe.IRecipeHandler.class), 0);
+        for (int start : List.of(0, 23, 10)) {
+            var list = new java.util.ArrayList<codechicken.nei.recipe.GuiRecipeButton>();
+            var plus = new ButtonPosition(start == 0 ? 0 : 154, start);
+            RtsRecipeButtonHandler.addControls(list, ref, 166, 67, plus);
+            assertEquals(2, list.size());
+            assertEquals(false, ((RtsRecipeButton) list.get(0)).preview);
+            assertEquals(true, ((RtsRecipeButton) list.get(1)).preview);
+            assertEquals(start == 0 ? 0 : start == 23 ? 10 : 49, list.get(1).yPosition);
+            assertEquals(start == 10 ? 141 : plus.x(), list.get(1).xPosition);
+        }
+    }
+
     @Test
     void olderNeiKeepsTheButtonAboveTheRightHandColumn() {
         assertEquals(new ButtonPosition(154, 23),

@@ -369,6 +369,11 @@ final class MachineTransfer {
         final boolean fillable, drainable, batch, strict, returnExcess;
         final Containers before;
         int sent, witnessed, wait, cooldown;
+        Slot origin;
+        boolean returnCursor(Minecraft mc, Container open, GuiClickDriver clicks) {
+            return clicks.ensureCursorEmpty(mc, open, false, source.stackSize == 1 ? origin : null);
+        }
+
         boolean returningCursor;
         boolean standingSupply;
         boolean watchMold;
@@ -461,7 +466,7 @@ final class MachineTransfer {
             var held = mc.thePlayer.inventory.getItemStack();
             int level = FluidGuiHelper.getFluidAmountInTank(tank, name);
             if (returningCursor) {
-                if (!clicks.ensureCursorEmpty(mc, open)) {
+                if (!returnCursor(mc, open, clicks)) {
                     clicks.tick(mc);
                     return 0;
                 }

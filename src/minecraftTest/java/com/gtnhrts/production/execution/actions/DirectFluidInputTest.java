@@ -15,6 +15,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
@@ -713,11 +714,99 @@ class DirectFluidInputTest {
             bag.setInventorySlotContents(10, small);
             adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(small.getItem())).thenReturn("IC2:itemFluidCell");
             assertSame(small, visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null).getStack());
+            bag.setInventorySlotContents(11, null);
+            String old = com.gtnhrts.RtsConfig.preferredFluidContainer;
+            // Forge's fixed-container registry is unavailable headlessly. Model the known IC2 sneak interaction.
+            try (var fills = mockStatic(TankContainerFill.class, call ->
+                    call.getMethod().getName().equals("check") && call.getArgument(0) == small
+                            ? TankContainerFill.SNEAK : call.callRealMethod())) {
+                for (String preference : List.of("METAL", "gregtech:gt.metaitem.01@32405")) {
+                    com.gtnhrts.RtsConfig.preferredFluidContainer = preference;
+                    assertSame(cells, visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null).getStack());
+                    assertEquals(9, visit.findEmptyFluidContainerPlayerInvSlot(mc, tank, 1000, true));
+                }
+            } finally {
+                com.gtnhrts.RtsConfig.preferredFluidContainer = old;
+            }
             visit.settleTankFill(key, 8000);
             assertEquals(0, request.remaining());
             assertTrue(request.inventoryMatches(300, 8300));
             assertFalse(request.inventoryMatches(300, 1300));
             assertTrue(request.progress().contains("8000 mB"));
+        }
+    }
+
+    @Test void surfaceBypassDoesNotClaimAnOldItemEvenAfterTheTankEmpties() {
+        var visit = new StorageFetchAction(new BlockPos3(1, 2, 3), Map.of(ItemKey.fluid("water"), 144));
+        var open = new ContainerChest(new InventoryPlayer(null), new InventoryBasic("tank", false, 9));
+        var backing = new FluidTank(8000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(open)).thenReturn(List.of(tank));
+            assertFalse(visit.bypassTankOutput(open, true));
+            tank.setValue(fluid(144), false, false);
+            assertFalse(visit.bypassTankOutput(open, false));
+            assertTrue(visit.bypassTankOutput(open, true));
+            tank.setValue(null, false, false);
+            assertTrue(visit.bypassTankOutput(open, true));
+        }
+    }
+
+    @Test void partialPourCanUseOriginalCarrierOnlyWhenTheBidirectionalInputCanBeStopped() {
+        var bag = new InventoryPlayer(null);
+        var item = new PortableTank();
+        var carrier = new ItemStack(item, 1, 32405);
+        item.fill(carrier, fluid(80_000), true);
+        bag.setInventorySlotContents(4, carrier);
+        var slots = ContainerSlotAdapter.inspect(new ContainerChest(bag, new InventoryBasic("tank", false, 9)), null, null);
+        var run = diodeRunWithStandingPolymer();
+        run.sharedFluidDemand.add("water");
+        run.sharedFluidDemandMb.put("water", 576);
+        var backing = new FluidTank(64000);
+        backing.setFluid(fluid(524));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(fluid(524), false, false);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(item)).thenReturn("gregtech:gt.metaitem.01");
+            assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true, false));
+            assertNotNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true, true));
+            tank.canDrainSlot(false);
+            assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 52, Map.of(), run, tank, true, true));
+            assertEquals(80_000, item.getFluid(carrier).amount);
+        }
+    }
+
+    @Test void productionUsesMetalOnlyForVerifiedColumnsAndCanDrainWithoutASourceHint() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var item = new PortableTank();
+        var cell = new ItemStack(item, 1, 32405);
+        bag.setInventorySlotContents(4, cell);
+        var key = ItemKey.fluid("water");
+        var visit = new StorageFetchAction(new BlockPos3(1, 2, 3), Map.of(key, 144));
+        var window = new ContainerChest(bag, new InventoryBasic("tank", false, 9));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(item)).thenReturn("gregtech:gt.metaitem.01");
+            assertEquals(4, visit.findEmptyFluidContainerPlayerInvSlot(mc, fluid(8000), 144, true));
+            assertEquals(-1, visit.findEmptyFluidContainerPlayerInvSlot(mc, fluid(8000), 144, false));
+            var fit = FluidGuiHelper.findDrainContainer(slots, fluid(144), Map.of());
+            assertNotNull(fit);
+            assertEquals(144, fit.unitMb());
+            for (int i = 9; i < 36; i++) bag.setInventorySlotContents(i, new ItemStack(new Item()));
+            item.fill(cell, fluid(500), true);
+            assertTrue(FluidGuiHelper.canReturnRefill(slots, fit.source(), fit.filled()));
+            bag.setInventorySlotContents(4, null);
+            bag.setItemStack(fit.filled());
+            var driver = spy(new GuiClickDriver());
+            assertFalse(driver.ensureCursorEmpty(mc, window, false, fit.source()));
+            verify(driver).enqueueLeftClick(window, fit.source().slotNumber);
+            bag.setItemStack(null);
+            bag.setInventorySlotContents(4, cell);
+            assertEquals(-1, visit.findEmptyFluidContainerPlayerInvSlot(mc, fluid(8000), 144, true));
+            assertNull(FluidGuiHelper.findDrainContainer(slots, fluid(144), Map.of()));
+            assertEquals(500, item.getFluid(cell).amount);
         }
     }
 
@@ -756,7 +845,8 @@ class DirectFluidInputTest {
         var slots = ContainerSlotAdapter.inspect(window, null, null);
         var clicks = mock(GuiClickDriver.class);
         when(clicks.isIdle()).thenReturn(true);
-        when(clicks.ensureCursorEmpty(mc, window)).thenAnswer(call -> player.getItemStack() == null);
+        when(clicks.ensureCursorEmpty(eq(mc), eq(window), eq(false), any(net.minecraft.inventory.Slot.class)))
+                .thenAnswer(call -> player.getItemStack() == null);
         try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
              var safety = mockStatic(GtStorageTank.class, CALLS_REAL_METHODS);
              var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {

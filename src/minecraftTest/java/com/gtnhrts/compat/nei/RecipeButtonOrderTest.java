@@ -74,20 +74,25 @@ class RecipeButtonOrderTest {
             assertFalse(plus.rightClick(17, 23));
             plus.enabled = true;
             assertTrue(plus.rightClick(17, 23));
-            bridge.verify(() -> NeiBridge.queriedProduct(null));
+            var star = RtsRecipeButton.star(ref, 17, 10);
+            assertFalse(star.rightClick(17, 23));
+            assertTrue(star.rightClick(17, 10));
+            bridge.verify(() -> NeiBridge.queriedProduct(null), Mockito.times(2));
         }
     }
 
-    @Test void rightClickOpensADetachedPinnedDraftAndShiftNavigatesOnlyAfterSuccess() {
+    @Test void starOpensPinnedTreeAndPlusReturnsToOriginalScreenOnlyAfterSuccess() {
         var mc = Mockito.mock(Minecraft.class);
         var screen = Mockito.mock(LiquidCommanderScreen.class);
-        mc.currentScreen = screen;
         var item = ItemKey.of("test:iron");
         try (var client = Mockito.mockStatic(Minecraft.class);
              var buttons = Mockito.mockStatic(RtsRecipeButton.class);
              var service = Mockito.mockStatic(CraftingUiApi.class);
              var notices = Mockito.mockStatic(MuoniumIslandBridge.class)) {
             client.when(Minecraft::getMinecraft).thenReturn(mc);
+            var gui = Mockito.mock(codechicken.nei.recipe.GuiRecipe.class);
+            Mockito.when(gui.getFirstScreen()).thenReturn(screen);
+            mc.currentScreen = gui;
             buttons.when(() -> RtsRecipeButton.openRtsRecipeTreeScreen(mc)).thenReturn(screen);
             var api = Mockito.mock(CraftingUiApi.class);
             service.when(CraftingUiApi::get).thenReturn(api);
@@ -96,11 +101,28 @@ class RecipeButtonOrderTest {
                     && row.getCount() == 1 && "furnace".equals(row.getPinnedRecipeOverride())));
             Mockito.verifyNoInteractions(api);
             Mockito.when(api.enqueueOnly(Mockito.any(), Mockito.eq(false))).thenReturn(false, true);
-            RecipeButtonOrder.submitCard(item, null, "a", false, true, false);
+            RecipeButtonOrder.order(item, null, "a", false);
             Mockito.verify(screen, Mockito.never()).openCraftingSubTab("queue");
-            RecipeButtonOrder.submitCard(item, null, "a", false, true, false);
-            Mockito.verify(screen).openCraftingSubTab("queue");
+            RecipeButtonOrder.order(item, null, "a", false);
+            Mockito.verify(mc).displayGuiScreen(screen);
             Mockito.verify(screen).onQueueMutatedFromNei();
+        }
+    }
+
+    @Test void rightPlusStartsPinnedOrderAndClosesToGame() {
+        var mc = Mockito.mock(Minecraft.class);
+        var key = ItemKey.fluid("water");
+        try (var client = Mockito.mockStatic(Minecraft.class);
+             var manager = Mockito.mockStatic(com.gtnhrts.production.execution.TaskManager.class);
+             var notices = Mockito.mockStatic(MuoniumIslandBridge.class)) {
+            client.when(Minecraft::getMinecraft).thenReturn(mc);
+            mc.currentScreen = Mockito.mock(codechicken.nei.recipe.GuiRecipe.class);
+            var tasks = Mockito.mock(com.gtnhrts.production.execution.TaskManager.class);
+            manager.when(com.gtnhrts.production.execution.TaskManager::get).thenReturn(tasks);
+            Mockito.when(tasks.enqueueOrStart(key, null, 1000, "pump")).thenReturn(true);
+            RecipeButtonOrder.order(key, null, "pump", true);
+            Mockito.verify(tasks).enqueueOrStart(key, null, 1000, "pump");
+            Mockito.verify(mc).displayGuiScreen(null);
         }
     }
 
@@ -124,7 +146,7 @@ class RecipeButtonOrderTest {
         }
     }
 
-    @Test void leftClickPreviewsTheCardAndShiftClickOnlyAppendsTheSelectedProduct() {
+    @Test void starPrefillsStackOrBucketsAndPlusOnlyAppendsTheSelectedProduct() {
         try (var service = Mockito.mockStatic(CraftingUiApi.class);
              var overlay = Mockito.mockStatic(StandaloneQuantityPickerOverlay.class);
              var notices = Mockito.mockStatic(MuoniumIslandBridge.class)) {
@@ -139,16 +161,18 @@ class RecipeButtonOrderTest {
             var stack = new ItemStack(new Item().setMaxStackSize(16), 4);
             var fluid = ItemKey.fluid("ethylene");
 
-            RecipeButtonOrder.submitCard(item, stack, "wire-a", false, false, false);
-            RecipeButtonOrder.submitCard(item, stack, "wire-b", false, false, true);
+            RecipeButtonOrder.preview(item, stack, "wire-a", false);
+            RecipeButtonOrder.preview(item, stack, "wire-b", true);
+            RecipeButtonOrder.preview(fluid, null, "distill", true);
+            Mockito.verify(preview).open(fluid, null, "distill", 16000);
             Mockito.verify(preview).open(item, stack, "wire-a", 0);
             Mockito.verify(preview).open(item, stack, "wire-b", 16);
             Mockito.verifyNoInteractions(api);
             assertTrue(queue.getEntries().isEmpty());
 
-            RecipeButtonOrder.submitCard(item, stack, "wire-b", false, true, false);
-            RecipeButtonOrder.submitCard(item, stack, "wire-a", false, true, false);
-            RecipeButtonOrder.submitCard(fluid, null, "distill", false, true, false);
+            RecipeButtonOrder.order(item, stack, "wire-b", false);
+            RecipeButtonOrder.order(item, stack, "wire-a", false);
+            RecipeButtonOrder.order(fluid, null, "distill", false);
             Mockito.verify(api, Mockito.times(3)).enqueueOnly(Mockito.any(), Mockito.eq(false));
             Mockito.verifyNoMoreInteractions(api, preview);
             var entries = queue.getEntries();

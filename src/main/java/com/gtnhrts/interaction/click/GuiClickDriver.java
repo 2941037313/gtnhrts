@@ -697,6 +697,11 @@ public final class GuiClickDriver {
     }
 
     public boolean ensureCursorEmpty(Minecraft mc, Container container, boolean requireWholeStack) {
+        return ensureCursorEmpty(mc, container, requireWholeStack, null);
+    }
+
+    /** A single converted carrier may return to the slot it vacated, including its own hotbar slot. */
+    public boolean ensureCursorEmpty(Minecraft mc, Container container, boolean requireWholeStack, Slot origin) {
         if (mc == null || mc.thePlayer == null) return true;
         ItemStack held = mc.thePlayer.inventory.getItemStack();
         if (held == null) {
@@ -704,7 +709,10 @@ public final class GuiClickDriver {
             return true;
         }
         if (hasQueuedOps()) return false;
-        Slot destination = cursorDestination(container, held, requireWholeStack ? held.stackSize : 1);
+        Slot destination = origin != null && held.stackSize == 1 && !origin.getHasStack()
+                && origin.inventory == mc.thePlayer.inventory && origin.getSlotIndex() >= 0 && origin.getSlotIndex() < 36
+                && container.inventorySlots.contains(origin) && room(origin, held) > 0
+                ? origin : cursorDestination(container, held, requireWholeStack ? held.stackSize : 1);
         if (destination == null || ++cursorAttempts > 36) {
             if (ClickReceipts.dispatching()) {
                 throw new ClickReceipts.Hold("光标物品没有安全落点，请腾出主背包并核对持物");

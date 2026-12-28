@@ -2019,9 +2019,7 @@ public final class ProductionJob {
         WorldStation fallback = null;
         if (stage.recipe.kind != RecipeStep.Kind.CRAFTING_2X2) {
             for (var candidate : StationRegistry.get().getStationsSortedByDistance(feet)) {
-                if (candidate.type != StationType.CRAFTING_STATION || dispatch.isOccupied(candidate.pos)
-                        || candidate.isWirelessCraftingStation()
-                        || (candidate.isAeCraftingStation() && !craft.getStation().isWirelessCraftingStation())
+                if (!craft.mayTryGrid(candidate) || dispatch.isOccupied(candidate.pos)
                         || !candidate.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
                                 stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) continue;
                 fallback = candidate;
@@ -2035,7 +2033,7 @@ public final class ProductionJob {
                 fallback == null ? "2x2" : fallback.displayName);
         openCraftingStationPos = null;
         HeadlessContainerHelper.closeServerContainerSafely(mc);
-        startStep(new CraftStationAction(next).withNextTargetHint(craft.getNextTargetHint()),
+        startStep(craft.retryAt(next),
                 activeStepStageIdx, false, false, fallback == null ? null : fallback.pos);
         return true;
     }
@@ -4201,7 +4199,7 @@ public final class ProductionJob {
     private RunningSnapshotResult collectRunningMachineViews(Minecraft mc, BlockPos3 feet, DispatchStock stock) {
         boolean ufcPending = cellBootstrapPending();
         Map<ItemKey, Integer> reserved = null;
-        Map<ItemKey, Integer> drainCounts = new HashMap<>();
+        Map<ItemKey, FluidContainers.DrainSupply> drainCounts = new HashMap<>();
         boolean forceUnblockIdle = idleFinishedRunningTicks >= 40;
         List<SchedulingSnapshot.RunningMachineView> views = new ArrayList<>(runningStages.size());
         boolean hasReleaseOutput = false;
@@ -4280,16 +4278,16 @@ public final class ProductionJob {
             if (producesFluid && primaryIsFluid && !run.isComplete() && !isBoot && !run.isProductionLineRun()) {
                 if (reserved == null) reserved = reservations.reservedSolidItems();
                 ItemKey output = run.stage.recipe.primaryOutput;
-                Integer cached = drainCounts.get(output);
+                var cached = drainCounts.get(output);
                 if (cached == null) {
                     cached = FluidContainers.usableDrainContainers(mc, output, reserved);
                     drainCounts.put(output, cached);
                 }
-                usableCells = cached;
+                usableCells = cached.total();
                 boolean blockedByCells = (usableCells == 0 && run.waitingForCellsVisits > 0
                         && !run.outputBlockedByInventory && !forceUnblockIdle)
-                        || !CollectEligibilityPolicy.canVisitForCollect(needsTopUp, false, true, remPrimaryFluidMb,
-                                usableCells, 0, false, ufcPending, forceUnblockIdle);
+                        || !com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy.canVisitWithCarriers(
+                                needsTopUp, remPrimaryFluidMb, cached.small(), cached.large(), ufcPending, forceUnblockIdle);
                 if (blockedByCells) {
                     views.add(new SchedulingSnapshot.RunningMachineView(
                             run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
@@ -5230,9 +5228,10 @@ public final class ProductionJob {
         }
         if (chosenChest == null) return null;
 
+        var inPlaceFills = new LinkedHashMap<ItemKey, Integer>();
         if (mandatoryDeficits.keySet().stream().anyMatch(k -> k != null && k.isFluid())) {
             var empty = FluidContainers.prefetchForNativeFluid(mc, chestSnap, rawChestSnap, globalSolidReserve,
-                    reservations.playerReservationsForStage(primaryStage), feet, chosenChest, mandatoryDeficits,
+                    reservations.playerReservationsForStage(primaryStage), feet, chosenChest, mandatoryDeficits, inPlaceFills,
                     () -> groupForFetch(primaryStageIdx, feet));
             if (empty != null && ProductionInventory.freeSlots(mc) > FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH)
                 return empty.forStage(primaryStageIdx);
@@ -5263,11 +5262,14 @@ public final class ProductionJob {
                     break;
                 }
                 if (tankFluidNeedMb > 0) {
-                    var carrying = FluidContainers.carried(mc, tankFluid, isStandaloneTank, tankFluidNeedMb,
+                    var source = TankContainerFill.Source.of(chosenTe);
+                    var carrying = FluidContainers.carried(mc, tankFluid, source, tankFluidNeedMb,
                             reservations.playerReservationsForStage(primaryStage));
+                    if (carrying.inPlace() > 0)
+                        inPlaceFills.put(ItemKeyAdapter.fromFluid(tankFluid), carrying.inPlace());
                     StorageFetchAction emptyPreFetch = FluidContainers.tryBuildEmptyContainerPreFetchForTank(
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
-                            tankFluidNeedMb, tankFluid, isStandaloneTank, carrying);
+                            tankFluidNeedMb, tankFluid, source, carrying);
                     if (emptyPreFetch != null && ProductionInventory.freeSlots(mc) > FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH) {
                         return emptyPreFetch.forStage(primaryStageIdx);
                     }
@@ -5323,6 +5325,9 @@ public final class ProductionJob {
             int effectiveFree = Math.max(0, freeSlots - estimatedUsedSlots - otherUnmetReserve);
             int take = FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                     rawWant, effectiveFree, maxStack, unit, mergeSpace, alreadyCarried, singleBatchMin);
+            // A single carried tank returns to its original slot. Its liquid needs no new item slot.
+            int inPlace = inPlaceFills.getOrDefault(reqKey, 0);
+            if (take <= 0 && inPlace > 0) take = Math.min(rawWant, inPlace);
             if (take <= 0) {
                 slotCappedZeroCount++;
                 continue;
@@ -5335,7 +5340,7 @@ public final class ProductionJob {
             int items = 1 + (take - 1) / unit;
             int nonMergedItems = Math.max(0, items - mergeSpace);
             int newSlots = nonMergedItems > 0 ? 1 + (nonMergedItems - 1) / maxStack : 0;
-            estimatedUsedSlots += newSlots;
+            estimatedUsedSlots += take <= inPlace ? 0 : newSlots;
         }
         if (batchList.isEmpty()) {
             // 若因槽位封顶导致本轮取量为 0，但玩家随身已满足首波流式投料条件，直接返回 null 放行去机器装填当前波次

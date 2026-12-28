@@ -46,6 +46,7 @@ final class MultiblockFluidClick {
                 unit, units, wholeStack, batchSize <= 0, false);
         if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH)
             throw hold("输入仓无法确认控制器停机，禁止先存后抽");
+        receipt.origin = slot;
         receipt.keepSharedRemainder = keepSharedRemainder;
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
     }
@@ -87,7 +88,7 @@ final class MultiblockFluidClick {
         int now = FluidGuiHelper.getFluidAmountInTank(tank, name());
         if (receipt.sent == 0) {
             if (receipt.returningCursor) {
-                if (clicks.ensureCursorEmpty(mc, window.container())) return -1;
+                if (receipt.returnCursor(mc, window.container(), clicks)) return -1;
                 clicks.tick(mc);
                 return 0;
             }
@@ -124,7 +125,7 @@ final class MultiblockFluidClick {
                 shared, active, batchSize)) {
             // 原窗口内确认光标与容器转换，归位后重核两侧，才允许更新订单。
             receipt.returningCursor = true;
-            if (!clicks.ensureCursorEmpty(mc, window.container())) {
+            if (!receipt.returnCursor(mc, window.container(), clicks)) {
                 clicks.tick(mc);
                 return 0;
             }

@@ -187,6 +187,35 @@ public final class CraftStationAction implements IExecutionStep {
     private final Ae2WindowCache terminal = new Ae2WindowCache();
     private int aeSyncTicks;
     private boolean terminalUnavailable;
+    private final java.util.Set<BlockPos3> triedGrids = new java.util.HashSet<>();
+    private String occupiedTerminal = "";
+
+    public boolean mayTryGrid(WorldStation candidate) {
+        return candidate != null && candidate.type == com.gtnhrts.world.StationType.CRAFTING_STATION
+                && !candidate.pos.equals(station.pos) && !triedGrids.contains(candidate.pos)
+                && !candidate.isWirelessCraftingStation()
+                && (!candidate.isAeCraftingStation() || occupiedTerminal.isEmpty() && station.isWirelessCraftingStation());
+    }
+
+    public CraftStationAction retryAt(ProductionPlan.PlannedStage next) {
+        var retry = new CraftStationAction(next).withNextTargetHint(nextTargetHint);
+        retry.triedGrids.addAll(triedGrids);
+        retry.triedGrids.add(station.pos);
+        retry.occupiedTerminal = occupiedTerminal;
+        return retry;
+    }
+
+    boolean rejectOccupiedGrid(List<Slot> grid) {
+        if ((!aeGrid() && triedGrids.isEmpty()) || batchesCompleted != 0 || fillAttempts != 0
+                || grid.stream().noneMatch(Slot::getHasStack)) return false;
+        if (aeGrid()) occupiedTerminal = RtsI18n.zhEn("AE2 合成格已有物品，未找到空闲工作台，请先清空合成格",
+                "No free crafting station. Clear the occupied AE2 crafting grid first.");
+        failureReason = occupiedTerminal.isEmpty() ? RtsI18n.zhEn("备用工作台已有物品", "Backup grid occupied")
+                : occupiedTerminal;
+        terminalUnavailable = true;
+        phase = Phase.CLOSING;
+        return true;
+    }
     private boolean refreshAfterCraft;
     private boolean pendingTerminalResult;
     private int cleanupGridRetries;
@@ -515,7 +544,7 @@ public final class CraftStationAction implements IExecutionStep {
             Status st = walkOpener.tick(mc);
             if (st == Status.RUNNING) return Status.RUNNING;
             if (st == Status.FAILED) {
-                terminalUnavailable = aeGrid();
+                terminalUnavailable = aeGrid() || !triedGrids.isEmpty();
                 failCode = walkOpener.failure();
                 failDetail = walkOpener.failureDetail();
                 return Status.FAILED;
@@ -719,13 +748,10 @@ public final class CraftStationAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    if (slots.craftGridSlots.stream().anyMatch(Slot::getHasStack)) {
-                        terminalUnavailable = true;
-                        failureReason = RtsI18n.zhEn("AE2 合成格已有物品，请先清空", "Clear the occupied AE2 crafting grid first.");
-                        phase = Phase.CLOSING;
-                        return Status.RUNNING;
-                    }
                 }
+                if (rejectOccupiedGrid(slots.craftGridSlots)) return Status.RUNNING;
+                if (aeGrid() && slots.craftGridSlots.stream().anyMatch(Slot::getHasStack))
+                    throw new ClickReceipts.Hold("合成期间 AE2 合成格已有物品，请核对后继续");
                 if (slots.craftGridSlots.size() != (station == null ? 4 : 9) || slots.craftResultSlot == null)
                     throw new ClickReceipts.Hold("无法确认合成格和结果槽，请检查合成窗口");
                 for (Slot g : slots.craftGridSlots) {

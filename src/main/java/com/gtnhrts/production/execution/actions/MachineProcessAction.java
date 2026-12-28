@@ -1748,7 +1748,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         }
                         var reserved = buildLiveReservedSolidItems();
                         var selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluidKey.getFluidName(),
-                                needMb, reserved, run, tank, station.type == StationType.GT_SINGLEBLOCK);
+                                needMb, reserved, run, tank, station.type == StationType.GT_SINGLEBLOCK,
+                                station.type == StationType.GT_SINGLEBLOCK && powerSwitch(open) != null);
                         boolean preserveStanding = false;
                         if (run.isDirectSolidifier() && run.getInitialStandingInputFluidMb(fnLower) > 0
                                 && !isStationWorking(te)) {
@@ -2711,7 +2712,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         var fit = drainContainer(mc, slots, input, rest, true);
         if (fit == null || fit.unitMb() <= 0 || fit.unitMb() > rest.amount
-                || fit.source().getSlotIndex() < 9 && GuiClickDriver.cursorDestination(open, fit.filled()) == null
+                || !FluidGuiHelper.canReturnRefill(slots, fit.source(), fit.filled())
                 || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())
                 || !beginFluidDrainClick(mc, open, fit, input, rest, rest.amount)) return false;
         fluid.reclaimingRemainder = true;
@@ -2990,6 +2991,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private void beginFluidSlotClick(Minecraft mc, Container open, Slot cellSlot, FluidSlotSyncHandler targetTank) {
         if (!cellSlot.canTakeStack(mc.thePlayer)) throw unresolved("流体容器来源槽不可取");
+        fluid.origin = cellSlot;
         clicker.enqueueLeftClick(open, cellSlot.slotNumber);
         fluidTank = targetTank;
         fluid.cooldown = 1;
@@ -3445,7 +3447,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         ItemStack cursor = mc.thePlayer.inventory.getItemStack();
         if (fluid.returningCursor) {
-            if (!clicker.ensureCursorEmpty(mc, open)) {
+            if (!fluid.returnCursor(mc, open, clicker)) {
                 clicker.tick(mc);
                 return true;
             }
@@ -3706,7 +3708,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private FluidGuiHelper.DrainFit findSafeEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
-        // FIX-052：统一委托 FluidGuiHelper 排除 GT 大型流体单元（32405..32420）、容量烧瓶、星系专用罐及所有被当前/后道工序预留的实体空容器！
+        // 没有液槽读数时只用空容器，仍核对专用组件和实体预留。
         return FluidGuiHelper.findDrainContainer(slots, targetFluid, buildLiveReservedSolidItems());
     }
 

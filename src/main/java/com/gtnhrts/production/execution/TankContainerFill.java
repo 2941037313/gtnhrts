@@ -14,6 +14,21 @@ import java.util.function.Predicate;
 public enum TankContainerFill {
     UNAVAILABLE, NORMAL, SNEAK;
 
+    public enum Source {
+        GUI, STANDALONE, COLUMN;
+
+        public static Source of(net.minecraft.tileentity.TileEntity tile) {
+            if (!com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(tile)) return GUI;
+            return com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                    .isBuildCraftColumnTankClass(tile.getClass().getName()) ? COLUMN : STANDALONE;
+        }
+
+        public boolean allowsLargeCell(ItemStack stack) {
+            return this == COLUMN && ItemKeyAdapter.isGtLargeFluidCell(stack)
+                    && ItemKeyAdapter.isEmptyFluidContainer(stack);
+        }
+    }
+
     /** 同一只罐的两次原生操作。净增量以操作前为基线，不能用第二拍的总装量结算。 */
     public record PourThenDrain(int poured, int gain, ItemStack intermediate, ItemStack result) {
         public int drained() { return poured + gain; }
@@ -50,7 +65,12 @@ public enum TankContainerFill {
 
     /** GT 灌装槽按实际可注入量工作。不能靠需求值截断一次自动灌装。 */
     public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, boolean standaloneTank) {
-        return standaloneTank ? 0 : bulkFillAmount(empty, fluid, need, filled -> true);
+        return bulkFillAmount(empty, fluid, need, standaloneTank ? Source.STANDALONE : Source.GUI);
+    }
+
+    public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, Source source) {
+        if (source != Source.GUI && !source.allowsLargeCell(empty)) return 0;
+        return bulkFillAmount(empty, fluid, need, filled -> true);
     }
 
     public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, Predicate<ItemStack> canCarry) {
@@ -87,8 +107,10 @@ public enum TankContainerFill {
     }
 
     /** 交互前用副本模拟满容器。独立罐普通右键和潜行取液的结果可能不同。 */
-    public static TankContainerFill standalone(ItemStack empty, FluidStack fluid, Predicate<ItemStack> canCarry) {
-        return check(empty, fluid, true, null, canCarry);
+    public static TankContainerFill check(ItemStack empty, FluidStack fluid, Source source, Predicate<ItemStack> canCarry) {
+        if (source.allowsLargeCell(empty))
+            return bulkFillAmount(empty, fluid, 1, canCarry) > 0 ? SNEAK : UNAVAILABLE;
+        return check(empty, fluid, source != Source.GUI, null, canCarry);
     }
 
     private static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank, ItemKey requestedOutput,

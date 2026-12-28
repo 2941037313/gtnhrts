@@ -68,6 +68,7 @@ final class ForgeGlyphs {
             case COLLAPSE -> "W....A/WA..AG/.A..G./.G..G./GG..Gg/G....g";
             case EXPAND -> "WW..AA/W....A/..WG../..Gg../G....g/GG..gg";
             case PIN -> ".WWAA./..AG../.WGGg./AGGGgg/..Gg../..g...";
+            case STAR -> "..WW../..AA../WAAAAG/.AAAG./.AgAg./.g..g.";
             case HEART -> ".W..R./WRRRRR/RRRRrr/.RRrr./..rr..";
             case WORKAREA -> "...WRr/.A.W../WG.WAG/WGWGGg/WxGxGg/Gggggg";
             case TOOLBOX -> "..WW../.A..G./WAAAAG/AGWWGg/ArGgrg/Gggggg";
@@ -218,6 +219,7 @@ final class ForgeGlyphs {
             case EXPAND -> "WWAA..AAAA/WA......AG/W.A....G.G/W..G..G..g/........../........../G..G..G..g/G.G....g.g/GG......gg/GGgg..gggg";
             case PIN -> "..WWAAAA../...WGGg.../...WGGg.../..WAGGGg../.AAGGGGGg./.GGGGGggg./....Wg..../....Ag..../....Gg..../....g.....";
             case DOWNLOAD -> "....WW..../....WA..../....AA..../.WW.AA.AA./..WAGGGG../...AGGG.../....Gg..../W........G/WAAAAAAAGG/Gggggggggg";
+            case STAR -> "....WW..../....WA..../...WAAG.../WWWAAAAGGG/.WAAAAAGG./..WAAAGG../..AAAGGG../..AGGgGg../.AGg..GGg./.g......g.";
             case HEART -> ".WWA..WAA./WWRRRRRRRr/WRRRRRRRrr/WRRRRRrrrr/.RRRRRrrr./..RRRrrr../...RRrr.../....rr....";
 
             case WORKAREA -> "......WRRr/......Wggg/..WA..Wb../.Wgg..Wb../WAGgWAWb../WgggGGGGgg/Wxxgxxgxxg/WGGGGGGGGg/WbbWAAAbbg/GggGbbGggg";

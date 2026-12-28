@@ -5,6 +5,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FlightStateTrackerTest {
+    @Test void flightSearchHasOnlyOneGroundFallbackAndNeverRetriesFailedLandings() {
+        assertTrue(NavigationEngine.retryOnFoot(true, false, false));
+        assertFalse(NavigationEngine.retryOnFoot(true, false, true));
+        assertFalse(NavigationEngine.retryOnFoot(true, true, false));
+        assertFalse(NavigationEngine.retryOnFoot(false, false, false));
+    }
+
     @Test
     void automaticTakeoffProducesExactlyTwoPressesEvenAfterAHeldJump() {
         boolean previous = true;

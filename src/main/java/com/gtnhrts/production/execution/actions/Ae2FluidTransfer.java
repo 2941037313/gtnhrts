@@ -63,7 +63,13 @@ final class Ae2FluidTransfer {
         return count;
     }
 
-    private static Slot landing(List<Slot> slots, Slot source, FluidExchange exchange) {
+    // A single tank returns to the very same slot. Never split a protected stack or take a parked hotbar loan.
+    static boolean canExchange(int index, ItemStack stack) {
+        return !TaskManager.isReservedProductionHotbarSlot(index) || index >= 0 && index < 9
+                && stack != null && stack.stackSize == 1 && ItemKeyAdapter.isBulkFluidCarrier(stack);
+    }
+
+    static Slot landing(List<Slot> slots, Slot source, FluidExchange exchange) {
         if (source.getStack().stackSize == 1) return source.isItemValid(exchange.output()) ? source : null;
         for (Slot slot : slots) {
             if (!slot.getHasStack() && !TaskManager.isReservedProductionHotbarSlot(slot.getSlotIndex())
@@ -83,9 +89,10 @@ final class Ae2FluidTransfer {
         for (Slot slot : slots) {
             ItemStack stack = slot.getStack();
             if (ProductionInventory.availableInStack(stack, pending) <= 0 || !slot.canTakeStack(mc.thePlayer)
-                    || TaskManager.isReservedProductionHotbarSlot(slot.getSlotIndex())) continue;
+                    || !canExchange(slot.getSlotIndex(), stack)) continue;
             var candidate = UnifiedStorageBridge.ae2FluidExchange(stack, request);
-            if (candidate == null || !candidate.fluid().equals(fluid) || !permitted.test(candidate.output())) continue;
+            if (candidate == null || candidate.amount() > amount || !candidate.fluid().equals(fluid)
+                    || !permitted.test(candidate.output())) continue;
             Slot empty = landing(slots, slot, candidate);
             if (empty == null) continue;
             if (best == null || FluidCarrierChoice.score(stack, candidate.amount(), amount)
@@ -99,7 +106,7 @@ final class Ae2FluidTransfer {
     }
 
     static Ae2FluidTransfer drain(Minecraft mc, Container open, GuiClickDriver clicks, int index, ItemStack expected) {
-        if (mc.thePlayer.inventory.getItemStack() != null || TaskManager.isReservedProductionHotbarSlot(index)) return null;
+        if (mc.thePlayer.inventory.getItemStack() != null || !canExchange(index, expected)) return null;
         var slots = ContainerSlotAdapter.inspect(open, null, null).playerSlots;
         for (Slot slot : slots) {
             if (slot.getSlotIndex() != index || !slot.canTakeStack(mc.thePlayer)

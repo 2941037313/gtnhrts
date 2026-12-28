@@ -18,11 +18,11 @@ public abstract class MixinRecipeWidget {
     @Shadow public abstract List<GuiRecipeButton> getRecipeButtons();
 
     @Inject(method = "handleClick(III)Z", at = @At("HEAD"), cancellable = true)
-    private void gtnhrts$openTree(int x, int y, int button, CallbackInfoReturnable<Boolean> result) {
+    private void gtnhrts$handleRtsRightClick(int x, int y, int button, CallbackInfoReturnable<Boolean> result) {
         if (button != 1) return;
         Widget card = (Widget) (Object) this;
         for (GuiRecipeButton candidate : getRecipeButtons()) {
-            if (candidate instanceof RtsRecipeButton plus && plus.rightClick(x - card.x, y - card.y)) {
+            if (candidate instanceof RtsRecipeButton control && control.rightClick(x - card.x, y - card.y)) {
                 result.setReturnValue(true);
                 return;
             }

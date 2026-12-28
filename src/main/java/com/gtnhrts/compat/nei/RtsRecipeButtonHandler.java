@@ -22,7 +22,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * 在 NEI 配方卡片旁加入“＋”用于预览或入队。从合成树进入选方时改为勾选当前做法。
+ * 在 NEI 配方卡片旁加入预览星标和下单加号。从合成树进入选方时改为勾选当前做法。
  *
  * <p>此外，每当玩家离开 {@link GuiRecipe}（按 Esc、返回世界或切到非配方界面），或在 NEI 内跳转到
  * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
@@ -51,16 +51,24 @@ public final class RtsRecipeButtonHandler {
             int bottom = Math.max(0, height - h - 6);
             if (top == null) return new ButtonPosition(Math.max(0, Math.min(166, width) - w), bottom);
             if (top.yPosition >= h + 1) return new ButtonPosition(top.xPosition, top.yPosition - h - 1);
-            return new ButtonPosition(Math.max(0, top.xPosition - w - 1), bottom);
+            for (int x = top.xPosition - w - 1; x >= 0; x -= w + 1) {
+                int y = bottom;
+                for (var button : buttons) {
+                    if (button != null && Math.abs(button.xPosition - x) < w)
+                        y = Math.min(y, button.yPosition - h - 1);
+                }
+                if (y >= 0) return new ButtonPosition(x, y);
+            }
+            return new ButtonPosition(0, 0);
         }
     }
 
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
-        public static final String TOOLTIP_HINT_ZH =
-                "左键合成预览 · 右键合成树 · Shift＋左键加入并查看队列 · Ctrl＋左键预填 1 组 / 16 桶";
-        public static final String TOOLTIP_HINT_EN =
-                "Left-click for crafting preview · Right-click for crafting tree · Shift + left-click to add and view queue · Ctrl + left-click to prefill 1 stack / 16 buckets";
+        public static final String TOOLTIP_HINT_ZH = "左键加入队列 · 右键立即下单 · 每次 1 个 / 1,000 L";
+        public static final String TOOLTIP_HINT_EN = "Left-click to queue · Right-click to start · 1 item / 1,000 L";
+        public static final String PREVIEW_HINT_EN =
+                "Left-click for preview · Ctrl + left-click for 1 stack / 16 buckets · Right-click for crafting tree";
 
         private ButtonPolicy() {}
 
@@ -100,6 +108,12 @@ public final class RtsRecipeButtonHandler {
         }
     }
 
+    static void addControls(List<GuiRecipeButton> buttons, RecipeHandlerRef ref, int width, int height, ButtonPosition plus) {
+        buttons.add(new RtsRecipeButton(ref, plus.x(), plus.y(), false));
+        var star = ButtonPosition.forCard(width, height, buttons);
+        buttons.add(RtsRecipeButton.star(ref, star.x(), star.y()));
+    }
+
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
         if (event == null) return;
@@ -133,7 +147,7 @@ public final class RtsRecipeButtonHandler {
 
         boolean resolving = ProductionQueue.get().isResolvingRecipe();
         if (!resolving) {
-            event.buttonList.add(new RtsRecipeButton(ref, x, y, false));
+            addControls(event.buttonList, ref, card.width, card.height, position);
             return;
         }
 
@@ -158,6 +172,7 @@ public final class RtsRecipeButtonHandler {
                 event.buttonList.add(new RtsRecipeButton(ref, x, y, output));
                 break;
             }
+            case FALLBACK_TO_ADD_KEEP_PENDING:
             case KEEP_RESOLVE_DISABLED: {
                 RtsRecipeButton btn = new RtsRecipeButton(ref, x, y, true);
                 btn.markResolveMismatch();
@@ -166,13 +181,12 @@ public final class RtsRecipeButtonHandler {
             }
             case CLEAR_AND_FALLBACK_TO_ADD: {
                 ProductionQueue.get().clearPendingResolution();
-                event.buttonList.add(new RtsRecipeButton(ref, x, y, false));
+                addControls(event.buttonList, ref, card.width, card.height, position);
                 break;
             }
-            case FALLBACK_TO_ADD_KEEP_PENDING:
             case NORMAL_ADD:
             default: {
-                event.buttonList.add(new RtsRecipeButton(ref, x, y, false));
+                addControls(event.buttonList, ref, card.width, card.height, position);
                 break;
             }
         }

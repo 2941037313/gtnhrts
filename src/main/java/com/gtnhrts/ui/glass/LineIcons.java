@@ -260,6 +260,15 @@ final class LineIcons {
             case EXPAND -> { line(6,9,12,4,18,9); line(6,15,12,20,18,15); }
             case PIN -> { line(8,7,16,3,21,8,17,16,12,15,9,12,8,7); line(4,20,10,14); }
             case DOWNLOAD -> { line(12,3,12,15); line(7,10,12,15,17,10); line(4,15,4,20,20,20,20,15); }
+            case STAR -> {
+                var star = new Path2D.Double();
+                star.moveTo(12, 1);
+                star.lineTo(15.2, 8); star.lineTo(23, 9); star.lineTo(17.3, 14.4);
+                star.lineTo(18.8, 22); star.lineTo(12, 18.2); star.lineTo(5.2, 22);
+                star.lineTo(6.7, 14.4); star.lineTo(1, 9); star.lineTo(8.8, 8);
+                star.closePath();
+                pen.fill(star);
+            }
             case HEART -> {
                 var p = new Path2D.Double(); p.moveTo(12,20); p.curveTo(-8,8,7,0,12,7);
                 p.curveTo(17,0,32,8,12,20); pen.draw(p);

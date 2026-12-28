@@ -201,7 +201,7 @@ final class StageSupplies {
             if (needsResidualReclaimCell || !FluidContainers.planLargeDrain(mc, run.stage, run.collectedOutput,
                     deficits, reservations)) {
                 FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
-                        allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets);
+                        allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets, reservations.reservedSolidItems());
             }
         }
         // 不以熄火推断缺燃料，正常烧完也会熄火。开窗确认后只给本炉尚未烧完的原料备燃料。

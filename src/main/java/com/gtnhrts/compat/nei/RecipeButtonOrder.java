@@ -21,32 +21,33 @@ final class RecipeButtonOrder {
         RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft()).openPatternTree(draft);
     }
 
-    private static void showQueue() {
-        Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null) return;
-        var current = mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?> gui
-                ? gui.getFirstScreen() : mc.currentScreen;
-        var screen = current instanceof LiquidCommanderScreen existing ? existing
-                : new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
-        if (mc.currentScreen != screen) mc.displayGuiScreen(screen);
-        screen.openCraftingSubTab("queue");
-        screen.onQueueMutatedFromNei();
+    static void preview(ItemKey key, ItemStack stack, String pin, boolean ctrl) {
+        StandaloneQuantityPickerOverlay.get().open(key, stack, pin, quickCount(key, stack, false, ctrl));
     }
 
-    static void submitCard(ItemKey key, ItemStack stack, String pin, boolean fromHotkey, boolean shift, boolean ctrl) {
-        int count = quickCount(key, stack, shift, ctrl);
-        if (fromHotkey && count > 0) {
-            quickCraft(key, stack, count, pin);
-        } else if (shift) {
-            // 与预览中的「加入队列」一致。每次点击保留这张配方，空队列和暂停队列都不自动开始。
+    static void order(ItemKey key, ItemStack stack, String pin, boolean start) {
+        int count = key.isFluid() || key.isSmelteryFluid() ? 1000 : 1;
+        String message = null;
+        if (start) {
+            var outcome = startOrder(key, stack, count, pin);
+            if (!outcome.accepted()) return;
+            message = outcome.message();
+        } else {
             var draft = new ProductionQueue.QueueEntry(key, stack, count, pin);
             boolean added = RtsUiApi.crafting().enqueueOnly(draft, false);
-            if (added) showQueue();
-            String amount = key.isFluid() || key.isSmelteryFluid() ? " " + count + " L" : " ×" + count;
+            String amount = count == 1000 ? " 1000 L" : " ×1";
             MuoniumIslandBridge.publishNotice(added ? RtsI18n.zhEn("已加入队列", "Queued")
                     : RtsI18n.zhEn("加入队列失败", "Could not queue"), key.displayName + amount, added ? "ok" : "warn");
-        } else {
-            StandaloneQuantityPickerOverlay.get().open(key, stack, pin, count);
+            if (!added) return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?> gui) {
+            var parent = gui.getFirstScreen();
+            mc.displayGuiScreen(parent);
+            if (parent instanceof LiquidCommanderScreen screen) {
+                if (message == null) screen.onQueueMutatedFromNei();
+                else screen.onQueueMutatedFromNei(message);
+            }
         }
     }
 
@@ -61,6 +62,12 @@ final class RecipeButtonOrder {
 
     /** Report the outcome of an explicit quick-craft hotkey, including rejected requests. */
     static String quickCraft(ItemKey key, ItemStack outStack, int quickCount, String pin) {
+        return startOrder(key, outStack, quickCount, pin).message();
+    }
+
+    private record Outcome(boolean accepted, String message) {}
+
+    private static Outcome startOrder(ItemKey key, ItemStack outStack, int quickCount, String pin) {
         var tasks = TaskManager.get();
         boolean busy = tasks.willAppendOrder();
         boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, pin);
@@ -70,6 +77,6 @@ final class RecipeButtonOrder {
         String quantity = key.isFluid() || key.isSmelteryFluid() ? " " + quickCount + " L" : " ×" + quickCount;
         String detail = ok ? name + quantity : tasks.getLastNotice();
         MuoniumIslandBridge.publishNotice(status, detail, ok ? "ok" : "warn");
-        return detail == null || detail.isBlank() ? status : status + " · " + detail;
+        return new Outcome(ok, detail == null || detail.isBlank() ? status : status + " · " + detail);
     }
 }

@@ -620,6 +620,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                 recoveryDrain = new MachineTransfer.Fluid(mc, open, fh, stack, cur, null, fit.filled(),
                                         fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack,
                                         !output || !harvestOutputsOnlyIfWorking || sharedWithOtherOrder, false);
+                                recoveryDrain.origin = fit.source();
                                 clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
                                 returningFluid = balance;
@@ -843,7 +844,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         if (fluidDelay-- > 0) return true;
         if (recoveryDrain.sent == 0) {
             if (recoveryDrain.returningCursor) {
-                if (!clicker.ensureCursorEmpty(mc, open)) clicker.tick(mc);
+                if (!recoveryDrain.returnCursor(mc, open, clicker)) clicker.tick(mc);
                 else {
                     recoveryDrain = null;
                     pendingDrainTank = null;
@@ -876,7 +877,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             throw new ClickReceipts.Hold("回收排液未能核对液位与容器，已停止 @" + currentPos);
         }
         recoveryDrain.returningCursor = true;
-        if (!clicker.ensureCursorEmpty(mc, open)) {
+        if (!recoveryDrain.returnCursor(mc, open, clicker)) {
             clicker.tick(mc);
             return true;
         }

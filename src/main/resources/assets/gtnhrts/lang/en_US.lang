@@ -94,8 +94,10 @@ gui.gtnhrts.notice.hold_item=Hold an item in hand first
 gui.gtnhrts.notice.planner_imported=Imported %d target(s) from GTNH Planner
 gui.gtnhrts.notice.planner_empty=No final outputs found in active GTNH Planner tab
 
-gui.gtnhrts.nei_btn.add_title=Crafting preview
-gui.gtnhrts.nei_btn.add_desc=Left-click for crafting preview · Right-click for crafting tree · Shift + left-click to add and view queue · Ctrl + left-click to prefill 1 stack / 16 buckets
+gui.gtnhrts.nei_btn.add_title=Quick order
+gui.gtnhrts.nei_btn.add_desc=Left-click to queue · Right-click to start · 1 item / 1,000 L
+gui.gtnhrts.nei_btn.preview_title=Crafting preview
+gui.gtnhrts.nei_btn.preview_desc=Left-click for preview · Ctrl + left-click for 1 stack / 16 buckets · Right-click for crafting tree
 gui.gtnhrts.nei_btn.select_title=Select Recipe for RTS Tree
 gui.gtnhrts.nei_btn.select_desc=Click to use this recipe & return to RTS
 gui.gtnhrts.nei_btn.select_mismatch=Does not produce target item

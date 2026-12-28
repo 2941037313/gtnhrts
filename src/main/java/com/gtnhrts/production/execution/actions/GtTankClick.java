@@ -105,6 +105,7 @@ final class GtTankClick {
         var input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, open, tank, sample, fluid, input, filled,
                 unit, cells, cells == sample.stackSize, false, false);
+        receipt.origin = source;
         receipt.standingSupply = true;
         if (source != src) driver.enqueueStorageMove(open, src, source, cells);
     }
@@ -165,7 +166,7 @@ final class GtTankClick {
             }
             receipt.returningCursor = true;
         }
-        if (!driver.ensureCursorEmpty(mc, open)) {
+        if (!receipt.returnCursor(mc, open, driver)) {
             driver.tick(mc);
             return 0;
         }

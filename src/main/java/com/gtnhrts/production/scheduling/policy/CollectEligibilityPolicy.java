@@ -4,6 +4,13 @@ package com.gtnhrts.production.scheduling.policy;
 public final class CollectEligibilityPolicy {
     private CollectEligibilityPolicy() {}
 
+    /** A compatible tank can collect a wave while universal cells are still being made. */
+    public static boolean canVisitWithCarriers(boolean needsTopUp, int remaining, int small, int large,
+                                               boolean bootstrapPending, boolean force) {
+        return large > 0 || canVisitForCollect(needsTopUp, false, true, remaining,
+                small, 0, false, bootstrapPending, force);
+    }
+
     public static boolean canVisitForCollect(boolean needsTopUp,
                                              boolean isBootstrapStage,
                                              boolean primaryOutputIsFluid,
