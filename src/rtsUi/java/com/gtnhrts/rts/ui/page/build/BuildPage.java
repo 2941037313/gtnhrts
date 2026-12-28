@@ -218,18 +218,20 @@ public final class BuildPage implements CommanderPage {
      */
     public boolean tick(long now) {
         if (context == null || actions == null) return false;
-        actions.refresh();
-        if (lastConfirmationId.isEmpty()) return false;
+        boolean changed = actions.refresh();
+        if (lastConfirmationId.isEmpty()) return changed;
         String dialogId = lastConfirmationId;
         if (context.isDialogConfirmed(dialogId)) {
             lastConfirmationId = "";
-            return actions.confirm(dialogId) != null;
+            actions.confirm(dialogId);
+            return true;
         }
         if (context.isDialogCancelled(dialogId)) {
             actions.cancelConfirmation(dialogId);
             lastConfirmationId = "";
+            return true;
         }
-        return false;
+        return changed;
     }
     public void scrollBy(int delta) {
         if (stateReadOnly) return;

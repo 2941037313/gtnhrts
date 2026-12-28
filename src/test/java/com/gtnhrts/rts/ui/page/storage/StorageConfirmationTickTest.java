@@ -86,7 +86,7 @@ final class StorageConfirmationTickTest {
         assertTrue(fx.shell.dialogs().isConfirmed(dialog));
         assertEquals(0, fx.bus.calls, "confirmation is consumed by StoragePage.tick, not by input");
 
-        fx.shell.tick(51L);
+        assertTrue(fx.shell.tick(51L), "confirmed delete submits and reports visible change");
         assertEquals(1, fx.bus.calls);
         assertEquals("storage.workspace", fx.bus.last.name());
         assertEquals("delete", fx.bus.last.args().get("action"));
@@ -94,7 +94,7 @@ final class StorageConfirmationTickTest {
         assertEquals(dialog, fx.bus.lastAttrs.get("confirmToken"));
         assertEquals(CommandOrigin.PLAYER_UI, fx.bus.last.origin());
         assertFalse(fx.storage.actions.awaitingConfirmation());
-        fx.shell.tick(52L);
+        assertFalse(fx.shell.tick(52L), "no repeated change after the one-shot confirmation was consumed");
         assertEquals(1, fx.bus.calls, "confirmed delete is never replayed by later ticks");
     }
 
@@ -107,11 +107,11 @@ final class StorageConfirmationTickTest {
         UiInputReply escape = fx.runtime.onInput(keyDown(1, '\u001b'));
         assertTrue(escape.handled());
         assertTrue(fx.shell.dialogs().isCancelled(dialog));
-        fx.shell.tick(61L);
+        assertTrue(fx.shell.tick(61L), "cancel cleanup reports visible change to clear the wait");
         assertEquals(0, fx.bus.calls);
         assertFalse(fx.storage.actions.awaitingConfirmation(),
                 "cancelled dialog must not leave StorageActions pending forever");
-        fx.shell.tick(62L);
+        assertFalse(fx.shell.tick(62L));
         assertEquals(0, fx.bus.calls);
         StorageActions.Outcome again = fx.storage.actions.workspace(fx.storage.state, "delete", "ws-b", null);
         assertTrue(again.awaitingConfirmation(), "a new delete can open a fresh dialog after cancellation");

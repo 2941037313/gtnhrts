@@ -81,9 +81,12 @@ public final class McUiHost implements UiHost {
     }
     /** Called by McUiBackend once per client tick; P104 tick handles command timeouts, no wall clock here. */
     public synchronized void onTick(long clientTick) {
-        if (!available) return; tick = Math.max(0L, clientTick);
-        try { scene.tick(tick); } catch (RuntimeException failure) { sceneError("sceneTickFailed"); }
-        long revision = services.runtime().revisionNumber(); if (revision != lastRevision) { lastRevision = revision; throttle.requestRender(); }
+        if (!available || !screenOpen) return;
+        tick = Math.max(0L, clientTick);
+        boolean pageChanged = false;
+        try { pageChanged = scene.tick(tick); } catch (RuntimeException failure) { sceneError("sceneTickFailed"); }
+        long revision = services.runtime().revisionNumber();
+        if (pageChanged || revision != lastRevision) { lastRevision = revision; throttle.requestRender(); }
     }
     /** All physical input funnels through HostInputBridge then this guard/P104 router exactly once. */
     public synchronized UiInputReply routeInput(UiInputEvent event) {
@@ -109,7 +112,9 @@ public final class McUiHost implements UiHost {
     public synchronized void onScreenClosed() {
         if (!screenOpen) return;
         screenOpen = false; textFocus = false; pointer.resetTransient(); ime.reset(); throttle.invalidate();
-        try { Minecraft mc = Minecraft.getMinecraft(); if (mc != null && mc.mouseHelper != null) mc.mouseHelper.ungrabMouseCursor(); } catch (RuntimeException ignored) { }
+        tick = 0L; lastRevision = -1L;
+        try { Minecraft mc = Minecraft.getMinecraft(); if (mc != null && mc.mouseHelper != null) mc.mouseHelper.ungrabMouseCursor(); }
+        catch (RuntimeException | LinkageError ignored) { }
         try { services.runtime().flush(); } catch (RuntimeException failure) { sceneError("flushFailed"); }
     }
     public synchronized void onFocusLost() { try { routeInput(input.focusLost()); } catch (RuntimeException failure) { inputError("focusLost"); } pointer.resetTransient(); ime.reset(); textFocus = false; }
