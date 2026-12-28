@@ -1,0 +1,10 @@
+rts.automation.production.driver.state.planning=生产订单正在规划
+rts.automation.production.driver.state.running=生产订单正在运行
+rts.automation.production.driver.state.waiting=生产订单正在等待
+rts.automation.production.driver.state.paused=生产订单已暂停
+rts.automation.production.driver.state.needsAttention=生产订单需要处理
+rts.automation.production.driver.state.recovering=生产订单正在恢复
+rts.automation.production.driver.state.completed=生产订单已完成
+rts.automation.production.driver.state.failed=生产订单已失败
+rts.automation.production.driver.state.cancelled=生产订单已取消
+rts.automation.production.driver.evidence.wait=生产机器派发正在等待
