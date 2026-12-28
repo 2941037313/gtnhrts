@@ -1,10 +1,5 @@
 package com.gtnhrts.rts.core.update;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.Objects;
 
 /** Read-only update checker; it never downloads or replaces a jar. RTS-UPD-* are internal P148 codes. */
@@ -56,18 +51,4 @@ public final class UpdateService {
         return new UpdateCheckResult(state, manifest, code, key, now);
     }
     public UpdatePolicy ignore(UpdatePolicy policy, Version version) { return policy.withIgnored(version); }
-    public static Fetch httpsGet(String url, int timeoutSeconds) {
-        if (url == null || !url.startsWith("https://") || timeoutSeconds <= 0 || timeoutSeconds > 30)
-            return new Fetch(false, "", "RTS-UPD-002");
-        try {
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(timeoutSeconds)).build();
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(timeoutSeconds)).GET().build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200 || response.body() == null || response.body().length() > 64 * 1024)
-                return new Fetch(false, "", "RTS-UPD-002");
-            return new Fetch(true, response.body(), "");
-        } catch (Exception failure) {
-            return new Fetch(false, "", "RTS-UPD-002");
-        }
-    }
 }

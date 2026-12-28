@@ -4,6 +4,11 @@ import com.gtnhrts.rts.core.update.UpdateService;
 import com.gtnhrts.rts.core.update.Version;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.ModContainer;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
 /** Main-side read-only version facts; no download, no file writes, no player/save identifiers. */
 public final class ForgeUpdateEnvironment implements UpdateService.Environment {
@@ -45,5 +50,17 @@ public final class ForgeUpdateEnvironment implements UpdateService.Environment {
     @Override public int coreApiVersion() { return coreApiVersion; }
     @Override public String manifestUrl() { return manifestUrl; }
     @Override public long checkedAt() { return checkedAt; }
-    @Override public UpdateService.Fetch fetchManifest(String url) { return UpdateService.httpsGet(url, 5); }
+    @Override public UpdateService.Fetch fetchManifest(String url) {
+        if (url == null || !url.startsWith("https://") || url.contains("@") || url.length() > 512)
+            return new UpdateService.Fetch(false, "", "RTS-UPD-002");
+        try {
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+                    .followRedirects(HttpClient.Redirect.NEVER).build();
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(5)).GET().build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200 || response.body() == null || response.body().length() > 64 * 1024)
+                return new UpdateService.Fetch(false, "", "RTS-UPD-002");
+            return new UpdateService.Fetch(true, response.body(), "");
+        } catch (Exception failure) { return new UpdateService.Fetch(false, "", "RTS-UPD-002"); }
+    }
 }
