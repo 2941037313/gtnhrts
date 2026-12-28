@@ -14,6 +14,7 @@ import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import java.util.*;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 final class StoragePageTest {
     private static UiInputEvent key(int code) {
@@ -116,9 +117,9 @@ final class StoragePageTest {
         f.refresh();
         StorageInputConsumer input = f.page.input();
         assertTrue(input.focusFilter());
-        assertTrue(input.handle(InputOwner.PAGE, keyChar(66, 'B'), null).handled());
-        assertTrue(input.handle(InputOwner.PAGE, keyChar(80, 'P'), null).handled());
-        assertTrue(input.handle(InputOwner.PAGE, keyChar(75, 'K'), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, keyChar(Keyboard.KEY_B, 'B'), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, keyChar(Keyboard.KEY_P, 'P'), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, keyChar(Keyboard.KEY_K, 'K'), null).handled());
         assertEquals("BPK", input.draftText());
         assertEquals("BPK", f.state.filter(StorageViewState.FILTER_QUERY));
         assertTrue(f.commands.isEmpty(), "B/P/K in a focused field are characters, never shortcuts");
@@ -126,24 +127,24 @@ final class StoragePageTest {
         assertTrue(input.composing());
         assertEquals("ren", input.preedit());
         assertTrue(f.commands.isEmpty(), "preedit is not a draft submit");
-        assertTrue(input.handle(InputOwner.PAGE, key(10), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
         assertFalse(input.composing());
         assertTrue(input.draftText().endsWith("ren"));
         assertTrue(f.commands.isEmpty(), "composition Enter only commits preedit, never submits command");
-        assertTrue(input.handle(InputOwner.PAGE, key(27), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
         assertFalse(input.focused());
 
         f.page.selectTab(StorageTabs.WORKSPACE);
         f.state.select(StorageViewState.SELECT_WORKSPACE, "ws-a", 0L);
         f.state.setDraft(StorageViewState.DRAFT_RENAME, "Renamed A", 0L);
         assertTrue(input.focusRenameWorkspace());
-        assertTrue(input.handle(InputOwner.PAGE, key(10), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
         assertEquals(1, f.commands.size());
         assertEquals(StorageActions.WORKSPACE, f.commands.get(0).type());
         assertEquals("rename", f.commands.get(0).args().get("action"));
         assertEquals("ws-a", f.commands.get(0).args().get("workspaceId"));
         assertEquals("Renamed A", f.commands.get(0).args().get("name"));
-        assertTrue(input.handle(InputOwner.PAGE, key(10), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
         assertEquals(1, f.commands.size(), "pending rename cannot be resubmitted");
     }
 
@@ -155,18 +156,18 @@ final class StoragePageTest {
         input.focusFilter();
         input.handle(InputOwner.PAGE, text("pre", true), null);
         assertTrue(input.composing());
-        assertTrue(input.handle(InputOwner.PAGE, key(27), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
         assertFalse(input.composing());
         assertTrue(input.focused(), "first Esc only clears composition");
-        assertTrue(input.handle(InputOwner.PAGE, key(27), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
         assertFalse(input.focused(), "second Esc clears input focus");
         f.state.pushLayer("detail:ws-a");
-        assertTrue(input.handle(InputOwner.PAGE, key(27), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
         assertFalse(f.state.detailOpen(), "third Esc closes page-internal layer");
-        assertFalse(input.handle(InputOwner.PAGE, key(27), null).handled(), "next Esc belongs to host/page close");
-        assertTrue(input.handle(InputOwner.PAGE, key(9), null).handled());
+        assertFalse(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled(), "next Esc belongs to host/page close");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_TAB), null).handled());
         assertEquals(StorageTabs.WORKSPACE, f.state.activeTab());
-        assertFalse(input.handle(InputOwner.PAGE, key(10), null).handled() && f.commands.size() > 0);
+        assertFalse(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled() && f.commands.size() > 0);
         assertEquals(0, f.commands.size());
     }
 
@@ -178,7 +179,7 @@ final class StoragePageTest {
         f.state.select(StorageViewState.SELECT_WORKSPACE, "ws-a", 0L);
         f.state.setDraft(StorageViewState.DRAFT_RENAME, "Draft Name", 0L);
         f.page.input().focusRenameWorkspace();
-        f.page.input().handle(InputOwner.PAGE, key(10), null);
+        f.page.input().handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null);
         assertEquals(1, f.commands.size());
         assertTrue(f.actions.anyPending());
         f.page.input().blur();
@@ -192,8 +193,54 @@ final class StoragePageTest {
         int before = f.commands.size();
         f.state.setDraft(StorageViewState.DRAFT_RENAME, "Other", 0L);
         f.page.input().focusRenameWorkspace();
-        f.page.input().handle(InputOwner.PAGE, key(10), null);
+        f.page.input().handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null);
         assertEquals(before, f.commands.size(), "missing old workspace never submits an old-id command");
+    }
+
+    @Test
+    void realLwjglKeyCodesDriveFocusedTypingEditingAndUnfocusedNavigation() {
+        StorageTestFixture f = new StorageTestFixture();
+        f.refresh();
+        StorageInputConsumer input = f.page.input();
+        assertTrue(input.focusFilter());
+        // Real host KEY_DOWN letters carry LWJGL code + typed char; none are AWT control codes.
+        for (int[] typed : new int[][] {{Keyboard.KEY_H, 'h'}, {Keyboard.KEY_E, 'e'},
+                {Keyboard.KEY_L, 'l'}, {Keyboard.KEY_L, 'l'}, {Keyboard.KEY_O, 'o'}}) {
+            assertTrue(input.handle(InputOwner.PAGE, keyChar(typed[0], (char) typed[1]), null).handled());
+        }
+        assertEquals("hello", input.draftText());
+        assertEquals("hello", f.state.filter(StorageViewState.FILTER_QUERY));
+        assertTrue(f.commands.isEmpty());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_BACK), null).handled());
+        assertEquals("hell", input.draftText(), "KEY_BACK is Backspace; it edits the field and never commits");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_LEFT), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_DELETE), null).handled());
+        assertEquals("hel", input.draftText(), "KEY_LEFT moves the caret and KEY_DELETE removes forward");
+        assertTrue(input.handle(InputOwner.PAGE, keyChar(Keyboard.KEY_SPACE, ' '), null).handled());
+        assertEquals("hel ", input.draftText(), "KEY_SPACE inserts a space into a focused field");
+        assertTrue(f.commands.isEmpty(), "editing keys never submit a command");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
+        assertFalse(input.focused());
+
+        f.page.selectTab(StorageTabs.WORKSPACE);
+        f.state.select(StorageViewState.SELECT_WORKSPACE, "ws-a", 0L);
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_DOWN), null).handled());
+        assertEquals("ws-b", f.state.selectedWorkspaceId(), "KEY_DOWN selects next visible workspace");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_UP), null).handled());
+        assertEquals("ws-a", f.state.selectedWorkspaceId(), "KEY_UP selects previous workspace");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_NEXT), null).handled());
+        assertEquals("ws-b", f.state.selectedWorkspaceId(), "KEY_NEXT pages/moves forward");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_PRIOR), null).handled());
+        assertEquals("ws-a", f.state.selectedWorkspaceId(), "KEY_PRIOR pages/moves backward");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_END), null).handled());
+        assertNotEquals("ws-a", f.state.selectedWorkspaceId(), "KEY_END moves to the last row");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_HOME), null).handled());
+        assertEquals("ws-a", f.state.selectedWorkspaceId(), "KEY_HOME moves to the first row");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
+        assertTrue(f.state.detailOpen(), "KEY_RETURN opens the selected workspace detail layer");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
+        assertFalse(f.state.detailOpen(), "KEY_ESCAPE pops the page layer before releasing to the host");
+        assertEquals(0, f.commands.size(), "navigation keys never submit storage commands");
     }
 }
 

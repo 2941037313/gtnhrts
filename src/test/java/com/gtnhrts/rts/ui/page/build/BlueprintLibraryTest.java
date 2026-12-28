@@ -35,6 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 /** P112 blueprint/read-only UI/commands/draft tests; no real world, P079 implementation or render host. */
 final class BlueprintLibraryTest {
@@ -231,7 +232,7 @@ final class BlueprintLibraryTest {
         assertTrue(f.page.hitRegions().stream().anyMatch(r -> r.id().startsWith("build:blueprint-action:")));
         // UiInputEvent(kind, keyCode, ch, mouseX, mouseY, button, wheel, modifiers, composing, text):
         // Esc is keyCode 1 (same key code in P104/P108/P109); the previous fixture put 1 in the button slot.
-        UiInputReply closed = f.page.input().handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, 1, '\0',
+        UiInputReply closed = f.page.input().handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_ESCAPE, '\0',
                 0, 0, 0, 0, 0, false, ""), null);
         assertTrue(closed.handled());
         assertFalse(f.page.viewState().detailLayer());
@@ -243,12 +244,40 @@ final class BlueprintLibraryTest {
                 || serialized.contains("inventory"));
         String draft = f.runtime.drafts().find(BuildPage.PAGE, BuildPage.DRAFT_FIELD).orElseThrow().content();
         assertEquals(serialized, draft);
-        assertTrue(f.page.input().handle(InputOwner.NEI, new UiInputEvent(UiInputKind.KEY_DOWN, 1, '\0', 0, 0,
+        assertTrue(f.page.input().handle(InputOwner.NEI, new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_ESCAPE, '\0', 0, 0,
                 0, 0, 0, false, ""), null).handled() == false, "NEI own input is not captured");
         int before = f.bus.calls;
         UiInputReply scrolled = f.page.input().handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.WHEEL, 0, '\0',
                 0, 0, 0, 2, 0, false, ""), null);
         assertTrue(scrolled.handled());
         assertEquals(before, f.bus.calls, "local scroll never submits commands");
+    }
+
+    @Test
+    void realLwjglNavigationPageAndEnterKeysDriveLocalSelectionAndDetail() {
+        Fx f = new Fx(BlueprintLibraryTest::sampleData);
+        f.scene(1280, 720);
+        var input = f.page.input();
+        int before = f.bus.calls;
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_DOWN), null).handled());
+        assertEquals("bp-2", f.page.viewState().selectedBlueprintId());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_UP), null).handled());
+        assertEquals("bp-1", f.page.viewState().selectedBlueprintId());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_NEXT), null).handled());
+        assertEquals(1, f.page.viewState().scroll(), "KEY_NEXT pages forward");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_PRIOR), null).handled());
+        assertEquals(0, f.page.viewState().scroll(), "KEY_PRIOR pages back");
+        f.scene(640, 480);
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
+        assertTrue(f.page.viewState().detailLayer(), "KEY_RETURN opens the narrow detail layer");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
+        assertFalse(f.page.viewState().detailLayer(), "KEY_ESCAPE closes the narrow detail layer");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_SPACE), null).handled());
+        assertTrue(f.page.viewState().detailLayer(), "KEY_SPACE also opens the selected narrow detail");
+        assertEquals(before, f.bus.calls, "local navigation keys never submit commands");
+    }
+
+    private static UiInputEvent key(int code) {
+        return new UiInputEvent(UiInputKind.KEY_DOWN, code, '\0', 0, 0, 0, 0, 0, false, "");
     }
 }

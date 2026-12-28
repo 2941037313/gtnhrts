@@ -18,6 +18,7 @@ import com.gtnhrts.rts.ui.kit.text.*;
 import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 final class TasksPageTest {
     static final TextMeasurer TEXT = new TextMeasurer() {
@@ -208,19 +209,47 @@ final class TasksPageTest {
         Fx f = new Fx(sampleData());
         f.scene(1280, 720);
         f.page.selectTask(RUN);
-        UiInputEvent space = new UiInputEvent(UiInputKind.KEY_DOWN, 57, ' ', 0, 0, 0, 0, 0, false, "");
+        UiInputEvent space = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_SPACE, ' ', 0, 0, 0, 0, 0, false, "");
         assertTrue(f.page.input().handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, space, null).handled());
         assertTrue(f.page.viewState().detailOpen());
         UiInputEvent wheel = new UiInputEvent(UiInputKind.WHEEL, 0, '\0', 100, 100, 0, -1, 0, false, "");
         assertTrue(f.page.input().handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, wheel, null).handled());
         assertEquals(5, f.page.viewState().taskScroll());
-        UiInputEvent worldKey = new UiInputEvent(UiInputKind.KEY_DOWN, 28, '\0', 0, 0, 0, 0, 0, false, "");
+        UiInputEvent worldKey = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_RETURN, '\0', 0, 0, 0, 0, 0, false, "");
         assertFalse(f.page.input().handle(com.gtnhrts.rts.api.nav.InputOwner.WORLD, worldKey, null).handled());
         assertTrue(f.page.viewState().detailOpen());
-        UiInputEvent escape = new UiInputEvent(UiInputKind.KEY_DOWN, 1, '\0', 0, 0, 0, 0, 0, false, "");
+        UiInputEvent escape = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_ESCAPE, '\0', 0, 0, 0, 0, 0, false, "");
         assertTrue(f.page.input().handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, escape, null).handled());
         assertFalse(f.page.viewState().detailOpen());
         assertFalse(f.page.input().handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, escape, null).handled(),
                 "with no local layer left Esc falls through to P108");
+    }
+
+    @Test
+    void realLwjglNavigationPageAndEnterKeysDriveTasksPageLocally() {
+        Fx f = new Fx(sampleData());
+        f.scene(1280, 720);
+        f.page.selectTask(RUN);
+        var input = f.page.input();
+        int baseScroll = f.page.viewState().taskScroll();
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_NEXT), null).handled());
+        assertEquals(baseScroll + 5, f.page.viewState().taskScroll(), "KEY_NEXT pages forward by five");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_PRIOR), null).handled());
+        assertEquals(baseScroll, f.page.viewState().taskScroll(), "KEY_PRIOR pages back");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_DOWN), null).handled());
+        assertEquals(PAUSED.canonical(), f.page.viewState().selectedTaskId(), "KEY_DOWN selects next task");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_UP), null).handled());
+        assertEquals(RUN.canonical(), f.page.viewState().selectedTaskId(), "KEY_UP selects previous task");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_RETURN), null).handled());
+        assertTrue(f.page.viewState().detailOpen(), "KEY_RETURN opens local task detail");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
+        assertFalse(f.page.viewState().detailOpen(), "KEY_ESCAPE closes local task detail");
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_SPACE), null).handled());
+        assertTrue(f.page.viewState().detailOpen(), "KEY_SPACE opens local task detail");
+        assertEquals(0, f.bus.calls, "local navigation keys never submit task commands");
+    }
+
+    private static UiInputEvent key(int code) {
+        return new UiInputEvent(UiInputKind.KEY_DOWN, code, '\0', 0, 0, 0, 0, 0, false, "");
     }
 }

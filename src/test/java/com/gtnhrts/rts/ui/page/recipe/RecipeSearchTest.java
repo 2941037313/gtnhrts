@@ -11,6 +11,7 @@ import com.gtnhrts.rts.api.ui.UiInputKind;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 final class RecipeSearchTest {
     @Test
@@ -41,11 +42,11 @@ final class RecipeSearchTest {
         assertTrue(input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.TEXT, 0, '\0', 0, 0, 0, 0, 0, true, "bei"), null).handled());
         assertEquals("b", f.searchView.input().text());
         assertEquals("bei", f.searchView.input().model().preedit());
-        assertTrue(input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, 10, '\0', 0, 0, 0, 0, 0, true, ""), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_RETURN, '\0', 0, 0, 0, 0, 0, true, ""), null).handled());
         assertEquals("bbei", f.searchView.input().text());
         assertFalse(f.page.tick(50), "committing composition does not auto-submit");
         assertTrue(calls.size() == 1);
-        assertTrue(input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, 10, '\0', 0, 0, 0, 0, 0, false, ""), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_RETURN, '\0', 0, 0, 0, 0, 0, false, ""), null).handled());
         assertEquals(List.of("b#1@rev1", "bbei#2@rev1"), calls, "next non-composing Enter submits current query once");
         // Focused text consumes B/P/K as characters rather than page shortcuts.
         int commandCount = f.commands.size();
@@ -61,11 +62,11 @@ final class RecipeSearchTest {
         f.page.selectTab(RecipeTabs.SEARCH);
         f.searchHandler = (q, s, r) -> new RecipeSearchView.SearchResult(RecipeSearchView.SourceStatus.READY, List.of(),
                 false, r, s, "");
-        UiInputEvent composingEscape = new UiInputEvent(UiInputKind.KEY_DOWN, 27, '\0', 0, 0, 0, 0, 0, true, "");
+        UiInputEvent composingEscape = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_ESCAPE, '\0', 0, 0, 0, 0, 0, true, "");
         assertTrue(f.page.input().handle(InputOwner.PAGE, composingEscape, null).handled());
         assertFalse(f.searchView.input().composing());
         assertTrue(f.searchView.input().focused(), "IME escape does not clear search focus");
-        UiInputEvent plainEsc = new UiInputEvent(UiInputKind.KEY_DOWN, 27, '\0', 0, 0, 0, 0, 0, false, "");
+        UiInputEvent plainEsc = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_ESCAPE, '\0', 0, 0, 0, 0, 0, false, "");
         assertTrue(f.page.input().handle(InputOwner.PAGE, plainEsc, null).handled());
         assertFalse(f.searchView.input().focused());
         assertFalse(f.page.input().handle(InputOwner.PAGE, plainEsc, null).handled(),
@@ -174,6 +175,40 @@ final class RecipeSearchTest {
         assertTrue(f.searchView.items().isEmpty());
         assertFalse(f.searchView.input().focused());
         assertFalse(f.searchView.onTick(100, f.state), "disposed/left page retains no pending search");
+    }
+
+    @Test
+    void realLwjglKeyDownTextInsertsIntoFocusedSearchAndSchedulesDebounce() {
+        RecipeTestFixture f = new RecipeTestFixture();
+        List<String> calls = new ArrayList<>();
+        f.searchHandler = (q, seq, rev) -> {
+            calls.add(q + "#" + seq + "@" + rev);
+            return new RecipeSearchView.SearchResult(RecipeSearchView.SourceStatus.READY,
+                    List.of(item("bd-hit", 1.0d, "BD Hit")), false, rev, seq, "");
+        };
+        f.state.observeRevision("rev1");
+        f.page.selectTab(RecipeTabs.SEARCH);
+        var input = f.page.input();
+        // Real host contract: McUiScreen sends KEY_DOWN (LWJGL code + ch/text); no CHAR is emitted.
+        assertTrue(input.handle(InputOwner.PAGE, keyDown(Keyboard.KEY_B, 'b', "b"), null).handled());
+        assertTrue(input.handle(InputOwner.PAGE, keyDown(Keyboard.KEY_D, 'd', "d"), null).handled());
+        assertEquals("bd", f.searchView.input().text());
+        assertEquals("bd", f.state.queryDraft());
+        assertTrue(calls.isEmpty(), "typing alone never issues a query before the four-tick debounce");
+        assertFalse(f.page.tick(3));
+        assertTrue(f.page.tick(4));
+        assertEquals(List.of("bd#1@rev1"), calls);
+        assertEquals(RecipeSearchView.Status.READY, f.searchView.status());
+        assertEquals(List.of("bd-hit"), f.searchView.items().stream().map(SearchItem::key).toList(),
+                "real-key typed query renders the port result");
+        assertEquals(0, f.commands.size(), "KEY_D (LWJGL 32) is text here, never a tree select/Space shortcut");
+        UiInputEvent ctrlC = new UiInputEvent(UiInputKind.KEY_DOWN, Keyboard.KEY_C, 'c', 0, 0, 0, 0, 2, false, "c");
+        assertTrue(input.handle(InputOwner.PAGE, ctrlC, null).handled());
+        assertEquals("bd", f.searchView.input().text(), "Ctrl-modified printable keys do not insert text");
+    }
+
+    private static UiInputEvent keyDown(int code, char ch, String text) {
+        return new UiInputEvent(UiInputKind.KEY_DOWN, code, ch, 0, 0, 0, 0, 0, false, text);
     }
 
     private static SearchItem item(String key, double score, String name) {
