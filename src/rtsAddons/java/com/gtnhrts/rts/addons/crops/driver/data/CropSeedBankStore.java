@@ -42,7 +42,24 @@ public final class CropSeedBankStore {
     public synchronized LoadResult load() {
         if (corrupt) return new LoadResult(Optional.empty(), true, false, "quarantined");
         try {
+            Optional<String> before;
+            try {
+                before = handle.currentChecksum();
+            } catch (RuntimeException probeFailure) {
+                // Let the owning store apply its canonical corrupt/quarantine policy, never overwrite it.
+                Optional<CropSeedBankView> recovered = handle.load();
+                if (recovered.isPresent()) throw probeFailure;
+                return new LoadResult(recovered, false, false, "loaded-rebuilt");
+            }
             Optional<CropSeedBankView> value = handle.load();
+            Optional<String> after = handle.currentChecksum();
+            if (!before.equals(after) || before.isPresent() && value.isEmpty()) {
+                throw new IllegalStateException("checksum-changed");
+            }
+            // The P009 default empty is also used by legacy fakes without checksum support. Preserve
+            // an already observed/saved checksum in that case; real DataStoreImpl always reports a
+            // non-empty envelope checksum for an existing valid file and null enables first create.
+            if (after.isPresent()) expectedChecksum = after.get();
             if (value.isPresent()) loaded = value.get();
             return new LoadResult(value, false, false, "loaded");
         } catch (RuntimeException failure) {
@@ -62,7 +79,8 @@ public final class CropSeedBankStore {
         CropSeedBankView next = loaded.append(entry);
         if (next == loaded) return new AppendResult(true, loaded, "duplicate");
         try {
-            expectedChecksum = handle.save(next, expectedChecksum);
+            String saved = handle.save(next, expectedChecksum);
+            expectedChecksum = saved;
             loaded = next;
             return new AppendResult(true, loaded, "saved");
         } catch (RuntimeException failure) {

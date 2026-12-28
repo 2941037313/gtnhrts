@@ -60,15 +60,29 @@ import com.gtnhrts.rts.api.data.DecodeContext;
 import com.gtnhrts.rts.api.data.EncodeContext;
 import com.gtnhrts.rts.api.data.Json;
 import com.gtnhrts.rts.api.data.ScopeId;
+import com.gtnhrts.rts.api.diag.DiagnosticEvent;
+import com.gtnhrts.rts.api.diag.DiagnosticSink;
 import com.gtnhrts.rts.api.plan.ReceiptStatus;
 import com.gtnhrts.rts.api.world.BlockPos;
+import com.gtnhrts.rts.core.scope.DataRoot;
+import com.gtnhrts.rts.core.scope.ScopePaths;
 import com.gtnhrts.rts.core.store.Backup;
 import com.gtnhrts.rts.core.store.DataStore;
+import com.gtnhrts.rts.core.store.DataStoreImpl;
+import com.gtnhrts.rts.core.store.KindRegistry;
+import com.gtnhrts.rts.core.store.NioStoreFileOps;
 import com.gtnhrts.rts.core.store.ReadOnlyHandle;
 import com.gtnhrts.rts.core.store.RecoveryAction;
 import com.gtnhrts.rts.core.store.RecoveryResult;
 import com.gtnhrts.rts.core.store.StoreBatch;
 import com.gtnhrts.rts.core.store.StoreHandle;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -77,6 +91,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Test-only r2 bridge (authorized P124 exception): real production behavior on the headless
@@ -132,7 +147,7 @@ final class CropDriverProductionTest {
     }
 
     private static final class FakeContext implements TaskContext {
-        final TaskId id = nextTask();
+        final TaskId id;
         final TaskSpec spec;
         final List<Instruction> instructions = new ArrayList<>();
         final List<TaskProgress> progress = new ArrayList<>();
@@ -142,7 +157,8 @@ final class CropDriverProductionTest {
         int nextId = 1;
         boolean completed;
 
-        FakeContext(TaskSpec spec) { this.spec = spec; }
+        FakeContext(TaskSpec spec) { this(spec, nextTask()); }
+        FakeContext(TaskSpec spec, TaskId id) { this.spec = spec; this.id = id; }
         @Override public TaskId taskId() { return id; }
         @Override public TaskSpec spec() { return spec; }
         @Override public TaskView view() { return null; }
@@ -243,6 +259,32 @@ final class CropDriverProductionTest {
         String code = status == InstructionStatus.FAILED ? "RTS-EXEC-008" : "";
         return new InstructionResult(instruction.id(), status, code, "rts.crops.driver.test.receipt",
                 Map.of("confirmed", "1"), tick);
+    }
+
+    private static DiagnosticSink silentSink() {
+        return new DiagnosticSink() {
+            @Override public void emit(DiagnosticEvent event) { }
+        };
+    }
+    private static DataStoreImpl realStore(Path dir, DiagnosticSink sink) {
+        KindRegistry kinds = new KindRegistry();
+        CropRunCodec.register(kinds);
+        CropSeedBankCodec.register(kinds);
+        return new DataStoreImpl(DataRoot.of(dir.resolve("game")), kinds, new NioStoreFileOps(),
+                Clock.fixed(Instant.parse("2026-12-26T12:00:00Z"), ZoneOffset.UTC), sink, "p124-real");
+    }
+    private static List<CropRoundScheduler.FieldStatus> readyField() {
+        return new ArrayList<>(List.of(new CropRoundScheduler.FieldStatus("field-main", true, true, false, 0L)));
+    }
+    private static DataKey runKey(ScopeId scope, TaskId task) {
+        return new DataKey(scope, DataKey.NO_DIMENSION, CropRunCodec.KIND, task.canonical());
+    }
+    private static DataKey bankKey(ScopeId scope) {
+        return new DataKey(scope, DataKey.NO_DIMENSION, CropSeedBankCodec.KIND, CropSeedBankStore.NAME);
+    }
+    private static long regularFiles(Path dir) throws IOException {
+        if (!Files.exists(dir)) return 0L;
+        try (var stream = Files.walk(dir)) { return stream.filter(Files::isRegularFile).count(); }
     }
 
     @Test
@@ -515,5 +557,240 @@ final class CropDriverProductionTest {
         assertFalse(context.failures.get(0).args().containsKey("x"));
         assertFalse(context.failures.get(0).args().containsKey("z"));
         assertFalse(context.failures.get(0).args().containsKey("seed"));
+    }
+
+    @Test
+    void realStoreDriverReloadsChecksumsThenContinuesRunAndSeedBankWrites(@TempDir Path dir) throws Exception {
+        DataStoreImpl store = realStore(dir, silentSink());
+        ScopeId scope = ScopeId.solo("p124-real");
+        FakePorts firstPorts = new FakePorts(readyRequest(false, 5));
+        firstPorts.fields = readyField();
+        CropTaskDriver firstDriver = new CropTaskDriver(firstPorts, store, scope);
+        FakeContext first = new FakeContext(spec(params(false, 10, 3)));
+        first.tick = 10L;
+        firstDriver.onStart(first);
+        firstDriver.onTick(first);
+        assertEquals(1, first.instructions.size());
+        firstPorts.evidence = new CropTaskDriver.SeedEvidence("test:seed_cereal", SPECIES.canonical(),
+                "harvest-1", "p124-receipt-1", 10L);
+        firstDriver.onInstructionResult(first, result(first.instructions.get(0), InstructionStatus.COMPLETED, 10L));
+        assertTrue(first.failures.isEmpty(), first.failures.toString());
+        assertEquals(1, firstDriver.status(first.id).orElseThrow().state().completedRounds().size());
+
+        StoreHandle<CropRunRecord> runs = store.handle(runKey(scope, first.id), new CropRunCodec());
+        StoreHandle<CropSeedBankView> bank = store.handle(bankKey(scope), new CropSeedBankCodec());
+        String firstRunChecksum = runs.currentChecksum().orElseThrow();
+        String firstBankChecksum = bank.currentChecksum().orElseThrow();
+        assertNotEquals(firstRunChecksum, firstBankChecksum);
+        assertEquals(1, runs.load().orElseThrow().completedRounds().size());
+        assertEquals(1, bank.load().orElseThrow().entries().size());
+
+        FakePorts secondPorts = new FakePorts(readyRequest(false, 5));
+        secondPorts.fields = readyField();
+        CropTaskDriver secondDriver = new CropTaskDriver(secondPorts, store, scope);
+        FakeContext second = new FakeContext(spec(params(false, 10, 3)), first.id);
+        second.tick = 20L;
+        secondDriver.onStart(second);
+        assertTrue(second.failures.isEmpty(), "real persisted run/seedbank checksums must be adopted on reload");
+        assertEquals(1, secondDriver.status(first.id).orElseThrow().state().completedRounds().size());
+        assertEquals(1, secondDriver.seedBank(first.id).orElseThrow().entries().size());
+        secondDriver.onTick(second);
+        assertEquals(1, second.instructions.size(), second.failures.toString());
+        secondPorts.evidence = new CropTaskDriver.SeedEvidence("test:seed_cereal", SPECIES.canonical(),
+                "harvest-2", "p124-receipt-2", 20L);
+        secondDriver.onInstructionResult(second, result(second.instructions.get(0), InstructionStatus.COMPLETED, 20L));
+        assertTrue(second.failures.isEmpty(), second.failures.toString());
+        assertEquals(2, secondDriver.status(first.id).orElseThrow().state().completedRounds().size());
+        assertEquals(2, secondDriver.seedBank(first.id).orElseThrow().entries().size());
+        String secondRunChecksum = runs.currentChecksum().orElseThrow();
+        String secondBankChecksum = bank.currentChecksum().orElseThrow();
+        assertNotEquals(firstRunChecksum, secondRunChecksum);
+        assertNotEquals(firstBankChecksum, secondBankChecksum);
+        assertEquals(2, runs.load().orElseThrow().completedRounds().size());
+        assertEquals(2, bank.load().orElseThrow().entries().size());
+
+        FakePorts thirdPorts = new FakePorts(readyRequest(false, 5));
+        CropTaskDriver thirdDriver = new CropTaskDriver(thirdPorts, store, scope);
+        FakeContext third = new FakeContext(spec(params(false, 10, 3)), first.id);
+        third.tick = 30L;
+        thirdDriver.onStart(third);
+        assertTrue(third.failures.isEmpty());
+        assertEquals(2, thirdDriver.status(first.id).orElseThrow().state().completedRounds().size());
+        assertEquals(2, thirdDriver.seedBank(first.id).orElseThrow().entries().size());
+        assertEquals(secondRunChecksum, runs.currentChecksum().orElseThrow());
+        assertEquals(secondBankChecksum, bank.currentChecksum().orElseThrow());
+    }
+
+    @Test
+    void realStoreSeedBankRejectsStaleWriterThenRefreshedChecksumSavesAndReloads(@TempDir Path dir) {
+        DataStoreImpl store = realStore(dir, silentSink());
+        ScopeId scope = ScopeId.solo("p124-real-stale");
+        CropSeedBankStore first = new CropSeedBankStore(store, scope);
+        CropSeedBankStore.LoadResult fresh = first.load();
+        assertFalse(fresh.corrupt());
+        assertTrue(fresh.view().isEmpty(), "missing file is a legitimate fresh empty bank");
+        assertTrue(first.view().entries().isEmpty());
+        CropSeedBankView.SeedEntry one = new CropSeedBankView.SeedEntry("test:seed_cereal", SPECIES.canonical(),
+                "harvest-1", "receipt-1", 10L);
+        CropSeedBankView.SeedEntry two = new CropSeedBankView.SeedEntry("test:seed_cereal", SPECIES.canonical(),
+                "harvest-2", "receipt-2", 20L);
+        CropSeedBankView.SeedEntry three = new CropSeedBankView.SeedEntry("test:seed_cereal", SPECIES.canonical(),
+                "harvest-3", "receipt-3", 30L);
+        CropSeedBankStore.AppendResult created = first.append(one);
+        assertTrue(created.saved(), created.detail());
+        StoreHandle<CropSeedBankView> raw = store.handle(bankKey(scope), new CropSeedBankCodec());
+        String c1 = raw.currentChecksum().orElseThrow();
+        assertTrue(c1.startsWith("sha256:"));
+
+        CropSeedBankStore stale = new CropSeedBankStore(store, scope);
+        CropSeedBankStore.LoadResult loaded = stale.load();
+        assertFalse(loaded.corrupt());
+        assertEquals(1, loaded.view().orElseThrow().entries().size());
+        assertTrue(first.append(two).saved());
+        String c2 = raw.currentChecksum().orElseThrow();
+        assertNotEquals(c1, c2);
+
+        CropSeedBankStore.AppendResult rejected = stale.append(three);
+        assertFalse(rejected.saved(), "stale expected checksum must conflict");
+        assertEquals(1, stale.view().entries().size(), "failed stale append must not update in-memory view");
+        assertEquals(c2, raw.currentChecksum().orElseThrow());
+        assertEquals(2, raw.load().orElseThrow().entries().size());
+        CropSeedBankStore.LoadResult refreshed = stale.load();
+        assertFalse(refreshed.corrupt());
+        assertEquals(2, refreshed.view().orElseThrow().entries().size());
+        CropSeedBankStore.AppendResult afterRefresh = stale.append(three);
+        assertTrue(afterRefresh.saved(), afterRefresh.detail());
+        String c3 = raw.currentChecksum().orElseThrow();
+        assertNotEquals(c2, c3);
+        CropSeedBankStore reread = new CropSeedBankStore(store, scope);
+        CropSeedBankStore.LoadResult finalView = reread.load();
+        assertFalse(finalView.corrupt());
+        assertEquals(3, finalView.view().orElseThrow().entries().size());
+        assertEquals(List.of(one, two, three), finalView.view().orElseThrow().entries());
+        assertEquals(c3, raw.currentChecksum().orElseThrow());
+    }
+
+    @Test
+    void realStoreRunStaleWriterFails206WithoutOverwriteAndReloadAdoptsNewChecksum(@TempDir Path dir) {
+        DataStoreImpl store = realStore(dir, silentSink());
+        ScopeId scope = ScopeId.solo("p124-real-run-stale");
+        FakePorts firstPorts = new FakePorts(readyRequest(false, 5));
+        firstPorts.fields = readyField();
+        CropTaskDriver staleDriver = new CropTaskDriver(firstPorts, store, scope);
+        FakeContext first = new FakeContext(spec(params(false, 10, 3)));
+        first.tick = 10L;
+        staleDriver.onStart(first);
+        staleDriver.onTick(first);
+        staleDriver.onInstructionResult(first, result(first.instructions.get(0), InstructionStatus.COMPLETED, 10L));
+        assertTrue(first.failures.isEmpty(), first.failures.toString());
+        StoreHandle<CropRunRecord> raw = store.handle(runKey(scope, first.id), new CropRunCodec());
+        String original = raw.currentChecksum().orElseThrow();
+        CropRunRecord concurrent = new CropRunRecord(CropRunCodec.VERSION, first.id.canonical(), "plan-1",
+                List.of(0), 1, 0, 0L, 77L);
+        String concurrentChecksum = raw.save(concurrent, original);
+        assertNotEquals(original, concurrentChecksum);
+
+        // The live driver still remembers the pre-concurrent checksum and tries its next confirmed save.
+        first.tick = 20L;
+        staleDriver.onTick(first);
+        assertEquals(2, first.instructions.size(), first.failures.toString());
+        staleDriver.onInstructionResult(first, result(first.instructions.get(1), InstructionStatus.COMPLETED, 20L));
+        assertFalse(first.failures.isEmpty(), "stale run save must fail closed");
+        assertEquals(CropDriverDiagnostics.keyFor(206), first.failures.get(0).messageKey());
+        assertTrue(staleDriver.status(first.id).orElseThrow().stopped());
+        assertEquals(concurrentChecksum, raw.currentChecksum().orElseThrow());
+        assertEquals(concurrent, raw.load().orElseThrow(), "concurrent winner is never overwritten");
+
+        FakePorts secondPorts = new FakePorts(readyRequest(false, 5));
+        secondPorts.fields = readyField();
+        CropTaskDriver recovered = new CropTaskDriver(secondPorts, store, scope);
+        FakeContext second = new FakeContext(spec(params(false, 10, 3)), first.id);
+        second.tick = 30L;
+        recovered.onStart(second);
+        assertTrue(second.failures.isEmpty(), "fresh session must load the concurrent record and current checksum");
+        assertEquals(List.of(0), recovered.status(first.id).orElseThrow().state().completedRounds());
+        assertEquals(1, recovered.status(first.id).orElseThrow().state().replans());
+        recovered.onTick(second);
+        assertEquals(1, second.instructions.size(), second.failures.toString());
+        recovered.onInstructionResult(second, result(second.instructions.get(0), InstructionStatus.COMPLETED, 30L));
+        assertTrue(second.failures.isEmpty(), second.failures.toString());
+        List<Integer> continued = recovered.status(first.id).orElseThrow().state().completedRounds();
+        assertEquals(2, continued.size());
+        assertEquals(0, continued.get(0), "concurrent completed round is retained");
+        assertNotEquals(0, continued.get(1), "the newly confirmed next round is appended");
+        String nextChecksum = raw.currentChecksum().orElseThrow();
+        assertNotEquals(concurrentChecksum, nextChecksum);
+        assertEquals(2, raw.load().orElseThrow().completedRounds().size());
+
+        CropTaskDriver third = new CropTaskDriver(new FakePorts(readyRequest(false, 5)), store, scope);
+        FakeContext reread = new FakeContext(spec(params(false, 10, 3)), first.id);
+        third.onStart(reread);
+        assertTrue(reread.failures.isEmpty());
+        assertEquals(continued, third.status(first.id).orElseThrow().state().completedRounds());
+        assertEquals(nextChecksum, raw.currentChecksum().orElseThrow());
+    }
+
+    @Test
+    void realStoreCorruptRunAndSeedBankQuarantineAndFail206NeverOverwrite(@TempDir Path dir) throws Exception {
+        DataStoreImpl store = realStore(dir, silentSink());
+        ScopeId scope = ScopeId.solo("p124-real-corrupt");
+        DataRoot root = DataRoot.of(dir.resolve("game"));
+        Path quarantine = root.directory().resolve("quarantine");
+
+        CropSeedBankStore healthy = new CropSeedBankStore(store, scope);
+        assertFalse(healthy.load().corrupt());
+        CropSeedBankView.SeedEntry entry = new CropSeedBankView.SeedEntry("test:seed_cereal", SPECIES.canonical(),
+                "harvest-1", "receipt-1", 10L);
+        assertTrue(healthy.append(entry).saved());
+        Path bankFile = ScopePaths.data(root, bankKey(scope), CropSeedBankCodec.kindSpec());
+        byte[] goodBank = Files.readAllBytes(bankFile);
+        String bankText = new String(goodBank, StandardCharsets.UTF_8);
+        byte[] corruptBank = bankText.replace("harvest-1", "harvest-X").getBytes(StandardCharsets.UTF_8);
+        assertNotEquals(new String(goodBank, StandardCharsets.UTF_8), new String(corruptBank, StandardCharsets.UTF_8));
+        Files.write(bankFile, corruptBank);
+        CropSeedBankStore corrupted = new CropSeedBankStore(store, scope);
+        CropSeedBankStore.LoadResult load = corrupted.load();
+        assertTrue(load.corrupt());
+        assertEquals(Optional.empty(), load.view());
+        assertTrue(corrupted.quarantined());
+        assertArrayEquals(corruptBank, Files.readAllBytes(bankFile));
+        long afterBankQuarantine = regularFiles(quarantine);
+        assertTrue(afterBankQuarantine >= 1L, "canonical P009 quarantine remains active");
+        CropSeedBankStore.AppendResult append = corrupted.append(entry);
+        assertFalse(append.saved(), "corrupt seed bank is never overwritten");
+        assertArrayEquals(corruptBank, Files.readAllBytes(bankFile));
+        assertEquals(afterBankQuarantine, regularFiles(quarantine));
+
+        ScopeId runScope = ScopeId.solo("p124-real-corrupt-run");
+        FakePorts ports = new FakePorts(readyRequest(false, 5));
+        ports.fields = readyField();
+        CropTaskDriver first = new CropTaskDriver(ports, store, runScope);
+        FakeContext context = new FakeContext(spec(params(false, 10, 3)));
+        context.tick = 10L;
+        first.onStart(context);
+        first.onTick(context);
+        first.onInstructionResult(context, result(context.instructions.get(0), InstructionStatus.COMPLETED, 10L));
+        assertTrue(context.failures.isEmpty(), context.failures.toString());
+        Path runFile = ScopePaths.data(root, runKey(runScope, context.id), CropRunCodec.kindSpec());
+        byte[] goodRun = Files.readAllBytes(runFile);
+        String runText = new String(goodRun, StandardCharsets.UTF_8);
+        byte[] corruptRun = runText.replace("plan-1", "plan-X").getBytes(StandardCharsets.UTF_8);
+        assertNotEquals(new String(goodRun, StandardCharsets.UTF_8), new String(corruptRun, StandardCharsets.UTF_8));
+        Files.write(runFile, corruptRun);
+        FakeContext reloaded = new FakeContext(spec(params(false, 10, 3)), context.id);
+        new CropTaskDriver(new FakePorts(readyRequest(false, 5)), store, runScope).onStart(reloaded);
+        assertTrue(reloaded.instructions.isEmpty());
+        assertFalse(reloaded.failures.isEmpty());
+        assertEquals(CropDriverDiagnostics.keyFor(206), reloaded.failures.get(0).messageKey());
+        assertArrayEquals(corruptRun, Files.readAllBytes(runFile));
+        long afterRunQuarantine = regularFiles(quarantine);
+        assertTrue(afterRunQuarantine > afterBankQuarantine, "corrupt run record is quarantined by P009");
+        FakeContext blockedAgain = new FakeContext(spec(params(false, 10, 3)), context.id);
+        new CropTaskDriver(new FakePorts(readyRequest(false, 5)), store, runScope).onStart(blockedAgain);
+        assertFalse(blockedAgain.failures.isEmpty());
+        assertEquals(CropDriverDiagnostics.keyFor(206), blockedAgain.failures.get(0).messageKey());
+        assertArrayEquals(corruptRun, Files.readAllBytes(runFile));
+        assertEquals(afterRunQuarantine, regularFiles(quarantine),
+                "already quarantined/blocked run is not overwritten or repeatedly quarantined");
     }
 }

@@ -195,7 +195,24 @@ public final class CropTaskDriver implements TaskDriver {
             return;
         }
         try {
+            Optional<String> before;
+            try {
+                before = s.runHandle.currentChecksum();
+            } catch (RuntimeException probeFailure) {
+                // Invoke canonical load so the owning store keeps its quarantine/block policy.
+                Optional<CropRunRecord> recovered = s.runHandle.load();
+                if (recovered.isPresent()) throw probeFailure;
+                s.expectedRunChecksum = null;
+                return;
+            }
             Optional<CropRunRecord> loaded = s.runHandle.load();
+            Optional<String> after = s.runHandle.currentChecksum();
+            if (!before.equals(after) || before.isPresent() && loaded.isEmpty()) {
+                throw new IllegalStateException("checksum-changed");
+            }
+            // For a valid existing real handle this is the exact observed envelope checksum. Both
+            // empty means a fresh file (or a legacy checksum-less fake) and is created with null.
+            s.expectedRunChecksum = after.orElse(null);
             if (loaded.isPresent()) {
                 CropRunRecord record = loaded.get();
                 if (record.schemaVersion() != CropRunCodec.VERSION || !record.taskId().equals(c.taskId().canonical())
@@ -507,7 +524,8 @@ public final class CropTaskDriver implements TaskDriver {
             CropRunRecord record = new CropRunRecord(CropRunCodec.VERSION, c.taskId().canonical(), s.params.planId(),
                     s.state.completedRounds(), s.state.replans(), s.state.noProgressRounds(),
                     s.state.waitStartedTick(), Math.max(0L, tick));
-            s.expectedRunChecksum = s.runHandle.save(record, s.expectedRunChecksum);
+            String saved = s.runHandle.save(record, s.expectedRunChecksum);
+            s.expectedRunChecksum = saved;
             return true;
         } catch (RuntimeException unavailable) {
             fail(c, s, CropDriverDiagnostics.DATA_CORRUPT, "run-record-save");
