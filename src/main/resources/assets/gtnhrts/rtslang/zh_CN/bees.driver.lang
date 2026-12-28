@@ -1,0 +1,17 @@
+rts.bees.driver.diag.params=养蜂任务参数无效。
+rts.bees.driver.diag.hiveUnavailable=蜂箱不可用或无法读取。
+rts.bees.driver.diag.sourceMissing=缺少必需的蜂种来源。
+rts.bees.driver.diag.noRoute=没有可执行的养蜂路线。
+rts.bees.driver.diag.waitExhausted=有界的繁殖或产物等待预算已耗尽。
+rts.bees.driver.diag.collectFailed=收取蜂产物失败或未确认。
+rts.bees.driver.diag.lastSourceProtected=受保护的最后蜂种来源未被消耗。
+rts.bees.driver.diag.fieldConflict=观察到的蜂箱与已确认回执不一致。
+rts.bees.driver.diag.resumedUncertain=养蜂操作结果不确定，请核对蜂箱后再恢复。
+rts.bees.driver.diag.recordInvalid=养蜂运行记录损坏或版本过新。
+rts.bees.driver.wait.product=等待观察到蜂产物。
+rts.bees.driver.wait.breed=等待观察到繁殖结果。
+rts.bees.driver.progress.check=正在检查配置的蜂箱。
+rts.bees.driver.progress.collect=已确认收取的蜂产物数量。
+rts.bees.driver.progress.breed=正在准备繁殖蜂对。
+rts.bees.driver.progress.complete=养蜂任务目标已达成。
+rts.bees.driver.store.failed=无法安全读取养蜂运行记录。
