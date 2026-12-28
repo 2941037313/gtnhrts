@@ -90,6 +90,12 @@ public final class RecipePage implements CommanderPage {
     public void attach(CommanderPageContext next) {
         this.context = Objects.requireNonNull(next, "context");
         state.attach(new ContextStatePort(next, state));
+        actions.bind(next::submit, new RecipeActions.ConfirmSink() {
+            @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) { return next.confirm(request); }
+            @Override public java.util.Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String dialogId) {
+                return next.takeConfirmed(dialogId);
+            }
+        });
         actions.observeRevision(state, state.revision());
         if (state.activeTab() == RecipeTabs.SEARCH) {
             searchView.focus(tick.getAsLong());
@@ -134,7 +140,16 @@ public final class RecipePage implements CommanderPage {
     }
 
     public boolean tick(long now) {
-        return inputConsumer.tick(now);
+        boolean issued = inputConsumer.tick(now);
+        if (actions.awaitingOrderConfirmation()) {
+            RecipeActions.Outcome outcome = actions.takeOrderConfirmation(state);
+            if (outcome.submitted()) return true;
+            if (context != null && actions.awaitingOrderConfirmation()
+                    && context.isDialogCancelled(actions.pendingOrderDialogId())) {
+                actions.cancelOrderConfirmation();
+            }
+        }
+        return issued;
     }
 
     public void selectTab(RecipeTabs tab) {

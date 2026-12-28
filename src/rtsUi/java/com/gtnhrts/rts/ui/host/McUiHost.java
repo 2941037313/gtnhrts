@@ -82,6 +82,7 @@ public final class McUiHost implements UiHost {
     /** Called by McUiBackend once per client tick; P104 tick handles command timeouts, no wall clock here. */
     public synchronized void onTick(long clientTick) {
         if (!available) return; tick = Math.max(0L, clientTick);
+        try { scene.tick(tick); } catch (RuntimeException failure) { sceneError("sceneTickFailed"); }
         long revision = services.runtime().revisionNumber(); if (revision != lastRevision) { lastRevision = revision; throttle.requestRender(); }
     }
     /** All physical input funnels through HostInputBridge then this guard/P104 router exactly once. */

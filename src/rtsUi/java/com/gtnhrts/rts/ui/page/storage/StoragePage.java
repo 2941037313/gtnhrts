@@ -136,6 +136,15 @@ public final class StoragePage implements CommanderPage {
     public boolean tick(long now) {
         state.touch(now);
         actions.observeRevision(state, state.revision());
+        if (actions.awaitingConfirmation()) {
+            StorageActions.Outcome outcome = actions.pollConfirmation(state);
+            lastOutcome = outcome;
+            if (outcome.submitted()) return true;
+            if (actions.awaitingConfirmation() && context != null
+                    && context.isDialogCancelled(actions.pendingDialogId())) {
+                actions.cancelConfirmation();
+            }
+        }
         return false;
     }
 

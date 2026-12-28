@@ -18,5 +18,7 @@ public interface CommanderPage {
     void attach(CommanderPageContext context);
     void render(Canvas2D canvas, PageFrame frame);
     default InputConsumer input() { return null; }
+    /** Host-driven client tick for the current page; default is a no-op for pages without timers. */
+    default boolean tick(long now) { return false; }
     default void dispose() { }
 }
