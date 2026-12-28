@@ -8,6 +8,7 @@
     "MixinMinecraftAccessor",
     "MixinEntityPlayerSP",
     "MixinEntityLivingBase",
+    "MixinMovementYaw",
     "MixinPlayerControllerMP",
     "MixinPlayerControllerMPGuard",
     "MixinKeyBinding",

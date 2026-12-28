@@ -12,6 +12,10 @@ import java.util.List;
 public final class PathResult {
     public final List<BlockPos3> positions;
     public final List<MoveType> moves;
+    /** 只执行切换前的一段。真实起飞或触地后再以当前位置接续同一任务。 */
+    public enum Transition { NONE, TAKE_OFF, LAND }
+    public final Transition transition;
+    final DirectPath.Cruise cruise;
     public final Goal goal;
     public final boolean reachedGoal;
     public final int nodesConsidered;
@@ -19,6 +23,18 @@ public final class PathResult {
 
     public PathResult(List<BlockPos3> positions, List<MoveType> moves, Goal goal,
                       boolean reachedGoal, int nodesConsidered, long elapsedMs) {
+        this(positions, moves, goal, reachedGoal, nodesConsidered, elapsedMs, Transition.NONE);
+    }
+
+    PathResult(List<BlockPos3> positions, List<MoveType> moves, Goal goal, boolean reachedGoal,
+               int nodesConsidered, long elapsedMs, Transition transition) {
+        this(positions, moves, goal, reachedGoal, nodesConsidered, elapsedMs, transition, null);
+    }
+
+    PathResult(List<BlockPos3> positions, List<MoveType> moves, Goal goal, boolean reachedGoal,
+               int nodesConsidered, long elapsedMs, Transition transition, DirectPath.Cruise cruise) {
+        this.cruise = cruise;
+        this.transition = transition;
         this.positions = Collections.unmodifiableList(positions);
         this.moves = Collections.unmodifiableList(moves);
         this.goal = goal;

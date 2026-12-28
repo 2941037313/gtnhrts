@@ -1,5 +1,6 @@
 package com.gtnhrts;
 
+import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.ui.theme.SavedPalettes;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
@@ -24,7 +25,7 @@ public final class RtsConfig {
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
-    public static boolean autoTakeoff = false;
+    public static MovementStrategy movementStrategy = MovementStrategy.SMART;
     public static boolean autoSleepAtNight = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
@@ -142,6 +143,17 @@ public final class RtsConfig {
         if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
     }
 
+    static MovementStrategy readMovementStrategy(Configuration cfg) {
+        MovementStrategy initial = cfg.hasKey(NAVIGATION, "autoTakeoff")
+                && !cfg.get(NAVIGATION, "autoTakeoff", true).getBoolean() ? MovementStrategy.WALK : MovementStrategy.SMART;
+        String saved = cfg.getString("movementStrategy", NAVIGATION, initial.name(),
+                "Automatic movement: WALK, SMART or FLIGHT. No-fly zones apply to both flight modes.");
+        MovementStrategy mode = MovementStrategy.parse(saved);
+        cfg.get(NAVIGATION, "movementStrategy", initial.name()).set(mode.name());
+        if (cfg.hasKey(NAVIGATION, "autoTakeoff")) cfg.getCategory(NAVIGATION).remove("autoTakeoff");
+        return mode;
+    }
+
     /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
     static String readUiTheme(Configuration cfg) {
         String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
@@ -215,7 +227,7 @@ public final class RtsConfig {
             readLegacyFluidPermissions(cfg);
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
-            autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
+            movementStrategy = readMovementStrategy(cfg);
             autoSleepAtNight = cfg.getBoolean("autoSleepAtNight", NAVIGATION, false, "Automatically find a nearby bed and sleep at night or during thunderstorms.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
@@ -343,7 +355,7 @@ public final class RtsConfig {
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
-            cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
+            cfg.get(NAVIGATION, "movementStrategy", MovementStrategy.SMART.name()).set(movementStrategy.name());
             cfg.get(NAVIGATION, "autoSleepAtNight", false).set(autoSleepAtNight);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);

@@ -25,6 +25,28 @@ public final class Goals {
         return new GoalNear(new BlockPos3(x, y, z), range);
     }
 
+    /** 提供试飞方向。候选点仍须通过完整的目标、视线和停靠判定。 */
+    public static BlockPos3 approach(Goal goal, BlockPos3 start) {
+        if (goal instanceof GoalBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalXZ g) return new BlockPos3(g.x,start.y,g.z);
+        if (goal instanceof GoalNear g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalGetToBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalAdjacentBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalPlaceBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof VisibleStand g) {
+            return g.positions().stream().min(java.util.Comparator.comparingDouble(p -> p.distSq(start))).orElse(null);
+        }
+        if (goal instanceof GoalComposite g) {
+            BlockPos3 best = null;
+            for (Goal member : g.goals) {
+                BlockPos3 p = approach(member, start);
+                if (p != null && (best == null || p.distSq(start) < best.distSq(start))) best = p;
+            }
+            return best;
+        }
+        return null;
+    }
+
     public static Goal xz(int x, int z) {
         return new GoalXZ(x, z);
     }

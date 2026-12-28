@@ -1,5 +1,7 @@
 package com.gtnhrts.api.ui;
 
+import com.gtnhrts.navigation.MovementStrategy;
+
 import com.gtnhrts.RtsConfig;
 
 /**
@@ -20,7 +22,8 @@ public final class ConfigUiApi {
         public final boolean allowPathBreakBlocks;
         public final boolean allowPathPlaceBlocks;
         public final boolean automationCamera = RtsConfig.automationCamera;
-        public final boolean autoTakeoff = RtsConfig.autoTakeoff;
+        public final MovementStrategy movementStrategy = RtsConfig.movementStrategy;
+        public final boolean autoTakeoff = movementStrategy.canTakeOff();
         public final boolean autoSleepAtNight = RtsConfig.autoSleepAtNight;
         public final boolean allowSprint;
         public final boolean freeLook;
@@ -142,7 +145,11 @@ public final class ConfigUiApi {
     }
 
     public void setAutoTakeoff(boolean enabled) {
-        RtsConfig.autoTakeoff = enabled;
+        setMovementStrategy(enabled ? MovementStrategy.SMART : MovementStrategy.WALK);
+    }
+
+    public void setMovementStrategy(MovementStrategy strategy) {
+        RtsConfig.movementStrategy = java.util.Objects.requireNonNull(strategy);
         RtsConfig.save();
     }
 

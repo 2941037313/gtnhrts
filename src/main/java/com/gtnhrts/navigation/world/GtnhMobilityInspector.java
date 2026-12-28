@@ -126,6 +126,32 @@ public final class GtnhMobilityInspector {
 
     private GtnhMobilityInspector() {}
 
+    /** 可调速的无尽靴以当前档位为准，未启用加速时不能按高速护腿估算旅程。 */
+    private static final class InfinityBoots {
+        static final Method SPEED = resolveSpeed();
+        private static Method resolveSpeed() {
+            try {
+                return Class.forName("fox.spiteful.avaritia.items.ItemArmorInfinity", false,
+                        GtnhMobilityInspector.class.getClassLoader())
+                        .getMethod("getSpeedModifier", ItemStack.class, EntityPlayer.class);
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static double infinitySpeed(ItemStack boots, EntityPlayerSP player) {
+        if (boots == null || InfinityBoots.SPEED == null
+                || !InfinityBoots.SPEED.getDeclaringClass().isInstance(boots.getItem())) return -1;
+        try {
+            double boost = ((Number) InfinityBoots.SPEED.invoke(boots.getItem(), boots, player)).doubleValue();
+            // 普通方块实测 0.281 格/刻，每档增加约 0.61 格/刻。
+            return 1 + Math.max(0,boost) * 2.18;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            return -1; // 老版装备仍按原有能力识别。
+        }
+    }
+
     public static MobilityProfile inspect(EntityPlayerSP player) {
         if (player == null) {
             return new MobilityProfile(false, false, false, false, false, false, false, false, false, 1.0D);
@@ -222,7 +248,11 @@ public final class GtnhMobilityInspector {
 
             // 护腿（槽位 1）：量子护腿疾跑加速（需要有 EU 电量！）
             ItemStack legs = player.inventory.armorInventory[1];
-            if (isSpeedLeggings(legs) && hasUsableElectricChargeOrNonElectric(legs, isCreativeMode)) {
+            double infinity = infinitySpeed(player.inventory.armorInventory[0], player);
+            if (infinity >= 1) {
+                speedMult = Math.max(speedMult,infinity);
+                speedLeggings = infinity > 1;
+            } else if (isSpeedLeggings(legs) && hasUsableElectricChargeOrNonElectric(legs, isCreativeMode)) {
                 speedLeggings = true;
                 speedMult = Math.max(speedMult, 2.2D);
             }

@@ -536,6 +536,10 @@ public final class Builder3DHud {
         overlays.openSettings(com.gtnhrts.ui.core.settings.SettingsSectionId.CONTROLS);
     }
 
+    void returnToFlightZones(String message) {
+        overlays.returnToFlightZones(message);
+    }
+
     public void tickOverlays() { overlays.tick(); }
 
     public int[] getOverlayAvoidRectMc() { return overlays.avoidRect(screen); }
@@ -1440,6 +1444,10 @@ public final class Builder3DHud {
         var binding = WorldBinding.get().overheadDraft();
         if (binding != null) {
             String view = RtsI18n.zhEn("Tab 返回普通视角", "Tab normal view");
+            if (binding.flightZone()) return (binding.area.isReady()
+                    ? RtsI18n.zhEn("Alt + 滚轮 每次 4 格  ·  右键撤销", "Alt + wheel ±4  ·  Right-click undo")
+                    : RtsI18n.zhEn("左键拖出矩形，或依次点两个地面角", "Drag a box or click two ground corners"))
+                    + "  ·  " + view;
             return BindingHud.hint(binding) + "  ·  " + view;
         }
         if (activeTool == Tool.REGION && RegionDrawDraft.machineIo() != null) {
@@ -2462,13 +2470,20 @@ public final class Builder3DHud {
                 int left = centerMidX - width / 2;
                 drawCapsuleBg(left, y, width, h, pal);
                 BindingHud.badge(pal, BindingHud.icon(current), current.mode().rgb, left + 8, y + h / 2);
-                int actions = current.openOnPick() ? 76 : 108;
+                boolean height = current.flightZone() && current.area.isReady();
+                int actions = current.openOnPick() ? 76 : height ? 172 : 108;
                 int textWidth = width - actions - 38;
-                fBold.draw(fBold.trimLabel(BindingHud.title(current), textWidth), left + 35, y + 10 - fBold.height() / 2, pal.ink);
+                fBold.draw(fBold.trimLabel(height ? current.prompt() : BindingHud.title(current), textWidth), left + 35, y + 10 - fBold.height() / 2, pal.ink);
                 fReg.draw(fReg.trim(BindingHud.summary(current), textWidth), left + 35, y + 25 - fReg.height() / 2, pal.trmAccentText());
                 LiquidGlassRenderer.drawRoundedRect(left + width - actions, y + 6, 1, h - 12, 0, pal.border);
                 ui.icon(left + width - actions + 6, y+5, 26, RtsIcons.Icon.ROTATE, "text",
                         RtsI18n.zhEn("返回普通视角 · Tab", "Normal view · Tab"), mx, my, () -> WorldBinding.get().viewKey(Keyboard.KEY_TAB));
+                if (height) {
+                    ui.icon(left + width - 134, y + 5, 26, RtsIcons.Icon.MINUS, "text",
+                            RtsI18n.zhEn("降低顶面", "Lower top"), mx, my, () -> current.adjustFlightHeight(-1));
+                    ui.icon(left + width - 102, y + 5, 26, RtsIcons.Icon.PLUS, "text",
+                            RtsI18n.zhEn("升高顶面", "Raise top"), mx, my, () -> current.adjustFlightHeight(1));
+                }
                 if (!current.openOnPick()) ui.icon(left + width - 70, y+5, 26, RtsIcons.Icon.CHECK, "primary",
                         current.selecting() ? RtsI18n.zhEn("确认选择 · Enter", "Confirm · Enter")
                                 : RtsI18n.zhEn("保存 · Enter", "Save · Enter"), mx, my, () -> finishSelection(true));
@@ -2970,6 +2985,9 @@ public final class Builder3DHud {
 
     // ======================== 输入路由（MC GUI 坐标 -> Hi-DPI CSS 像素） ========================
 
+    private boolean draggingFlightZone;
+    private int zoneStartX, zoneStartY;
+
     public boolean mouseClicked(int mcMouseX, int mcMouseY, int button) {
         if (screen == null) return false;
         Minecraft mc = screen.getMinecraft();
@@ -2993,9 +3011,13 @@ public final class Builder3DHud {
             return true;
         }
         if ((button == 0 || button == 1) && screen.isWorldArea(mcMouseX, mcMouseY)) {
-            if (WorldBinding.get().overheadDraft() != null) {
+            var selection = WorldBinding.get().overheadDraft();
+            if (selection != null) {
                 var hit = screen.pickBlockHit();
                 var p = hit == null ? null : hit.getBlockPos();
+                draggingFlightZone = button == 0 && p != null && selection.flightZone() && selection.area.isIdle();
+                zoneStartX = mcMouseX;
+                zoneStartY = mcMouseY;
                 showToast(WorldBinding.get().pickFromAbove(p == null ? null :
                         new BlockPos3(p.getX(),p.getY(),p.getZ()), button == 1));
                 return true;
@@ -3114,6 +3136,7 @@ public final class Builder3DHud {
     }
 
     public boolean mouseDragged(int mcMouseX, int mcMouseY) {
+        if (draggingFlightZone && WorldBinding.get().overheadDraft() != null) return true;
         if (screen == null || screen.getMinecraft() == null) return false;
         UiScaleFrame.update(screen.getMinecraft());
         int x = UiScaleFrame.fromMcGuiX(mcMouseX, screen.width);
@@ -3129,6 +3152,23 @@ public final class Builder3DHud {
 
     public boolean mouseReleased(int mcMouseX, int mcMouseY, int button) {
         ui.handleMouseReleased();
+        if (button == 0 && draggingFlightZone) {
+            draggingFlightZone = false;
+            var draft = WorldBinding.get().overheadDraft();
+            // 短点保留第一个角，拖到另一格松开则直接锁定矩形。
+            if (draft != null && draft.flightZone() && !draft.area.isReady()
+                    && Math.hypot(mcMouseX - zoneStartX, mcMouseY - zoneStartY) >= 3
+                    && screen.isWorldArea(mcMouseX,mcMouseY) && !containsMc(mcMouseX,mcMouseY)) {
+                var hit = screen.pickBlockHit();
+                var p = hit == null ? null : hit.getBlockPos();
+                if (p != null) {
+                    var opposite = new BlockPos3(p.getX(),p.getY(),p.getZ());
+                    if (!opposite.equals(draft.area.getCornerA()))
+                        showToast(WorldBinding.get().pickFromAbove(opposite, false));
+                }
+            }
+            return true;
+        }
         if (screen != null && overlays.release(UiScaleFrame.fromMcGuiX(mcMouseX, screen.width),
                 UiScaleFrame.fromMcGuiY(mcMouseY, screen.height), button)) return true;
         if (overlays.isOpen()) return true;
@@ -3153,6 +3193,10 @@ public final class Builder3DHud {
             return true;
         }
         var selection = WorldBinding.get().overheadDraft();
+        if (selection != null && selection.flightZone() && !containsMc(mcMouseX, mcMouseY)
+                && selection.adjustFlightHeight(AreaBoxSelection.computeWheelStep(scrollY, WorldBinding.altHeld()))) {
+            return true;
+        }
         if (selection != null && selection.availableModes().size() > 1 && !containsMc(mcMouseX, mcMouseY)) {
             selection.cycleWheel(wheel);
             return true;

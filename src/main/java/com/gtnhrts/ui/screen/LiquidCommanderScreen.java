@@ -2876,6 +2876,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         WorldBinding.get().beginUnified(this, draft);
     }
 
+    void returnToFlightZones(String message) {
+        overlays.returnToFlightZones(message);
+    }
+
     void bindingFinished(boolean saved, String message) {
         if (saved) {
             if (route == Route.STORAGE) workAreaPage.areaSaved();

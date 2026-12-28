@@ -9,6 +9,15 @@ final class WalkProgress {
     private int collisionTicks;
     private double referenceDistance;
 
+    /** 普通地面每刻保留 0.6 × 0.91 的水平速度。按已测惯性松键，高速装备多给半步的余量。 */
+    static float throttle(double remaining, double velocity) {
+        if (velocity <= .18) return 1;
+        double afterCoast = remaining - velocity / (1 - .6 * .91);
+        if (afterCoast > velocity * .86) return 1;
+        if (afterCoast < -.36) return (float) Math.max(-1, (afterCoast + .30) / (velocity * 2));
+        return 0;
+    }
+
     boolean wasWalking(int step, int tick) {
         return lastStep == step && tick - lastTick == 1;
     }

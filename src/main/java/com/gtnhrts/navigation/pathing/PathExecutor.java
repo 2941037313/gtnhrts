@@ -44,6 +44,9 @@ public final class PathExecutor {
     private final boolean allowFlight;
     private final WalkProgress walkProgress = new WalkProgress();
     private final FlightMotion.Progress flightProgress = new FlightMotion.Progress();
+    private double lastFlightY = Double.NaN;
+    private int steadyTicks;
+    private boolean passageAligned;
     private boolean blockedWalkingStep;
     private int breakTicksOnStep;
     private final FallingBlockWait fallingBlocks = new FallingBlockWait();
@@ -196,7 +199,8 @@ public final class PathExecutor {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
-        boolean stableHeight = allowFlight || player.onGround || player.isInWater() || player.isOnLadder();
+        boolean grounded = InputOverrideHandler.grounded(player);
+        boolean stableHeight = allowFlight || grounded || player.isInWater() || player.isOnLadder();
         if (stableHeight && !isOnStairStep() && hasReachedGoal(MinecraftWorldView.liveStops(mc.theWorld), feet)) {
             finished = true;
             input.clearLookTarget();
@@ -222,9 +226,17 @@ public final class PathExecutor {
             input.clearLookTarget();
             return;
         }
-        boolean airborne = allowFlight && mob.canFlyOrJetpack && !player.onGround
+        boolean airborne = allowFlight && mob.canFlyOrJetpack && !grounded
                 && !player.isInWater() && !player.isOnLadder();
         int flightEnd = index + 1;
+        if (!allowFlight && path.cruise != null && grounded && !swimming) {
+            runStraight(player, input, feet);
+            return;
+        }
+        if (airborne && path.cruise != null) {
+            cruise(mc, player, input, mob, feet);
+            return;
+        }
         if (airborne) {
             FlightPath.Clearance space = (x, y, z) -> (walkArea == null || !walkArea.contains(x, y, z))
                     && InputOverrideHandler.isFlightVantage(mc.theWorld, x, y, z)
@@ -560,6 +572,107 @@ public final class PathExecutor {
                 input.setInput(Input.JUMP, true);
                 nextGroundJumpTick = tickNumber + 10;
             }
+        }
+    }
+
+    /** 已逐格验证的平地直线，按投影推进，可在一刻中跨过多个格点。 */
+    private void runStraight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 feet) {
+        var dest = path.dest();
+        double dx = dest.x + .5 - player.posX, dz = dest.z + .5 - player.posZ;
+        double remaining = Math.hypot(dx,dz);
+        index = Math.max(index,path.cruise.progress(path,player.posX,feet.y,player.posZ));
+        if (feet.y != dest.y || walkProgress.observe(index,tickNumber,remaining,player.isCollidedHorizontally)) {
+            failed = blockedWalkingStep = true;
+            input.clearLookTarget();
+            return;
+        }
+        int end = Math.min(index + 3, path.moves.size());
+        for (int i = index + 1; i <= end; i++) {
+            var p = path.positions.get(i);
+            if (!worldView.isPlainFloor(p.x,p.y,p.z)) {
+                failed = blockedWalkingStep = true;
+                input.clearLookTarget();
+                return;
+            }
+        }
+        if (!player.onGround) {
+            // 悬停贴地时依然按空中阻力滑行，地面摩擦的停车距离会算得太短。
+            steerHorizontal(player, input, dx, dz, true);
+            return;
+        }
+        double along = (dx * player.motionX + dz * player.motionZ) / Math.max(remaining,.001);
+        float forward = WalkProgress.throttle(remaining,along);
+        input.setGroundMovement((float) Math.toDegrees(Math.atan2(-dx,dz)), forward, RtsConfig.allowSprint);
+    }
+
+    /** 用真实航向操纵直达段。格点只用于进度、碰撞复查和显示，不在正交/斜向交替处刹车。 */
+    private void cruise(Minecraft mc, EntityPlayerSP player, InputOverrideHandler input,
+                        GtnhMobilityInspector.MobilityProfile mob, BlockPos3 feet) {
+        var line = path.cruise;
+        BlockPos3 dest = path.dest();
+        int level = path.positions.get(line.first()).y;
+        double dx = dest.x + .5 - player.posX, dz = dest.z + .5 - player.posZ;
+        double distance = Math.hypot(dx,dz);
+        double speed = Math.hypot(player.motionX,player.motionZ);
+        index = Math.max(index, line.progress(path,player.posX,feet.y,player.posZ));
+        boolean descending = line.descentClear() ? distance < .85 && speed < .22
+                : index >= line.last() && FlightMotion.centered(dx,dz,player.motionX,player.motionZ);
+        var passage = descending ? null : line.passage();
+        double base = player.boundingBox.minY;
+        double body = player.boundingBox.maxY - base;
+        double dy = passage == null ? (descending ? dest.y : level) + FlightMotion.HEIGHT_OFFSET - base
+                : passage.middle(body) - base;
+        boolean hover = mob.isHoverMode || mob.isCopterPack;
+        double measured = Double.isFinite(lastFlightY) ? base - lastFlightY : player.motionY;
+        lastFlightY = base;
+        boolean nativeFlight = player.capabilities.isFlying;
+        if (passage != null && (!passageAligned
+                || !passage.canCoast(base, body, player.motionY, measured, nativeFlight, hover))) {
+            var decision = passage.entry(base, body, player.motionY, measured, nativeFlight, hover);
+            if (decision == FlightPassage.Entry.DETOUR && speed < .04) {
+                // 把不可能稳住的直线交回 A*，不要反复撞同一个入口。
+                failed = blockedWalkingStep = true;
+                input.clearLookTarget();
+                return;
+            }
+            steadyTicks = decision == FlightPassage.Entry.READY ? steadyTicks + 1 : 0;
+            passageAligned = steadyTicks >= (passage.tight() ? 2 : 1);
+        }
+        if (passage != null && !nativeFlight && !hover) {
+            // 脉冲式背包上升时仍在加速，提前松键，尽量让上下起伏分布在中线两侧。
+            dy -= .15;
+        }
+        if (flightProgress.stuck(index,Math.hypot(distance,dy)) || player.isCollidedHorizontally && ticksOnStep++ > 3) {
+            failed = blockedWalkingStep = true;
+            input.clearLookTarget();
+            return;
+        }
+        // 计划后新放置的方块仍会阻挡飞行。提前检查即将进入的几格，避免直线冲进障碍。
+        int next = Math.max(line.first(), index);
+        int end = Math.min(line.last(), next + 2 + (int) (speed * 4));
+        for (int i = next; i <= end; i++) {
+            var p = path.positions.get(i);
+            if (!InputOverrideHandler.isFlightVantage(mc.theWorld,p.x,p.y,p.z)
+                    || passage != null && !passage.tight() && !mc.theWorld.isAirBlock(p.x,p.y+2,p.z)) {
+                failed = blockedWalkingStep = true;
+                input.clearLookTarget();
+                return;
+            }
+        }
+        // 非悬停背包会随喷射小幅升降。空旷处持续向前，接近墙或禁飞区则先达到通行高度。
+        boolean rising = !descending && feet.y < level;
+        if (passage != null && !passageAligned || rising && (!line.riseClear() || speed > .75)) {
+            steerHorizontal(player, input, 0,0,false);
+        } else {
+            steerHorizontal(player,input,dx,dz,!descending);
+        }
+        if (passage != null && passage.tight() && !nativeFlight && hover) {
+            // 悬停背包一次升降可能超过整段可用余量。能稳住就松键，不再尝试微调到正中。
+            boolean adjust = !passage.releaseHover(base, body, measured);
+            input.setInput(Input.JUMP, adjust && dy > 0);
+            input.setInput(Input.SNEAK, adjust && dy < 0);
+        } else {
+            applyLift(player,input,mob,dy,false);
         }
     }
 

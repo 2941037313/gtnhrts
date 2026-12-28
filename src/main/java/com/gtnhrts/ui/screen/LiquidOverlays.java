@@ -369,6 +369,12 @@ public final class LiquidOverlays {
         settings.openPicker(picker);
     }
 
+    void returnToFlightZones(String message) {
+        openSettings(com.gtnhrts.ui.core.settings.SettingsSectionId.MOVEMENT);
+        settings.openNoFlyZones();
+        settings.message(message);
+    }
+
     void settingsMessage(String message) { settings.message(message); }
 
     boolean settingsOpen() { return activeSheet == Sheet.SETTINGS; }

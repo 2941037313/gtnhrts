@@ -5,6 +5,7 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLine.PortBinding;
 import com.gtnhrts.production.lines.ProductionLine.PortRole;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.navigation.FlightZone;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.MultiblockBinding;
@@ -126,6 +127,35 @@ public final class UnifiedBindDraft {
     }
 
     public boolean selecting() { return selection != null; }
+
+    // 只有禁飞区在点完地面后延伸顶面。其它工作区仍保存原始的两个点。
+    private int flightHeight;
+
+    public static UnifiedBindDraft selectFlightZone(FlightZone existing, Selection handler) {
+        var draft = select(Context.AREAS, Mode.SELECT, zhEn("禁飞区", "No-fly zone"), handler);
+        draft.flightHeight = existing == null ? FlightZone.DEFAULT_HEIGHT : existing.height();
+        if (existing != null) {
+            draft.area.setCornerA(existing.minX(), existing.floor(), existing.minZ());
+            draft.area.setCornerB(existing.maxX(), existing.floor(), existing.maxZ());
+            draft.adjustFlightHeight(0);
+        }
+        return draft;
+    }
+
+    public boolean flightZone() { return flightHeight > 0; }
+
+    public int previewTop(int groundA, int groundB) {
+        return Math.min(255, Math.max(Math.max(groundA, groundB), Math.min(groundA, groundB) + flightHeight));
+    }
+
+    public boolean adjustFlightHeight(int delta) {
+        if (!flightZone() || !area.isReady()) return false;
+        int base = area.getMinY();
+        int minimum = Math.max(1, Math.max(area.getCornerA().y, area.getCornerB().y) - base);
+        flightHeight = Math.min(255 - base, Math.max(minimum, flightHeight + delta));
+        area.adjustHeight(base + flightHeight - area.getMaxY(), false);
+        return true;
+    }
 
     /** 点选主机只打开编辑器，不提交产线。批量操作、仓室修正仍需显式确认。 */
     public static UnifiedBindDraft machinePicker(Function<BlockPos3, UiActionResult> open) {
@@ -289,7 +319,12 @@ public final class UnifiedBindDraft {
 
     private UiActionResult pickInAreaContext(BlockPos3 pos) {
         if (area.isIdle()) area.setCornerA(pos.x, pos.y, pos.z);
-        else area.setCornerB(pos.x, pos.y, pos.z);
+        else {
+            if (flightZone() && Math.min(pos.y, area.getCornerA().y) >= 255)
+                return UiActionResult.fail(zhEn("请在世界顶层以下选地面", "Select ground below the build limit"));
+            area.setCornerB(pos.x, pos.y, pos.z);
+            if (flightZone()) adjustFlightHeight(0);
+        }
         return UiActionResult.ok(prompt());
     }
 
@@ -418,6 +453,7 @@ public final class UnifiedBindDraft {
         if (selecting()) {
             if (context == Context.AREAS) {
                 if (!area.isReady()) return UiActionResult.fail(zhEn("请选择两个对角点", "Select both corners"));
+                if (flightZone()) return confirmSelection(List.of(area.getMinPos(), area.getMaxPos()));
                 return confirmSelection(List.of(area.getCornerA(), area.getCornerB()));
             }
             var selected = context == Context.STORAGE ? storages : machines;
@@ -515,6 +551,11 @@ public final class UnifiedBindDraft {
     }
 
     public String prompt() {
+        if (flightZone()) {
+            if (area.isIdle()) return zhEn("点选地面的第一个角", "Pick the first corner on the ground");
+            if (!area.isReady()) return zhEn("点选地面的对角", "Pick the opposite corner on the ground");
+            return zhEn("滚轮调高度，Enter 保存", "Scroll to change height. Enter to save");
+        }
         if (openOnPick) return zhEn("左键点选机器，直接打开产线设置", "Click a machine to open its line settings");
         if (context == Context.AREAS) {
             if (area.isIdle()) return zhEn("选择起点 A", "Pick the first corner A");
@@ -537,6 +578,11 @@ public final class UnifiedBindDraft {
     }
 
     public String summaryLine() {
+        if (flightZone()) {
+            if (!area.isReady()) return prompt();
+            return area.getWidth() + " × " + area.getDepth() + zhEn("  ·  高 ", "  ·  Height ") + flightHeight
+                    + zhEn(" 格  ·  顶 Y=", "  ·  Top Y=") + area.getMaxY();
+        }
         if (openOnPick) return zhEn("原版熔炉、GT 单方块或多方块控制器", "Vanilla furnace, GT machine or controller");
         return switch (context) {
             case MACHINES -> {

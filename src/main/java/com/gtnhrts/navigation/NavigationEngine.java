@@ -11,14 +11,17 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.AStarPathFinder;
 import com.gtnhrts.navigation.pathing.FlightMotion;
+import com.gtnhrts.navigation.pathing.FlightPlan;
 import com.gtnhrts.navigation.pathing.PathExecutor;
 import com.gtnhrts.navigation.pathing.PathResult;
 import com.gtnhrts.navigation.world.GtnhMobilityInspector;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -98,7 +101,10 @@ public final class NavigationEngine {
     private boolean manualOverride;
     private double launchY;
     private BlockPos3 lastLaunch;
-    private boolean takeoffAttempted;
+    private boolean takeoffFailed;
+    private MovementStrategy routeStrategy;
+    private List<FlightZone> routeZones = List.of();
+    private boolean mustLand;
     private int takeoffStartTick;
     private FlightStateTracker flightTracker = new FlightStateTracker();
     private TakeoffInput.InFlightJump inFlightJump = new TakeoffInput.InFlightJump();
@@ -166,7 +172,7 @@ public final class NavigationEngine {
     }
 
     public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace, boolean allowTakeoff) {
-        setGoalAndPath(goal, allowBreak, allowPlace, allowTakeoff, allowTakeoff && RtsConfig.autoTakeoff);
+        setGoalAndPath(goal, allowBreak, allowPlace, allowTakeoff, allowTakeoff && RtsConfig.movementStrategy.canTakeOff());
     }
 
     /** 手动要求落地不授予起飞权限，要求悬停也不会在目标正下方强制落地。 */
@@ -186,7 +192,7 @@ public final class NavigationEngine {
         }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (goal.canStopAt(MinecraftWorldView.liveStops(mc.theWorld), feet)
-                && (mc.thePlayer.onGround || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder())) {
+                && (InputOverrideHandler.grounded(mc.thePlayer) || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder())) {
             cancel();
             lastEndpoint = feet;
             state = State.ARRIVED;
@@ -211,13 +217,16 @@ public final class NavigationEngine {
         this.allowPlaceForGoal = allowPlace;
         this.allowTakeoffForGoal = allowTakeoff;
         this.requestLanding = requestLanding;
+        StorageAccessConfig.get().ensureLoadedCurrent();
+        routeStrategy = RtsConfig.movementStrategy;
+        routeZones = StorageAccessConfig.get().flightZones();
         flightRoute = isActuallyFlying(mc);
         this.lastFailureReason = "";
         if (!flightRoute && flightTracker.pending() && !input.walkOnly()) {
             // 热键下单可能是客户端第一次采到悬停。不要让后台地面搜索抢先宣告失败。
             confirmingTicks = 4;
             state = State.CALCULATING;
-        } else if (!beginTakeoff(mc)) {
+        } else {
             startPathCalculation(mc, feet, goal);
         }
     }
@@ -228,8 +237,21 @@ public final class NavigationEngine {
 
     /** 开箱或放置前，先检查本次移动是否有机会到达没有底板的视线位置。 */
     public boolean canUseFlightVantages(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null || input.walkOnly()) return false;
-        return isActuallyFlying(mc) || flightTracker.pending() || takeoffTicks > 0 || canTakeOff(mc);
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || input.walkOnly()
+                || !RtsConfig.movementStrategy.canTakeOff()) return false;
+        StorageAccessConfig.get().ensureLoadedCurrent();
+        return isActuallyFlying(mc) || flightTracker.pending() || takeoffTicks > 0 || flightEquipment(mc.thePlayer);
+    }
+
+    /** 用于站位和俯视目标选择，不能把禁飞格当成可悬停的候选。 */
+    public boolean permitsFlight(int x, int y, int z) {
+        return RtsConfig.movementStrategy.canTakeOff()
+                && !FlightZone.contains(StorageAccessConfig.get().flightZones(),x,y,z)
+                && (walkArea == null || !walkArea.contains(x,y,z));
+    }
+
+    private static boolean flightEquipment(EntityPlayerSP player) {
+        return player.capabilities.allowFlying || GtnhMobilityInspector.inspect(player).canJetpackFly;
     }
 
     /** 飞行中途一度看得到目标，不代表停稳后仍够得到。 */
@@ -239,22 +261,23 @@ public final class NavigationEngine {
 
     private boolean canTakeOff(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
-        if (input.walkOnly() || !RtsConfig.autoTakeoff || !player.onGround
+        if (input.walkOnly() || !RtsConfig.movementStrategy.canTakeOff() || !InputOverrideHandler.grounded(player)
                 || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
                 || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
         if (lastLaunch != null && player.ticksExisted - takeoffStartTick < 40) return false;
-        if (!player.capabilities.allowFlying && !GtnhMobilityInspector.inspect(player).canJetpackFly) return false;
+        var feet = InputOverrideHandler.getPlayerFeet(player);
+        if (!flightEquipment(player) || !permitsFlight(feet.x,feet.y,feet.z)
+                || !permitsFlight(feet.x,feet.y+1,feet.z)) return false;
         return mc.theWorld.getCollidingBoundingBoxes(player, player.boundingBox.addCoord(0, TAKEOFF_HEIGHT, 0)).isEmpty();
     }
 
     private boolean beginTakeoff(Minecraft mc) {
-        if (!allowTakeoffForGoal || takeoffAttempted || flightRoute || !canTakeOff(mc)) return false;
+        if (!allowTakeoffForGoal || takeoffFailed || flightRoute || !canTakeOff(mc)) return false;
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
         currentExecutor = null;
         input.stopAll(mc);
-        takeoffAttempted = true;
         takeoffStartTick = player.ticksExisted;
         lastLaunch = InputOverrideHandler.getPlayerFeet(player);
         launchY = player.boundingBox.minY;
@@ -274,7 +297,7 @@ public final class NavigationEngine {
         lastEndpoint = null;
         noPath = false;
         takeoffTicks = 0;
-        takeoffAttempted = false;
+        takeoffFailed = mustLand = false;
         confirmingTicks = settleTicks = 0;
         manualOverride = false;
         flightRoute = false;
@@ -299,14 +322,14 @@ public final class NavigationEngine {
             flightTracker = new FlightStateTracker();
             inFlightJump = new TakeoffInput.InFlightJump();
         }
-        boolean grounded = player.onGround || player.isInWater() || player.handleLavaMovement()
+        boolean grounded = InputOverrideHandler.grounded(player) || player.isInWater() || player.handleLavaMovement()
                 || player.isOnLadder() || player.ridingEntity != null;
         GtnhMobilityInspector.MobilityProfile mobility = grounded ? null : GtnhMobilityInspector.inspect(player);
         boolean manualJump = !grounded && mc.inGameHasFocus && mc.currentScreen == null && mc.gameSettings != null
                 && AutoInputGuard.physicalBindingDown(mc.gameSettings.keyBindJump);
         return flightTracker.sample(player.ticksExisted, grounded, player.capabilities.isFlying,
                 mobility != null && mobility.canJetpackFly, mobility != null && mobility.isHoverMode,
-                manualJump || (RtsConfig.autoTakeoff && takeoffTicks > 0 && input.isForced(InputOverrideHandler.Input.JUMP)),
+                manualJump || (RtsConfig.movementStrategy.canTakeOff() && takeoffTicks > 0 && input.isForced(InputOverrideHandler.Input.JUMP)),
                 input.isForced(InputOverrideHandler.Input.JUMP), player.motionY);
     }
 
@@ -323,7 +346,7 @@ public final class NavigationEngine {
 
         updateWalkingMode(mc);
         boolean flying = observeFlight(mc);
-        if (!RtsConfig.autoTakeoff || (lastLaunch != null &&
+        if (!RtsConfig.movementStrategy.canTakeOff() || (lastLaunch != null &&
                 (Math.abs(mc.thePlayer.posX - (lastLaunch.x + 0.5D)) >= 2.5D ||
                  Math.abs(mc.thePlayer.posZ - (lastLaunch.z + 0.5D)) >= 2.5D))) {
             lastLaunch = null;
@@ -355,15 +378,24 @@ public final class NavigationEngine {
             flightRoute = flying;
             recovery.clear();
             input.stopAll(mc);
-            if (!activeGoal.isInGoal(feet) && beginTakeoff(mc)) return;
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
-        if (!RtsConfig.autoTakeoff) takeoffAttempted = false;
+        if (routeStrategy != RtsConfig.movementStrategy || routeZones != StorageAccessConfig.get().flightZones()
+                || flying && !mustLand && !permitsFlight(feet.x,feet.y,feet.z)) {
+            takeoffTicks = settleTicks = 0;
+            takeoffFailed = false;
+            flightRoute = flying;
+            currentExecutor = null;
+            input.stopAll(mc);
+            recovery.clear();
+            startPathCalculation(mc, feet, activeGoal);
+            return;
+        }
         if (takeoffTicks > 0) {
             EntityPlayerSP player = mc.thePlayer;
             boolean clearOfGround = flying && player.boundingBox.minY >= launchY + TAKEOFF_HEIGHT;
-            if (!clearOfGround && RtsConfig.autoTakeoff && !input.walkOnly() && --takeoffTicks > 0
+            if (!clearOfGround && RtsConfig.movementStrategy.canTakeOff() && !input.walkOnly() && --takeoffTicks > 0
                     && player.ridingEntity == null && !player.isInWater() && !player.handleLavaMovement()
                     && !player.isOnLadder() && (player.capabilities.allowFlying || GtnhMobilityInspector.inspect(player).canJetpackFly)) {
                 int elapsed = player.ticksExisted - takeoffStartTick;
@@ -374,6 +406,7 @@ public final class NavigationEngine {
             GtnhRtsMod.LOG.debug("[Takeoff] Finished @{} airRoute={} nativeFlight={} heightGain={}",
                     feet, flying, player.capabilities.isFlying, player.boundingBox.minY - launchY);
             takeoffTicks = 0;
+            takeoffFailed = !flying;
             flightRoute = flying;
             input.stopAll(mc);
             startPathCalculation(mc, feet, activeGoal);
@@ -384,32 +417,36 @@ public final class NavigationEngine {
         if (flightRoute != flying) {
             takeoffTicks = 0;
             flightRoute = flying;
-            if (mc.thePlayer.onGround && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
+            settleTicks = 0;
+            if (InputOverrideHandler.grounded(mc.thePlayer) && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
                 finishAtGoal(mc, feet);
                 return;
             }
             currentExecutor = null;
             input.stopAll(mc);
-            if (!activeGoal.isInGoal(feet) && beginTakeoff(mc)) return;
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
-        boolean stableHeight = flightRoute || mc.thePlayer.onGround
+        boolean stableHeight = flightRoute || InputOverrideHandler.grounded(mc.thePlayer)
                 || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
-        if (flightRoute && requestLanding && settleTicks > 0) {
+        boolean transition = exec != null && exec.getPath().transition != PathResult.Transition.NONE;
+        if (flightRoute && (requestLanding || transition) && settleTicks > 0) {
             int x = feet.x, z = feet.z;
             int layer = FlightMotion.landingLayer(mc.thePlayer.boundingBox.minY,
                     y -> InputOverrideHandler.isStandableTile(mc.theWorld, x, y, z)
                             ? InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, x, y, z) : Double.NaN);
             if (layer != feet.y) feet = new BlockPos3(x, layer, z);
         }
-        if (stableHeight && (exec == null || !exec.isOnStairStep())
+        if (stableHeight && transition && exec.getPath().dest().equals(feet)) {
+            changeTravelMode(mc, feet, exec.getPath().transition);
+            return;
+        }
+        if (stableHeight && !mustLand && (exec == null || !exec.isOnStairStep())
                 && (exec == null ? activeGoal.canStopAt(stops, feet) : exec.hasReachedGoal(stops, feet))) {
             finishAtGoal(mc, feet);
             return;
         }
 
-        if (beginTakeoff(mc)) return;
         if (exec == null && inProgress == null) {
             // 减速或落地期间被惯性带离停靠格，必须从实时位置重算，不能空等已经取消的搜索。
             input.stopAll(mc);
@@ -423,7 +460,7 @@ public final class NavigationEngine {
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
-                if (activeGoal != null && (!stableHeight || !exec.hasReachedGoal(stops, feet))) {
+                if (activeGoal != null && (transition || !stableHeight || !exec.hasReachedGoal(stops, feet))) {
                     // 到达路径段末尾仍要核对真实脚下位置，避免在楼板另一边或门洞内宣告到达。
                     startPathCalculation(mc, feet, activeGoal);
                 } else {
@@ -460,6 +497,31 @@ public final class NavigationEngine {
         applyMotion(mc);
     }
 
+    private void changeTravelMode(Minecraft mc, BlockPos3 feet, PathResult.Transition change) {
+        if (change == PathResult.Transition.TAKE_OFF) {
+            if (beginTakeoff(mc)) return;
+            // 装备状态在规划后变化、顶上出现障碍等情况直接接续地面路线。
+            takeoffFailed = true;
+            currentExecutor = null;
+            input.stopAll(mc);
+            startPathCalculation(mc, feet, activeGoal);
+            return;
+        }
+        EntityPlayerSP player = mc.thePlayer;
+        if (!InputOverrideHandler.isStandableTile(mc.theWorld,feet.x,feet.y,feet.z) || ++settleTicks > 75) {
+            currentExecutor = null;
+            input.stopAll(mc);
+            startPathCalculation(mc, feet, activeGoal);
+            return;
+        }
+        double dx = feet.x + .5 - player.posX, dz = feet.z + .5 - player.posZ;
+        input.clearAllKeys();
+        PathExecutor.steerHorizontal(player,input,dx,dz,false);
+        boolean centered = FlightMotion.centered(dx,dz,player.motionX,player.motionZ);
+        PathExecutor.applyLift(player,input,GtnhMobilityInspector.inspect(player),0,centered);
+        applyMotion(mc);
+    }
+
     private void applyMotion(Minecraft mc) {
         if (flightRoute && mc.thePlayer.capabilities.isFlying) {
             var jump = InputOverrideHandler.Input.JUMP;
@@ -472,7 +534,16 @@ public final class NavigationEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
-        if (flightRoute && !player.onGround && !input.walkOnly()) {
+        if (!player.onGround && InputOverrideHandler.grounded(player)) {
+            // 贴地悬停没有地面摩擦。先收掉横向惯性，不再发潜行或重复降落指令。
+            double dx = feet.x + .5 - player.posX, dz = feet.z + .5 - player.posZ;
+            if (!FlightMotion.centered(dx,dz,player.motionX,player.motionZ) && ++settleTicks <= 30) {
+                input.clearAllKeys();
+                PathExecutor.steerHorizontal(player, input, dx, dz, false);
+                applyMotion(mc);
+                return;
+            }
+        } else if (flightRoute && !player.onGround && !input.walkOnly()) {
             double speed = Math.hypot(player.motionX, player.motionZ);
             double dx = feet.x + 0.5 - player.posX, dz = feet.z + 0.5 - player.posZ;
             double dy = feet.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
@@ -517,6 +588,9 @@ public final class NavigationEngine {
             return;
         }
         searchStart = start;
+        routeStrategy = RtsConfig.movementStrategy;
+        routeZones = StorageAccessConfig.get().flightZones();
+        settleTicks = 0;
         if (++searches > 1) FailureLog.event("重算路径 #" + searches + " from=" + start + " to=" + goal);
         AStarPathFinder prev = inProgress;
         if (prev != null) {
@@ -532,9 +606,15 @@ public final class NavigationEngine {
             chunkRadius = Math.max(chunkRadius, Math.min(targetDistance + 2, mc.gameSettings.renderDistanceChunks + 2));
         }
         MinecraftWorldView worldView = MinecraftWorldView.capture(
-                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
+                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, false);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
-        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea);
+        boolean mayLaunch = allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
+                && goal.allowsStep(start.y, start.y + 1) && flightEquipment(mc.thePlayer)
+                && mc.thePlayer.ridingEntity == null;
+        FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start, routeStrategy, flightRoute,
+                mayLaunch, routeZones, walkArea) : null;
+        mustLand = flightRoute && !permitsFlight(start.x,start.y,start.z);
+        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea, flight);
         inProgress = finder;
         state = State.CALCULATING;
 
@@ -564,7 +644,7 @@ public final class NavigationEngine {
                 }
                 inProgress = null;
                 currentExecutor = new PathExecutor(result.get(), allowBreakForGoal, allowPlaceForGoal,
-                        worldView.canFlyOrJetpack(), worldView, requireComplete);
+                        flightRoute, worldView, requireComplete);
                 state = State.PATHING;
             });
         });

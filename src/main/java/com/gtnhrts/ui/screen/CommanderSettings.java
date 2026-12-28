@@ -29,7 +29,7 @@ final class CommanderSettings {
     static final String SEARCH = "settings_search";
     private static final String EDIT = "settings_edit";
     private int page, revision;
-    private boolean sliderDirty, orderPicker;
+    private boolean sliderDirty, orderPicker, flightZones;
     private ToolMaterialPicker picker;
     private LiquidWidgets.TextInput search;
     private LiquidWidgets ui;
@@ -62,7 +62,7 @@ final class CommanderSettings {
     void open(SettingsSectionId section) {
         clearEditor();
         confirmation = null;
-        developer = previewHud = false;
+        developer = previewHud = flightZones = false;
         page = GROUPS.indexOf(section);
         clearSearch();
         revision++;
@@ -77,6 +77,12 @@ final class CommanderSettings {
             search.allSelected = false;
         }
         if (ui != null) ui.setFocusedInputId(null);
+    }
+
+    void openNoFlyZones() {
+        if (ui != null) ui.setFocusedInputId(null);
+        flightZones = true;
+        revision++;
     }
 
     void openPicker(ToolMaterialPicker picker) {
@@ -110,7 +116,7 @@ final class CommanderSettings {
             int height = Math.min(h - 16, editor.fields.length == 1 ? 164 : 258);
             return new CommanderBounds((w - width) / 2, (h - height) / 2, width, height);
         }
-        return bounds(w, h);
+        return flightZones ? NoFlyZonePage.bounds(w,h) : bounds(w,h);
     }
 
     static CommanderBounds bounds(int w, int h) {
@@ -177,7 +183,7 @@ final class CommanderSettings {
             field.value = i < lines.length ? lines[i] : "";
             field.syncCaret();
             field.password = secret;
-            field.imeEnabled = !secret && (id == SettingsId.AI_PROMPT || id == SettingsId.AI_MODEL);
+            field.imeEnabled = !secret && (id == SettingsId.AI_PROMPT || id == SettingsId.AI_MODEL || id == SettingsId.NO_FLY_ZONES);
             field.allSelected = fields.length == 1;
             int next = i + 1;
             field.onEnter = () -> {
@@ -223,6 +229,7 @@ final class CommanderSettings {
             return;
         }
         if (picker != null) { if (orderPicker) close.run(); else closePicker(); return; }
+        if (flightZones) { flightZones = false; revision++; return; }
         if (!query().isEmpty()) { clearSearch(); return; }
         close.run();
     }
@@ -234,7 +241,7 @@ final class CommanderSettings {
                 ui.setFocusedInputId(null);
             } else back(close);
         } else if (ui != null && confirmation == null) {
-            if (ctrl && key == Keyboard.KEY_F && picker == null && editor == null) {
+            if (!flightZones && ctrl && key == Keyboard.KEY_F && picker == null && editor == null) {
                 ui.setFocusedInputId(SEARCH);
                 if (search != null) search.allSelected = true;
             } else if (ui.hasFocusedInput()) ui.handleKeyTyped(c, key, ctrl);
@@ -265,6 +272,10 @@ final class CommanderSettings {
             return;
         }
         if (confirmation != null || editor != null) { dialog(k, close); return; }
+        if (flightZones) {
+            NoFlyZonePage.build(this, k, () -> back(close));
+            return;
+        }
         search = ui.registerInput(SEARCH, "", zhEn("搜索设置", "Search settings"), 64);
         String query = query();
         var p = k.colors;
@@ -341,6 +352,10 @@ final class CommanderSettings {
         } else k.button(foot.right(120).below(3),zhEn("清空搜索","Clear search"),Style.TEXT,this::clearSearch);
     }
 
+    String currentMessage() {
+        return savedUntil > System.currentTimeMillis() ? status : "";
+    }
+
     private void saved(CommanderWidgets k, int w, int h, boolean over) {
         long left = savedUntil - System.currentTimeMillis();
         if (left <= 0 || status.isEmpty()) return;
@@ -362,7 +377,8 @@ final class CommanderSettings {
         }
         var e = editor;
         var head = k.header.inset(k.pad,0);
-        k.title(head.before(32), SettingsRows.title(e.id));
+        k.title(head.before(32), e.id == SettingsId.NO_FLY_ZONES ? zhEn("重命名禁飞区", "Rename no-fly zone")
+                : SettingsRows.title(e.id));
         k.icon(head.right(28),Icon.CLOSE,zhEn("返回","Back"),() -> back(close));
         var body = k.body;
         var bottom = body.bottom(28);

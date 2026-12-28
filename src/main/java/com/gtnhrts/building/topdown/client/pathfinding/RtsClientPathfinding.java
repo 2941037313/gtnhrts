@@ -215,13 +215,18 @@ public final class RtsClientPathfinding {
 
         // ── 解析当前移动模式 ──
         MovementModeHandler handler = RtsMovementModeRegistry.findActive(player);
-        if (handler == BuiltinMovementModes.FLYING || handler == BuiltinMovementModes.WALKING
-                && (nav.canUseFlightVantages(mc) || targetYOffset > 0 || targetPos.y > feetY + 0.5D)) {
+        if (handler == BuiltinMovementModes.FLYING || handler == BuiltinMovementModes.WALKING) {
             int x = target.getX(), z = target.getZ();
-            int landingY = MobilityMath.computeFeetBlockY(targetPos.y, true);
-            var destination = TopDownDestination.resolve(target.getY(), targetPos.y, targetYOffset,
-                    InputOverrideHandler.getPlayerFeet(player).y, !player.onGround && !nav.input().walkOnly(),
-                    InputOverrideHandler.isStandableTile(mc.theWorld, x, landingY, z), RtsConfig.autoTakeoff);
+            // 显式空中目标落在禁飞区内时也要回到被点击方块的表面，不能把偏移后的空中 Y 当作地面。
+            double surface = targetYOffset > 1 ? getBlockSurfaceY(target) : targetPos.y;
+            int landingY = MobilityMath.computeFeetBlockY(surface, true);
+            com.gtnhrts.world.StorageAccessConfig.get().ensureLoadedCurrent();
+            var destination = TopDownDestination.resolve(target.getY(), surface, targetYOffset,
+                    InputOverrideHandler.getPlayerFeet(player).y, nav.isActuallyFlying(mc) && !nav.input().walkOnly(),
+                    InputOverrideHandler.isStandableTile(mc.theWorld, x, landingY, z), RtsConfig.movementStrategy.canTakeOff());
+            if (!nav.permitsFlight(x,destination.y(),z)) {
+                destination = new TopDownDestination(landingY, true);
+            }
             if (destination.y() < 1 || destination.y() > 253) {
                 cancel();
                 return;

@@ -543,7 +543,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private void walkTo(Goal goal) {
         walkingGoal = goal;
         phase = Phase.WALKING;
-        if (inspection) NavigationEngine.get().setGoalAndPath(goal, false, false, false);
+        if (inspection) NavigationEngine.get().setGoalAndPath(goal, false, false);
         else NavigationEngine.get().setGoalAndPath(goal);
     }
 

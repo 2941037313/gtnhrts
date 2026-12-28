@@ -35,6 +35,7 @@ public final class WorldBinding {
     private BindingSelection selection;
     private UnifiedBindDraft unified;
     private boolean overhead;
+    private boolean fromBuilder;
 
     UnifiedBindDraft overheadDraft() { return overhead ? unified : null; }
 
@@ -165,6 +166,29 @@ public final class WorldBinding {
         if (mc.currentScreen != null) discard();
     }
 
+    /** 直接从任一设置面板进入，两种视角切换时保留同一个选区。 */
+    String beginFlightZone(UnifiedBindDraft draft, boolean above) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.thePlayer == null || mc.theWorld == null) return zhEn("进入世界后可框选", "Join a world first");
+        if (AutoInputGuard.watchLocked || TaskManager.get().isAutoControlActive() || active())
+            return zhEn("请先暂停自动化并解除视角锁定", "Pause automation and unlock the camera first");
+        if (mc.currentScreen instanceof LiquidCommanderScreen screen) {
+            beginUnified(screen, draft);
+            if (unified == draft && above) toggleView();
+        } else if (mc.currentScreen instanceof BuilderScreen builder) {
+            var hud = builder.getBuilder3dHud();
+            hud.closeSettings();
+            fromBuilder = overhead = true;
+            world = mc.theWorld;
+            player = mc.thePlayer;
+            dimension = player.dimension;
+            unified = draft;
+            hud.selectTool(Builder3DHud.Tool.REGION);
+            if (!above) toggleView();
+        } else return zhEn("请在指挥台中框选", "Open the commander first");
+        return "";
+    }
+
     private boolean active() {
         return selection != null || unified != null;
     }
@@ -182,6 +206,7 @@ public final class WorldBinding {
         selection = null;
         unified = null;
         overhead = false;
+        fromBuilder = false;
         world = null;
         player = null;
         source = null;
@@ -191,10 +216,18 @@ public final class WorldBinding {
     private void finish(Minecraft mc, boolean saved, String message) {
         LiquidCommanderScreen screen = source;
         boolean closeCamera = overhead;
+        boolean zone = unified != null && unified.flightZone();
+        boolean reopenBuilder = fromBuilder;
         discard();
+        if (reopenBuilder) {
+            if (!closeCamera) ClientRtsController.get().setLocalCameraEnabled(true, false);
+            if (mc.currentScreen instanceof BuilderScreen builder) builder.getBuilder3dHud().returnToFlightZones(message);
+            return;
+        }
         if (closeCamera) ClientRtsController.get().setLocalCameraEnabled(false, false);
         if (screen != null) {
-            screen.bindingFinished(saved, message);
+            if (zone) screen.returnToFlightZones(message);
+            else screen.bindingFinished(saved, message);
             mc.displayGuiScreen(screen);
         }
     }
@@ -215,6 +248,10 @@ public final class WorldBinding {
         discard();
     }
 
+    static boolean altHeld() {
+        return Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
+    }
+
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onMouse(MouseEvent event) {
         if (!active()) return;
@@ -226,6 +263,12 @@ public final class WorldBinding {
             event.setCanceled(true);
             if (!valid(mc) || !mc.inGameHasFocus) return;
             if (wheel) {
+                if (unified.flightZone()) {
+                    unified.adjustFlightHeight(AreaBoxSelection.computeWheelStep(
+                            AreaBoxSelection.normalizeWheelScrollNotches(event.dwheel), altHeld()));
+                    error = "";
+                    return;
+                }
                 if (unified.availableModes().size() < 2) return;
                 unified.cycleWheel(event.dwheel);
                 error = "";

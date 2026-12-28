@@ -10,6 +10,7 @@ public final class PathNode {
     public final int y;
     public final int z;
     public final double estimatedCostToGoal;
+    final boolean airborne;
     public double cost;
     public double combinedCost;
     public PathNode previous;
@@ -17,10 +18,15 @@ public final class PathNode {
     public int heapPosition;
 
     public PathNode(int x, int y, int z, Goal goal) {
+        this(x, y, z, goal, false, 1);
+    }
+
+    PathNode(int x, int y, int z, Goal goal, boolean airborne, double scale) {
+        this.airborne = airborne;
         this.x = x;
         this.y = y;
         this.z = z;
-        this.estimatedCostToGoal = goal.heuristic(x, y, z);
+        this.estimatedCostToGoal = goal.heuristic(x, y, z) * scale;
         this.cost = ActionCosts.COST_INF;
         this.combinedCost = ActionCosts.COST_INF;
         this.previous = null;

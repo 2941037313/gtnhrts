@@ -42,16 +42,20 @@ public final class MinecraftWorldView implements IWorldView {
     private final boolean allowPlace;
     private final boolean allowSprint;
     private final boolean allowFlight;
+    private final double flightSpeedMultiplier;
+    private final double bodyHeight;
+    private final boolean holdsAltitude;
     private final int maxFallHeight;
     private final double placePenalty;
     private final GtnhMobilityInspector.MobilityProfile mobility;
     private final java.util.Set<Long> hazardousBlocks;
+    private final java.util.Set<Long> flightObstacles;
 
     private MinecraftWorldView(World world, EntityPlayerSP player, Map<Long, Chunk> snapshot,
                                boolean allowBreak, boolean allowPlace, boolean allowSprint,
                                int maxFallHeight, double placePenalty, boolean allowFlight,
                                GtnhMobilityInspector.MobilityProfile mobility,
-                               java.util.Set<Long> hazardousBlocks) {
+                               java.util.Set<Long> hazardousBlocks, java.util.Set<Long> flightObstacles) {
         this.world = world;
         this.player = player;
         this.chunkSnapshot = snapshot;
@@ -60,9 +64,16 @@ public final class MinecraftWorldView implements IWorldView {
         this.allowSprint = allowSprint;
         this.maxFallHeight = maxFallHeight;
         this.allowFlight = allowFlight;
+        this.bodyHeight = player.boundingBox.maxY - player.boundingBox.minY;
+        this.holdsAltitude = player.capabilities.allowFlying || mobility.isHoverMode || mobility.isCopterPack;
+        // 推力背包通常沿用原版空中移动系数，不能按创造飞行的速度估算平路。
+        this.flightSpeedMultiplier = player.capabilities.allowFlying
+                ? Math.max(.5, player.capabilities.getFlySpeed() / .05F)
+                : Math.max(.5, player.jumpMovementFactor / .05F);
         this.placePenalty = placePenalty;
         this.mobility = mobility;
-        this.hazardousBlocks = hazardousBlocks != null ? hazardousBlocks : java.util.Collections.emptySet();
+        this.hazardousBlocks = hazardousBlocks;
+        this.flightObstacles = flightObstacles;
     }
 
     /**
@@ -92,10 +103,11 @@ public final class MinecraftWorldView implements IWorldView {
         }
         boolean canSprint = RtsConfig.allowSprint && player.getFoodStats().getFoodLevel() > 6;
         GtnhMobilityInspector.MobilityProfile mob = GtnhMobilityInspector.inspect(player);
-        java.util.Set<Long> hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values());
+        var pipes = new java.util.HashSet<Long>();
+        var hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values(), pipes);
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
                 canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
-                20.0, allowFlight, mob, hazards);
+                20.0, allowFlight, mob, hazards, pipes);
     }
 
     private static boolean door(Block block) {
@@ -176,6 +188,14 @@ public final class MinecraftWorldView implements IWorldView {
     public boolean isBottomSlab(int x, int y, int z) {
         Block block = getBlock(x, y, z);
         return block instanceof BlockSlab && !block.renderAsNormalBlock() && (getMeta(x, y, z) & 8) == 0;
+    }
+
+    @Override
+    public boolean isPlainFloor(int x, int y, int z) {
+        if (!isLoaded(x,z) || getBlock(x,y,z) != Blocks.air || getBlock(x,y+1,z) != Blocks.air) return false;
+        Block floor = getBlock(x,y-1,z);
+        return floor != null && floor.isNormalCube() && floor.slipperiness <= .61f && canWalkOn(x,y-1,z)
+                && !isDangerous(x,y,z) && !isDangerous(x,y+1,z);
     }
 
     @Override
@@ -402,6 +422,20 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean isFlightHazard(int x, int y, int z) {
+        if (flightObstacles.isEmpty() && hazardousBlocks.isEmpty()) return false;
+        long key = GtMachineInspector.packBlockPos(x,y,z);
+        return flightObstacles.contains(key) || hazardousBlocks.contains(key);
+    }
+
+    @Override public boolean isFlightConduit(int x, int y, int z) {
+        return !flightObstacles.isEmpty() && flightObstacles.contains(GtMachineInspector.packBlockPos(x,y,z));
+    }
+
+    @Override public double bodyHeight() { return bodyHeight; }
+    @Override public boolean holdsAltitude() { return holdsAltitude; }
+
+    @Override
     public boolean isDangerous(int x, int y, int z) {
         if (!hazardousBlocks.isEmpty()
                 && hazardousBlocks.contains(GtMachineInspector.packBlockPos(x, y, z))) {
@@ -568,6 +602,9 @@ public final class MinecraftWorldView implements IWorldView {
     public boolean hasStepAssist() {
         return mobility != null && mobility.hasStepAssist;
     }
+
+    @Override
+    public double flightSpeedMultiplier() { return flightSpeedMultiplier; }
 
     @Override
     public double movementSpeedMultiplier() {

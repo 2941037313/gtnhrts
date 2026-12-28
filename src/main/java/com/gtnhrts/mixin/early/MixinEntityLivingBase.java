@@ -2,19 +2,14 @@ package com.gtnhrts.mixin.early;
 
 import com.gtnhrts.navigation.control.NavigationInputBridge;
 import net.minecraft.client.Minecraft;
-import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
-import net.minecraft.world.World;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Mixin(EntityLivingBase.class)
-public abstract class MixinEntityLivingBase extends Entity {
-    protected MixinEntityLivingBase(World world) {
-        super(world);
-    }
+public abstract class MixinEntityLivingBase {
 
     @Redirect(
             method = "jump",
@@ -33,27 +28,5 @@ public abstract class MixinEntityLivingBase extends Entity {
             }
         }
         return self.rotationYaw;
-    }
-
-    @Redirect(
-            method = "moveEntityWithHeading",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/entity/EntityLivingBase;moveFlying(FFF)V"
-            ),
-            require = 0
-    )
-    private void gtnhrts$overrideMoveFlying(EntityLivingBase self, float strafe, float forward, float friction) {
-        if (self == Minecraft.getMinecraft().thePlayer) {
-            Float yaw = NavigationInputBridge.getOverrideMoveYaw();
-            if (yaw != null) {
-                float origYaw = this.rotationYaw;
-                this.rotationYaw = yaw;
-                this.moveFlying(strafe, forward, friction);
-                this.rotationYaw = origYaw;
-                return;
-            }
-        }
-        this.moveFlying(strafe, forward, friction);
     }
 }

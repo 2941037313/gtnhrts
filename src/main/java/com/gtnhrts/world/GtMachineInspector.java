@@ -2189,6 +2189,11 @@ public final class GtMachineInspector {
      */
     public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
                                                                     java.util.Collection<net.minecraft.world.chunk.Chunk> chunks) {
+        return collectHazardousTilePositions(clientWorld, chunks, null);
+    }
+
+    public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
+            java.util.Collection<net.minecraft.world.chunk.Chunk> chunks, java.util.Set<Long> flightObstacles) {
         if (!GT_LOADED || clientWorld == null || chunks == null || chunks.isEmpty()) {
             return java.util.Collections.emptySet();
         }
@@ -2206,6 +2211,8 @@ public final class GtMachineInspector {
                         if (mte instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe) {
                             gregtech.api.metatileentity.implementations.MTEFluidPipe pipe =
                                     (gregtech.api.metatileentity.implementations.MTEFluidPipe) mte;
+                            // 客户端不一定同步管内流体。飞行时给管壁留距离，不改变步行时的空管判定。
+                            if (flightObstacles != null) flightObstacles.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
                             boolean hotOrCryo = false;
                             if (pipe.mFluids != null) {
                                 for (net.minecraftforge.fluids.FluidStack fs : pipe.mFluids) {
@@ -2223,7 +2230,9 @@ public final class GtMachineInspector {
                             }
                         } else if (mte instanceof gregtech.api.metatileentity.implementations.MTECable) {
                             if (!((gregtech.api.metatileentity.implementations.MTECable) mte).mInsulated) {
-                                hazards.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
+                                long pos = packBlockPos(te.xCoord, te.yCoord, te.zCoord);
+                                if (flightObstacles != null) flightObstacles.add(pos);
+                                hazards.add(pos);
                             }
                         }
                         continue;

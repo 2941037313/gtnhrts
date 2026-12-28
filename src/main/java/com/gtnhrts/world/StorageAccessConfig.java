@@ -1,5 +1,7 @@
 package com.gtnhrts.world;
 
+import com.gtnhrts.navigation.FlightZone;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
@@ -75,6 +77,8 @@ public final class StorageAccessConfig {
     }
 
     private final List<WorkArea> workAreas = new ArrayList<>();
+    // 禁飞区只影响自动移动，和设备权限、仓库可见性彼此独立。后台寻路始终读取不可变列表。
+    private volatile List<FlightZone> flightZones = List.of();
     private final Map<BlockPos3, MultiblockBinding> bindings = new HashMap<>();
     private final Map<BlockPos3, Set<BlockPos3>> portOwners = new HashMap<>();
     private MachineMode machineMode = MachineMode.LINKED;
@@ -178,6 +182,7 @@ public final class StorageAccessConfig {
 
     private void resetInMemoryToDefaults() {
         workAreas.clear();
+        flightZones = List.of();
         removedMachines.clear();
         removedStorage.clear();
         workChunks = WorkChunks.forSession(WorkRange.DEFAULT, workChunks.usesClaims());
@@ -230,6 +235,27 @@ public final class StorageAccessConfig {
     private boolean memoryOnly() {
         // 无客户端时可以为临时检查指定一个世界名，但没有存档目录可写入。
         return isolatedTestFile == null && (loadedWorldKey.isEmpty() || Minecraft.getMinecraft() == null);
+    }
+
+    public List<FlightZone> flightZones() { return flightZones; }
+
+    public synchronized boolean changeFlightZone(FlightZone original, FlightZone replacement) {
+        ensureLoadedCurrent();
+        var before = flightZones;
+        var updated = new ArrayList<>(before);
+        int i = original == null ? updated.size() : updated.indexOf(original);
+        if (i < 0 || (original == null && replacement == null)) return false;
+        if (original != null) updated.remove(i);
+        if (replacement != null) {
+            if (replacement.floor() < 0 || replacement.top() > 255 || replacement.height() < 1
+                    || replacement.minX() > replacement.maxX() || replacement.minZ() > replacement.maxZ()
+                    || updated.stream().anyMatch(replacement::sameBox)) return false;
+            updated.add(i, replacement);
+        }
+        flightZones = List.copyOf(updated);
+        if (memoryOnly() || saveCurrent()) return true;
+        flightZones = before;
+        return false;
     }
 
     public synchronized List<WorkArea> getWorkAreas() { return List.copyOf(workAreas); }
@@ -1666,6 +1692,11 @@ public final class StorageAccessConfig {
         bindings.forEach((pos, binding) -> p.setProperty("gtPorts." + MultiblockBinding.key(pos), binding.encode()));
         saveMarks(p, "machineWhitelist", "machineWhitelist", machineWhitelist);
         saveMarks(p, "machineBlacklist", "machineBlacklist", machineBlacklist);
+        serializeRegions(p, "noFly", flightZones.stream().map(z -> new PassiveBlacklistStore.Region(
+                z.name(), z.minX(), z.floor(), z.minZ(), z.maxX(), z.top(), z.maxZ())).toList());
+        for (int i = 0; i < flightZones.size(); i++) {
+            p.setProperty("noFly." + i + ".enabled", Boolean.toString(flightZones.get(i).enabled()));
+        }
         serializeRegions(p, "workArea", workAreas.stream().map(WorkArea::region).toList());
         for (int i = 0; i < workAreas.size(); i++) {
             WorkArea area = workAreas.get(i);
@@ -1727,6 +1758,16 @@ public final class StorageAccessConfig {
             loadMarks(p, "machineBlacklist", "machineBlacklist", machineBlacklist, RtsI18n.zhEn("机器黑名单", "Blocked machines"));
             for (var region : machineBlacklist.regions) machineWhitelist.erase(region);
             for (BlockPos3 pos : machineBlacklist.blocks) machineWhitelist.erase(pos);
+            var zones = new ArrayList<FlightZone>();
+            int zoneCount = Math.min(p.size(), parseInt(p.getProperty("noFlyCount"), 0));
+            for (int i = 0; i < zoneCount; i++) {
+                String prefix = "noFly." + i;
+                var box = parseRegion(p, prefix, RtsI18n.zhEn("禁飞区", "No-fly zone"));
+                if (box == null || box.minY < 0 || box.maxY > 255 || box.maxY <= box.minY) continue;
+                zones.add(new FlightZone(box.label, box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ,
+                        Boolean.parseBoolean(p.getProperty(prefix + ".enabled", "true"))));
+            }
+            flightZones = List.copyOf(zones);
             workAreas.clear();
             int count = Math.min(p.size(), parseInt(p.getProperty("workAreaCount"), 0));
             for (int i = 0; i < count; i++) {

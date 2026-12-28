@@ -189,7 +189,10 @@ final class SettingsOptions {
     private static void movement(SettingsRows r) {
         var cfg = RtsUiApi.config();
         r.toggle(SPRINT,true,() -> RtsConfig.allowSprint,cfg::setAllowSprint);
-        r.toggle(TAKEOFF,false,() -> RtsConfig.autoTakeoff,cfg::setAutoTakeoff);
+        r.choice(MOVEMENT_STRATEGY, new String[]{zhEn("仅步行", "Walk only"), zhEn("智能飞行", "Smart flight"),
+                        zhEn("优先飞行", "Prefer flight")}, RtsConfig.movementStrategy.ordinal(), 1,
+                i -> cfg.setMovementStrategy(com.gtnhrts.navigation.MovementStrategy.values()[i]));
+        r.link(NO_FLY_ZONES, NoFlyZonePage.countLabel(), r.owner::openNoFlyZones);
         r.toggle(AUTO_CAMERA,false,() -> RtsConfig.automationCamera,cfg::setAutomationCamera);
         r.toggle(FREE_LOOK,false,() -> RtsConfig.freeLook,cfg::setFreeLook);
         r.heading(zhEn("途中的方块","Blocks along the route"));

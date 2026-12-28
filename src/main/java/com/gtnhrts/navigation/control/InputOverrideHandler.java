@@ -9,6 +9,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.pathing.FlightMotion;
 import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.world.GtnhMobilityInspector;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
@@ -42,7 +43,7 @@ public final class InputOverrideHandler {
     }
 
     private final Map<Input, Boolean> forcedInputs = new EnumMap<>(Input.class);
-    private float flightThrottle = 1;
+    private float moveThrottle = 1;
     private Rotation lookTarget;
     private Rotation visualWalkTarget;
     private Rotation savedRotation;
@@ -277,17 +278,26 @@ public final class InputOverrideHandler {
 
     public void clearAllKeys() {
         expectedBreakTarget = null;
-        flightThrottle = 1;
+        moveThrottle = 1;
         forcedInputs.clear();
         NavigationInputBridge.clearForcedKeys();
     }
 
+    public void setGroundMovement(float yaw, float forward, boolean sprint) {
+        moveThrottle = Math.min(1, Math.abs(forward));
+        setInput(Input.MOVE_FORWARD, forward > 0);
+        setInput(Input.MOVE_BACK, forward < 0);
+        setInput(Input.SPRINT, sprint && forward == 1);
+        var aim = new Rotation(yaw, 0);
+        setWalkLookTarget(aim, aim, RtsConfig.freeLook);
+    }
+
     public void setFlightMovement(FlightMotion.Horizontal motion) {
-        flightThrottle = Math.min(1, Math.abs(motion.forward()));
+        moveThrottle = Math.min(1, Math.abs(motion.forward()));
         setInput(Input.MOVE_FORWARD, motion.forward() > 0);
         setInput(Input.MOVE_BACK, motion.forward() < 0);
         setInput(Input.SPRINT, motion.sprint());
-        if (flightThrottle == 0) {
+        if (moveThrottle == 0) {
             clearLookTarget();
         } else {
             Rotation aim = new Rotation(motion.yaw(), 0);
@@ -370,6 +380,7 @@ public final class InputOverrideHandler {
     private static void restoreMovement(EntityPlayerSP player) {
         if (player.movementInput instanceof BotMovementInput bot) {
             bot.releaseSprint(player);
+            player.moveForward = player.moveStrafing = 0;
             player.movementInput = bot.previous;
         }
     }
@@ -390,6 +401,18 @@ public final class InputOverrideHandler {
                 MobilityMath.computeFeetBlockY(feetY, player.onGround),
                 (int) Math.floor(player.posZ)
         );
+    }
+
+    /** IC2 悬停背包会在双脚已接触地面时继续把 onGround 清掉。只认可实际有支撑的表面。 */
+    public static boolean grounded(EntityPlayerSP player) {
+        if (player.onGround) return true;
+        if (player.capabilities.isFlying || player.boundingBox == null || Math.abs(player.motionY) > .10
+                || !GtnhMobilityInspector.inspect(player).isHoverMode) return false;
+        double y = player.boundingBox.minY;
+        int x = (int) Math.floor(player.posX), z = (int) Math.floor(player.posZ);
+        int layer = MobilityMath.computeFeetBlockY(y,true);
+        return isStandableTile(player.worldObj,x,layer,z)
+                && Math.abs(y - resolveStandSurfaceY(player.worldObj,x,layer,z)) <= .04;
     }
 
     public static Vec3 getEyePosition(EntityPlayerSP player) {
@@ -652,7 +675,8 @@ public final class InputOverrideHandler {
 
     /** 仅用于可飞行的交互候选。不得把无底板的格子当作步行、种田或游泳的着陆点。 */
     public static boolean isFlightVantage(net.minecraft.world.World world, int x, int y, int z) {
-        if (world == null || y < 2 || y > 253 || !world.blockExists(x, y, z)) return false;
+        if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)
+                || !NavigationEngine.get().permitsFlight(x,y,z)) return false;
         if (!world.isAirBlock(x, y, z) || !world.isAirBlock(x, y + 1, z)) return false;
         var floor = world.getBlock(x, y - 1, z);
         if (isDangerousStandBlock(floor) || floor instanceof net.minecraft.block.BlockFence
@@ -1048,6 +1072,13 @@ public final class InputOverrideHandler {
                 mc.thePlayer.movementInput = new BotMovementInput(this, mc.thePlayer.movementInput);
             }
             BotMovementInput bot = (BotMovementInput) mc.thePlayer.movementInput;
+            // 有的装备在 PlayerTick.START 就按上一刻 moveForward 的正负追加整次推力。
+            // 松键、换向或短按微调时先释放旧轴，实际位移和速度始终交给游戏计算。
+            if (moveThrottle < 1 || !isForced(mc.thePlayer.moveForward > 0 ? Input.MOVE_FORWARD : Input.MOVE_BACK))
+                mc.thePlayer.moveForward = 0;
+            if (!isForced(mc.thePlayer.moveStrafing > 0 ? Input.MOVE_LEFT : Input.MOVE_RIGHT))
+                mc.thePlayer.moveStrafing = 0;
+            if (smoothWalkMode && lookTarget != null) NavigationInputBridge.setOverrideMoveYaw(lookTarget.yaw);
             boolean sprintForced = publishMovementKeys(isForced(Input.SPRINT)
                     && !mc.thePlayer.isCollidedHorizontally && !mc.thePlayer.isUsingItem()
                     && !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.blindness)
@@ -1278,7 +1309,7 @@ public final class InputOverrideHandler {
             // 原版快速两次前进也能开启疾跑。步行任务把前进量保持在 0.8 触发线以下。
             if (handler.isForced(Input.MOVE_FORWARD)) this.moveForward += handler.walkOnly ? 0.79F : 1.0F;
             if (handler.isForced(Input.MOVE_BACK)) this.moveForward -= 1.0F;
-            this.moveForward *= handler.flightThrottle;
+            this.moveForward *= handler.moveThrottle;
             if (handler.isForced(Input.MOVE_LEFT)) this.moveStrafe += 1.0F;
             if (handler.isForced(Input.MOVE_RIGHT)) this.moveStrafe -= 1.0F;
 

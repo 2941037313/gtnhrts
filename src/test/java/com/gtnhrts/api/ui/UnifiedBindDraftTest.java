@@ -19,6 +19,31 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UnifiedBindDraftTest {
+    @Test void noFlyBoxUsesTheGroundPointsAndOnlyMovesTheTop() {
+        var chosen = new java.util.ArrayList<BlockPos3>();
+        var draft = UnifiedBindDraft.selectFlightZone(null, points -> {
+            chosen.addAll(points);
+            return UiActionResult.ok("");
+        });
+        assertFalse(draft.adjustFlightHeight(1));
+        assertTrue(draft.pick(null, new BlockPos3(9,70,4)).ok);
+        assertFalse(draft.commit(null).ok);
+        assertTrue(draft.pick(null, new BlockPos3(-2,69,8)).ok);
+        assertTrue(draft.adjustFlightHeight(3));
+        assertEquals(69,draft.area.getMinY());
+        assertEquals(77,draft.area.getMaxY());
+        assertTrue(draft.adjustFlightHeight(-500));
+        assertEquals(70,draft.area.getMaxY());
+        assertTrue(draft.adjustFlightHeight(500));
+        assertEquals(255,draft.area.getMaxY());
+        draft.undo();
+        assertFalse(draft.commit(null).ok);
+        draft.pick(null, new BlockPos3(-2,69,8));
+        draft.adjustFlightHeight(-180);
+        assertTrue(draft.commit(null).ok);
+        assertEquals(List.of(new BlockPos3(-2,69,4),new BlockPos3(9,75,8)),chosen);
+    }
+
 
     @Test
     void bindingOffersOnlyCurrentActionsAndDrafts() {
