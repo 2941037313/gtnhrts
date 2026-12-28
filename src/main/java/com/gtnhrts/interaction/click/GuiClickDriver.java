@@ -48,7 +48,28 @@ public final class GuiClickDriver {
         }
     }
 
-    private record ExactMove(Slot source, Slot target, ItemStack sample, int requested, boolean ordinary) {}
+    private record ExactMove(Slot source, Slot target, ItemStack sample, int requested, boolean ordinary,
+                             InputProgress input) {}
+
+    /** Only monotone machine deposits can lose items between acknowledged steps. */
+    private static final class InputProgress {
+        private int consumed;
+
+        boolean accepts(ExactMove move, StackTransferPlan.Step step) {
+            ItemStack current = move.target.getStack();
+            int count = current == null ? 0 : current.stackSize;
+            if (current != null && (count <= 0 || !ClickPrediction.sameKind(current, move.sample))) return false;
+            if (count > step.target() - consumed) return false;
+            int cap = Math.min(move.target.getSlotStackLimit(), move.sample.getMaxStackSize());
+            if (!step.fromSource()) {
+                int put = step.button() == 0 ? step.cursor() : 1;
+                // A left click planned against a full slot must never move more after consumption.
+                if (step.cursor() == 0 || count + put > cap || step.target() + put > cap) return false;
+            }
+            consumed = step.target() - count;
+            return true;
+        }
+    }
 
     private static final class ClickOp {
         final Container owner;
@@ -232,7 +253,7 @@ public final class GuiClickDriver {
             expectedCursor = null;
         }
         var pickup = new ClickOp(container, srcSlot.slotNumber, 0, MODE_PICKUP);
-        pickup.move = new ExactMove(srcSlot, dstSlot, stack.copy(), Math.min(amount, stack.stackSize), ordinary);
+        pickup.move = new ExactMove(srcSlot, dstSlot, stack.copy(), Math.min(amount, stack.stackSize), ordinary, null);
         pickup.withdraw = true;
         enqueue(pickup);
     }
@@ -257,7 +278,16 @@ public final class GuiClickDriver {
         enqueuePlannedMove(container, src, dst, amount, false);
     }
 
+    public void enqueueMachineInput(Container container, Slot src, Slot dst, int amount) {
+        enqueuePlannedMove(container, src, dst, amount, false, new InputProgress());
+    }
+
     private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn) {
+        enqueuePlannedMove(container, src, dst, amount, canReturn, null);
+    }
+
+    private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn,
+                                    InputProgress input) {
         ItemStack stack = src == null ? null : src.getStack();
         ItemStack prior = dst == null ? null : dst.getStack();
         if (isIdle() && stack != null && dst != null && src != dst && amount > 0 && amount <= stack.stackSize
@@ -273,7 +303,7 @@ public final class GuiClickDriver {
                     enqueueMoveExact(container, src, dst, amount, true);
                     return;
                 }
-                var move = new ExactMove(src, dst, stack.copy(), amount, true);
+                var move = new ExactMove(src, dst, stack.copy(), amount, true, input);
                 verifyCursor = true;
                 expectedCursor = null;
                 for (var step : path) {
@@ -336,7 +366,8 @@ public final class GuiClickDriver {
             }
             if (!matches(held, move.sample, step.cursor())
                     || !matches(move.source.getStack(), move.sample, step.source())
-                    || !matches(move.target.getStack(), move.sample, step.target())
+                    || !(move.input == null ? matches(move.target.getStack(), move.sample, step.target())
+                            : move.input.accepts(move, step))
                     || (held == null ? !clicked.canTakeStack(mc.thePlayer) : !clicked.isItemValid(held))) {
                 clear();
                 throw new ClickReceipts.Hold("拆堆途中槽位或光标发生变化，请核对持物");
@@ -592,12 +623,20 @@ public final class GuiClickDriver {
 
     /** Called by the shared inventory helper after it has bound the real player container. */
     public static void playerClick(Minecraft mc, int slot, int button, int mode) {
-        dispatch(mc, new ClickOp(mc.thePlayer.inventoryContainer, slot, button, mode));
+        send(mc, new ClickOp(mc.thePlayer.inventoryContainer, slot, button, mode), null);
     }
 
-    private static void dispatch(Minecraft mc, ClickOp op) {
+    private long dispatchCount;
+
+    /** Monotonic across clear() so a failed precondition cannot masquerade as a pending send. */
+    public long dispatchCount() { return dispatchCount; }
+
+    private void dispatch(Minecraft mc, ClickOp op) { send(mc, op, this); }
+
+    private static void send(Minecraft mc, ClickOp op, GuiClickDriver driver) {
         // Binnie's paged inventory reconciles the actual active tab after a rejection.
         if (!ClickReceipts.dispatching() || PortClickReceipt.capturing()) {
+            if (driver != null) driver.dispatchCount++;
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
             return;
         }
@@ -610,6 +649,7 @@ public final class GuiClickDriver {
         boolean returned = false;
         try {
             var prediction = new ClickPrediction(mc.thePlayer.inventory, op.owner, op.slotNumber, op.mode);
+            if (driver != null) driver.dispatchCount++;
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
             if (op.storageShift) prediction.recordStorageShift(receipt);
             else prediction.record(receipt, op.output);

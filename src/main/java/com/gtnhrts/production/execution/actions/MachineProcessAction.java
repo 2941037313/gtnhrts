@@ -2973,7 +2973,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!src.canTakeStack(mc.thePlayer)) throw unresolved("原料来源槽不可取");
         solid = new MachineTransfer.Solid(mc.thePlayer.inventory, kind, dst, src.getStack(), key, amount, reserved);
         if (kind == Kind.INPUT || kind == Kind.FUEL) {
-            clicker.enqueueDeposit(open, src, dst, amount);
+            if (kind == Kind.INPUT) clicker.enqueueMachineInput(open, src, dst, amount);
+            else clicker.enqueueDeposit(open, src, dst, amount);
             solid.dispatch(mc, open, clicker);
         } else clicker.enqueueMoveExact(open, src, dst, amount);
     }
@@ -3238,9 +3239,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         if (mc.thePlayer.inventory.getItemStack() != null) return false;
-        if (solid == null || !solid.attempted || clicker.hasQueuedOps()) return false;
+        if (solid == null || !solid.attempted || clicker.hasQueuedOps() && !solid.partialInput()) return false;
         if (localRefresh != null || refreshedCursor != null || oldOutputs.hasPendingTransfer()) return false;
         solid.accepted();
+        clicker.clear(); // Only the acknowledged prefix belongs to this window.
         return true;
     }
 

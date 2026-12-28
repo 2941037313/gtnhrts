@@ -234,6 +234,56 @@ class MachineInputVisitTest {
         assertTrue(action.getFailureReason().contains("1/44"), action.getFailureReason());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void hammerConsumesThreeBetweenTwelveAndSix(boolean reopen) throws Exception {
+        allowed = true;
+        ingots.stackSize = 26;
+        var run = run(IngredientSpec.consumed(key, 3), Map.of(key, 18), 6);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int t = 0; t < 40 && machine.getStackInSlot(0) == null; t++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(12, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.getItemStack());
+        machine.decrStackSize(0, 3);
+        if (reopen) {
+            assertTrue(action.tryAcceptBeforeWindowLoss(mc));
+            var reconcile = MachineProcessAction.class.getDeclaredMethod("reconcileReopened", Minecraft.class, Container.class);
+            reconcile.setAccessible(true);
+            assertEquals(true, reconcile.invoke(action, mc, window));
+            assertEquals(6, run.remainingItemsToLoad.get(key));
+        }
+        assertEquals(DONE, finish(action), action.getFailureReason());
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertEquals(15, machine.getStackInSlot(0).stackSize);
+        assertEquals(8, bag.mainInventory[10].stackSize);
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void rejectedBeforeSendLeavesOnlyTheConfirmedPrefixForReconciliation() {
+        allowed = true;
+        ingots.stackSize = 26;
+        var clicks = new com.gtnhrts.interaction.click.GuiClickDriver();
+        var input = window.getSlot(0);
+        var move = new MachineTransfer.Solid(bag, MachineTransfer.Kind.INPUT, input, ingots, key, 18, 0);
+        clicks.enqueueMachineInput(window, window.getSlot(12), input, 18);
+        for (int i = 0; i < 40 && !input.getHasStack(); i++) {
+            move.accepted();
+            move.dispatch(mc, window, clicks);
+        }
+        assertEquals(12, input.getStack().stackSize);
+        machine.decrStackSize(0, 3);
+        assertEquals(0, move.receivedOnReopen(bag, input));
+        move.accepted();
+        long sent = clicks.dispatchCount();
+        bag.mainInventory[10].stackSize--;
+        clicks.setCooldown(0);
+        assertThrows(ClickReceipts.Hold.class, () -> move.dispatch(mc, window, clicks));
+        assertEquals(sent, clicks.dispatchCount());
+        assertFalse(clicks.hasQueuedOps());
+        assertEquals(0, move.receivedOnReopen(bag, input));
+        bag.mainInventory[10].stackSize++;
+        assertEquals(12, move.receivedOnReopen(bag, input));
+    }
+
     @Test void aCompatibleSecondStackCanTopUpWithoutSwappingAnIncompatibleFirstStack() throws Exception {
         var run = run(2);
         allowed = true;

@@ -236,6 +236,10 @@ final class MachineTransfer {
         // TaskManager 在下一次进入动作前已核实整个原版事务批次；拒绝或超时直接走 cancel。
         void accepted() { awaitingAck = false; }
 
+        boolean partialInput() {
+            return kind == Kind.INPUT && consistent && witnessed > 0 && witnessed < requested;
+        }
+
         boolean witnessedTransfer(int amount) {
             return consistent && attempted && !awaitingAck && amount > 0 && amount <= requested && witnessed == amount;
         }
@@ -264,13 +268,14 @@ final class MachineTransfer {
             // enqueueMoveExact 在超过半组时先把多余物品放回来源格。
             boolean splittingAtSource = requested > sample.stackSize - requested && onCursor > requested;
             boolean mayTransfer = !kind.loading || (onCursor > 0 && !splittingAtSource);
-            boolean previous = attempted;
-            attempted |= mayTransfer;
-            awaitingAck = true;
-            if (!clicks.tick(mc)) {
-                attempted = previous;
-                awaitingAck = false;
-                return;
+            long beforeDispatch = clicks.dispatchCount();
+            try {
+                if (!clicks.tick(mc)) return;
+            } finally {
+                if (clicks.dispatchCount() != beforeDispatch) {
+                    attempted |= mayTransfer;
+                    awaitingAck = true;
+                }
             }
             int sign = kind.loading ? 1 : -1;
             int moved = sign * (count(slot.getStack(), sample) - before);
@@ -305,7 +310,8 @@ final class MachineTransfer {
             int sign = kind.loading ? 1 : -1;
             int moved = sign * (playerBefore - carried(inventory, sample));
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
-            if (moved < 0 || moved != machine || kind.loading && (moved > requested || moved + held > sample.stackSize)
+            boolean consumed = partialInput() && witnessedTransfer(moved) && machine < moved;
+            if (moved < 0 || moved != machine && !consumed || kind.loading && (moved > requested || moved + held > sample.stackSize)
                     || !kind.loading && (moved < held || moved - held > requested || !attempted)) return null;
 
             int keep = kind.loading ? held : requested - (moved - held);
@@ -340,6 +346,7 @@ final class MachineTransfer {
             if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
                 return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
             }
+            if (kind == Kind.INPUT && slot.getHasStack() && !ClickPrediction.sameKind(slot.getStack(), sample)) return 0;
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
                     && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE && kind != Kind.UNMOUNT && kind != Kind.REINSTALL;
