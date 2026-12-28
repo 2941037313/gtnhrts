@@ -8,6 +8,8 @@ import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.TankContainerFill.PourThenDrain;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ClickReceipts;
@@ -40,6 +42,9 @@ final class FunctionalDrawerAction {
     private Predicate<Minecraft> pending;
     private FluidExchange liquid;
     private FunctionalDrawer.Tank tank;
+    private PourThenDrain refill;
+    private boolean poured;
+    private long inventoryBefore;
     private ItemStack batch;
     private int hotbar = -1, remaining, ticks, wait, attempts;
     private String failure = "";
@@ -76,12 +81,16 @@ final class FunctionalDrawerAction {
                 ItemStack source = stacks.get(i);
                 if (ProductionInventory.availableInStack(source, pending) <= 0 || TaskManager.isReservedProductionHotbarSlot(i))
                     continue;
-                var exchange = tanks.withdrawal(tank, source, need);
+                var plan = tanks.planWithdrawal(tank, source, need);
+                if (plan == null) continue;
+                var exchange = plan.net();
                 // Right-click offers the entire slot. A smaller preview alone cannot cap the server transfer.
-                if (exchange != null && allowed.test(exchange.output())
+                if (allowed.test(exchange.output())
                         && (best == null || FluidCarrierChoice.score(source, exchange.amount(), need)
-                        > FluidCarrierChoice.score(best.expected, best.amount(), need)))
+                        > FluidCarrierChoice.score(best.expected, best.amount(), need))) {
                     best = liquid(mc, pos, host, i, source, clicks, tank, exchange);
+                    best.refill = plan.refill();
+                }
             }
         }
         return best;
@@ -89,21 +98,56 @@ final class FunctionalDrawerAction {
 
     int amount() { return liquid.amount(); }
     ItemKey fluid() { return liquid.fluid(); }
-    boolean pending() { return pending != null; }
+    boolean pending() { return pending != null || poured && remaining > 0; }
+    int activationCount() { return refill == null ? 1 : 2; }
 
     private boolean tankReady() {
         var current = FunctionalDrawer.tanks(host);
         if (current == null || tank.index() >= current.slots().size()) return false;
         var slot = current.slots().get(tank.index());
-        if (current.creative() || slot.amount() != tank.amount()
+        if (refill != null && (current.voidOverflow() || slot.capacity() != tank.capacity())) return false;
+        if (current.creative() || slot.amount() != tank.amount() + (poured ? refill.poured() : 0L)
                 || !java.util.Objects.equals(slot.key(), tank.key())) return false;
         if (liquid.deposit()) return slot.equals(current.destination(fluid(), amount()));
-        var predicted = current.withdrawal(slot, liquid.input(), amount());
-        return predicted != null && predicted.amount() == amount()
-                && ClickPrediction.same(predicted.output(), liquid.output());
+        int expectedGain = poured ? refill.drained() : amount();
+        var predicted = current.planWithdrawal(slot, batch, expectedGain);
+        return predicted != null && predicted.net().amount() == expectedGain
+                && (predicted.refill() != null) == (refill != null && !poured)
+                && ClickPrediction.same(predicted.net().output(), liquid.output());
+    }
+
+    private long inventoryAmount(Minecraft mc) {
+        long total = 0;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            var held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held != null && held.isFluidEqual(tank.template())) total += (long) held.amount * stack.stackSize;
+        }
+        return total;
+    }
+
+    private boolean refillReceipt(Minecraft mc) {
+        var current = FunctionalDrawer.tanks(host);
+        if (current == null || current.creative() || current.voidOverflow() || tank.index() >= current.slots().size())
+            throw new ClickReceipts.Hold("流体抽屉状态已变化，请核对原槽 @" + pos);
+        var slot = current.slots().get(tank.index());
+        long prior = tank.amount() + (poured ? refill.poured() : 0L);
+        long delta = poured ? amount() : -refill.poured();
+        long expectedLevel = tank.amount() - delta;
+        var held = mc.thePlayer.inventory.mainInventory[hotbar];
+        var next = poured ? liquid.output() : refill.intermediate();
+        if (slot.capacity() != tank.capacity() || slot.amount() != prior && slot.amount() != expectedLevel
+                || !(fluid().equals(slot.key()) || slot.amount() == 0 && slot.template() == null)
+                || !ClickPrediction.same(held, batch) && !ClickPrediction.same(held, next))
+            throw new ClickReceipts.Hold("抽屉续装液量不守恒，请核对原槽和容器 @" + pos);
+        return slot.amount() == expectedLevel && ClickPrediction.same(held, next)
+                && inventoryAmount(mc) == inventoryBefore + delta;
     }
 
     private Predicate<Minecraft> fluidReceipt(Minecraft mc) {
+        if (refill != null) {
+            if (!poured) inventoryBefore = inventoryAmount(mc);
+            return this::refillReceipt;
+        }
         int before = StorageFetchAction.countInPlayerMainInv(mc, fluid());
         int delta = liquid.deposit() ? -amount() : amount();
         return client -> {
@@ -130,7 +174,7 @@ final class FunctionalDrawerAction {
     private Status fail(Minecraft mc, String reason) {
         cancel(mc);
         failure = reason + " @" + pos;
-        if (pending != null) throw new ClickReceipts.Hold(failure);
+        if (pending()) throw new ClickReceipts.Hold(failure);
         return Status.FAILED;
     }
 
@@ -145,9 +189,23 @@ final class FunctionalDrawerAction {
                 || HeadlessContainerHelper.isServerContainerOpen(mc))
             return fail(mc, zhEn("抽屉或权限已变化", "Drawer or access changed"));
         if (pending != null) {
-            if (!pending.test(mc)) {
+            boolean received;
+            try {
+                received = pending.test(mc);
+            } catch (ClickReceipts.Hold failure) {
+                cancel(mc);
+                throw failure;
+            }
+            if (!received) {
                 if (++wait < 80) return Status.RUNNING;
                 return fail(mc, zhEn("抽屉收发数量未核实，请核对背包和原槽", "Unconfirmed drawer transfer. Check both inventories"));
+            }
+            if (refill != null && !poured) {
+                poured = true;
+                pending = null;
+                batch = refill.intermediate();
+                ticks = wait = 0;
+                return Status.RUNNING;
             }
             remaining -= batch.stackSize;
             pending = null;
@@ -209,6 +267,12 @@ final class FunctionalDrawerAction {
                 || !ClickPrediction.same(batch, inventory.mainInventory[hotbar])
                 || TaskManager.isReservedProductionHotbarSlot(hotbar))
             return fail(mc, zhEn("物品或抽屉槽位已变化", "Stack or drawer slot changed"));
+        if (refill != null) {
+            if (poured && inventoryAmount(mc) != inventoryBefore - refill.poured()
+                    || !HotItemSafetyHelper.isPlayerProtectedAgainst(player, liquid.output()))
+                return fail(mc, zhEn("续装时背包或防护已变化", "Inventory or protection changed during refill"));
+            if (!FunctionalDrawer.canActivate(mc, pos, ticks)) return Status.RUNNING;
+        }
         // If there is any other matching stack (including a split remainder), wait for two real time updates.
         if (liquid == null && !FunctionalDrawer.canActivate(mc, pos, ticks)) {
             for (int i = 0; i < 36; i++) {

@@ -94,6 +94,23 @@ class FunctionalDrawerTest {
             assertEquals(1_152_000, drawers.withdrawal(full, partial, 1_152_000).amount());
             assertNull(drawers.withdrawal(full, partial, 4_608));
             assertNull(new FunctionalDrawer.Tanks(List.of(full), false, true).withdrawal(full, partial, 1_152_000));
+            var unfilled = new FunctionalDrawer.Tank(0, water(1), 500_000, 4_000_000, false);
+            var storage = new FunctionalDrawer.Tanks(List.of(unfilled), false, false);
+            var plan = storage.planWithdrawal(unfilled, partial, 500_000);
+            assertNotNull(plan);
+            assertEquals(2_109_000, plan.refill().poured());
+            assertNull(tank.getFluid(plan.refill().intermediate()));
+            assertEquals(2_609_000, plan.refill().drained());
+            assertEquals(500_000, plan.net().amount());
+            assertEquals(2_609_000, tank.getFluid(plan.net().output()).amount);
+            assertNull(storage.withdrawal(unfilled, partial, 499_999));
+            assertNull(new FunctionalDrawer.Tanks(List.of(unfilled), false, true).withdrawal(unfilled, partial, 500_000));
+            assertNull(new FunctionalDrawer.Tanks(List.of(unfilled), true, false).withdrawal(unfilled, partial, 500_000));
+            var nearlyFull = new FunctionalDrawer.Tank(0, water(1), 3_000_000, 4_000_000, false);
+            var direct = new FunctionalDrawer.Tanks(List.of(nearlyFull), false, false)
+                    .planWithdrawal(nearlyFull, partial, 1_891_000);
+            assertNull(direct.refill(), "native insertion requires the whole 2,109,000 L");
+            assertEquals(1_891_000, direct.net().amount());
             var shortFill = partial.copy();
             tank.fill(shortFill, water(100_000), true);
             assertEquals(100_000, exchange.partialResult(shortFill).amount());

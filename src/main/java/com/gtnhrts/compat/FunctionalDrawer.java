@@ -4,6 +4,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TankContainerFill.PourThenDrain;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -267,12 +268,29 @@ public final class FunctionalDrawer {
     }
 
     public record Tanks(List<Tank> slots, boolean creative, boolean voidOverflow) {
-        /** The drawer tries insertion before extraction. Only a full, non-voiding slot can safely top up. */
+        public record Withdrawal(UnifiedStorageBridge.FluidExchange net, PourThenDrain refill) {}
+
         public UnifiedStorageBridge.FluidExchange withdrawal(Tank tank, ItemStack source, int need) {
-            if (creative || tank == null || need <= 0) return null;
-            var result = exchange(source, tank.offered(),
-                    !voidOverflow && tank.capacity > 0 && tank.amount == tank.capacity);
-            return result != null && !result.deposit() && result.amount() <= need ? result : null;
+            var plan = planWithdrawal(tank, source, need);
+            return plan == null ? null : plan.net();
+        }
+
+        public Withdrawal planWithdrawal(Tank tank, ItemStack source, int need) {
+            if (creative || tank == null || need <= 0 || tank.amount <= 0 || tank.amount > tank.capacity) return null;
+            var held = ItemKeyAdapter.getContainedFluid(source);
+            if (held != null) {
+                if (voidOverflow || source.stackSize != 1 || tank.key() == null) return null;
+                // Functional Storage 1.2.5 的 insertMutable 要求整罐存入，放不下时直接尝试 fillMutable。
+                if (held.amount <= tank.capacity - tank.amount) {
+                    var plan = PourThenDrain.simulate(source, tank.offered(), tank.amount, tank.capacity, need);
+                    if (plan == null || plan.poured() != held.amount) return null;
+                    var net = UnifiedStorageBridge.FluidExchange.verified(source.copy(), plan.result(),
+                            tank.offered(), plan.gain(), false);
+                    return net == null ? null : new Withdrawal(net, plan);
+                }
+            }
+            var result = exchange(source, tank.offered(), !voidOverflow);
+            return result != null && !result.deposit() && result.amount() <= need ? new Withdrawal(result, null) : null;
         }
 
         public Tank destination(ItemKey fluid, int amount) {

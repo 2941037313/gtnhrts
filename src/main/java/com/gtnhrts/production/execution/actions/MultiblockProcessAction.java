@@ -1194,6 +1194,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 blockedInputFluid = cur.getLocalizedName();
                                 continue;
                             }
+                            // 输入仓窗口无法控制关联控制器，空闲也不能保证倒回后不会开工。
                             FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.preferSafeContainer(mc,
                                     slots, cur, buildLiveReservedSolidItems(), fh, true, Integer.MAX_VALUE);
                             if (emptyCell != null) {
@@ -1642,6 +1643,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     boolean shared = sharedPort(Port.OUTPUT_HATCH);
                     int quota = shared ? outputFluidLimit(actual) : Integer.MAX_VALUE;
                     boolean primary = isTargetFluid && targetFluidName != null;
+                    if (primary && stage.recipe.primaryOutput.isFluid())
+                        quota = Math.min(quota, Math.max(0, stage.expectedOutputCount - run.collectedOutput));
                     if (primary && MachineProcessAction.postponeDrain(curTankMb,
                             tank.getFluidTank() == null ? 0 : tank.getFluidTank().getCapacity(),
                             run.primaryPerBatch(), stage.expectedOutputCount - run.collectedOutput, run.isWorkingInWorld(mc))) {
@@ -1662,7 +1665,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 activeHatchPos, curOut.amount, curOut.getFluid().getName(), targetFluidName);
                     } else {
                         FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.preferSafeContainer(mc,
-                                slots, curOut, buildLiveReservedSolidItems(), tank, false, quota);
+                                slots, curOut, buildLiveReservedSolidItems(), tank, false, quota, true);
                         if (emptyCell != null) {
                             int remNeedMb;
                             if (byproductUnblockPass && !isTargetFluid) {
@@ -1909,7 +1912,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 return invalidPort("共用输出仓有旧液，请核对归属并手动收取 " + name);
             TileEntity tile = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
             var slots = ContainerSlotAdapter.inspect(open, owner, tile);
-            var fit = FluidGuiHelper.preferSafeContainer(mc, slots, fluid, buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE);
+            var fit = FluidGuiHelper.preferSafeContainer(mc, slots, fluid, buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE, true);
             if (fit == null) {
                 return requestDrainSupplies(fluid, true, target ? stage.expectedOutputCount
                         : (int) Math.min(Integer.MAX_VALUE, extraMb));

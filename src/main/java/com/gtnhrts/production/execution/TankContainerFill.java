@@ -14,6 +14,40 @@ import java.util.function.Predicate;
 public enum TankContainerFill {
     UNAVAILABLE, NORMAL, SNEAK;
 
+    /** 同一只罐的两次原生操作。净增量以操作前为基线，不能用第二拍的总装量结算。 */
+    public record PourThenDrain(int poured, int gain, ItemStack intermediate, ItemStack result) {
+        public int drained() { return poured + gain; }
+
+        public static PourThenDrain simulate(ItemStack stack, FluidStack fluid, long level, long capacity, int quota) {
+            if (stack == null || stack.stackSize != 1 || fluid == null || level <= 0 || level >= capacity
+                    || !ItemKeyAdapter.isBulkFluidCarrier(stack)
+                    || !(stack.getItem() instanceof IFluidContainerItem carrier)) return null;
+            try {
+                ItemStack middle = stack.copy();
+                FluidStack held = carrier.getFluid(middle);
+                if (held == null || held.amount <= 0 || !held.isFluidEqual(fluid)) return null;
+                int prior = held.amount;
+                int pour = (int) Math.min(prior, capacity - level);
+                int gain = (int) Math.min(level, (long) carrier.getCapacity(middle) - prior);
+                if (gain <= 0 || gain > quota) return null;
+                var removed = carrier.drain(middle, pour, true);
+                var left = carrier.getFluid(middle);
+                if (removed == null || removed.amount != pour || !removed.isFluidEqual(fluid)
+                        || (left == null ? prior != pour : left.amount != prior - pour || !left.isFluidEqual(fluid)))
+                    return null;
+                var result = middle.copy();
+                var offer = fluid.copy();
+                offer.amount = (int) Math.min(Integer.MAX_VALUE, level + pour);
+                if (carrier.fill(result, offer, true) != pour + gain) return null;
+                var filled = carrier.getFluid(result);
+                return filled != null && filled.isFluidEqual(fluid) && filled.amount == prior + gain
+                        ? new PourThenDrain(pour, gain, middle, result) : null;
+            } catch (RuntimeException | LinkageError unsupported) {
+                return null;
+            }
+        }
+    }
+
     /** GT 灌装槽按实际可注入量工作。不能靠需求值截断一次自动灌装。 */
     public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, boolean standaloneTank) {
         if (standaloneTank || need <= 0 || fluid == null || fluid.amount <= 0
@@ -25,6 +59,7 @@ public enum TankContainerFill {
             var before = carrier.getFluid(sample);
             if (before != null && !before.isFluidEqual(fluid)) return 0;
             int prior = before == null ? 0 : before.amount;
+            if (prior > 0 && empty.stackSize != 1) return 0;
             int added = carrier.fill(sample, fluid.copy(), true);
             var after = carrier.getFluid(sample);
             if (added <= 0 || added > fluid.amount || after == null || !after.isFluidEqual(fluid)

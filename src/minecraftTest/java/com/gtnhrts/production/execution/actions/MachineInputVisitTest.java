@@ -1,5 +1,11 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import net.minecraftforge.fluids.FluidTank;
+import static com.gtnhrts.production.execution.actions.DirectFluidInputTest.fluid;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskReport;
@@ -122,9 +128,12 @@ class MachineInputVisitTest {
 
     // Enter the same phase that follows walking, opening and circuit configuration.
     private MachineProcessAction visit(ActiveMachineRun run, Mode mode) throws Exception {
+        return visit(run, mode, mode == Mode.RESTORE_TOOL ? "RETRIEVE_AND_CLEANUP"
+                : mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS");
+    }
+
+    private MachineProcessAction visit(ActiveMachineRun run, Mode mode, String phase) throws Exception {
         var action = new MachineProcessAction(run, mode, true, Map.of());
-        String phase = mode == Mode.RESTORE_TOOL ? "RETRIEVE_AND_CLEANUP"
-                : mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
         for (var pair : Map.<String, Object>of("phase", phase, "machineWindow", window, "machineWindowId", 5,
                 "machineTile", host, "machineConnection", link, "openedMachine", true).entrySet()) {
             var field = MachineProcessAction.class.getDeclaredField(pair.getKey());
@@ -133,6 +142,92 @@ class MachineInputVisitTest {
                     .filter(v -> v.toString().equals(phase)).findFirst().orElseThrow() : pair.getValue());
         }
         return action;
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "false,false", "true,true"})
+    void inputRefillVerifiesPowerBeforePourAndAfterCursorReturn(boolean enabled, boolean abort) throws Exception {
+        var run = run(1);
+        run.collectedOutput = run.stage.expectedOutputCount;
+        run.remainingItemsToLoad.clear();
+        run.borrowedFluid = "water";
+        run.borrowedMb = 500_000;
+        var action = visit(run, Mode.FULL, "RETRIEVE_AND_CLEANUP");
+        var item = new DirectFluidInputTest.PortableTank();
+        var carrier = new ItemStack(item);
+        item.fill(carrier, fluid(20_000), true);
+        bag.setInventorySlotContents(9, carrier);
+        var backing = new FluidTank(4_000_000);
+        backing.setFluid(fluid(500_000));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        var events = new java.util.ArrayList<String>();
+        var power = mock(BooleanSyncValue.class);
+        var server = new java.util.concurrent.atomic.AtomicBoolean(enabled);
+        var observed = new java.util.concurrent.atomic.AtomicBoolean(enabled);
+        when(power.getBoolValue()).thenAnswer(call -> observed.get());
+        doAnswer(call -> {
+            assertNull(bag.getItemStack());
+            server.set(call.getArgument(0));
+            events.add(server.get() ? "start" : "stop");
+            return null;
+        }).when(power).setBoolValue(anyBoolean());
+        var readback = mock(WalkAndOpenAction.class);
+        when(readback.tick(mc)).thenAnswer(call -> {
+            observed.set(server.get());
+            events.add("read " + observed.get());
+            if (abort && !server.get()) {
+                backing.setFluid(fluid(499_999));
+                tank.setValue(backing.getFluid(), false, false);
+            }
+            return DONE;
+        });
+        try (var access = mockStatic(HeadlessContainerHelper.class);
+             var walk = mockStatic(WalkAndOpenAction.class);
+             var machine = mockStatic(MachineProcessAction.class, CALLS_REAL_METHODS);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            access.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(window);
+            walk.when(() -> WalkAndOpenAction.blueprintMachine(pos, station.displayName)).thenReturn(readback);
+            machine.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(power);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenAnswer(call -> {
+                assertFalse(server.get());
+                assertFalse(observed.get());
+                assertEquals(500_000, run.borrowedMb);
+                var held = bag.getItemStack();
+                if (item.getFluid(held) != null) {
+                    events.add("pour");
+                    var added = item.drain(held, 20_000, true);
+                    backing.setFluid(fluid(backing.getFluidAmount() + added.amount));
+                } else {
+                    events.add("drain");
+                    assertEquals(520_000, item.fill(held, backing.getFluid(), true));
+                    backing.setFluid(null);
+                }
+                tank.setValue(backing.getFluid(), false, false);
+                return true;
+            });
+            if (abort) {
+                assertThrows(ClickReceipts.Hold.class, () -> finish(action));
+                assertEquals(List.of("read true", "stop", "read false", "start", "read true"), events);
+                assertEquals(500_000, run.borrowedMb);
+                assertNull(bag.getItemStack());
+                return;
+            }
+            for (int i = 0; i < 50 && run.borrowedMb != 0; i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(enabled ? List.of("read true", "stop", "read false", "pour", "drain", "start", "read true")
+                    : List.of("read false", "pour", "drain"), events);
+            assertEquals(0, run.borrowedMb);
+            assertEquals(0, run.getPouredInputFluidMb("water"));
+            assertEquals(run.stage.expectedOutputCount, run.collectedOutput);
+            assertEquals(0, backing.getFluidAmount());
+            assertEquals(520_000, item.getFluid(bag.getStackInSlot(9)).amount);
+            assertNull(bag.getItemStack());
+            assertFalse(action.hasPendingTransfer());
+        }
     }
 
     private IExecutionStep.Status finish(MachineProcessAction action) {

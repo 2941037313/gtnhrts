@@ -44,6 +44,8 @@ final class MultiblockFluidClick {
         ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
                 unit, units, wholeStack, batchSize <= 0, false);
+        if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH)
+            throw hold("输入仓无法确认控制器停机，禁止先存后抽");
         receipt.keepSharedRemainder = keepSharedRemainder;
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
     }
@@ -76,6 +78,11 @@ final class MultiblockFluidClick {
                 throw hold("取容器前光标已变化");
             clicks.tick(mc);
             return 0;
+        }
+        if (receipt.refill != null) {
+            int net = receipt.advanceRefill(mc, window.container(), tank, clicks);
+            if (net > 0) receipt.confirmDrain(window.tile(), net);
+            return net;
         }
         int now = FluidGuiHelper.getFluidAmountInTank(tank, name());
         if (receipt.sent == 0) {

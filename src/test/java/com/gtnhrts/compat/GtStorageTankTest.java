@@ -38,6 +38,14 @@ class GtStorageTankTest {
     }
 
     @Test
+    void bothDigitalTankVoidModesAndUnverifiedCapacityPreventRefill() {
+        assertTrue(GtStorageTank.safeForRefill(false, false, 4_000_000, 4_000_000));
+        assertFalse(GtStorageTank.safeForRefill(true, false, 4_000_000, 4_000_000));
+        assertFalse(GtStorageTank.safeForRefill(false, true, 4_000_000, 4_000_000));
+        assertFalse(GtStorageTank.safeForRefill(false, false, 4_000_000, Integer.MAX_VALUE));
+    }
+
+    @Test
     void excludesTheDisplayAndCircuitSlots() {
         assertTrue(GtStorageTank.isContainerSlot(0));
         assertTrue(GtStorageTank.isContainerSlot(1));

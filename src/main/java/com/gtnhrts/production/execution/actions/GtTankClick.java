@@ -46,12 +46,22 @@ final class GtTankClick {
         return Math.max(0, Math.min(Math.min(available, room), Math.min(wanted, stored / unit)));
     }
 
+    static boolean canTake(TileEntity tile, FluidSlotSyncHandler tank, ItemStack stack, int quota) {
+        if (stack == null || tank == null || tank.getFluidTank() == null) return false;
+        if (ItemKeyAdapter.isEmptyFluidContainer(stack)) return FluidGuiHelper.canDrainInto(tank, stack);
+        if (!GtStorageTank.safeForRefill(tile, tank.getFluidTank().getCapacity())) return false;
+        return FluidGuiHelper.canDrainInto(tank, stack) || FluidGuiHelper.refillPlan(tank, stack, quota) != null;
+    }
+
     static GtTankClick take(Minecraft mc, GuiClickDriver driver, Container open, TileEntity tile,
                             ContainerSlotAdapter slots, Slot src, FluidSlotSyncHandler tank, int available,
                             int need, boolean exact) {
         var fluid = tank.getValue();
         var fit = FluidGuiHelper.drainFit(slots, src, fluid, true);
-        if (fit.source() == null || !FluidGuiHelper.canDrainInto(tank, src.getStack())
+        if (fit.source() != null && !ItemKeyAdapter.isEmptyFluidContainer(src.getStack())
+                && !GtStorageTank.safeForRefill(tile, tank.getFluidTank().getCapacity()))
+            throw new ClickReceipts.Hold("无法排除储罐液体销毁，已停止续装");
+        if (fit.source() == null || !canTake(tile, tank, src.getStack(), need)
                 || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return null;
         int n = cells(available, fit.room(), fit.unitMb(), need, fluid.amount, exact);
         if (n == 0) return null;
@@ -118,6 +128,13 @@ final class GtTankClick {
             pickup = true;
             return 0;
         }
+        if (receipt.refill != null) {
+            if (!GtStorageTank.safeForRefill(current, receipt.tankCapacity))
+                throw new ClickReceipts.Hold("储罐销毁模式或容量已变化，请核对容器");
+            int net = receipt.advanceRefill(mc, open, tank, driver);
+            if (net > 0) afterOriginal = receipt.read(mc).original();
+            return net;
+        }
         if (receipt.sent == 0 && !receipt.returningCursor) {
             var held = mc.thePlayer.inventory.getItemStack();
             if (!ClickPrediction.same(receipt.source, held) || !receipt.before.equals(receipt.read(mc))) {
@@ -125,6 +142,8 @@ final class GtTankClick {
                 throw new ClickReceipts.Hold("储罐容器未到光标，请核对背包");
             }
             boolean pour = receipt.input != null;
+            if (!pour && receipt.sourceMb > 0 && !GtStorageTank.safeForRefill(current, receipt.tankCapacity))
+                throw new ClickReceipts.Hold("储罐销毁模式已变化，请核对手中容器");
             int level = tank.getFluidTank().getFluidAmount();
             boolean ready = pour ? FluidGuiHelper.canPourFrom(tank, held, receipt.name)
                     && receipt.tankCapacity - level >= (long) unit * receipt.limit

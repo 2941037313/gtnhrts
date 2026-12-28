@@ -1,6 +1,15 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.compat.GtStorageTank;
+import com.gtnhrts.compat.FunctionalDrawer;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.world.StationRegistry;
+import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
+import static org.mockito.Mockito.*;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 
@@ -39,7 +48,7 @@ class DirectFluidInputTest {
 
     private static final Fluid LIQUID = new Fluid("water");
 
-    private static FluidStack fluid(int amount) {
+    static FluidStack fluid(int amount) {
         FluidStack stack = org.mockito.Mockito.mock(FluidStack.class);
         stack.amount = amount;
         org.mockito.Mockito.when(stack.getFluid()).thenReturn(LIQUID);
@@ -591,40 +600,237 @@ class DirectFluidInputTest {
             var refill = MachineTransfer.returnTank(mc, tile, tank.getValue(), Map.of());
             assertNotNull(refill);
             assertEquals(9, refill.inventoryIndex(), "use the original tank, not the first one of the same model");
-            assertEquals(9_216, refill.added());
+            assertEquals(9_216, refill.plan().poured());
             assertEquals(44_432, bulk.getFluid(carrier).amount, "simulation must leave the real tank alone");
-            var first = refill.begin(mc, window, tank, carrier);
-            assertNotNull(first);
+            var drain = new MachineTransfer.Fluid(mc, window, tank, carrier, tank.getValue(), null,
+                    refill.plan().result(), 54_784, 1, false, true, false);
+            var clicks = new GuiClickDriver();
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenReturn(true);
             player.setInventorySlotContents(9, null);
             player.setItemStack(carrier);
-            first.sent = 1;
+            assertEquals(0, drain.advanceRefill(mc, window, tank, clicks));
             bulk.drain(carrier, 9_216, true);
-            assertEquals(0, first.received(mc, tank, true), "wait for the matching tank update");
+            assertEquals(0, drain.advanceRefill(mc, window, tank, clicks), "wait for the matching tank update");
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(1));
             backing.setFluid(fluid(64_000));
             tank.setValue(fluid(64_000), false, false);
-            int added = first.received(mc, tank, true);
-            assertEquals(9_216, added);
-            var drain = first.collectAfterTopUp(mc, window, tank, tile, added);
-            assertNotNull(drain);
+            assertEquals(0, drain.advanceRefill(mc, window, tank, clicks));
             assertEquals("FLUID_IN", pour.transferKind());
-            assertEquals("REMAINDER_TOP_UP", first.transferKind());
-            assertEquals("REMAINDER_RETURN", drain.transferKind());
-            assertTrue(MachineTransfer.leftByUs(tile, window, tank));
+            assertEquals("POUR_THEN_DRAIN", drain.transferKind());
             assertTrue(FluidGuiHelper.canDrainInto(tank, carrier));
             assertEquals(35_216, bulk.getFluid(carrier).amount);
-            drain.sent = 1;
             bulk.fill(carrier, fluid(64_000), true);
             backing.setFluid(null);
             tank.setValue(null, false, false);
-            assertEquals(64_000, drain.received(mc, tank, true));
+            assertEquals(0, drain.advanceRefill(mc, window, tank, clicks));
             player.setItemStack(null);
             player.setInventorySlotContents(9, carrier);
-            drain.confirmDrain(tile, drain.received(mc, tank, false));
+            int received = drain.advanceRefill(mc, window, tank, clicks);
+            assertEquals(54_784, received);
+            drain.confirmDrain(tile, received);
             assertEquals(99_216, bulk.getFluid(carrier).amount);
             assertEquals(5_000, bulk.getFluid(second).amount);
             assertEquals(64_000, run.getPouredInputFluidMb("water"), "the first return click is not another input");
             assertNull(MachineTransfer.retainedInput(run, tile));
         }
+    }
+
+    static class PortableTank extends Cell {
+        @Override public int getCapacity(ItemStack s) { return 4_000_000; }
+        @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+            int before = getFluid(s) == null ? 0 : getFluid(s).amount;
+            int gain = Math.min(f.amount, getCapacity(s) - before);
+            if (commit) {
+                s.setTagCompound(new NBTTagCompound());
+                s.getTagCompound().setInteger("amount", before + gain);
+            }
+            return gain;
+        }
+        @Override public FluidStack drain(ItemStack s, int amount, boolean commit) {
+            int before = getFluid(s).amount;
+            int poured = Math.min(before, amount);
+            if (commit) {
+                if (before == poured) s.setTagCompound(null);
+                else s.getTagCompound().setInteger("amount", before - poured);
+            }
+            return fluid(poured);
+        }
+    }
+
+    @Test void gtRefillEmptiesCarrierAndCreditsOnlyOriginalStock() {
+        exerciseRefill(20_000, 500_000, 20_000, 500_000, false, false);
+    }
+
+    @Test void gtRefillFillsSourceFirstAndReturnsOnlyFreeCapacity() {
+        exerciseRefill(2_109_000, 3_000_000, 1_000_000, 1_891_000, false, false);
+    }
+
+    @Test void gtRefillStopsIfAPipeRemovedOneLitre() {
+        exerciseRefill(20_000, 500_000, 20_000, 500_000, true, false);
+    }
+
+    @Test void outputHatchChecksQuotaBeforePourAndCreditsOnlyNet() {
+        exerciseRefill(2_109_000, 3_000_000, 1_000_000, 1_891_000, false, true);
+    }
+
+    private void exerciseRefill(int b, int t, int pour, int net, boolean pipe, boolean hatch) {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var player = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var backing = new FluidTank(4_000_000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        backing.setFluid(fluid(t));
+        tank.setValue(fluid(t), false, false);
+        var item = new PortableTank();
+        var carrier = new ItemStack(item);
+        item.fill(carrier, fluid(b), true);
+        player.setInventorySlotContents(9, carrier);
+        var small = new ItemStack(new Cell());
+        player.setInventorySlotContents(10, small);
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var clicks = mock(GuiClickDriver.class);
+        when(clicks.isIdle()).thenReturn(true);
+        when(clicks.ensureCursorEmpty(mc, window)).thenAnswer(call -> player.getItemStack() == null);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(GtStorageTank.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            var fit = FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), Map.of(), tank, true, net, true);
+            assertSame(carrier, fit.source().getStack());
+            assertEquals(net, fit.unitMb());
+            var fallback = FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), Map.of(), tank, true, net - 1, true);
+            assertSame(small, fallback.source().getStack());
+            assertSame(small, FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), Map.of(), tank, true, net)
+                    .source().getStack(), "input hatch without a controller switch");
+            assertThrows(ClickReceipts.Hold.class,
+                    () -> GtTankClick.take(mc, clicks, window, tile, slots, fit.source(), tank, 1, net, true));
+            safety.when(() -> GtStorageTank.safeForRefill(tile, 4_000_000)).thenReturn(true);
+            java.util.function.IntSupplier advance;
+            if (hatch) {
+                var port = mock(MultiblockWindow.class);
+                when(port.port()).thenReturn(MultiblockTransfers.Port.OUTPUT_HATCH);
+                when(port.container()).thenReturn(window);
+                when(port.tile()).thenReturn(tile);
+                var click = new MultiblockFluidClick(mc, clicks, port, tank, fit.source(), tank.getValue(),
+                        fit.filled(), net, false, 1000, true);
+                assertFalse(click.pouring());
+                advance = () -> click.advance(mc, clicks, false);
+            } else {
+                var click = GtTankClick.take(mc, clicks, window, tile, slots, fit.source(), tank, 1, net, true);
+                assertNotNull(click);
+                advance = () -> click.advance(mc, window, tile, clicks);
+                assertEquals(0, advance.getAsInt());
+            }
+            player.setInventorySlotContents(9, null);
+            player.setItemStack(carrier);
+            assertEquals(0, advance.getAsInt());
+            assertEquals(pour, item.drain(carrier, pour, true).amount);
+            assertEquals(0, advance.getAsInt());
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(1));
+            int middle = t + pour - (pipe ? 1 : 0);
+            backing.setFluid(fluid(middle));
+            tank.setValue(fluid(middle), false, false);
+            if (pipe) {
+                assertThrows(ClickReceipts.Hold.class, advance::getAsInt);
+                gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(1));
+                return;
+            }
+            assertEquals(0, advance.getAsInt());
+            assertEquals(pour + net, item.fill(carrier, fluid(middle), true));
+            backing.setFluid(t == net ? null : fluid(t - net));
+            tank.setValue(backing.getFluid(), false, false);
+            assertEquals(0, advance.getAsInt());
+            player.setItemStack(null);
+            player.setInventorySlotContents(9, carrier);
+            assertEquals(net, advance.getAsInt());
+            assertEquals(b + net, item.getFluid(carrier).amount);
+            assertEquals((long) b + t, (long) backing.getFluidAmount() + item.getFluid(carrier).amount);
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(2));
+        }
+    }
+
+    @Test void drawerWaitsForBothEndsAndActivationIntervalBeforeRightClickingAgain() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        mc.thePlayer.capabilities = new net.minecraft.entity.player.PlayerCapabilities();
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        mc.playerController = mock(net.minecraft.client.multiplayer.PlayerControllerMP.class);
+        var inv = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var pos = new BlockPos3(1, 2, 3);
+        when(mc.theWorld.getTileEntity(1, 2, 3)).thenReturn(tile);
+        var item = new PortableTank();
+        var carrier = new ItemStack(item);
+        item.fill(carrier, fluid(20_000), true);
+        inv.setInventorySlotContents(2, carrier);
+        var view = new java.util.concurrent.atomic.AtomicReference<>(drawer(500_000));
+        var hit = mock(net.minecraft.util.MovingObjectPosition.class);
+        var aim = new InputOverrideHandler.AimHit(new com.gtnhrts.navigation.api.Rotation(0, 0), hit);
+        var navigation = mock(NavigationEngine.class);
+        when(navigation.input()).thenReturn(mock(InputOverrideHandler.class));
+        var registry = mock(StationRegistry.class);
+        try (var drawers = mockStatic(FunctionalDrawer.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var nav = mockStatic(NavigationEngine.class);
+             var clicks = mockStatic(InputOverrideHandler.class);
+             var stations = mockStatic(StationRegistry.class)) {
+            stations.when(StationRegistry::get).thenReturn(registry);
+            nav.when(NavigationEngine::get).thenReturn(navigation);
+            drawers.when(() -> FunctionalDrawer.tanks(tile)).thenAnswer(call -> view.get());
+            drawers.when(() -> FunctionalDrawer.aim(mc, pos, tile, 0)).thenReturn(aim);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenReturn(true);
+            var action = FunctionalDrawerAction.fill(mc, pos, tile, new GuiClickDriver(), view.get(),
+                    ItemKey.fluid("water"), 500_000, Map.of(), stack -> true);
+            assertNotNull(action);
+            assertEquals(2, action.activationCount());
+            for (int i = 0; i < 12; i++) action.tick(mc);
+            assertTrue(action.pending());
+            item.drain(carrier, 20_000, true);
+            action.tick(mc);
+            view.set(drawer(520_000));
+            action.tick(mc);
+            for (int i = 0; i < 11; i++) action.tick(mc);
+            clicks.verify(() -> InputOverrideHandler.rightClickBlockWithSneak(mc, carrier, 1, 2, 3, 0, null, false), times(1));
+            action.tick(mc);
+            clicks.verify(() -> InputOverrideHandler.rightClickBlockWithSneak(mc, carrier, 1, 2, 3, 0, null, false), times(2));
+            view.set(drawer(0));
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            item.fill(carrier, fluid(520_000), true);
+            assertEquals(IExecutionStep.Status.DONE, action.tick(mc));
+            assertEquals(500_000, action.amount());
+            assertEquals(0, inv.currentItem);
+            assertFalse(action.pending());
+        }
+    }
+
+    private static FunctionalDrawer.Tanks drawer(int level) {
+        return new FunctionalDrawer.Tanks(List.of(new FunctionalDrawer.Tank(0, level == 0 ? null : fluid(1),
+                level, 4_000_000, false)), false, false);
+    }
+
+    @Test void workSwitchRequiresFreshOffAndOnReadbacksAndNeverEnablesAnInitiallyStoppedMachine() {
+        var control = new MachineProcessAction.RefillSwitch();
+        var on = mock(BooleanSyncValue.class);
+        var off = mock(BooleanSyncValue.class);
+        when(on.getBoolValue()).thenReturn(true);
+        assertFalse(control.stop(on));
+        verify(on).setBoolValue(false);
+        assertThrows(ClickReceipts.Hold.class, () -> control.stop(on));
+        assertTrue(control.stop(off));
+        assertFalse(control.restore(off));
+        verify(off).setBoolValue(true);
+        assertThrows(ClickReceipts.Hold.class, () -> control.restore(off));
+        assertTrue(control.restore(on));
+        var disabled = mock(BooleanSyncValue.class);
+        var initiallyOff = new MachineProcessAction.RefillSwitch();
+        assertTrue(initiallyOff.stop(disabled));
+        assertTrue(initiallyOff.restore(disabled));
+        verify(disabled, never()).setBoolValue(anyBoolean());
     }
 
     @Test void wholeBulkTankRequiresSpareSupplyAndVerifiedRemainderBeforeTheReturnTrip() {

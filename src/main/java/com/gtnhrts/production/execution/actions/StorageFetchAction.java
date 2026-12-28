@@ -1184,9 +1184,14 @@ public final class StorageFetchAction implements IExecutionStep {
                     int need = request.getValue();
                     if (need <= 0 || !key.isFluid()) continue;
                     fluidDrawer = FunctionalDrawerAction.fill(mc, chestPos, tile, clicker, tanks, key, Math.min(need, portions.getOrDefault(key, need)), playerReservations,
-                            stack -> fitsPortion(key, stack, need) && canCarry(mc, stack));
+                            stack -> (directFetch || fitsPortion(key, stack, need)) && canCarry(mc, stack));
                     if (fluidDrawer != null) {
-                        drawerClicksDone++;
+                        if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone + fluidDrawer.activationCount() - 1)) {
+                            fluidDrawer = null;
+                            hitWithdrawPacketCap = true;
+                            return Status.DONE;
+                        }
+                        drawerClicksDone += fluidDrawer.activationCount();
                         return Status.RUNNING;
                     }
                 }
@@ -2039,7 +2044,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     FluidStack available = tankFs != null ? tankFs : ItemKeyAdapter.toFluidStack(nextFluidKey, 1000);
                     Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(mc, slots, available,
-                            Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)), surface);
+                            Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)), surface, te);
                     if (emptyContainerSlot == null) {
                         if (fetchedAnything && !wrongFluid && (tankFs == null || tankFs.amount > 0)) {
                             // 已经装走一部分，罐里还有货。补齐空单元后必须允许再次选中该储罐。
@@ -2702,9 +2707,9 @@ public final class StorageFetchAction implements IExecutionStep {
         return fallback >= 0 ? fallback : noRoom;
     }
 
-    /** 只有能明确向容器排液的液面才允许续装，避免双向槽反向卸液。 */
+    /** 旧灌装槽只收空容器，双向液面须能完整预演续装。 */
     private Slot findEmptyFluidContainerGuiSlot(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid, int need,
-            com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler surface) {
+            com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler surface, TileEntity tile) {
         Slot best = null;
         long bestScore = -1;
         var pending = new LinkedHashMap<>(playerReservations);
@@ -2714,12 +2719,12 @@ public final class StorageFetchAction implements IExecutionStep {
             if (available <= 0 || !ps.canTakeStack(mc.thePlayer)) continue;
             boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(st);
             boolean refill = !ItemKeyAdapter.isEmptyFluidContainer(st);
-            if (refill && (!bulk || !FluidGuiHelper.canDrainInto(surface, st))) continue;
+            if (refill && (!bulk || !GtTankClick.canTake(tile, surface, st, need))) continue;
             var fit = FluidGuiHelper.drainFit(slots, ps, fluid, refill);
             if (fit.room() <= 0 || !canCarry(mc, fit.filled())) continue;
-            if (directFetch || !externalInputs.isEmpty()) {
-                if (fit.unitMb() > need || refill || !bulk && !fitsTankFill(st, fluid, need)) continue;
-            }
+            if (refill && (!externalInputs.isEmpty() || !FluidGuiHelper.canReturnRefill(slots, ps, fit.filled()))) continue;
+            if ((directFetch || !externalInputs.isEmpty())
+                    && (fit.unitMb() > need || !bulk && !fitsTankFill(st, fluid, need))) continue;
             if (bulk) {
                 if (!directFetch && !fitsPortion(ItemKey.fluid(fluid.getFluid().getName()), fit.filled(), need)) continue;
                 if (TankContainerFill.bulkFillAmount(st, fluid, need, false) != fit.unitMb()) continue;

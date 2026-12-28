@@ -274,24 +274,29 @@ final class FluidContainers {
         return carried(mc, fluid, standaloneTank, need, reserved).volume();
     }
 
-    record Carried(int volume, long score) {}
+    record Carried(int volume, long score, boolean refill) {}
 
     static Carried carried(Minecraft mc, FluidStack fluid, boolean standaloneTank, int need,
                            Map<ItemKey, Integer> reserved) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return new Carried(0, -1);
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return new Carried(0, -1, false);
         long best = -1;
         var pending = reserved == null ? null : new LinkedHashMap<>(reserved);
         long volume = 0;
+        boolean refill = false;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             int count = ProductionInventory.availableInStack(st, pending);
             if (count <= 0) continue;
             int fill = TankContainerFill.bulkFillAmount(st, fluid, need, standaloneTank);
+            if (fill > 0 && !ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                if (fill > need) continue;
+                refill = true;
+            }
             if (fill <= 0 && TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE)
                 fill = FluidGuiHelper.simulatedFillMb(st, fluid);
             volume += (long) count * fill;
             best = Math.max(best, FluidCarrierChoice.score(st, fill, need));
         }
-        return new Carried((int) Math.min(Integer.MAX_VALUE, volume), best);
+        return new Carried((int) Math.min(Integer.MAX_VALUE, volume), best, refill);
     }
 
     /**
@@ -342,16 +347,18 @@ final class FluidContainers {
             };
             var pending = playerReserve == null ? null : new LinkedHashMap<>(playerReserve);
             long carrying = 0, score = -1;
+            boolean refill = false;
             for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 int count = ProductionInventory.availableInStack(stack, pending);
                 if (count <= 0) continue;
                 var exchange = preview.apply(stack);
                 if (exchange == null) continue;
+                if (tanks != null && !ItemKeyAdapter.isEmptyFluidContainer(stack)) refill = true;
                 carrying += (long) count * exchange.amount();
                 score = Math.max(score, FluidCarrierChoice.score(stack, exchange.amount(), need));
             }
             var prefetch = prefetchEmpty(chestSnap, rawChestSnap, globalReserve, feet, pos, need,
-                    request, false, preview, new Carried((int) Math.min(need, carrying), score));
+                    request, false, preview, new Carried((int) Math.min(need, carrying), score, refill));
             if (prefetch != null) return prefetch;
         }
         return null;
@@ -402,6 +409,8 @@ final class FluidContainers {
                 int unit = fill > 0 ? fill : FluidGuiHelper.simulatedFillMb(probe, fluid);
                 if (unit <= 0) continue;
                 long score = FluidCarrierChoice.score(probe, unit, tankFluidNeedMb);
+                // 先用随身同液大罐取一轮。仍有缺口时再按余量准备单元，保留玩家指定的容器偏好。
+                if (carried.refill() && !FluidCarrierChoice.preferred(probe)) continue;
                 int shortage = tankFluidNeedMb - carried.volume();
                 if (shortage <= 0 && (score <= carried.score()
                         || !FluidCarrierChoice.preferred(probe) && unit <= 1000)) continue;

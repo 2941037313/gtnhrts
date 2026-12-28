@@ -3,6 +3,8 @@ package com.gtnhrts.compat;
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import gregtech.api.modularui2.CoverGuiData;
+import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import gregtech.common.tileentities.storage.MTEDigitalTankBase;
 import net.minecraft.inventory.Container;
 import net.minecraft.tileentity.TileEntity;
 
@@ -43,6 +45,18 @@ public final class GtStorageTank {
     public static boolean matchesWindow(Container window, TileEntity expected) {
         // 旧版 GT 不提供 PosGuiData，继续通过库存槽编号核对。
         return !(window instanceof ModularContainer) || (expected != null && expected == openedTank(window));
+    }
+
+    /** 数字缸开启销毁时 getCapacity() 可能返回 MAX_VALUE。只信本次窗口同步的开关和物理容量。 */
+    public static boolean safeForRefill(TileEntity tile, int capacity) {
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid()) return false;
+        var meta = gt.getMetaTileEntity();
+        return meta instanceof MTEDigitalTankBase tank && safeForRefill(tank.isVoidFluidPart(),
+                tank.isVoidFluidFull(), tank.getRealCapacity(), capacity);
+    }
+
+    static boolean safeForRefill(boolean voidOverflow, boolean voidAll, int physical, int displayed) {
+        return !voidOverflow && !voidAll && physical > 0 && physical == displayed;
     }
 
     public static boolean isContainerSlot(int slot) {
