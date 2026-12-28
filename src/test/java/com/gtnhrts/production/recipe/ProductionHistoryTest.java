@@ -16,6 +16,29 @@ class ProductionHistoryTest {
     private final ItemKey chest = ItemKey.of("minecraft:chest", 0, "箱子");
     private final ItemKey wood = ItemKey.of("minecraft:planks");
 
+    @Test void recentCraftsOnlyShowFinishedOrdersInNewestFirstOrder() {
+        var queue = new ProductionQueue();
+        queue.useQueueWorld(folder.resolve("recent.json").toFile());
+        var shelf = ItemKey.of("minecraft:bookshelf", 0, "书架");
+        queue.addOrIncrement(chest, null, 2);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.COMPLETED);
+        queue.addOrIncrement(wood, null, 8);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.FAILED);
+        queue.addOrIncrement(shelf, null, 4);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.COMPLETED);
+        queue.addOrIncrement(shelf, null, 32);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.CANCELLED);
+
+        var history = queue.history();
+        var recent = history.completed();
+        assertEquals(List.of(shelf, chest), recent.stream().map(ProductionHistory.Row::target).toList());
+        assertEquals(4, recent.get(0).count());
+        assertEquals(4, history.rows().size());
+        history.forget(recent.get(0));
+        assertEquals(1, history.completed().size());
+        assertEquals(3, history.rows().size());
+    }
+
     @Test void cancelledOrderReopensAsADetachedCopyWithEveryManualChoice() {
         var queue = new ProductionQueue();
         var world = folder.resolve("订单.json").toFile();

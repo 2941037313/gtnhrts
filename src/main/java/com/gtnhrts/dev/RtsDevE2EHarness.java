@@ -2555,6 +2555,7 @@ public final class RtsDevE2EHarness {
                 case 75 -> "history-return";
                 case 77 -> "shortcuts";
                 case 78 -> "shortcut-order";
+                case 80 -> "recent-actions";
                 default -> null;
             };
             if (shot != null) takeShot(mc, "commander-" + shot + ".png");
@@ -2770,35 +2771,42 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 31 -> {
+                var queue = ProductionQueue.get();
+                int count = queue.size();
+                var entry = queue.getSelectedEntry();
+                assertCheck(probe.isModalOpen(), "The order preview is open before editing");
                 probe.handleModalKeyTyped('7', org.lwjgl.input.Keyboard.KEY_7);
                 probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
-                assertCheck(probe.isModalOpen(), "Escape asks before discarding an edited order");
+                assertCheck(!probe.isModalOpen() && queue.size() == count && queue.getSelectedEntry() == entry,
+                        "Escape discards the edited preview immediately without submitting an order");
                 return;
             }
             case 32 -> {
-                int[] rect = probe.getOverlayAvoidRectMc();
-                assertCheck(rect != null && rect[2] > 0 && rect[3] > 0, "Discard confirmation reserves its NEI region");
-                probe.handleModalMouseClicked(0, 0, 0);
-                assertCheck(probe.isModalOpen(), "Outside click leaves the discard decision open");
-                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
-                assertCheck(probe.isModalOpen(), "Canceling discard returns to the previous order");
+                var selected = ProductionQueue.get().getSelectedEntry();
+                var row = com.gtnhrts.api.ui.CraftingUiApi.get().getQueueEntries().stream()
+                        .filter(it -> it.entryId.equals(selected.entryId)).findFirst().orElseThrow();
+                probe.editQueueEntryQuantity(row);
                 return;
             }
             case 33 -> {
-                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
-                assertCheck(probe.isModalOpen(), "Restored quantity is still marked as edited");
+                int[] rect = probe.getOverlayAvoidRectMc();
+                assertCheck(rect != null && rect[2] > 0 && rect[3] > 0, "The quantity editor reserves its NEI region");
+                probe.handleModalKeyTyped('7', org.lwjgl.input.Keyboard.KEY_7);
+                probe.handleModalMouseClicked(0, 0, 0);
+                assertCheck(probe.isModalOpen(), "An outside click does not submit or close the quantity editor");
                 return;
             }
             case 34 -> {
                 var queue = ProductionQueue.get();
                 int count = queue.size();
                 var entry = queue.getSelectedEntry();
-                int amount = entry == null ? 0 : entry.getCount();
+                int amount = entry.getCount();
                 int[] rect = probe.getOverlayAvoidRectMc();
-                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] * 3 / 4, rect[1] + rect[3] * 5 / 6, 0);
-                assertCheck(!probe.isModalOpen() && queue.size() == count && queue.getSelectedEntry() == entry
-                                && (entry == null || entry.getCount() == amount),
-                        "Discarding a quantity never changes the selected order or adds a task");
+                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] - UiScaleFrame.toMcGuiX(22, probe.width),
+                        rect[1] + UiScaleFrame.toMcGuiY(16, probe.height), 0);
+                assertCheck(rect != null && !probe.isModalOpen() && queue.size() == count
+                                && queue.getSelectedEntry() == entry && entry.getCount() == amount,
+                        "Close discards the quantity edit immediately and leaves the original order intact");
                 return;
             }
             case 35 -> {
@@ -3096,9 +3104,7 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 77 -> {
-                var grid = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName()
-                        .equals("VirtualGrid")).findFirst().orElseThrow();
-                clickControl(grid.getChildren().get(0), 0, 0);
+                clickControl(homeGrid("shortcutScroll").getChildren().get(0), 0, 0);
                 assertCheck(probe.isModalOpen() && commanderField(probe, "route") == LiquidCommanderScreen.Route.HOME,
                         "Opening a saved pattern on the overview offers a quantity without leaving the queue");
                 return;
@@ -3108,10 +3114,16 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 79 -> {
+                clickControl(homeGrid("recentScroll").getChildren().get(0), 0, 1);
+                assertCheck(commanderWidgets().isPopupOpen("order_history_actions"),
+                        "Right-click on a recent craft offers reorder without a permanent button");
+                return;
+            }
+            case 80 -> {
                 var q = ProductionQueue.get();
-                var recent = q.history().rows().get(0);
+                var recent = q.history().completed().get(0);
                 int count = q.size();
-                clickHomeRow("home_recent", 0, -17, 0);
+                clickOrderCommand(0);
                 assertCheck(q.size() == count + 1 && q.getEntries().stream().anyMatch(row -> row.displayTarget().equals(recent.target())
                                 && !row.entryId.equals(recent.entryId()) && row.getCount() == recent.count()),
                         "Reorder submits exactly one fresh order at the original quantity from the overview");
@@ -3146,6 +3158,12 @@ public final class RtsDevE2EHarness {
 
     private IWidget commanderPanel() {
         return ((ModularScreen) commanderField(commanderField(probe, "commander"), "screen")).getMainPanel();
+    }
+
+    private IWidget homeGrid(String scrollField) {
+        var position = commanderField(commanderField(probe, "board"), scrollField);
+        return commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualGrid")
+                && commanderField(w, "position") == position).findFirst().orElseThrow();
     }
 
     private void clickHomeRow(String id, int index, int offset, int button) {

@@ -63,6 +63,7 @@ final class OrderBoard {
     private TaskReport report;
     private QueueEntrySnapshot active;
     private boolean issuesOnly, showHistory;
+    private final VirtualGrid.Position recentScroll = new VirtualGrid.Position();
     private final VirtualGrid.Position shortcutScroll = new VirtualGrid.Position();
     private static final java.time.format.DateTimeFormatter HISTORY_TIME =
             java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -454,11 +455,12 @@ final class OrderBoard {
             k.button(banner.before(78).right(64), zhEn("放弃", "Discard"), Style.DANGER, host::discardRecovery);
             k.button(banner.right(74), zhEn("继续", "Resume"), Style.OUTLINE, host::resumeJob);
         }
-        var rows = ProductionQueue.get().history().rows();
+        var history = ProductionQueue.get().history();
         if (showHistory) {
-            history(k, layout.content(), rows);
+            history(k, layout.content(), history.rows());
             return;
         }
+        var rows = history.completed();
         var shown = visible();
         var pending = shown.stream().filter(row -> !active(row)).toList();
         boolean running = issuesOnly ? active != null && shown.contains(active)
@@ -507,12 +509,17 @@ final class OrderBoard {
         var bounds = card.inset(HomeLayout.PAD);
         var bar = bounds.top(HomeLayout.HEADER);
         var p = k.colors;
-        String heading = showHistory ? zhEn("全部记录", "All orders") : zhEn("最近合成", "Recent orders");
-        k.title(bar.before(35), heading + "  " + rows.size(), Icon.CLOCK);
+        String heading = showHistory ? zhEn("全部记录", "All orders") + "  " + rows.size() : zhEn("最近合成", "Recent crafts");
+        k.title(bar.before(35), heading, Icon.CLOCK);
         if (!showHistory) k.icon(bar.right(30), Icon.EXPAND, zhEn("查看全部记录", "View history"), this::openHistory);
         var area = bounds.below(HomeLayout.HEADER);
         if (rows.isEmpty()) {
-            k.paint(area, (w,h,over) -> center(zhEn("还没有合成记录", "No past orders"), 0,0,w,h,13,p.muted));
+            String empty = showHistory ? zhEn("还没有合成记录", "No past orders") : zhEn("还没有完成的合成", "No completed crafts");
+            k.paint(area, (w,h,over) -> center(empty, 0,0,w,h,13,p.muted));
+            return;
+        }
+        if (!showHistory) {
+            recentCrafts(k, area, rows);
             return;
         }
         int rowWidth = area.w() - VIRTUAL_GUTTER;
@@ -520,7 +527,7 @@ final class OrderBoard {
         int actionLeft = rowWidth - actionWidth;
         int pitch = HomeLayout.historyPitch(card.w());
         var methods = rows.stream().map(OrderBoard::historyMethod).toList();
-        k.virtualList(showHistory ? "home_craft_history" : "home_recent", area, rows.size(), pitch, 22,
+        k.virtualList("home_craft_history", area, rows.size(), pitch, 22,
                 i -> rows.get(i).target(), i -> ItemKeyAdapter.toStack(rows.get(i).target()), (i,w,h,over) -> {
             var row = rows.get(i);
             if (over) rect(0, 0, w, h - 1, 3, p.hover);
@@ -572,16 +579,47 @@ final class OrderBoard {
         }, (i, mouse) -> {
             var row = rows.get(i);
             if (mouse == 0) revisit(row, host.pointerX() >= k.window.x() + area.x() + actionLeft);
-            else if (mouse == 1) k.ui.openPointerMenu("order_history_actions",
-                    RecipeLabels.name(row.target()), List.of(LiquidWidgets.MenuOption.action(
-                            zhEn("删除这条记录", "Delete history entry"), Icon.TRASH, false, () -> {
-                                k.ui.closePopup();
-                                var queue = ProductionQueue.get();
-                                queue.history().forget(row);
-                                queue.flushQueue();
-                                host.refreshView();
-                            })));
+            else if (mouse == 1) historyMenu(k, row);
         });
+    }
+
+    private void recentCrafts(CommanderWidgets k, CommanderBounds area, List<ProductionHistory.Row> rows) {
+        int pitch = HomeLayout.recentPitch();
+        k.root.child(VirtualGrid.items(k, area, rows, recentScroll, HomeLayout.recentCellWidth(area),
+                pitch, 22, 4, (pitch - 22) / 2, (icon, row) -> icon.show(row.target(), ItemKeyAdapter::toStack),
+                (row, w, h, over) -> {
+                    if (over) rect(0, 1, w - 2, h - 2, 4, k.colors.hover);
+                    String name = RecipeLabels.name(row.target());
+                    String amount = HomeStatus.count(row.target(), row.count());
+                    var font = RtsTrueTypeFont.bold(12);
+                    int amountWidth = (int) Math.ceil(font.width(amount)) + 2;
+                    int nameWidth = (int) Math.ceil(font.width(name)) + 1;
+                    int visible = Math.min(nameWidth, w - 44 - amountWidth);
+                    strong(name, 32, 0, visible, h, 12, over ? k.colors.accent : k.colors.ink);
+                    strong(amount, 36 + visible, 0, amountWidth, h, 12, k.colors.ink);
+                    if (over && nameWidth > visible) k.tooltip(name + " " + amount);
+                }, (row, mouse) -> {
+                    if (mouse == 0) revisit(row, false);
+                    else if (mouse == 1) historyMenu(k, row);
+                }));
+    }
+
+    private void historyMenu(CommanderWidgets k, ProductionHistory.Row row) {
+        var options = new ArrayList<LiquidWidgets.MenuOption>();
+        if (!showHistory) options.add(LiquidWidgets.MenuOption.action(
+                zhEn("再下一单", "Reorder"), Icon.QUEUE_ADD, false, () -> {
+                    k.ui.closePopup();
+                    revisit(row, true);
+                }));
+        options.add(LiquidWidgets.MenuOption.action(
+                zhEn("删除这条记录", "Delete history entry"), Icon.TRASH, !showHistory, () -> {
+                    k.ui.closePopup();
+                    var queue = ProductionQueue.get();
+                    queue.history().forget(row);
+                    queue.flushQueue();
+                    host.refreshView();
+                }));
+        k.ui.openPointerMenu("order_history_actions", RecipeLabels.name(row.target()), options);
     }
 
     void openHistory() {

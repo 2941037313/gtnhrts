@@ -22,10 +22,23 @@ class HomeLayoutTest {
         assertTrue(cards.queue().h() >= HomeLayout.FRAME + HomeLayout.ACTIVE_ORDER + HomeLayout.PROGRESS
                 + HomeLayout.STATUS + HomeLayout.pendingPitch());
         assertTrue(cards.history().y() > cards.queue().bottom());
-        assertTrue(cards.history().h() >= HomeLayout.FRAME + 3 * HomeLayout.historyPitch(body.w()));
+        assertTrue(cards.history().h() >= HomeLayout.FRAME + 3 * HomeLayout.recentPitch());
         assertTrue(cards.shortcuts().y() > cards.history().bottom());
         assertEquals(HomeLayout.FRAME + 2 * HomeLayout.quickPitch(), cards.shortcuts().h());
         assertEquals(body.bottom(), cards.shortcuts().bottom());
+    }
+
+    @Test
+    void recentCraftsUseSingleLineCellsAndKeepTheScrollbarClear() {
+        for (int width : new int[]{224, 362, 555, 800}) {
+            var area = new CommanderBounds(0, 0, width, 160);
+            int cell = HomeLayout.recentCellWidth(area);
+            int columns = VirtualGrid.columns(area, cell);
+            assertEquals(width < 380 ? 1 : width == 555 ? 2 : 4, columns);
+            int slack = width - columns * cell - InventoryLayout.SCROLLBAR;
+            assertTrue(slack >= 0 && slack < columns);
+        }
+        assertTrue(HomeLayout.recentPitch() < HomeLayout.historyPitch(300));
     }
 
     @Test

@@ -72,6 +72,10 @@ public final class ProductionHistory {
 
     public List<Row> rows() { return rows; }
 
+    public List<Row> completed() {
+        return rows.stream().filter(row -> row.result() == Result.COMPLETED).toList();
+    }
+
     public void record(QueueEntry entry, Result result) {
         if (entry == null || entry.target == null || result == null) return;
         var next = new ArrayList<Row>(LIMIT);
