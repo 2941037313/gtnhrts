@@ -1,0 +1,6 @@
+# P149 packaging（统一打包/校验/安装/回退文档）交接
+
+- 状态：**DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS（未执行真实打包/安装/日常演练）· 已合入本地 rewrite-v2 @27564388（第143包）**。最终 clean `pkg/P149-packaging @7980dbaa`（基9233b597/代码468df34e，已含P146）；提交7af3da35 feat/4349336f test/7980dbaa docs。
+- 写集8路径：`package.ps1`（重写移除硬编码0.1.8；参数化 -Series/-RtsPackageVersion/-ReleaseTag/-NoVersionBump/-DryRun；读VERSION/校notes与tag/调用reobfJar/verify-jar/SHA/成功后第四段递增原子写回）；`scripts/package-r2.ps1`、`scripts/install-r2.ps1`、`scripts/verify-jar.ps1`；`docs/r2/operations/install-uninstall-rollback.md`、`backup-and-restore.md`、`release-checklist.md`；`src/test/java/com/gtnhrts/rts/packaging/PackagingContractTest.java` 6测。无release.yml/build.gradle/VERSION/modid/依赖/他包改动。
+- 总控独立复核：合并P149到main9233b597后fresh `r2Check --offline --no-daemon` BUILD SUCCESSFUL1m45s：**2951/0=纯1419+r2Test1532**（334纯/327 r2套件bad0；PackagingContractTest6全绿；P016全绿）；相对合入前2945新增6测全在r2Test。
+- Caveat：按用户硬口径未执行任何真实打包/install/reobfJar/VERSION递增/真实安装卸载回退；VERSION保持0.1.15.1；仅PowerShell AST语法/参数解析/-DryRun mock/静态契约测试；真实实例JAR门禁（mcmod单gtnhrts/无旧类/无旧mixin/MixinConfigs空）/安装唯一版本/旧JAR备份/数据保留/回退演练均NOT_RUN/BLOCKED，待用户明确请求/受控发布与P147 S18；P146已合入且旧路径清理/保留经复核，但release.yml旧路径仍归P148/P149后续协调；未实机/未打包/无独立reviewer仅总控复核。
