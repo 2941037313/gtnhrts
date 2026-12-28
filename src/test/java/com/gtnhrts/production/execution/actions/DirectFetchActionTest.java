@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;

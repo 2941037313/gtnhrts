@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.entity.player.InventoryPlayer;

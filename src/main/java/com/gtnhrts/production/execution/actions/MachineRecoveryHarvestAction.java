@@ -6,16 +6,16 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.DrainResupply;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.JobRecoveryManager.FluidBalance;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.SurplusDeposit;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -145,6 +145,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private Slot pickupSource;
     private ItemStack pickupStack;
     private int pickupBefore, pickupWait;
+    private static final int MAX_WINDOW_REOPENS = 3;
+    private int windowReopenAttempts;
 
     static int received(int sourceBefore, int sourceNow, int inventoryBefore, int inventoryNow) {
         int gained = inventoryNow - inventoryBefore;
@@ -161,6 +163,50 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         return recoveryConnection != null && recoveryConnection == mc.getNetHandler()
                 && recoveryTile != null && !recoveryTile.isInvalid()
                 && recoveryTile == mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
+    }
+
+    /**
+     * 纯 Java 丢窗后收货核验：仅当服务端已确认本次全部点击、玩家光标为空、且背包精确增量等于点击前整组数量时，
+     * 才能无歧义证明整组物品已安全到达背包，允许清掉 Hold 并自动重开机器续收后续槽位。
+     */
+    static int reconcileAcceptedPickupAfterWindowLoss(int sourceBefore,
+                                                      int inventoryBefore,
+                                                      int inventoryNow,
+                                                      boolean allAccepted,
+                                                      boolean cursorEmpty) {
+        if (!allAccepted || !cursorEmpty || sourceBefore <= 0) return 0;
+        int gained = inventoryNow - inventoryBefore;
+        return gained == sourceBefore ? gained : 0;
+    }
+
+    /** 在服务端已确认点击但随后发生窗口关闭时，通过背包精确增量核验已取物品并静默重开当前机器继续回收。 */
+    public boolean tryReconcileWindowLoss(Minecraft mc, boolean allAccepted) {
+        if (!allAccepted || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (phase != Phase.CLEAN_OPEN_GUI || currentPos == null || mc.theWorld == null
+                || !sameTarget(mc) || windowReopenAttempts >= MAX_WINDOW_REOPENS) {
+            return false;
+        }
+        boolean cursorEmpty = mc.thePlayer.inventory.getItemStack() == null;
+        if (!cursorEmpty) return false;
+        if (pickupSource != null && pickupStack != null) {
+            int gained = reconcileAcceptedPickupAfterWindowLoss(
+                    pickupStack.stackSize, pickupBefore, countExact(mc), true, true);
+            if (gained <= 0) return false;
+            itemsExtracted += gained;
+            if (pickingTarget) receivedTarget += gained;
+            pickingTarget = false;
+            com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED_AFTER_CLOSE " + currentPos + " slot="
+                    + pickupSource.slotNumber + " gained=" + gained);
+            pickupSource = null;
+            pickupStack = null;
+            pickupWait = 0;
+            clicker.clear();
+            windowReopenAttempts++;
+            reopening = true;
+            openCurrentMachine(mc);
+            return true;
+        }
+        return false;
     }
 
     private int countExact(Minecraft mc) {
@@ -345,6 +391,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         drainAttempts = 0;
                         drainSupply.resetAttempts();
                         waitWorkingTicks = 0;
+                        windowReopenAttempts = 0;
                         pendingDrainTank = null;
                         fluidDelay = 0;
                         return Status.RUNNING;

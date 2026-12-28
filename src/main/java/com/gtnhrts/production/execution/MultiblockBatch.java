@@ -188,7 +188,7 @@ public final class MultiblockBatch {
 
     public void accepted(BlockPos3 port, ItemKey key, int amount) {
         if (amount < 0 || amount > limit(port, key, Integer.MAX_VALUE))
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("总线或仓室实收超过本批配额 @" + port);
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("总线或仓室实收超过本批配额 @" + port);
         for (WorldStation member : members) {
             if (amount <= 0) return;
             if (!feeds(member, port, key)) continue;

@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;

@@ -2,7 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import gregtech.api.enums.ItemList;

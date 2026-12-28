@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.open.ApproachCandidates;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;

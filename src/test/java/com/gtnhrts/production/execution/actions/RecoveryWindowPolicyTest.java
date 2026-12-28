@@ -35,4 +35,12 @@ class RecoveryWindowPolicyTest {
         assertFalse(mustWaitForFluid(false, true, false, 4));
         assertFalse(mustWaitForFluid(true, false, false, 4));
     }
+
+    @Test void acceptedPickupAfterWindowLossRequiresExactFullStackGainAndEmptyCursor() {
+        assertEquals(24, reconcileAcceptedPickupAfterWindowLoss(24, 10, 34, true, true));
+        assertEquals(0, reconcileAcceptedPickupAfterWindowLoss(24, 10, 20, true, true), "部分到账必须人工核对");
+        assertEquals(0, reconcileAcceptedPickupAfterWindowLoss(24, 10, 10, true, true), "零增量不可凭空放行");
+        assertEquals(0, reconcileAcceptedPickupAfterWindowLoss(24, 10, 34, false, true), "未获服务端 S32 确认不可放行");
+        assertEquals(0, reconcileAcceptedPickupAfterWindowLoss(24, 10, 34, true, false), "光标仍有物品不可放行");
+    }
 }

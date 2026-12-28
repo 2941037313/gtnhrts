@@ -1,9 +1,11 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.CursorReturn;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.CursorReturn;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -44,6 +46,11 @@ final class StorageTransferBalance {
         this.source = count(from);
         // ME 的目标不在槽位列表中，仓库读数另由 Ae2WindowCache 核对本次点击后的网络修订号。
         this.destination = to == null ? -1 : count(to);
+    }
+
+    /** 来源槽可能已清空或被其他物品占用，账单只使用点击前的样本。 */
+    ItemKey itemKey() {
+        return ItemKeyAdapter.fromStack(item);
     }
 
     private long count(List<Slot> slots) {

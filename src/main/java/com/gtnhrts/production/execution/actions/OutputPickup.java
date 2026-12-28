@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 
@@ -26,7 +26,7 @@ final class OutputPickup {
                         boolean shiftWhole) {
         if (amount <= 0 || amount(source, destination, amount) != amount
                 || window.getSlot(source.slotNumber) != source || window.getSlot(destination.slotNumber) != destination)
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("取货槽位或可用数量已变化");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("取货槽位或可用数量已变化");
         var stack = source.getStack();
         if (shiftWhole && amount == stack.stackSize) {
             clicks.enqueueShiftClick(window, source.slotNumber);

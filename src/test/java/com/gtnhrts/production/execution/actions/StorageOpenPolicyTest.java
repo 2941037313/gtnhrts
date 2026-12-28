@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.HeadlessContainerHelper.LatePopupPolicy;
+import com.gtnhrts.interaction.open.StorageOpenPolicy;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper.LatePopupPolicy;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 

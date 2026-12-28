@@ -15,6 +15,7 @@ import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.scheduling.MachineTimingModel;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.EnderIoMachine;
@@ -150,6 +151,8 @@ public final class ActiveMachineRun {
     private long solidRefillAt = -1;
     private long solidWaveEnd = -1;
     private int lastFedBatches;
+    private long steamWaveDeadline = -1;
+    private boolean saturatesOutputSlot;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -475,10 +478,10 @@ public final class ActiveMachineRun {
                                          boolean keepRemainder, long remainingUnreservedInventoryMb) {
         int need = remainingFluidsToLoad.getOrDefault(input, 0);
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("未找到对应的流体投料需求");
         String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
         int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
-        if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
+        if (credited <= 0) throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("仓室配额已变化 @" + port);
         int remainingStageNeed = need - credited;
         remainingFluidsToLoad.put(input, remainingStageNeed);
         resetSharedInputProgress();
@@ -507,7 +510,7 @@ public final class ActiveMachineRun {
 
     public void confirmReturn(int amount) {
         if (amount <= 0 || amount > borrowedMb)
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
         reduceOutstandingFluid(amount);
     }
 
@@ -921,13 +924,20 @@ public final class ActiveMachineRun {
                         + (stalled ? 100 : 1200) * factor));
     }
 
-    /** 蒸汽研磨和压缩用控制器状态等候。绑定外部输入输出的产线仍由各自的收货协议调度。 */
+    /** 蒸汽单方块/多方块（研磨、压缩、锻造锤、合金炉、提取机、蒸汽熔炉）使用确定性节拍与控制器状态等候。 */
     boolean isSteamProcess() {
-        if (boundLine != null || assignedStation == null || stage == null || stage.recipe.producesFluid()) return false;
-        String map = stage.recipe.machineId;
-        if (!"gt.recipe.macerator".equals(map) && !"gt.recipe.compressor".equals(map)) return false;
-        return assignedStation.isBronzeSteam() || assignedStation.isHighPressureSteam()
-                || assignedStation.isSteamMultiblock();
+        if (assignedStation == null || stage == null) return false;
+        return MachineTimingModel.isDeterministicSteamMachine(
+                stage.recipe.machineId,
+                stage.recipe.producesFluid(),
+                boundLine != null,
+                assignedStation.isBronzeSteam(),
+                assignedStation.isHighPressureSteam(),
+                assignedStation.isSteamMultiblock());
+    }
+
+    public boolean willSaturateOutputSlot() {
+        return saturatesOutputSlot;
     }
 
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
@@ -967,7 +977,14 @@ public final class ActiveMachineRun {
             }
             solidWaveEnd = now + wave;
         }
-        if (steam) steamWaveEnd = now + wave;
+        if (steam) {
+            var schedule = MachineTimingModel.computeSteamWaveSchedule(now, fed, collectedOutput, perBatch,
+                    assignedStation.type == StationType.GT_SINGLEBLOCK, controllers, cycle);
+            saturatesOutputSlot = schedule.willSaturateOutputSlot();
+            steamWaveEnd = now + wave;
+            steamWaveDeadline = saturatesOutputSlot ? schedule.activeDeadlineTick()
+                    : steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
+        }
         // Do not re-arm after a probe with no new confirmed input. Leave short jobs alone.
         if (refill && fed > lastFedBatches && wave >= StagePriority.LONG_OPERATION) {
             solidRefillAt = now + wave - Math.min(80, wave / 2);
@@ -976,6 +993,11 @@ public final class ActiveMachineRun {
             solidRefillAt = scheduled;
         }
         lastFedBatches = fed;
+    }
+
+    /** A scheduled delivery can be due while the previous wave is still running. */
+    boolean refillWaveDue(long tick) {
+        return furnaceWaveDue(tick) || solidRefillDue(tick);
     }
 
     boolean solidRefillDue(long tick) {
@@ -1006,9 +1028,11 @@ public final class ActiveMachineRun {
     }
 
     private long outputCheckAt() {
-        // 蒸汽机在连续加工中无需每 5～15 秒重开窗口。停机、同组有机器先停、槽满仍可提前收取。
+        // 蒸汽机在连续加工中无需每 5～15 秒重开窗口；输出槽将满 64 时提前 12 tick 预掏空，末波按停机信号或兜底死线收取。
         if (steamWaveEnd >= 0 && activeControllers > 0 && controllerStoppedAt <= lastVisitTick) {
-            return steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
+            return steamWaveDeadline >= 0
+                    ? steamWaveDeadline
+                    : steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
         }
         return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
     }

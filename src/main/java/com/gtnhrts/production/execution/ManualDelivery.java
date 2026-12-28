@@ -1,8 +1,9 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.JobRecoveryManager.RecoverySnapshot;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;

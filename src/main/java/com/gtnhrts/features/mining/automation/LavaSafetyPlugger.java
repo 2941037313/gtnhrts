@@ -5,7 +5,7 @@ import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler.AimHit;
 import com.gtnhrts.navigation.control.InputOverrideHandler.Input;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockFalling;

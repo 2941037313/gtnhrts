@@ -2,7 +2,7 @@ package com.gtnhrts.features.botania;
 
 import com.gtnhrts.compat.botania.BotaniaBridge.Kind;
 import com.gtnhrts.compat.botania.BotaniaBridge.RecipeInfo;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.StationRegistry;

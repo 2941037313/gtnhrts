@@ -14,7 +14,7 @@ import appeng.client.me.ItemRepo;
 import appeng.tile.storage.TileDrive;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;

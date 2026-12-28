@@ -2,8 +2,8 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.FailureLog;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;

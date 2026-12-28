@@ -8,7 +8,7 @@ import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import gregtech.api.enums.ToolModes;
 import gregtech.api.interfaces.metatileentity.IConnectable;

@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.recipe.ItemKey;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;

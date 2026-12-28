@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.production.execution.ProductionInventory;

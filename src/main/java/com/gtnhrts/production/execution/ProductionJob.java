@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
@@ -29,8 +30,8 @@ import com.gtnhrts.production.execution.actions.TinkersCraftAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
 import com.gtnhrts.production.execution.actions.SmelteryIngotReceipts;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -46,6 +47,11 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.StageMetrics;
+import com.gtnhrts.production.scheduling.DispatchIntent;
+import com.gtnhrts.production.scheduling.HeuristicJobScheduler;
+import com.gtnhrts.production.scheduling.IJobScheduler;
+import com.gtnhrts.production.scheduling.SchedulingSnapshot;
+import com.gtnhrts.production.scheduling.SupplyBatchPlanner;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
@@ -176,6 +182,13 @@ public final class ProductionJob {
     private boolean activeStepIsCollect;
     private BlockPos3 highlightedTarget;
     private long jobTick;
+    private ProductionRecorder recorder;
+
+    void recordProduction(Minecraft mc, String entry, int requested, List<WorldStation> stations,
+                          boolean recovery, boolean projection) {
+        recorder = ProductionRecorder.open(entry);
+        if (recorder != null) recorder.guard(() -> recorder.begin(mc, plan, stations, requested, recovery, projection));
+    }
     private int idleZeroRunningTicks;
     private int waitingForPeerTicks;
     private BlockPos3 supplyOrigin;
@@ -411,6 +424,30 @@ public final class ProductionJob {
                 + (activeStepIsLoad ? " 投料" : activeStepIsCollect ? " 收货/补料" : "");
     }
     private final InputStall inputStall = new InputStall();
+    private IJobScheduler scheduler = createConfiguredScheduler();
+
+    /** 根据当前 {@link com.gtnhrts.RtsConfig#schedulingStrategy} 设置实例化订单调度器。 */
+    public static IJobScheduler createConfiguredScheduler() {
+        String mode = RtsConfig.normalizeSchedulingStrategy(RtsConfig.schedulingStrategy);
+        if (RtsConfig.SCHEDULER_CONSTRAINT.equals(mode)) {
+            return new com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner();
+        }
+        if (RtsConfig.SCHEDULER_ORTOOLS.equals(mode)) {
+            return new OrToolsJobScheduler();
+        }
+        return new HeuristicJobScheduler();
+    }
+
+    public ProductionJob withScheduler(IJobScheduler customScheduler) {
+        if (customScheduler != null) {
+            this.scheduler = customScheduler;
+        }
+        return this;
+    }
+
+    public IJobScheduler getScheduler() {
+        return scheduler;
+    }
 
     public ProductionJob(ProductionPlan plan) {
         this(plan, Collections.emptyMap());
@@ -439,6 +476,7 @@ public final class ProductionJob {
     /** 工序数量变化时，取料和预留也要使用新的用量。机器占用、冷却和站点依赖保持不变。 */
     private void useExecutionPlan(ProductionPlan current) {
         this.plan = current;
+        if (recorder != null) recorder.guard(() -> recorder.revised(current));
         if (dispatch != null) dispatch.usePlan(current);
         this.reservations = new JobReservations(current, completedStages, runningStages);
         this.supplies = new StageSupplies(reservations);
@@ -602,6 +640,10 @@ public final class ProductionJob {
                 RtsI18n.zhEn("按键继续或在控制台恢复", "Resume using the key or the console"), "");
         pauseAfterMold = false;
         userPaused = true;
+        if (recorder != null) recorder.guard(() -> {
+            recorder.lifecycle("PAUSED", stopReport.reason());
+            recorder.checkpoint(mc, completedStages, runningStages, true);
+        });
         offloadForFetchStage = -1;
         if (unresolved) cursorReturn = null;
         boolean retain = retainStepOnPause(unresolved);
@@ -670,6 +712,7 @@ public final class ProductionJob {
         if (userPaused) dispatch.resetRoutes();
         interruptedLoad = null;
         userPaused = false;
+        if (recorder != null) recorder.guard(() -> recorder.lifecycle("RUNNING", null));
         furnaceSuspended = false;
         furnaceReadyNotified = false;
         furnaceWaitIdleTicks = 0;
@@ -927,6 +970,27 @@ public final class ProductionJob {
     }
 
     public void tick(Minecraft mc) {
+        if (recorder == null) {
+            tickJob(mc);
+            return;
+        }
+        recorder.enter(mc, jobTick);
+        try {
+            tickJob(mc);
+        } finally {
+            recorder.leave();
+            recorder.guard(() -> {
+                if (activeStep == null) recorder.endAction("INTERRUPTED", null);
+                if (state == State.RUNNING) {
+                    recorder.lifecycle(userPaused ? "PAUSED" : furnaceSuspended ? "SUSPENDED" : "RUNNING", null);
+                }
+                recorder.checkpoint(mc, completedStages, runningStages, state != State.RUNNING);
+            });
+            if (state != State.RUNNING) recorder.finish(state.name(), failureReason);
+        }
+    }
+
+    private void tickJob(Minecraft mc) {
         if (state != State.RUNNING) return;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         if (cursorReturn != null) {
@@ -946,10 +1010,12 @@ public final class ProductionJob {
             orderReturns.start(mc);
         }
         jobTick++;
+        if (recorder != null) recorder.clock(jobTick);
 
         // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
         for (ActiveMachineRun run : runningStages.values()) {
             run.updateActivity(mc, jobTick);
+            if (recorder != null) recorder.guard(() -> recorder.activity(run, run.observedActiveControllers()));
             timing.observe(run.stage.stageIndex, jobTick, run.assignedStation, run.observedActiveControllers(),
                     run.controllerCount(), run.collectedOutput);
         }
@@ -957,8 +1023,9 @@ public final class ProductionJob {
         // runningStages. Read the same world signal without advancing the scheduler twice.
         ActiveMachineRun foreground = unregisteredLoad();
         if (foreground != null) {
-            timing.observe(foreground.stage.stageIndex, jobTick, foreground.assignedStation,
-                    foreground.isWorkingInWorld(mc) ? 1 : 0, 1, foreground.collectedOutput);
+            int active = foreground.isWorkingInWorld(mc) ? 1 : 0;
+            timing.observe(foreground.stage.stageIndex, jobTick, foreground.assignedStation, active, 1, foreground.collectedOutput);
+            if (recorder != null) recorder.guard(() -> recorder.activity(foreground, active));
         }
         // A different furnace's timeout must not cancel the visit while a live mold limits a large pour.
         if (!meteringCell() && !updateActiveSmelteryMelts(mc)) {
@@ -1047,7 +1114,7 @@ public final class ProductionJob {
             if (stepToResume != null) {
                 SuspendedStep pending = stepToResume;
                 if (pending.action() instanceof WaterFillAction
-                        && com.gtnhrts.production.execution.gui.InventoryReturnSync.waiting(mc.thePlayer)) {
+                        && com.gtnhrts.interaction.window.InventoryReturnSync.waiting(mc.thePlayer)) {
                     return;
                 }
                 int free = pending.action() instanceof CraftStationAction ? ProductionInventory.freeSlots(mc)
@@ -1093,7 +1160,15 @@ public final class ProductionJob {
             powerWait = null;
             waitingForProtection = null;
             dispatch.beginDispatch(jobTick);
+            if (recorder != null) recorder.beginDecision();
             dispatchNextAction(mc);
+            if (recorder != null) recorder.guard(() -> recorder.endDecision(
+                    activeStep != null ? activeStep.getClass().getSimpleName()
+                            : pauseNewDispatches ? "DISPATCH_PAUSED"
+                            : powerWait != null ? "POWER" : dispatch.waitingForPeer ? "STATION_BUSY"
+                            : !supplyWaits.isEmpty() ? "SUPPLY_COOLDOWN"
+                            : !runningStages.isEmpty() || !activeSmelteryMelts.isEmpty() ? "IN_FLIGHT" : "NO_ELIGIBLE_STAGE",
+                    activeStep != null));
             if (activeStep == null && !supplyWaits.isEmpty() && runningStages.isEmpty() && !pauseNewDispatches) {
                 idleZeroRunningTicks = 0;
                 return;
@@ -1221,13 +1296,13 @@ public final class ProductionJob {
             return;
         }
         if (st == IExecutionStep.Status.FAILED && pendingTransfer(activeStep)) {
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold(
                     "物料转移尚未核对，保留原订单 · " + activeStep.getFailureReason());
         }
         if (activeStep instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL
                 && st != IExecutionStep.Status.RUNNING) {
             if (pendingTransfer(machine) || mc.thePlayer.inventory.getItemStack() != null)
-                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("原工具还在转移，请核对机器和背包");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("原工具还在转移，请核对机器和背包");
             boolean installed = st == IExecutionStep.Status.DONE;
             if (!installed) machine.cancel(mc);
             orderReturns.mounted.finish(installed, machine.getFailureReason());
@@ -1238,7 +1313,7 @@ public final class ProductionJob {
         }
         if (inputReturns.handles(activeStep) && st != IExecutionStep.Status.RUNNING) {
             if (pendingTransfer(activeStep) || mc.thePlayer.inventory.getItemStack() != null)
-                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("收尾回收余液尚未核对");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("收尾回收余液尚未核对");
             boolean success = st == IExecutionStep.Status.DONE;
             if (!success) activeStep.cancel(mc);
             orderReturns.finish(mc, activeStep, plan.target);
@@ -1266,6 +1341,10 @@ public final class ProductionJob {
         if (st == IExecutionStep.Status.FAILED) {
             String cause = com.gtnhrts.FailureLog.describe(activeStep::getFailureReason);
             com.gtnhrts.FailureLog.event("步骤未成功 " + stepContext() + " " + cause);
+            if (recorder != null) recorder.guard(() -> {
+                recorder.inventory(mc);
+                recorder.endAction("FAILED", cause);
+            });
             // 部分失败会被调度器自行恢复。连续多次失败时先留现场，避免反复换站却始终没有最终错误。
             if (++failedAttempts >= 2) {
                 TaskReport problem = stepProblem(cause);
@@ -1566,14 +1645,18 @@ public final class ProductionJob {
             var owner = runningStages.get(fetched.getRequestingStage());
             if ((fetched == recoveryFetch || owner != null && owner.needsResupply())
                     && (fetched.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null))
-                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
         }
         orderReturns.finish(mc, finished, plan.target);
         updateRecyclableCells(mc, idx);
         if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().needsResupply()
                 && (pendingTransfer(finished) || mc.thePlayer.inventory.getItemStack() != null
                     || HeadlessContainerHelper.isServerContainerOpen(mc)))
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("离开机器补给前窗口或持物尚未核对");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("离开机器补给前窗口或持物尚未核对");
+        if (recorder != null) recorder.guard(() -> {
+            recorder.inventory(mc);
+            recorder.endAction("DONE", null);
+        });
 
         activeStep = null;
         activeStepStageIdx = -1;
@@ -1658,6 +1741,7 @@ public final class ProductionJob {
                 return;
             }
             StorageFetchAction chainedSweep = stepToResume != null || fetchDone.stoppedByInventorySpace()
+                    || usesUnifiedPlanner()
                     ? null : tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
                 currentSweepStops++;
@@ -1867,6 +1951,11 @@ public final class ProductionJob {
 
     boolean needsToolReplan() { return needsToolReplan; }
 
+    /** 当点击批次已全部获服务端确认后意外丢窗时，通知当前机器步骤标记已确认以衔接重开守恒对账。 */
+    boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        return activeStep instanceof MachineProcessAction machine && machine.tryAcceptBeforeWindowLoss(mc);
+    }
+
     // 工具也可能恰好在上一道工序的最后一次合成时损坏。
     private boolean exhaustedBetweenStages(Minecraft mc) {
         Map<ItemKey, Integer> available = null;
@@ -1895,48 +1984,50 @@ public final class ProductionJob {
 
     private boolean tryResupplyCraftTool(Minecraft mc, CraftStationAction craft) {
         IngredientSpec missing = craft.missingToolForResupply();
-        // 此时已确认成品并收回工作台物品。重新扫描所有可取的备用工具，再决定是否需要补做。
-        if (replanForMissingTool(activeStepStageIdx, missing)) return true;
-        if (missing == null || activeStepStageIdx < 0 || ProductionInventory.freeSlots(mc) == 0) {
+        if (missing == null || activeStepStageIdx < 0) {
             return false;
         }
-        Map<ItemKey, Integer> inventory = reservations.playerStock(mc);
-        for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
-            if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
-            StorageFetchAction fetch = buildBatchFetchFromDeficits(
-                    mc, inventory, Collections.singletonMap(tool, 1), activeStepStageIdx);
-            if (fetch == null) continue;
-            stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx, craft.getStation());
-            openCraftingStationPos = null;
-            activeStep = null;
-            GtnhRtsMod.LOG.info("[CraftStation] Refilling {} for stage {} from {}",
-                    tool.displayName, activeStepStageIdx + 1, fetch.getChestPos());
-            startStep(fetch, -1, false, false, fetch.getChestPos());
-            return true;
-        }
-        for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
-            if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
-            ProductionPlan.PlannedStage replacement = reservations.replacementTool(tool, reservations.availableStock(mc));
-            if (replacement == null || (replacement.station != null
-                    && !MachineDispatch.isStationRuntimePermitted(replacement.station,
-                            InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) continue;
-            var needed = StageSupplies.deficits(inventory, replacement.consumedInputs, replacement);
-            StorageFetchAction fetch = null;
-            if (!needed.isEmpty()) {
-                fetch = buildBatchFetchFromDeficits(mc, inventory, needed, activeStepStageIdx, true);
+        // 优先在不中断其他并行运行机器的前提下就地补给：1）从仓储取备用工具；2）用非预留库存原地补做一把同材质工具。
+        if (ProductionInventory.freeSlots(mc) > 0) {
+            Map<ItemKey, Integer> inventory = reservations.playerStock(mc);
+            for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
+                if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
+                StorageFetchAction fetch = buildBatchFetchFromDeficits(
+                        mc, inventory, Collections.singletonMap(tool, 1), activeStepStageIdx);
                 if (fetch == null) continue;
+                stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx, craft.getStation());
+                openCraftingStationPos = null;
+                activeStep = null;
+                GtnhRtsMod.LOG.info("[CraftStation] Refilling {} for stage {} from {}",
+                        tool.displayName, activeStepStageIdx + 1, fetch.getChestPos());
+                startStep(fetch, -1, false, false, fetch.getChestPos());
+                return true;
             }
-            GtnhRtsMod.LOG.info("[CraftStation] Recrafting {} for stage {} using {}",
-                    tool.displayName, activeStepStageIdx + 1, replacement.recipe.recipeId);
-            stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx,
-                    craft.getStation(), replacement);
-            openCraftingStationPos = null;
-            activeStep = null;
-            activeStepStageIdx = -1;
-            if (fetch != null) startStep(fetch, -1, false, false, fetch.getChestPos());
-            return true;
+            for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
+                if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
+                ProductionPlan.PlannedStage replacement = reservations.replacementTool(tool, reservations.availableStock(mc));
+                if (replacement == null || (replacement.station != null
+                        && !MachineDispatch.isStationRuntimePermitted(replacement.station,
+                                InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) continue;
+                var needed = StageSupplies.deficits(inventory, replacement.consumedInputs, replacement);
+                StorageFetchAction fetch = null;
+                if (!needed.isEmpty()) {
+                    fetch = buildBatchFetchFromDeficits(mc, inventory, needed, activeStepStageIdx, true);
+                    if (fetch == null) continue;
+                }
+                GtnhRtsMod.LOG.info("[CraftStation] Recrafting {} for stage {} using {}",
+                        tool.displayName, activeStepStageIdx + 1, replacement.recipe.recipeId);
+                stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx,
+                        craft.getStation(), replacement);
+                openCraftingStationPos = null;
+                activeStep = null;
+                activeStepStageIdx = -1;
+                if (fetch != null) startStep(fetch, -1, false, false, fetch.getChestPos());
+                return true;
+            }
         }
-        return false;
+        // 仅当既无库存备用工具也无法单步就地补做时，才回退至工具重规划。
+        return replanForMissingTool(activeStepStageIdx, missing);
     }
 
     private void recordCompletedRecipe(String key, String pin) {
@@ -1953,6 +2044,7 @@ public final class ProductionJob {
         if (idx >= 0 && idx < completedStages.length && !completedStages[idx]) {
             fullDepositChests.clear(); // 新工序需要卸下的物品可能适合刚才放不进的箱子。
             completedStages[idx] = true;
+            if (recorder != null) recorder.guard(() -> recorder.completed(idx));
             timing.finish(idx, jobTick);
             completedCount++;
             if (idx > plan.fluidCellBootstrapStageIndex) {
@@ -2357,6 +2449,9 @@ public final class ProductionJob {
     private void dispatchNextAction(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         int freeSlots = ProductionInventory.freeSlots(mc);
+        if (recorder != null) recorder.choice(-1, "RESOURCES", ProductionSnapshot.fields(
+                "feet", ProductionSnapshot.pos(feet), "freeSlots", freeSlots,
+                "running", List.copyOf(runningStages.keySet()), "concurrencyLimit", MAX_CONCURRENT_MACHINES));
 
         if (stickyFetchStageIdx >= 0) {
             if (stickyFetchStageIdx >= plan.stages.size()
@@ -2425,6 +2520,7 @@ public final class ProductionJob {
                 if (action == HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.LAUNCH_READY_CONSUMER && hotConsumer != null) {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately handing off hot {} to {}",
                             carriedHot.displayName, hotConsumer);
+                    if (recorder != null) recorder.selected(hotConsumer.stageIndex, "HOT_CONSUMER");
                     launchPendingStage(mc, hotConsumer, feet);
                     return;
                 }
@@ -2474,166 +2570,120 @@ public final class ProductionJob {
             }
         }
 
-        // 到期的机器输出需要先核对，否则其共用端口仍会挡住下一批。
+        // 主调度闭环：构建只读快照 -> 纯调度器 IJobScheduler 决策 -> ActionAssembler 翻译并执行工单。
         var stock = new DispatchStock();
-        ReadyVisit visit = pickBestReadyCollect(mc, feet, stock);
-        ActiveMachineRun readyToCollect = visit.run;
-        if (visit.release) {
-            com.gtnhrts.FailureLog.event("核对机器产物 " + readyToCollect.shortLabel() + " "
-                    + readyToCollect.controllerSummary() + " tick=" + jobTick);
-            executeReadyCollect(mc, readyToCollect);
+        SnapshotContext snapCtx = buildSchedulingSnapshot(mc, feet, freeSlots, openCraftStage, stock);
+        SchedulingSnapshot snapshot = snapCtx.snapshot;
+        DispatchIntent intent = scheduler.decide(snapshot);
+
+        String rule = intent != null && intent.trace() != null ? intent.trace().selectedRule() : "";
+        boolean isReleaseOutput = ActionAssembler.releasesOutput(intent, snapshot);
+        // 只有后续工序需要流体且非释放输出优先时才考虑回笼空单元，不能为凑库存从仓库取出满容器。
+        if (!isReleaseOutput && !pauseNewDispatches
+                && needsCellRecycling(snapshot.emptyUniversalCells())
+                && tryRecycleCells(mc, feet)) {
             return;
         }
-        // 只有后续工序需要流体时才考虑回笼空单元，不能为凑库存从仓库取出满容器。
-        if (!pauseNewDispatches && needsCellRecycling(FluidContainers.countTotalEmptyUniversalCells(mc))
-                && tryRecycleCells(mc, feet)) return;
-
-        // 优先级 -0.5（邻近零等待机器串联收取）：
-        // 在横跨基地远距离跑路前，优先顺路收取附近已完工的零等待机器（<= 5.5m 始终触发，非粘性取物期间 <= 10.0m 触发）
-        // 避免舍近求远。
-        // A nearby tank must not repeatedly preempt making its own drain containers.
-        if (!pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES && cellBootstrapPending()
-                && stickyFetchStageIdx <= plan.fluidCellBootstrapStageIndex
-                && readyToCollect != null && !isBootstrapStage(readyToCollect.stage)
-                && readyToCollect.stage.recipe.primaryOutput.isFluid() && !readyToCollect.isComplete()) {
-            ProductionPlan.PlannedStage supply = choosePending(mc, feet, true, stock).first;
-            if (supply != null) {
-                launchPendingStage(mc, supply, feet);
-                return;
-            }
-        }
-        boolean canDispatch = !pauseNewDispatches && getRunningMachineCount() < MAX_CONCURRENT_MACHINES;
-        boolean canLaunchMachine = canDispatch && freeSlots > 4;
-        PendingWork pending = canDispatch ? choosePending(mc, feet, false, stock) : null;
-        long startTicks = canLaunchMachine ? pending.criticalTicks() : 0;
-        // Never interrupt a transaction. This is a hand-off between two finished actions.
-        if (!pauseNewDispatches && !cellBootstrapPending() && stickyFetchStageIdx < 0
-                && (openCraftStage == null || bucketSlotGrowth(openCraftStage) >= 0)) {
-            if (visit.refillBefore(canLaunchMachine ? pending : null, jobTick)) {
-                executeReadyCollect(mc, readyToCollect);
-                return;
-            }
-            // A short workbench step may unlock the longest branch. Let it compete with direct
-            // machine starts before reusing an open grid for unrelated work.
-            if (startTicks > 0
-                    && (!pending.first.recipe.producesFluid() || FluidContainers.stageConsumesFluid(pending.first)
-                        || FluidContainers.countTotalEmptyUniversalCells(mc) >= cellTarget())) {
-                launchPendingStage(mc, pending.first, feet);
-                return;
-            }
-        }
-        if (openCraftStage != null) {
-            launchPendingStage(mc, openCraftStage, feet);
-            return;
-        }
-        // Do not let the adjacent-collection shortcut undo a decision to serve other ready work.
-        boolean deferProbe = readyToCollect != null && canLaunchMachine && pending.machine != null
-                && StagePriority.retryingProbe(readyToCollect, jobTick);
-        double readyCollectDist = computeCollectDistanceBlocks(readyToCollect, feet);
-        boolean readyCollectNow = readyToCollect != null && !deferProbe && readyToCollect.isReadyToCollectNow(mc, jobTick);
-        if (readyToCollect != null && !deferProbe) {
-            boolean stillWorking = !readyToCollect.isProductionLineRun() && readyToCollect.isWorkingInWorld(mc);
-            if (TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(readyCollectDist, stillWorking)
-                    || (stickyFetchStageIdx < 0
-                            && TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
-                                    readyCollectNow, readyCollectDist, Double.POSITIVE_INFINITY))) {
-                executeReadyCollect(mc, readyToCollect);
-                return;
-            }
-        }
-
-        // 优先级 -0.25（粘性多箱连续取物工序）：
-        // 在凑齐 stickyFetchStageIdx 的必取缺口期间持续锁定服务该工序，防止从 1 号箱顺带预取的物料
-        // 意外解锁了 35m 外的其他工序，导致玩家还没开 2 号箱就被半路截胡拉走。
-        if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && getRunningMachineCount() < MAX_CONCURRENT_MACHINES) {
-            ProductionPlan.PlannedStage stickyStage = plan.stages.get(stickyFetchStageIdx);
-            WorldStation stickyFree = stickyStage.station != null ? findFreeCompatibleStation(stickyStage, feet) : null;
-            Map<ItemKey, Integer> totalAvail = stock.available(mc);
-            if ((stickyStage.station == null || stickyFree != null)
-                    && !isAnyToolLocked(stickyStage.requiredTools)
-                    && hasInputsPhysicallyAvailable(totalAvail, stickyStage)) {
-                launchPendingStage(mc, stickyStage, feet);
-                return;
-            }
+        // 若粘性取物工序未能命中 CONTINUE_FETCH 且决策已越过该优先级，清除失效粘性标记
+        if (stickyFetchStageIdx >= 0 && !"CONTINUE_FETCH".equals(rule)
+                && !isReleaseOutput && !"CELL_BOOTSTRAP".equals(rule)
+                && !"REFILL_PRIORITY".equals(rule) && !"CRITICAL_PATH".equals(rule)
+                && !"REUSE_OPEN_GRID".equals(rule) && !"NEARBY_COLLECT".equals(rule)) {
             stickyFetchStageIdx = -1;
         }
 
-        // 优先级 0：从第 0 tick 起优先启动慢速关键路径机器（如电解机产氧、工业高炉 EBF、LCR、高压釜）、
-        // UFC 初始制作、可回收空单元的流体消费工序及固体机器——除非有一台零等待的已完工机器
-        // 距离近得多（collectDist * 2.0 < pendingStageDist），此时顺路先收再走。
-        if (canLaunchMachine) {
-            int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
-            ProductionPlan.PlannedStage readyMachine = pending.machine;
-            if (readyMachine != null) {
-                boolean pureFluidProducer = readyMachine.recipe.producesFluid() && !FluidContainers.stageConsumesFluid(readyMachine);
-                int cpTicks = plan.getCriticalPathTicks(readyMachine.stageIndex);
-                boolean allowedPreempt = !(totalEmptyUfc < cellTarget() && pureFluidProducer && cpTicks < 600);
-                boolean highPriorityStart = isHighPriorityParallelStage(readyMachine)
-                        || isBootstrapStage(readyMachine)
-                        || FluidContainers.stageConsumesFluid(readyMachine)
-                        || getRunningMachineCount() < 28;
-                if (allowedPreempt && highPriorityStart) {
-                    if (readyToCollect != null && !isBootstrapStage(readyMachine)) {
-                        WorldStation rmStation = readyMachine.station != null
-                                ? findFreeCompatibleStation(readyMachine, feet)
-                                : null;
-                        double pendingDist = (rmStation != null && rmStation.pos != null && feet != null)
-                                ? Math.sqrt(rmStation.pos.distSq(feet))
-                                : 0.0D;
-                        if (TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
-                                readyCollectNow, readyCollectDist, pendingDist)) {
-                            executeReadyCollect(mc, readyToCollect);
-                            return;
-                        }
+        ActionAssembler.dispatch(intent, snapshot, recorder, new ActionAssembler.Callbacks() {
+            @Override
+            public void launchStage(int stageIndex) {
+                if (stageIndex >= 0 && stageIndex < plan.stages.size()) {
+                    launchPendingStage(mc, plan.stages.get(stageIndex), feet);
+                }
+            }
+
+            @Override
+            public void visitRunningMachine(int stageIndex, boolean releaseOutput) {
+                ActiveMachineRun run = runningStages.get(stageIndex);
+                if (run == null) return;
+                if (releaseOutput) {
+                    com.gtnhrts.FailureLog.event("核对机器产物 " + run.shortLabel() + " "
+                            + run.controllerSummary() + " tick=" + jobTick);
+                }
+                executeReadyCollect(mc, run);
+            }
+
+            @Override
+            public void topUpSmeltery(int stageIndex, BlockPos3 smelteryPos) {
+                ActiveSmelteryMelt melt = activeSmelteryMelts.get(stageIndex);
+                if (melt != null) {
+                    launchParallelSmelteryMelts(mc, melt.stage,
+                            smelteryPos != null ? smelteryPos : melt.smelteryPos);
+                }
+            }
+
+            @Override
+            public boolean executePlannedFetch(DispatchIntent.FetchSupplies fetchIntent) {
+                if (snapCtx.rawChestSnap == null || !snapCtx.rawChestSnap.containsKey(fetchIntent.storagePos())
+                        || fetchIntent.itemsToTake().isEmpty()) {
+                    return false;
+                }
+                int neededSlots = estimateInputSlotsNeeded(mc, fetchIntent.itemsToTake(), false);
+                if (!fetchIntent.prepareAhead() && freeSlots <= Math.max(1, neededSlots)) {
+                    ProductionPlan.PlannedStage refStage = fetchIntent.primaryStageIndex() >= 0
+                            && fetchIntent.primaryStageIndex() < plan.stages.size()
+                            ? plan.stages.get(fetchIntent.primaryStageIndex()) : null;
+                    StorageDepositAction deposit = createStorageDepositIfNeeded(
+                            mc, refStage, fetchIntent.itemsToTake(), Math.max(4, neededSlots + 2));
+                    if (deposit != null) {
+                        startStep(deposit, -1, false, false, deposit.getChestPos());
+                        return true;
                     }
-                    launchPendingStage(mc, readyMachine, feet);
+                }
+                Map<ItemKey, Integer> localChestReserve = FluidContainerReservationPolicy
+                        .computeLocalChestSolidReservations(
+                                snapCtx.rawChestSnap, fetchIntent.storagePos(), snapCtx.globalSolidReserve);
+                StorageFetchAction fetchStep = ActionAssembler.assembleFetch(fetchIntent, localChestReserve);
+                if (fetchStep == null) return false;
+                GtnhRtsMod.LOG.info("[Scheduler] Planned {} fetch @{} (stage #{}): {}",
+                        fetchIntent.prepareAhead() ? "prepare-ahead" : "multi-chest",
+                        fetchIntent.storagePos(), fetchIntent.primaryStageIndex() + 1, fetchIntent.itemsToTake());
+                startStep(fetchStep, fetchIntent.primaryStageIndex(), false, false, fetchIntent.storagePos());
+                return true;
+            }
+
+            @Override
+            public void executeDeposit(StorageDepositAction deposit) {
+                if (snapCtx.previewDeposit != null && deposit != null
+                        && Objects.equals(snapCtx.previewDeposit.getChestPos(), deposit.getChestPos())) {
+                    startStep(snapCtx.previewDeposit, -1, false, false, snapCtx.previewDeposit.getChestPos());
                     return;
                 }
-            }
-        }
-
-        // 先收取成品或补料，腾出机器并解锁后续工序。
-        if (readyToCollect != null) {
-            executeReadyCollect(mc, readyToCollect);
-            return;
-        }
-
-        // 优先级 1b：若异步多波次匠魂冶炼炉已完成当前波次熔化且仍需装填下一波原料，立即前往补投。
-        if (!pauseNewDispatches && !activeSmelteryMelts.isEmpty()) {
-            for (ActiveSmelteryMelt melt : activeSmelteryMelts.values()) {
-                if (!melt.waveMelting && melt.itemsLoadedTotal < melt.stage.batches) {
-                    launchParallelSmelteryMelts(mc, melt.stage, melt.smelteryPos);
-                    return;
+                if (deposit != null) {
+                    startStep(deposit, -1, false, false, deposit.getChestPos());
                 }
             }
-        }
 
-        // 然后派发其余已就绪的工序。
-        if (pending != null && pending.first != null) {
-            launchPendingStage(mc, pending.first, feet);
-            return;
-        }
+            @Override
+            public void recycleCells() {
+                tryRecycleCells(mc, feet);
+            }
 
-        // 优先级 3：所有待办工序均依赖正在运行中的机器/冶炼炉熔化任务 -> 高亮指示距离最近的运行中目标
-        BlockPos3 nearestPos = null;
-        double bestDist = Double.MAX_VALUE;
-        for (ActiveMachineRun r : runningStages.values()) {
-            BlockPos3 rPos = resolveCollectTargetPos(r);
-            if (rPos != null && !WorldStation.isZeroWalkVirtualStorage(rPos)) {
-                double d = computeCollectDistanceBlocks(r, feet);
-                if (d < bestDist) {
-                    bestDist = d;
-                    nearestPos = rPos;
+            @Override
+            public void onWaitIdle(DispatchIntent.WaitIdle wait) {
+                if (wait.standbyPos() != null) {
+                    highlightedTarget = wait.standbyPos();
+                } else if (!activeSmelteryMelts.isEmpty()) {
+                    highlightedTarget = activeSmelteryMelts.values().iterator().next().smelteryPos;
+                } else {
+                    highlightedTarget = null;
                 }
             }
-        }
-        if (nearestPos != null) {
-            highlightedTarget = nearestPos;
-        } else if (!activeSmelteryMelts.isEmpty()) {
-            highlightedTarget = activeSmelteryMelts.values().iterator().next().smelteryPos;
-        } else {
-            highlightedTarget = null;
-        }
+
+            @Override
+            public void abortBlocked(String reason) {
+                failureReason = reason != null && !reason.isEmpty() ? reason : "调度器判定当前订单阻塞无法继续";
+                state = State.FAILED;
+            }
+        });
     }
 
     private void launchParallelSmelteryMelts(Minecraft mc, ProductionPlan.PlannedStage primary, BlockPos3 smelteryPos) {
@@ -3886,6 +3936,9 @@ public final class ProductionJob {
                         + (dep.getDepositContext().isEmpty() ? "" : " " + dep.getDepositContext())
                 : "";
         com.gtnhrts.FailureLog.event("开始 " + stepContext() + extra + " tick=" + jobTick);
+        if (recorder != null) recorder.guard(() -> recorder.startAction(step.getClass().getSimpleName(),
+                step instanceof StorageFetchAction fetch ? fetch.getRequestingStage() : stageIdx,
+                highlight, isLoad, isCollect, Minecraft.getMinecraft()));
     }
 
     private void closeOpenCraftingStationIfAny(Minecraft mc) {
@@ -4005,44 +4058,92 @@ public final class ProductionJob {
             if (refillTicks <= 0) return false;
             if (pending == null) return true;
             // An operating machine can wait for another ready machine to be switched on.
-            if (run.observedActiveControllers() > 0 && !run.furnaceWaveDue(tick) && !run.solidRefillDue(tick)
+            if (run.observedActiveControllers() > 0 && !run.refillWaveDue(tick)
                     && pending.machinePriority != null && pending.machinePriority.canLoadNow()) return false;
             return refillTicks >= pending.criticalTicks();
         }
     }
 
-    private ReadyVisit pickBestReadyCollect(Minecraft mc, BlockPos3 feet, DispatchStock stock) {
+    private record RunningSnapshotResult(
+            List<SchedulingSnapshot.RunningMachineView> views,
+            boolean hasReleaseOutput,
+            boolean hasAnyReadyVisit,
+            long minTicksUntilMachineDue
+    ) {}
+
+    /** 采集所有运行中机器的只读调度视图（供 {@link IJobScheduler} 决策，零副作用）。 */
+    private RunningSnapshotResult collectRunningMachineViews(Minecraft mc, BlockPos3 feet, DispatchStock stock) {
         boolean ufcPending = cellBootstrapPending();
         Map<ItemKey, Integer> reserved = null;
         Map<ItemKey, Integer> drainCounts = new HashMap<>();
         boolean forceUnblockIdle = idleFinishedRunningTicks >= 40;
-        ActiveMachineRun best = null;
-        double bestScore = Double.MAX_VALUE;
-        long bestRefill = 0;
-        boolean bestStoppedRefill = false;
+        List<SchedulingSnapshot.RunningMachineView> views = new ArrayList<>(runningStages.size());
+        boolean hasReleaseOutput = false;
+        boolean hasAnyReadyVisit = false;
+        long minTicksUntilMachineDue = Long.MAX_VALUE;
+
         for (ActiveMachineRun run : runningStages.values()) {
-            if (run.chancedShortfall) continue;
+            long ticksToDue = run.ticksToOutputCheck(jobTick);
+            long effectiveWait = ticksToDue >= 0 ? ticksToDue : run.estimateRemainingTicks(jobTick);
+            if (effectiveWait < minTicksUntilMachineDue) {
+                minTicksUntilMachineDue = effectiveWait;
+            }
+            long nextDueTick = jobTick + Math.max(0L, effectiveWait);
+            long estFinishTick = jobTick + run.estimateRemainingTicks(jobTick);
+            BlockPos3 collectPos = resolveCollectTargetPos(run);
+            boolean needsTopUp = run.hasRemainingInputsToLoad();
+
+            if (run.chancedShortfall) {
+                views.add(new SchedulingSnapshot.RunningMachineView(
+                        run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                        true, run.isComplete(), false, false, false, run.willSaturateOutputSlot(),
+                        false, false, run.observedActiveControllers(),
+                        nextDueTick, estFinishTick, 0L, false, needsTopUp, run.collectedOutput, Double.MAX_VALUE));
+                continue;
+            }
             if (!run.isReadyForVisit(mc, jobTick)
                     && (ufcPending || pauseNewDispatches || !run.solidRefillDue(jobTick) || run.steamStopPending(jobTick)
-                        || !hasTopUpPayload(stock.available(mc), run))) continue;
+                        || !hasTopUpPayload(stock.available(mc), run))) {
+                if (recorder != null) recorder.choice(run.stage.stageIndex, "VISIT_NOT_DUE", null);
+                views.add(new SchedulingSnapshot.RunningMachineView(
+                        run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                        true, run.isComplete(), false, false, false, run.willSaturateOutputSlot(),
+                        false, false, run.observedActiveControllers(),
+                        nextDueTick, estFinishTick, 0L, false, needsTopUp, run.collectedOutput, Double.MAX_VALUE));
+                continue;
+            }
             run.safeFluidOnly = false;
             if (!run.isComplete() && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, run.stage.recipe.primaryOutput)
                     && !hasImmediateHotDestination(mc, feet, run.stage.recipe.primaryOutput)) {
                 if (!canCollectInSafeContainer(mc, run)) {
                     if (waitingForProtection == null) waitingForProtection = run;
+                    views.add(new SchedulingSnapshot.RunningMachineView(
+                            run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                            true, run.isComplete(), false, false, false, run.willSaturateOutputSlot(),
+                            false, false, run.observedActiveControllers(),
+                            nextDueTick, estFinishTick, 0L, false, needsTopUp, run.collectedOutput, Double.MAX_VALUE));
                     continue;
                 }
                 run.safeFluidOnly = true;
             }
-            boolean needsTopUp = run.hasRemainingInputsToLoad();
-            // A periodic poll of a machine still processing must not starve a waiting start or refill.
-            // Confirm stopped machines and full outputs promptly to free the station and its ports.
-            if (run.prioritizeOutputVisit(jobTick) && !StagePriority.retryingProbe(run, jobTick)
+            boolean retryingProbe = StagePriority.retryingProbe(run, jobTick);
+            boolean readyToCollectNow = run.isReadyToCollectNow(mc, jobTick);
+            if (run.prioritizeOutputVisit(jobTick) && !retryingProbe
                     && (!ufcPending || !run.stage.recipe.primaryOutput.isFluid())
-                    && (run.isComplete() || run.isReadyToCollectNow(mc, jobTick)
+                    && (run.isComplete() || readyToCollectNow
                             || run.observedActiveControllers() < run.controllerCount())) {
-                return new ReadyVisit(run, 0, true);
+                if (recorder != null) recorder.choice(run.stage.stageIndex, "RELEASE_OUTPUT", null);
+                hasReleaseOutput = true;
+                hasAnyReadyVisit = true;
+                views.add(new SchedulingSnapshot.RunningMachineView(
+                        run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                        !run.isProductionLineRun() && run.isWorkingInWorld(mc),
+                        run.isComplete(), true, readyToCollectNow, true, run.willSaturateOutputSlot(),
+                        false, run.refillWaveDue(jobTick), run.observedActiveControllers(),
+                        nextDueTick, estFinishTick, 0L, false, needsTopUp, run.collectedOutput, -2000.0D));
+                return new RunningSnapshotResult(views, true, true, 0L);
             }
+
             boolean producesFluid = run.stage.recipe.producesFluid();
             boolean isBoot = isBootstrapStage(run.stage);
             boolean primaryIsFluid = run.stage.recipe.primaryOutput != null && run.stage.recipe.primaryOutput.isFluid();
@@ -4057,25 +4158,26 @@ public final class ProductionJob {
                     drainCounts.put(output, cached);
                 }
                 usableCells = cached;
-                // Permit one idle probe for direct/adjacent output. After a confirmed shortage,
-                // wait for supplies instead of reopening the same full tank.
-                if (usableCells == 0 && run.waitingForCellsVisits > 0 && !run.outputBlockedByInventory && !forceUnblockIdle) continue;
-                if (!CollectEligibilityPolicy.canVisitForCollect(needsTopUp, false, true, remPrimaryFluidMb,
-                        usableCells, 0, false, ufcPending, forceUnblockIdle)) continue;
+                boolean blockedByCells = (usableCells == 0 && run.waitingForCellsVisits > 0
+                        && !run.outputBlockedByInventory && !forceUnblockIdle)
+                        || !CollectEligibilityPolicy.canVisitForCollect(needsTopUp, false, true, remPrimaryFluidMb,
+                                usableCells, 0, false, ufcPending, forceUnblockIdle);
+                if (blockedByCells) {
+                    views.add(new SchedulingSnapshot.RunningMachineView(
+                            run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                            true, run.isComplete(), false, false, false, run.willSaturateOutputSlot(),
+                            retryingProbe, run.furnaceWaveDue(jobTick), run.observedActiveControllers(),
+                            nextDueTick, estFinishTick, 0L, false, needsTopUp, run.collectedOutput, Double.MAX_VALUE));
+                    continue;
+                }
             }
+
             boolean working = run.isWorkingInWorld(mc);
+            boolean stillWorking = !run.isProductionLineRun() && working;
             boolean finished = run.isProductionLineRun() || !working;
             double dist = computeCollectDistanceBlocks(run, feet);
             if (!Double.isFinite(dist)) dist = 0.0;
 
-            // 通用流体单元（UFC）银行家算法优先级评分：
-            // 1. UFC 初始制作启动工序（-1000）
-            // 2. 倾倒剩余输入/流体并释放空单元的补料访问（-500）
-            // 3. 固体产出工序（无需消耗 UFC，且能立即腾出机器）（-400）
-            // 4. 已部分排液、且可用现有兼容容器排完的流体工序（-350）
-            // 5. 可一次性排完、且完成后能立即解锁就绪下游消费工序或释放紧缺站点的流体工序（-300）
-            // 6. 其他可一次性排完的流体工序（所需空单元越少越优先）（-150 + cells*5）
-            // 7. 现有兼容容器不足以一次收完的大流体工序（+600 + cells*10）
             double score;
             if (isBoot) {
                 score = -1000.0;
@@ -4100,21 +4202,22 @@ public final class ProductionJob {
             }
             score += (finished ? 0.0 : 120.0) + dist;
             long refill = ufcPending ? 0 : StagePriority.refillTicks(plan, run, working, jobTick);
-            if (refill > 0) {
-                // The next load may be in storage. Rank it only when real material is available.
-                // The normal fetch path still checks reservations, bag capacity and transfer receipts.
-                if (!hasTopUpPayload(stock.available(mc), run)) refill = 0;
+            if (refill > 0 && !hasTopUpPayload(stock.available(mc), run)) {
+                refill = 0;
             }
-            boolean stoppedRefill = refill > 0 && (!working || run.furnaceWaveDue(jobTick));
-            if (stoppedRefill != bestStoppedRefill ? stoppedRefill
-                    : refill > bestRefill || refill == bestRefill && score < bestScore) {
-                bestStoppedRefill = stoppedRefill;
-                bestRefill = refill;
-                bestScore = score;
-                best = run;
-            }
+            boolean furnaceWaveDue = run.furnaceWaveDue(jobTick);
+            boolean stoppedRefill = refill > 0 && (!working || furnaceWaveDue);
+            if (recorder != null) recorder.choice(run.stage.stageIndex, "VISIT",
+                    ProductionSnapshot.fields("refillTicks", refill, "stoppedRefill", stoppedRefill,
+                            "working", working, "score", score));
+            hasAnyReadyVisit = true;
+            views.add(new SchedulingSnapshot.RunningMachineView(
+                    run.stage.stageIndex, run.stage, run.assignedStation, collectPos,
+                    stillWorking, run.isComplete(), true, readyToCollectNow, false, run.willSaturateOutputSlot(),
+                    retryingProbe, run.refillWaveDue(jobTick), run.observedActiveControllers(),
+                    nextDueTick, estFinishTick, refill, stoppedRefill, needsTopUp, run.collectedOutput, score));
         }
-        return new ReadyVisit(best, bestRefill, false);
+        return new RunningSnapshotResult(views, hasReleaseOutput, hasAnyReadyVisit, minTicksUntilMachineDue);
     }
 
     private boolean canCollectInSafeContainer(Minecraft mc, ActiveMachineRun run) {
@@ -4194,12 +4297,15 @@ public final class ProductionJob {
         }
     }
 
-    private PendingWork choosePending(Minecraft mc, BlockPos3 feet, boolean bootstrapOnly, DispatchStock stock) {
-        PendingWork pending = new PendingWork();
-        // While all unfinished branches wait on a running machine there is no need to scan
-        // storage, inspect the power grid or search for free peers every tick.
+    /** 采集所有前置依赖已完成的就绪工序视图（供 {@link IJobScheduler} 统一排序决策）。 */
+    private List<SchedulingSnapshot.PendingStageView> collectReadyPendingViews(
+            Minecraft mc, BlockPos3 feet, ProductionPlan.PlannedStage openCraftStage, DispatchStock stock) {
+        List<SchedulingSnapshot.PendingStageView> views = new ArrayList<>();
         int first = nextPendingIndex(0);
-        if (first < 0 || bootstrapOnly && first > plan.fluidCellBootstrapStageIndex) return pending;
+        if (first < 0) {
+            if (recorder != null) recorder.choice(-1, "NO_READY_DEPENDENCIES", null);
+            return views;
+        }
         Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
         Map<ItemKey, Integer> totalAvail = stock.available(mc);
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
@@ -4223,14 +4329,26 @@ public final class ProductionJob {
             runningEuT += demand.electric();
         }
 
+        boolean includedOpenCraft = false;
         for (int i = first; i >= 0; i = nextPendingIndex(i + 1)) {
             ProductionPlan.PlannedStage s = plan.stages.get(i);
-            if (bootstrapOnly && !isBootstrapStage(s)) break;
+            boolean isOpenCraft = openCraftStage != null && openCraftStage.stageIndex == i;
             WorldStation freeStation = (s.station != null || (openCraftingStationPos != null && s.recipe.isCraftingRecipe()))
                     ? findFreeCompatibleStation(s, feet)
                     : null;
-            if (s.station != null && freeStation == null) continue;
+            if (s.station != null && freeStation == null) {
+                if (recorder != null) recorder.choice(i, "NO_STATION", null);
+                if (isOpenCraft) {
+                    views.add(new SchedulingSnapshot.PendingStageView(
+                            i, s, true, true, null, 1, true, false, true, false, "",
+                            Map.of(), s.recipe.durationTicks, 0L, 0L, 0, bucketSlotGrowth(s),
+                            false, -1, -1800.0D, true));
+                    includedOpenCraft = true;
+                }
+                continue;
+            }
             int parallel = 1;
+            String blockReason = "";
             if (freeStation != null && s.recipe.isMachineRecipe() && powerBudget != null) {
                 var group = freeStation.type == StationType.GT_MULTIBLOCK && !runningStages.isEmpty()
                         && ProductionLineStore.get().findSingleMachineProxy(freeStation.pos) == null
@@ -4242,6 +4360,11 @@ public final class ProductionJob {
                 if (!GtMachineInspector.canDispatchWithinPowerBudget(
                         runningSteamLt, candSteamLt, powerBudget.activeSteamGenLt, powerBudget.ratedSteamGenLt,
                         runningEuT, candEuT, powerBudget.ratedEuGenPerTick, powerBudget.totalStoredEu)) {
+                    if (recorder != null) recorder.choice(i, "POWER_BUDGET",
+                            ProductionSnapshot.fields("steam", candSteamLt, "eu", candEuT,
+                                    "runningSteam", runningSteamLt, "runningEu", runningEuT,
+                                    "activeSteam", powerBudget.activeSteamGenLt, "ratedSteam", powerBudget.ratedSteamGenLt,
+                                    "ratedEu", powerBudget.ratedEuGenPerTick, "storedEu", powerBudget.totalStoredEu));
                     if (powerWait == null) {
                         long steam = powerBudget.activeSteamGenLt > 0 ? powerBudget.activeSteamGenLt : powerBudget.ratedSteamGenLt;
                         long eu = powerBudget.ratedEuGenPerTick;
@@ -4251,32 +4374,43 @@ public final class ProductionJob {
                                 steamLimited ? steam : eu + (powerBudget.totalStoredEu >= 32768L ? eu / 2 : 0),
                                 steamLimited ? "L/t" : "EU/t");
                     }
-                    continue;
-                }
-                if (candSteamLt > 0 && runningSteamLt > 0 && freeStation.type == StationType.GT_SINGLEBLOCK) {
+                    blockReason = "POWER_BUDGET";
+                } else if (candSteamLt > 0 && runningSteamLt > 0 && freeStation.type == StationType.GT_SINGLEBLOCK) {
                     int liveBuf = GtMachineInspector.readLiveSteamBufferLt(mc.theWorld, freeStation.pos);
                     if (liveBuf >= 0 && liveBuf < 12000) {
+                        if (recorder != null) recorder.choice(i, "STEAM_BUFFER", liveBuf);
                         if (powerWait == null) powerWait = new TaskReport(TaskReport.State.WAITING, JobReports.target(plan),
                                 TaskReport.stage(s, plan.stages.size(), freeStation),
                                 RtsI18n.zhEn("蒸汽缓存 ", "Steam buffer ") + liveBuf + " / 12000 L",
                                 RtsI18n.zhEn("等待蒸汽补充，检查锅炉、管道和阀门", "Check boiler, pipes and valves"),
                                 RtsI18n.zhEn("并行投料暂缓", "Parallel load deferred"));
-                        continue;
+                        blockReason = "STEAM_BUFFER";
                     }
                 }
             }
+            if (!blockReason.isEmpty()) {
+                // 仅在粘性连续取物工序被功率暂缓时仍保留只读视图供 CONTINUE_FETCH 决策，其余直接跳过
+                if (i == stickyFetchStageIdx && !isAnyToolLocked(s.requiredTools)
+                        && hasInputsPhysicallyAvailable(totalAvail, s)) {
+                    views.add(new SchedulingSnapshot.PendingStageView(
+                            i, s, true, true, freeStation, parallel, false, false, true, true, blockReason,
+                            Map.of(), s.recipe.durationTicks, 0L, 0L, 0, bucketSlotGrowth(s),
+                            false, plan.dependencyLayer(i), 0.0D, false));
+                }
+                continue;
+            }
             if (s.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT && s.station != null) {
-                // 解析下游浇铸站点绑定的目标冶炼炉，且仅当存在独立（非自身下游）工序即将消耗冲突液体时才暂缓投炉；
-                // 若属无人认领的历史冲突残液则直接放行，交由 launchParallelSmelteryMelts 自动派发排液口抽空
                 BlockPos3 targetSmeltery = SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(plan, s);
                 BlockPos3 smPos = targetSmeltery != null ? targetSmeltery : s.station.pos;
                 TileEntity smTe = mc.theWorld.getTileEntity(smPos.x, smPos.y, smPos.z);
                 int cap = TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
-                if (countCurrentlyMeltingItemsOn(smPos) >= cap) continue;
+                if (countCurrentlyMeltingItemsOn(smPos) >= cap) {
+                    if (recorder != null) recorder.choice(i, "SMELTERY_FULL", null);
+                    continue;
+                }
                 String sFluid = s.recipe.primaryOutput.getSmelteryFluidName();
                 String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
                 Map<String, Integer> curSmelteryFluids = TinkersRecipeBridge.smelteryAmounts(smTe);
-                // 收集同一冶炼炉上仍在加热熔化中的波次流体，仅在存在独立（非当前工序自身下游）冲突工作时才暂缓派发
                 Set<String> activeWaveFluids = new HashSet<>();
                 for (ActiveSmelteryMelt am : activeSmelteryMelts.values()) {
                     if (am.waveMelting && smPos.equals(am.smelteryPos) && am.fluidName != null) {
@@ -4290,11 +4424,15 @@ public final class ProductionJob {
                 if (!possible.isEmpty() && SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
                         plan, completedStages, activeWaveFluids, curSmelteryFluids.keySet(), smPos, s.stageIndex,
                         sFluid, sAllowed, possible)) {
+                    if (recorder != null) recorder.choice(i, "ALLOY_CONFLICT", null);
                     continue;
                 }
             }
-            if (isAnyToolLocked(s.requiredTools)) continue;
-            if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
+            if (isAnyToolLocked(s.requiredTools)) {
+                if (recorder != null) recorder.choice(i, "TOOL_LOCKED", null);
+                continue;
+            }
+            if (!hasInputsPhysicallyAvailable(totalAvail, s, recorder)) continue;
 
             boolean isBoot = isBootstrapStage(s);
             boolean isMb = freeStation != null && freeStation.type == StationType.GT_MULTIBLOCK;
@@ -4309,7 +4447,6 @@ public final class ProductionJob {
             long cpTicks = plan.criticalPathTicks(s.stageIndex, estTicks);
             double dist = (freeStation != null && !usesOpenCraft) ? Math.sqrt(freeStation.pos.distSq(feet)) : 0.0;
 
-            // 关键路径优先评分 + 粘性多箱连续取物与已打开工作站连续复用：
             double criticalPathBonus = cpTicks * 0.25 + estTicks * 0.35;
             double score = (isBoot ? -1600.0 : 0.0)
                     - criticalPathBonus
@@ -4322,26 +4459,47 @@ public final class ProductionJob {
                     + (alreadyInHand ? -220.0 : 0.0)
                     + i * 0.25
                     + dist * 1.2;
+            int growth = bucketSlotGrowth(s);
             int bucketPriority = 0;
             if (useBucketsFirst) {
-                int growth = bucketSlotGrowth(s);
                 if (growth < 0 && alreadyInHand) bucketPriority = -1;
                 else if (growth > 0) bucketPriority = 1;
             }
             boolean urgentSupply = isBoot || lowOnEmptyCells && consumesFluid;
             int layer = urgentSupply || isSticky || usesOpenCraft ? -1 : plan.dependencyLayer(i);
-            boolean canStart = alreadyInHand || s.runsIndependently() && cpTicks >= StagePriority.LONG_OPERATION
+            boolean canStream = s.runsIndependently() && cpTicks >= StagePriority.LONG_OPERATION
                     && canStreamCarriedWaveNow(mc, playerInv, s, null);
+            boolean canStart = alreadyInHand || canStream;
             var priority = StagePriority.pending(plan, s, estTicks, canStart, bucketPriority, urgentSupply, layer, score);
-            pending.consider(s, priority);
+            if (recorder != null) recorder.choice(i, "CANDIDATE", ProductionSnapshot.fields(
+                    "station", freeStation == null ? null : ProductionSnapshot.pos(freeStation.pos),
+                    "priority", ProductionSnapshot.fields("bucketOrder", priority.bucketOrder(), "essential", priority.essential(),
+                            "canLoadNow", priority.canLoadNow(), "branchTicks", priority.branchTicks(),
+                            "machineTicks", priority.machineTicks(), "layer", priority.layer(), "cost", priority.cost()),
+                    "estimatedTicks", estTicks, "parallel", parallel));
+            views.add(new SchedulingSnapshot.PendingStageView(
+                    i, s, true, true, freeStation, parallel, alreadyInHand, canStream, true, false, "",
+                    Map.of(), estTicks, priority.branchTicks(), priority.machineTicks(),
+                    priority.bucketOrder(), growth, priority.essential(), priority.layer(),
+                    priority.cost(), isOpenCraft));
+            if (isOpenCraft) includedOpenCraft = true;
         }
-        return pending;
+        if (openCraftStage != null && !includedOpenCraft) {
+            views.add(new SchedulingSnapshot.PendingStageView(
+                    openCraftStage.stageIndex, openCraftStage, true, true, openCraftStage.station, 1,
+                    true, false, true, false, "", Map.of(), openCraftStage.recipe.durationTicks,
+                    0L, 0L, 0, bucketSlotGrowth(openCraftStage), false, -1, -1800.0D, true));
+        }
+        return views;
     }
 
     private WorldStation findFreeCompatibleStation(ProductionPlan.PlannedStage stage, BlockPos3 feet) {
         var wait = supplyWaits.get(stage.stageIndex);
         if (wait != null) {
-            if (wait.until > jobTick) return null;
+            if (wait.until > jobTick) {
+                if (recorder != null) recorder.choice(stage.stageIndex, "SUPPLY_COOLDOWN", wait.until);
+                return null;
+            }
             supplyWaits.remove(stage.stageIndex);
         }
         return dispatch.findFree(stage, feet, openCraftingStationPos);
@@ -4355,8 +4513,11 @@ public final class ProductionJob {
         }
         if (getRunningMachineCount() < MAX_CONCURRENT_MACHINES) {
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-            ProductionPlan.PlannedStage p = choosePending(mc, feet, false, new DispatchStock()).first;
-            return p != null && p.stageIndex != excludeStageIdx;
+            for (SchedulingSnapshot.PendingStageView v : collectReadyPendingViews(mc, feet, null, new DispatchStock())) {
+                if (v.stageIndex() != excludeStageIdx && !v.blockedByPowerOrTool()) {
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -4496,16 +4657,31 @@ public final class ProductionJob {
     }
 
     private boolean hasInputsPhysicallyAvailable(Map<ItemKey, Integer> totalAvail, ProductionPlan.PlannedStage s) {
+        return hasInputsPhysicallyAvailable(totalAvail, s, null);
+    }
+
+    private boolean hasInputsPhysicallyAvailable(Map<ItemKey, Integer> totalAvail, ProductionPlan.PlannedStage s,
+                                               ProductionRecorder decision) {
         // 匠魂冶炼炉内的合金会在两种熔融金属进入炉缸的瞬间自动混合生成；
         // 一旦目标合金流体已存在于冶炼炉中，立即放行合金校验工序。
         if (s.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY
                 && StorageCapacity.countMatching(totalAvail, s.recipe.primaryOutput) >= s.expectedOutputCount) {
             return true;
         }
-        return StageSupplies.deficits(totalAvail, requirements(s, Scope.TOTAL), s).isEmpty();
+        var missing = StageSupplies.deficits(totalAvail, requirements(s, Scope.TOTAL), s);
+        if (decision != null && !missing.isEmpty()) decision.guard(() ->
+                decision.choice(s.stageIndex, "MISSING_INPUTS", ProductionSnapshot.amounts(missing)));
+        return missing.isEmpty();
+    }
+
+    void closeRecording(Minecraft mc, String outcome) {
+        if (recorder == null) return;
+        recorder.guard(() -> recorder.checkpoint(mc, completedStages, runningStages, true));
+        recorder.finish(outcome, null);
     }
 
     public void cancel(Minecraft mc) {
+        closeRecording(mc, "CANCELED");
         cursorReturn = null;
         if (activeStep != null) {
             activeStep.cancel(mc);
@@ -4848,6 +5024,7 @@ public final class ProductionJob {
         var deficits = StageSupplies.deficits(inv, required, stage);
         FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficits);
         supplies.addStationSupplies(mc, stage, deficits);
+        if (recorder != null) recorder.guard(() -> recorder.supplies(stage.stageIndex, deficits));
         return buildBatchFetchFromDeficits(mc, inv, deficits, stage.stageIndex);
     }
 
@@ -5731,6 +5908,235 @@ public final class ProductionJob {
     }
 
     // 机器扫描半径可能大于仓储半径。走到远处合成站后，先核对开工地点的库存，再判定缺料。
+    private static final long MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD = 70L;
+
+    private record SnapshotContext(
+            SchedulingSnapshot snapshot,
+            Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap,
+            Map<ItemKey, Integer> globalSolidReserve,
+            StorageDepositAction previewDeposit
+    ) {}
+
+    /**
+     * 统一构建主调度闭环所需的纯只读 {@link SchedulingSnapshot}（零副作用）：
+     * <ol>
+     *   <li>采集所有运行中机器视图（若存在需立即释放输出的机器则短路，避免无谓扫描仓储与电网）；</li>
+     *   <li>采集所有前置已完成的就绪工序视图及匠魂冶炼炉补投状态；</li>
+     *   <li>仅在所有前沿都在等机器且空档充裕（{@code >= 70 tick}）时按需采集未预留箱存与下游静态缺口供闲时备料。</li>
+     * </ol>
+     */
+    private boolean usesUnifiedPlanner() {
+        return scheduler instanceof com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner
+                || scheduler instanceof OrToolsJobScheduler;
+    }
+
+    /** 汇总当前订单所有未完成工序涉及的固体非热物品/工具键，用于按需裁剪喂给规划器的箱存快照。 */
+    private Set<ItemKey> collectOrderRelevantSolidKeys() {
+        Set<ItemKey> keys = new LinkedHashSet<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+                ItemKey k = e.getKey();
+                if (k != null && e.getValue() != null && e.getValue() > 0
+                        && !k.isFluid() && !k.isSmelteryFluid()
+                        && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
+                    keys.add(k);
+                }
+            }
+            for (ItemKey tool : s.requiredTools) {
+                if (tool != null && !tool.isFluid() && !tool.isSmelteryFluid()
+                        && !fetchOnlyForCurrentStage(tool) && !HotItemSafetyHelper.isHotKey(tool)) {
+                    keys.add(tool);
+                }
+            }
+        }
+        return keys;
+    }
+
+    /** 从全部未预留箱存中仅保留包含本订单相关固体物料的箱子与对应条目，保证快照轻量且精准。 */
+    private static Map<BlockPos3, Map<ItemKey, Integer>> filterOrderRelevantChestSnapshots(
+            Map<BlockPos3, Map<ItemKey, Integer>> unreservedChests,
+            Set<ItemKey> relevantKeys) {
+        if (unreservedChests == null || unreservedChests.isEmpty() || relevantKeys == null || relevantKeys.isEmpty()) {
+            return Map.of();
+        }
+        Map<BlockPos3, Map<ItemKey, Integer>> filtered = new LinkedHashMap<>();
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : unreservedChests.entrySet()) {
+            BlockPos3 pos = entry.getKey();
+            Map<ItemKey, Integer> stock = entry.getValue();
+            if (pos == null || stock == null || stock.isEmpty()) continue;
+            Map<ItemKey, Integer> kept = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> item : stock.entrySet()) {
+                ItemKey k = item.getKey();
+                Integer qty = item.getValue();
+                if (k == null || qty == null || qty <= 0 || k.isFluid() || k.isSmelteryFluid()) continue;
+                for (ItemKey want : relevantKeys) {
+                    if (k.matches(want) || want.matches(k)) {
+                        kept.put(k, qty);
+                        break;
+                    }
+                }
+            }
+            if (!kept.isEmpty()) {
+                filtered.put(pos, kept);
+            }
+        }
+        return filtered;
+    }
+
+    private SnapshotContext buildSchedulingSnapshot(Minecraft mc,
+                                                    BlockPos3 feet,
+                                                    int freeSlots,
+                                                    ProductionPlan.PlannedStage openCraftStage,
+                                                    DispatchStock stock) {
+        RunningSnapshotResult runningResult = collectRunningMachineViews(mc, feet, stock);
+        int runningCount = getRunningMachineCount();
+        int emptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
+        int ufcTarget = cellTarget();
+
+        Set<Integer> completedSet = collectCompletedStageIndices();
+        if (runningResult.hasReleaseOutput) {
+            SchedulingSnapshot snap = new SchedulingSnapshot(
+                    plan, jobTick, feet, freeSlots, runningCount, MAX_CONCURRENT_MACHINES,
+                    pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
+                    openCraftingStationPos, stickyFetchStageIdx, -1, null, false,
+                    Map.of(), Map.of(), Map.of(), runningResult.views, List.of(),
+                    null, 0, completedSet);
+            return new SnapshotContext(snap, Map.of(), Map.of(), null);
+        }
+
+        boolean canDispatch = !pauseNewDispatches && runningCount < MAX_CONCURRENT_MACHINES;
+        List<SchedulingSnapshot.PendingStageView> pendingViews = new ArrayList<>();
+        if (canDispatch) {
+            pendingViews.addAll(collectReadyPendingViews(mc, feet, openCraftStage, stock));
+        } else if (openCraftStage != null && !pauseNewDispatches) {
+            pendingViews.add(new SchedulingSnapshot.PendingStageView(
+                    openCraftStage.stageIndex, openCraftStage, true, true, openCraftStage.station, 1,
+                    true, false, true, false, "", Map.of(), openCraftStage.recipe.durationTicks,
+                    0L, 0L, 0, bucketSlotGrowth(openCraftStage), false, -1, -1800.0D, true));
+        }
+
+        int readySmelteryIdx = -1;
+        BlockPos3 readySmelteryPos = null;
+        if (!pauseNewDispatches && !activeSmelteryMelts.isEmpty()) {
+            for (ActiveSmelteryMelt melt : activeSmelteryMelts.values()) {
+                if (!melt.waveMelting && melt.itemsLoadedTotal < melt.stage.batches) {
+                    readySmelteryIdx = melt.stage.stageIndex;
+                    readySmelteryPos = melt.smelteryPos;
+                    break;
+                }
+            }
+        }
+
+        boolean hasAnyReadyPending = !pendingViews.isEmpty();
+        boolean idlePrepareAheadWindow = !pauseNewDispatches && !runningStages.isEmpty()
+                && !runningResult.hasAnyReadyVisit && !hasAnyReadyPending && readySmelteryIdx < 0
+                && freeSlots >= SupplyBatchPlanner.MIN_FREE_SLOTS_FOR_PREPARE_AHEAD
+                && runningResult.minTicksUntilMachineDue >= MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD
+                && HotItemSafetyHelper.unprotectedHotSlots(mc).isEmpty();
+        boolean wantChestSnapshot = !pauseNewDispatches && (usesUnifiedPlanner() || idlePrepareAheadWindow);
+
+        boolean allowPrepareAhead = false;
+        Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = Map.of();
+        Map<ItemKey, Integer> globalSolidReserve = Map.of();
+        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = Map.of();
+        Map<ItemKey, Integer> playerInv = Map.of();
+
+        if (wantChestSnapshot) {
+            playerInv = reservations.playerStock(mc);
+            Set<ItemKey> relevantKeys = collectOrderRelevantSolidKeys();
+            if (!relevantKeys.isEmpty()) {
+                rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
+                if (!rawChestSnap.isEmpty()) {
+                    globalSolidReserve = FluidContainerReservationPolicy
+                            .computeLocalSolidReservationsAfterElsewhereStock(reservations.reservedSolidItems(), playerInv);
+                    Map<BlockPos3, Map<ItemKey, Integer>> unreserved = FluidContainerReservationPolicy
+                            .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
+                    chestSnap = filterOrderRelevantChestSnapshots(unreserved, relevantKeys);
+                }
+            }
+            if (idlePrepareAheadWindow && !chestSnap.isEmpty()) {
+                for (int i = 0; i < plan.stages.size(); i++) {
+                    if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+                    ProductionPlan.PlannedStage s = plan.stages.get(i);
+                    if (areDependenciesComplete(s)) continue;
+                    boolean depsRunningOrDone = true;
+                    for (int dep : s.dependsOn) {
+                        if (dep >= 0 && dep < completedStages.length
+                                && !completedStages[dep] && !runningStages.containsKey(dep)) {
+                            depsRunningOrDone = false;
+                            break;
+                        }
+                    }
+                    Map<ItemKey, Integer> stageInv = reservations.playerStockForStage(mc, s);
+                    Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
+                    StageSupplies.deficits(stageInv, requirements(s, Scope.FETCH), s).forEach((k, v) -> {
+                        if (k != null && v != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()
+                                && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
+                            deficits.put(k, v);
+                        }
+                    });
+                    if (deficits.isEmpty()) continue;
+                    pendingViews.add(new SchedulingSnapshot.PendingStageView(
+                            i, s, false, depsRunningOrDone, null, 1, false, false, false, false, "",
+                            deficits, s.recipe.durationTicks, plan.getCriticalPathTicks(i), 0L,
+                            0, 0, false, plan.dependencyLayer(i), 0.0D, false));
+                }
+                allowPrepareAhead = true;
+            }
+        }
+
+        StorageDepositAction previewDeposit = null;
+        BlockPos3 depositChestPos = null;
+        int depositableBagSlots = 0;
+        if (usesUnifiedPlanner() && !pauseNewDispatches && freeSlots <= 8
+                && jobTick - lastDepositZeroTick >= 100L) {
+            Map<ItemKey, Integer> upcomingKeep = collectUpcomingOrderKeepMap();
+            previewDeposit = createStorageDepositIfNeeded(
+                    mc, null, upcomingKeep, Math.min(12, freeSlots + 6));
+            if (previewDeposit != null && previewDeposit.getChestPos() != null) {
+                depositChestPos = previewDeposit.getChestPos();
+                depositableBagSlots = Math.max(1, previewDeposit.getTargetFreeSlots() - freeSlots);
+            }
+        }
+
+        SchedulingSnapshot snap = new SchedulingSnapshot(
+                plan, jobTick, feet, freeSlots, runningCount, MAX_CONCURRENT_MACHINES,
+                pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
+                openCraftingStationPos, stickyFetchStageIdx, readySmelteryIdx, readySmelteryPos,
+                allowPrepareAhead, playerInv, playerInv, chestSnap, runningResult.views, pendingViews,
+                depositChestPos, depositableBagSlots, completedSet);
+        return new SnapshotContext(snap, rawChestSnap, globalSolidReserve, previewDeposit);
+    }
+
+    /** 汇总当前订单真实已完成的工序索引集合，避免规划器靠活跃/待执行补集反推导致同机占用工序被误判为已完成。 */
+    private Set<Integer> collectCompletedStageIndices() {
+        Set<Integer> done = new LinkedHashSet<>();
+        for (int i = 0; i < completedStages.length; i++) {
+            if (completedStages[i]) done.add(i);
+        }
+        return Collections.unmodifiableSet(done);
+    }
+
+    /** 汇总全部未完成工序的原料与工具键，供规划期主动卸货预检使用（确保只卸非订单杂物/多余容器，不引发取存乒乓）。 */
+    private Map<ItemKey, Integer> collectUpcomingOrderKeepMap() {
+        Map<ItemKey, Integer> keep = new LinkedHashMap<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage ps = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> e : ps.consumedInputs.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    keep.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+            for (ItemKey tool : ps.requiredTools) {
+                if (tool != null) keep.putIfAbsent(tool, 1);
+            }
+        }
+        return keep;
+    }
+
     private boolean tryReturnForSupplies(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (supplyOrigin == null || supplyOrigin.equals(feet) || lastSupplyReturnProgress == completedCount) return false;
@@ -5887,142 +6293,55 @@ public final class ProductionJob {
      *   <li>完工回收阶段保留开局前本就存在的常备流体及外部管道持续补入的流体，仅回收本轮任务自行倒入且超出常备基线的有限盈余。</li>
      * </ul>
      */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy}。 */
     public static final class PipedInputFluidPolicy {
         private PipedInputFluidPolicy() {}
 
-        /**
-         * 为绑定在指定空闲单方块机器 {@code stationPos} 上的单个待启动阶段分配可抵扣的常备输入流体毫桶数，
-         * 并实时扣减该机器剩余可分配储量；若遇到异种流体冲突则标记该机器禁止后续阶段透支。
-         */
         public static Map<String, Integer> allocateStageCreditsForStation(
                 Map<BlockPos3, Map<String, Integer>> availableByStationFluid,
-                Set<BlockPos3> taintedConflictStations,
-                BlockPos3 stationPos,
-                Map<String, Integer> stageFluidNeeds) {
-            if (availableByStationFluid == null || stationPos == null
-                    || stageFluidNeeds == null || stageFluidNeeds.isEmpty()) {
-                return Collections.emptyMap();
-            }
-            if (taintedConflictStations != null && taintedConflictStations.contains(stationPos)) {
-                return Collections.emptyMap();
-            }
-            Map<String, Integer> tankMap = availableByStationFluid.get(stationPos);
-            if (tankMap == null || tankMap.isEmpty()) {
-                return Collections.emptyMap();
-            }
-            Map<String, Integer> allocated = new LinkedHashMap<>();
-            for (Map.Entry<String, Integer> req : stageFluidNeeds.entrySet()) {
-                String rawName = req.getKey();
-                int needMb = req.getValue() != null ? req.getValue() : 0;
-                if (rawName == null || rawName.trim().isEmpty() || needMb <= 0) continue;
-                String norm = rawName.trim().toLowerCase(Locale.ROOT);
-                boolean hasForeignFluid = false;
-                for (Map.Entry<String, Integer> te : tankMap.entrySet()) {
-                    if (te.getValue() != null && te.getValue() > 0 && !norm.equals(te.getKey())) {
-                        hasForeignFluid = true;
-                        break;
-                    }
-                }
-                if (hasForeignFluid) {
-                    if (taintedConflictStations != null) {
-                        taintedConflictStations.add(stationPos);
-                    }
-                    return Collections.emptyMap();
-                }
-                int avail = Math.max(0, tankMap.getOrDefault(norm, 0));
-                if (avail > 0) {
-                    int credit = Math.min(needMb, avail);
-                    tankMap.put(norm, avail - credit);
-                    allocated.put(norm, credit);
-                }
-            }
-            return allocated;
+                Set<BlockPos3> taintedConflictStations, BlockPos3 stationPos, Map<String, Integer> stageFluidNeeds) {
+            return com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy.allocateStageCreditsForStation(
+                    availableByStationFluid, taintedConflictStations, stationPos, stageFluidNeeds);
         }
 
-        /**
-         * 判断机器工序完工进入 {@code RETRIEVE_AND_CLEANUP} 时是否应保留输入流体槽内的当前流体而不抽空：
-         * <ul>
-         *   <li>{@code pouredByThisRunMb <= 0}：本轮从未向该槽倾倒过流体，属开局常备或外部管道自动注入资产，必须保留；</li>
-         *   <li>{@code curTankMb <= initialStandingMb}：剩余液量未超过本轮开局前的常备基线，必须保留；</li>
-         *   <li>{@code curTankMb > initialStandingMb + pouredByThisRunMb}：运行期间液量超出“初始基线+本轮倾倒量”，证明外部供液管线正持续注入，严禁逆向抽水对抗管线；</li>
-         *   <li>其余情形（{@code initialStandingMb < curTankMb <= initialStandingMb + pouredByThisRunMb}）：确系本轮容器超额倒入的有限残液（如向空流体固化机倒入 1000L 熔融钢剩余 424L），返回 {@code false} 正常抽回空单元。</li>
-         * </ul>
-         */
-        public static boolean shouldRetainInputTankFluidOnCleanup(int curTankMb,
-                                                                  int initialStandingMb,
-                                                                  int pouredByThisRunMb) {
-            if (curTankMb <= 0) {
-                return true;
-            }
-            if (pouredByThisRunMb <= 0) {
-                return true;
-            }
-            int safeInitial = Math.max(0, initialStandingMb);
-            if (curTankMb <= safeInitial) {
-                return true;
-            }
-            return (long) curTankMb > (long) safeInitial + (long) pouredByThisRunMb;
+        public static boolean shouldRetainInputTankFluidOnCleanup(int curTankMb, int initialStandingMb, int pouredByThisRunMb) {
+            return com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy.shouldRetainInputTankFluidOnCleanup(
+                    curTankMb, initialStandingMb, pouredByThisRunMb);
         }
     }
 
-    /**
-     * 处理熔炉后台挂起、烧制结束或超时后的恢复，以及 F6 手动暂停。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy}。 */
     public static final class FurnaceSuspendPolicy {
-        public static final int MIN_SUSPEND_REMAINING_TICKS = 60;
-        public static final int IDLE_WAIT_CONFIRM_TICKS = 5;
-        /** 解除挂起后的保护宽限期（200 tick = 10 秒），在此期间禁止重复触发熔炉自动挂起。 */
-        public static final int POST_RESUME_GRACE_TICKS = 200;
-        /** 预估烧制剩余时间归零后允许继续维持挂起态的最大核验等待 tick（60 tick = 3 秒）。 */
-        public static final int MAX_OVERTIME_VERIFY_TICKS = 60;
+        public static final int MIN_SUSPEND_REMAINING_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.MIN_SUSPEND_REMAINING_TICKS;
+        public static final int IDLE_WAIT_CONFIRM_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.IDLE_WAIT_CONFIRM_TICKS;
+        public static final int POST_RESUME_GRACE_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.POST_RESUME_GRACE_TICKS;
+        public static final int MAX_OVERTIME_VERIFY_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
 
         private FurnaceSuspendPolicy() {}
 
-        public static boolean shouldAutoSuspendForFurnace(boolean hasActiveStep,
-                                                          boolean hasRunningFurnaceOrSmelter,
-                                                          long maxRemainingTicks,
-                                                          int idleWaitTicks) {
-            return !hasActiveStep && hasRunningFurnaceOrSmelter
-                    && maxRemainingTicks >= MIN_SUSPEND_REMAINING_TICKS
-                    && idleWaitTicks >= IDLE_WAIT_CONFIRM_TICKS;
+        public static boolean shouldAutoSuspendForFurnace(boolean hasActiveStep, boolean hasRunningFurnaceOrSmelter,
+                                                          long maxRemainingTicks, int idleWaitTicks) {
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoSuspendForFurnace(
+                    hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks);
         }
 
-        /**
-         * 会话级自动挂起门控：当自动化看门狗锁定（{@code watchLockedAutomation}）或刚恢复尚处于宽限期时，
-         * 一律禁止进入熔炉挂起，确保无人值守测试与刚唤醒后的收料流程连续推进。
-         */
-        public static boolean shouldAutoSuspendSession(boolean hasActiveStep,
-                                                       boolean hasRunningFurnaceOrSmelter,
-                                                       long maxRemainingTicks,
-                                                       int idleWaitTicks,
-                                                       boolean watchLockedAutomation,
-                                                       int postResumeGraceTicks) {
-            if (watchLockedAutomation || postResumeGraceTicks > 0) {
-                return false;
-            }
-            return shouldAutoSuspendForFurnace(hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks);
+        public static boolean shouldAutoSuspendSession(boolean hasActiveStep, boolean hasRunningFurnaceOrSmelter,
+                                                       long maxRemainingTicks, int idleWaitTicks,
+                                                       boolean watchLockedAutomation, int postResumeGraceTicks) {
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoSuspendSession(
+                    hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks,
+                    watchLockedAutomation, postResumeGraceTicks);
         }
 
         public static boolean isCookingComplete(boolean hasAnyStillWorking) {
-            return !hasAnyStillWorking;
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.isCookingComplete(hasAnyStillWorking);
         }
 
-        /**
-         * 判断处于熔炉自动挂起态（非用户 F6 手动暂停）的任务是否应当立即自动唤醒：
-         * 所有机器均已停止工作，或预估烧制时间已归零且超时满 {@link #MAX_OVERTIME_VERIFY_TICKS} 时立即自动恢复以开窗核验产物。
-         */
-        public static boolean shouldAutoResumeSuspendedFurnace(boolean userPaused,
-                                                               boolean furnaceSuspended,
-                                                               boolean anyStillWorking,
-                                                               long maxRemainingTicks,
+        public static boolean shouldAutoResumeSuspendedFurnace(boolean userPaused, boolean furnaceSuspended,
+                                                               boolean anyStillWorking, long maxRemainingTicks,
                                                                int overtimeSuspendedTicks) {
-            if (userPaused || !furnaceSuspended) {
-                return false;
-            }
-            if (isCookingComplete(anyStillWorking)) {
-                return true;
-            }
-            return maxRemainingTicks <= 0L && overtimeSuspendedTicks >= MAX_OVERTIME_VERIFY_TICKS;
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+                    userPaused, furnaceSuspended, anyStillWorking, maxRemainingTicks, overtimeSuspendedTicks);
         }
     }
 
@@ -6160,164 +6479,101 @@ public final class ProductionJob {
      *       无缝支持 {@code 16,000L..64,000L+} 不可堆叠流体桶的分波次流式补液！</li>
      * </ul>
      */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy}。 */
     public static final class FetchCapacityPolicy {
-        /** 单趟取物后必须保留的最低空闲主背包槽位数（供机器退回空桶/副产物周转）。 */
-        public static final int MIN_SPARE_INV_SLOTS_AFTER_FETCH = 2;
-        /** 可分波次流式投料的机器/补料工序单波次输入槽位估算上限。 */
-        public static final int MAX_SINGLE_WAVE_INPUT_SLOTS = 12;
+        public static final int MIN_SPARE_INV_SLOTS_AFTER_FETCH = com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+        public static final int MAX_SINGLE_WAVE_INPUT_SLOTS = com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.MAX_SINGLE_WAVE_INPUT_SLOTS;
 
         private FetchCapacityPolicy() {}
 
-        /** 根据当前有效空闲槽位、可合并半组余量、真实容器堆叠上限与首波最低批量门槛，裁算本趟允许提取的最大物料/流体量。 */
-        public static int computeMaxFetchAmountForTrip(int requestedAmount,
-                                                       int effectiveFreeInvSlots,
-                                                       int containerMaxStackSize,
-                                                       int perContainerAmount,
-                                                       int mergeableExistingSpaceInInv,
-                                                       int alreadyCarriedAmount,
+        public static int computeMaxFetchAmountForTrip(int requestedAmount, int effectiveFreeInvSlots,
+                                                       int containerMaxStackSize, int perContainerAmount,
+                                                       int mergeableExistingSpaceInInv, int alreadyCarriedAmount,
                                                        int singleBatchMinAmount) {
-            if (requestedAmount <= 0) {
-                return 0;
-            }
-            int safeStack = Math.max(1, containerMaxStackSize);
-            int safeUnit = Math.max(1, perContainerAmount);
-            int safeMerge = Math.max(0, mergeableExistingSpaceInInv);
-            int safeMinBatch = Math.max(1, singleBatchMinAmount);
-            int usableEmptySlots = Math.max(0, effectiveFreeInvSlots - MIN_SPARE_INV_SLOTS_AFTER_FETCH);
-            long maxItems = (long) usableEmptySlots * (long) safeStack + (long) safeMerge;
-            if (maxItems <= 0L) {
-                // 若随身已够至少 1 批机器输入，本轮不再强挤最后 2 格安全余量，立即放行去机器倾倒首波
-                if (alreadyCarriedAmount >= safeMinBatch) {
-                    return 0;
-                }
-                if (effectiveFreeInvSlots <= 0) {
-                    return 0;
-                }
-                // 尚未凑够首波最低 1 批且仍有空槽时，紧急借用至仅留 1 格兜底以打破启动饥饿
-                int emergencySlots = Math.max(1, effectiveFreeInvSlots - 1);
-                maxItems = (long) emergencySlots * (long) safeStack;
-            }
-            long maxAmount = Math.min((long) Integer.MAX_VALUE, maxItems * (long) safeUnit);
-            return (int) Math.min((long) requestedAmount, maxAmount);
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+                    requestedAmount, effectiveFreeInvSlots, containerMaxStackSize, perContainerAmount,
+                    mergeableExistingSpaceInInv, alreadyCarriedAmount, singleBatchMinAmount);
         }
 
-        /** 对支持多波次流式装填的机器/收取补料工序，将单次前置腾槽需求封顶在 {@link #MAX_SINGLE_WAVE_INPUT_SLOTS} 格。 */
         public static int clampSingleWaveSlotEstimate(int rawEstimatedSlots, boolean streamableMachineOrCollect) {
-            int safeRaw = Math.max(0, rawEstimatedSlots);
-            if (!streamableMachineOrCollect) {
-                return safeRaw;
-            }
-            return Math.min(MAX_SINGLE_WAVE_INPUT_SLOTS, safeRaw);
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.clampSingleWaveSlotEstimate(
+                    rawEstimatedSlots, streamableMachineOrCollect);
         }
 
-        /** 判断当前随身携带的部分输入波次是否已满足机器流式先行启动条件（工具齐全且每种原料均已集齐至少 1 批）。 */
-        public static boolean canStreamPartialWaveToMachine(boolean isMachineRecipe,
-                                                            boolean allToolsCarried,
-                                                            boolean atLeastOneBatchCarried,
-                                                            boolean allRemainingDeficitsSlotCapped) {
-            return isMachineRecipe && allToolsCarried && atLeastOneBatchCarried && allRemainingDeficitsSlotCapped;
+        public static boolean canStreamPartialWaveToMachine(boolean isMachineRecipe, boolean allToolsCarried,
+                                                            boolean atLeastOneBatchCarried, boolean allRemainingDeficitsSlotCapped) {
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.canStreamPartialWaveToMachine(
+                    isMachineRecipe, allToolsCarried, atLeastOneBatchCarried, allRemainingDeficitsSlotCapped);
         }
     }
 
-    /**
-     * 背包和箱子都没有空格时，先检查能否合并已有的物品堆。
-     * 无法腾出空间且缺少启动材料时报告满仓，避免到达机器后才发现缺料。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy}。 */
     public static final class StorageFullGuardPolicy {
         private StorageFullGuardPolicy() {}
 
-        /** 终端一次只送到一个箱子。没有空槽时，半组余量至少要能放下本次整叠。 */
         public static int terminalDepositSlots(int free, int matchingCount, int limit, int requested) {
-            if (requested <= 0) return 0;
-            if (free != 0) return Math.max(1, free);
-            return computePartialStackMergeRoom(matchingCount, limit) >= requested ? 1 : 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.terminalDepositSlots(
+                    free, matchingCount, limit, requested);
         }
 
         public static boolean tryNextDepositChest(boolean noFittingSlot, int attemptsWithoutTransfer) {
-            return noFittingSlot || attemptsWithoutTransfer > 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.tryNextDepositChest(
+                    noFittingSlot, attemptsWithoutTransfer);
         }
 
         public static int depositTarget(int freeSlots, int evictableSlots, int requiredFreeSlots) {
-            return Math.min(freeSlots + evictableSlots, requiredFreeSlots + 2);
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.depositTarget(
+                    freeSlots, evictableSlots, requiredFreeSlots);
         }
 
-        /** 计算满槽位箱子中某类可堆叠物品现有的未满组槽位还能额外合并容纳多少件同类物品。 */
         public static int computePartialStackMergeRoom(int chestTotalCount, int maxStackSize) {
-            if (chestTotalCount <= 0 || maxStackSize <= 1) {
-                return 0;
-            }
-            int partialRem = chestTotalCount % maxStackSize;
-            return partialRem > 0 ? (maxStackSize - partialRem) : 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.computePartialStackMergeRoom(
+                    chestTotalCount, maxStackSize);
         }
 
-        /** 判断是否处于“无箱可卸、无物可取、随身物料不足且空闲背包槽已触底”的背包+仓储双满死锁态。 */
         public static boolean shouldAbortForFullInventoryAndStorage(boolean depositActionAvailable,
                                                                     boolean fetchActionAvailable,
                                                                     boolean readyToLaunchWithCarriedInputs,
                                                                     int freeInvSlots) {
-            if (depositActionAvailable || fetchActionAvailable || readyToLaunchWithCarriedInputs) {
-                return false;
-            }
-            return freeInvSlots <= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.shouldAbortForFullInventoryAndStorage(
+                    depositActionAvailable, fetchActionAvailable, readyToLaunchWithCarriedInputs, freeInvSlots);
         }
     }
 
-    /**
-     * 可无头测试的纯 Java 收益（ROI）决策策略：对比原地等待（{@code Mode.FULL}）与往返跑路
-     * + 二次开 GUI（{@code Mode.LOAD_ONLY}）的耗时，并处理邻近机器就绪时的立即抢占收取。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy}。 */
     public static final class TravelAwareDispatchPolicy {
-        public static final int INLINE_STAY_MAX_TICKS = 65;
-        public static final int SOLO_INLINE_MAX_TICKS = 80;
-        public static final double ADJACENT_COLLECT_RADIUS = 5.5D;
-        public static final double SPRINT_BLOCKS_PER_TICK = 0.28D;
-        public static final int GUI_REOPEN_OVERHEAD_TICKS = 16;
+        public static final int INLINE_STAY_MAX_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.INLINE_STAY_MAX_TICKS;
+        public static final int SOLO_INLINE_MAX_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.SOLO_INLINE_MAX_TICKS;
+        public static final double ADJACENT_COLLECT_RADIUS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.ADJACENT_COLLECT_RADIUS;
+        public static final double CHAIN_COLLECT_RADIUS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.CHAIN_COLLECT_RADIUS;
+        public static final double SPRINT_BLOCKS_PER_TICK = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.SPRINT_BLOCKS_PER_TICK;
+        public static final int GUI_REOPEN_OVERHEAD_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.GUI_REOPEN_OVERHEAD_TICKS;
 
         private TravelAwareDispatchPolicy() {}
 
         public static int estimateRoundTripWalkTicks(double oneWayBlocks) {
-            if (!Double.isFinite(oneWayBlocks)) return Integer.MAX_VALUE;
-            double walkEachWay = Math.max(0.0D, oneWayBlocks - 2.5D);
-            int walkTicks = (int) Math.ceil((2.0D * walkEachWay) / SPRINT_BLOCKS_PER_TICK);
-            return walkTicks + GUI_REOPEN_OVERHEAD_TICKS;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.estimateRoundTripWalkTicks(oneWayBlocks);
         }
 
-        public static boolean shouldRunAsync(boolean isMultiblock,
-                                             boolean producesHotUnprotected,
-                                             boolean isChancedOutput,
-                                             boolean exceedsSingleLoadCapacity,
-                                             int estimatedDurationTicks,
-                                             boolean hasOtherWork,
+        public static boolean shouldRunAsync(boolean isMultiblock, boolean producesHotUnprotected,
+                                             boolean isChancedOutput, boolean exceedsSingleLoadCapacity,
+                                             int estimatedDurationTicks, boolean hasOtherWork,
                                              double nearestOtherWorkDistBlocks) {
-            if (isMultiblock || producesHotUnprotected || isChancedOutput || exceedsSingleLoadCapacity) {
-                return true;
-            }
-            if (!hasOtherWork) {
-                return estimatedDurationTicks > SOLO_INLINE_MAX_TICKS;
-            }
-            if (estimatedDurationTicks > INLINE_STAY_MAX_TICKS) {
-                return true;
-            }
-            return estimatedDurationTicks > estimateRoundTripWalkTicks(nearestOtherWorkDistBlocks);
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldRunAsync(
+                    isMultiblock, producesHotUnprotected, isChancedOutput, exceedsSingleLoadCapacity,
+                    estimatedDurationTicks, hasOtherWork, nearestOtherWorkDistBlocks);
         }
-
-        public static final double CHAIN_COLLECT_RADIUS = 10.0D;
 
         public static boolean shouldPreemptWithAdjacentCollect(double collectDistBlocks, boolean machineStillWorking) {
-            return !machineStillWorking && collectDistBlocks <= ADJACENT_COLLECT_RADIUS;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(
+                    collectDistBlocks, machineStillWorking);
         }
 
         public static boolean shouldChainReadyCollectBeforePending(boolean isReadyToCollectNow,
                                                                    double collectDistBlocks,
                                                                    double pendingStageDistBlocks) {
-            if (!isReadyToCollectNow || !Double.isFinite(collectDistBlocks)) {
-                return false;
-            }
-            if (collectDistBlocks <= CHAIN_COLLECT_RADIUS) {
-                return true;
-            }
-            return Double.isFinite(pendingStageDistBlocks)
-                    && collectDistBlocks * 2.0D < pendingStageDistBlocks;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
+                    isReadyToCollectNow, collectDistBlocks, pendingStageDistBlocks);
         }
     }
 
@@ -6583,33 +6839,15 @@ public final class ProductionJob {
         return run != null && !run.canReleaseStation();
     }
 
-    /**
-     * 当所有主生产工序（包括最终目标物品合成）已 100% 完成，
-     * 仅剩前置预防性通用流体单元（UFC）补充工序（{@code stageIdx <= fluidCellBootstrapStageIndex}）发生尾数停滞时，
-     * 安全收尾结项而不将已造好的主目标任务误判为整体失败（避免阻断后续投影自动放置）。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.BootstrapCompletionPolicy}。 */
     public static final class BootstrapCompletionPolicy {
         private BootstrapCompletionPolicy() {}
 
-        /** 校验失败工序是否仅属于前置预防性 UFC 补充阶段，且其后所有主目标生产阶段均已 100% 完成。 */
         public static boolean canCompleteJobDespiteAuxiliaryBootstrapFailure(int failedStageIdx,
                                                                              int fluidCellBootstrapStageIndex,
                                                                              boolean[] completedStages) {
-            if (fluidCellBootstrapStageIndex < 0 || completedStages == null || completedStages.length == 0) {
-                return false;
-            }
-            if (failedStageIdx < 0 || failedStageIdx > fluidCellBootstrapStageIndex) {
-                return false;
-            }
-            if (fluidCellBootstrapStageIndex >= completedStages.length - 1) {
-                return false;
-            }
-            for (int i = fluidCellBootstrapStageIndex + 1; i < completedStages.length; i++) {
-                if (!completedStages[i]) {
-                    return false;
-                }
-            }
-            return true;
+            return com.gtnhrts.production.scheduling.policy.BootstrapCompletionPolicy
+                    .canCompleteJobDespiteAuxiliaryBootstrapFailure(failedStageIdx, fluidCellBootstrapStageIndex, completedStages);
         }
     }
 
@@ -6679,12 +6917,10 @@ public final class ProductionJob {
         return Math.sqrt(targetPos.distSq(fromPos));
     }
 
-    /**
-     * 可无头测试的纯 Java 非机器工作站实时就近选择器
-     * （适用于 {@code CRAFTING_STATION}、{@code CAULDRON}、{@code WATER_SOURCE}、{@code TIC_*}）。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.StationSelectionPolicy}。 */
     public static final class StationSelectionPolicy {
-        public static final double TIC_CRAFTING_STATION_PREF_MARGIN = 8.0D;
+        public static final double TIC_CRAFTING_STATION_PREF_MARGIN =
+                com.gtnhrts.production.scheduling.policy.StationSelectionPolicy.TIC_CRAFTING_STATION_PREF_MARGIN;
 
         private StationSelectionPolicy() {}
 
@@ -6693,158 +6929,29 @@ public final class ProductionJob {
                                                                   BlockPos3 feet,
                                                                   BlockPos3 openCraftingPos,
                                                                   Set<BlockPos3> occupiedPositions) {
-            if (stage == null) return null;
-            if (stage.recipe.isCraftingRecipe()) {
-                // 1. 若屏幕上已经打开了工作站 GUI，立即就地复用（0 走位、0 重新开窗）。
-                if (openCraftingPos != null
-                        && (occupiedPositions == null || !occupiedPositions.contains(openCraftingPos))) {
-                    if (candidates != null) {
-                        for (WorldStation cand : candidates) {
-                            if (cand != null && cand.type == StationType.CRAFTING_STATION
-                                    && openCraftingPos.equals(cand.pos)
-                                    && cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                                return cand;
-                            }
-                        }
-                    }
-                    if (stage.station != null && openCraftingPos.equals(stage.station.pos)) {
-                        return stage.station;
-                    }
-                }
-                // 2. 纯 2x2 背包手搓配方且当前未打开工作站 -> 保持为 null（0 走位随身合成）
-                if (stage.station == null) {
-                    return null;
-                }
-                // 3. 选取距玩家当前脚下最近的可用工作台，仅当匠魂工作站距最近普通工作台 <= 8m 时优先选匠魂工作站。
-                WorldStation bestAny = null;
-                double bestAnyDist = Double.MAX_VALUE;
-                WorldStation bestTic = null;
-                double bestTicDist = Double.MAX_VALUE;
-                if (candidates != null) {
-                    for (WorldStation cand : candidates) {
-                        if (cand == null || cand.type != StationType.CRAFTING_STATION) continue;
-                        if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
-                        if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                                stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                            continue;
-                        }
-                        if (cand.isWirelessCraftingStation()) return cand;
-                        double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
-                        if (d < bestAnyDist - 1.0E-6D
-                                || (Math.abs(d - bestAnyDist) <= 1.0E-6D
-                                        && cand.isTinkersCraftingStation()
-                                        && (bestAny == null || !bestAny.isTinkersCraftingStation()))) {
-                            bestAny = cand;
-                            bestAnyDist = d;
-                        }
-                        if (cand.isTinkersCraftingStation() && d < bestTicDist - 1.0E-6D) {
-                            bestTic = cand;
-                            bestTicDist = d;
-                        }
-                    }
-                }
-                if (bestTic != null && bestAny != null
-                        && bestTicDist <= bestAnyDist + TIC_CRAFTING_STATION_PREF_MARGIN + 1.0E-6D) {
-                    return bestTic;
-                }
-                if (bestAny != null) {
-                    return bestAny;
-                }
-                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
-            }
-
-            if (stage.station == null) return null;
-            RecipeStep.Kind kind = stage.recipe.kind;
-            // 匠魂冶炼炉控制器的流体状态及自动化产线（ProductionLine）均与各自特定控制器/产线强绑定
-            if (kind == RecipeStep.Kind.TIC_SMELTERY_MELT
-                    || kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY
-                    // A mold supplied by a specific table cannot be moved to a nearer empty table.
-                    || (kind == RecipeStep.Kind.TIC_CASTING_TABLE && !stage.recipe.supplied().isEmpty())
-                    || kind == RecipeStep.Kind.CHISEL
-                    || stage.recipe.isProductionLineRecipe()) {
-                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
-            }
-
-            boolean isCasting = (kind == RecipeStep.Kind.TIC_CASTING_TABLE
-                    || kind == RecipeStep.Kind.TIC_CASTING_BASIN);
-            BlockPos3 reqSmeltery = isCasting ? stage.station.getLinkedSmelteryPos() : null;
-
-            WorldStation best = null;
-            double bestDist = Double.MAX_VALUE;
-            if (candidates != null) {
-                for (WorldStation cand : candidates) {
-                    if (cand == null) continue;
-                    if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
-                    if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                        continue;
-                    }
-                    if (isCasting && !Objects.equals(cand.getLinkedSmelteryPos(), reqSmeltery)) {
-                        continue;
-                    }
-                    double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
-                    if (d < bestDist - 1.0E-6D) {
-                        bestDist = d;
-                        best = cand;
-                    }
-                }
-            }
-            if (best != null) return best;
-            return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
+            return com.gtnhrts.production.scheduling.policy.StationSelectionPolicy
+                    .selectNearestNonMachineStation(candidates, stage, feet, openCraftingPos, occupiedPositions);
         }
 
-        /**
-         * 校验候选并行机器站点 {@code candidate} 在机器类型、电压/炉温/超净间、编程电路、固体输入槽、副产物输出槽位下标
-         * （{@code primaryOutputSlotIndex < getItemOutputSlots()}）及多方块输入/输出仓室上是否完全具备运行 {@code stage} 的物理资格（零 Minecraft 类依赖）。
-         */
         public static boolean canPeerStationExecuteStage(WorldStation candidate, ProductionPlan.PlannedStage stage) {
-            if (candidate == null || stage == null || stage.recipe == null) {
-                return false;
-            }
-            RecipeStep recipe = stage.recipe;
-            if (!candidate.supportsMachine(recipe.machineId, recipe.minTier, recipe.requiredHeat, recipe.requiresCleanroom)) {
-                return false;
-            }
-            if (!candidate.supportsCircuit(recipe.requiredCircuit)) {
-                return false;
-            }
-            if (stage.station != null && !stage.station.setup.equals(candidate.setup)) return false;
-            if (!SolidifierCycle.canSubstitute(stage, candidate)) return false;
-            return StageMetrics.machineSlots(stage).fits(candidate, recipe);
+            return com.gtnhrts.production.scheduling.policy.StationSelectionPolicy
+                    .canPeerStationExecuteStage(candidate, stage);
         }
     }
 
-    /**
-     * 正在合成空单元时，仍需收取制造单元的原料，否则上下游会互相等待。
-     * 固体、前置工序和容器充足的流体可以先收取。所有机器长期空闲时允许解除等待。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy}。 */
     public static final class CollectEligibilityPolicy {
         private CollectEligibilityPolicy() {}
 
-        /** 判断涉液运行态机器当前是否具备前往访问（补料、收取固体或按现有空单元排液）的资格。 */
-        public static boolean canVisitForCollect(boolean needsTopUp,
-                                                 boolean isBootstrapStage,
-                                                 boolean primaryOutputIsFluid,
-                                                 int remainingPrimaryFluidMb,
-                                                 int totalEmptyUfc,
-                                                 int totalEmptyStdCells,
-                                                 boolean isOutputThousandMultiple,
-                                                 boolean ufcBootstrapPending,
+        public static boolean canVisitForCollect(boolean needsTopUp, boolean isBootstrapStage,
+                                                 boolean primaryOutputIsFluid, int remainingPrimaryFluidMb,
+                                                 int totalEmptyUfc, int totalEmptyStdCells,
+                                                 boolean isOutputThousandMultiple, boolean ufcBootstrapPending,
                                                  boolean forceUnblockIdleDeadlock) {
-            if (needsTopUp || isBootstrapStage || !primaryOutputIsFluid || forceUnblockIdleDeadlock) {
-                return true;
-            }
-            long effectiveEmpty = Math.max(0L, totalEmptyUfc)
-                    + (isOutputThousandMultiple ? Math.max(0, totalEmptyStdCells) : 0);
-            if (effectiveEmpty <= 0) {
-                return false;
-            }
-            int cellsNeededToFinish = 1 + (Math.max(1, remainingPrimaryFluidMb) - 1) / 1000;
-            if (effectiveEmpty >= cellsNeededToFinish) {
-                return true;
-            }
-            return !ufcBootstrapPending;
+            return com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy.canVisitForCollect(
+                    needsTopUp, isBootstrapStage, primaryOutputIsFluid, remainingPrimaryFluidMb,
+                    totalEmptyUfc, totalEmptyStdCells, isOutputThousandMultiple, ufcBootstrapPending,
+                    forceUnblockIdleDeadlock);
         }
     }
 
@@ -7238,45 +7345,22 @@ public final class ProductionJob {
         }
     }
 
-    /**
-     * 为待排液的工序保留空容器，避免取出后立即被存回箱子。
-     * 满桶不可堆叠，只有目标流体可装桶时才允许用少量桶替代流体单元。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy}。 */
     public static final class EmptyDrainContainerPolicy {
-        /** 缺少流体单元而回退使用满桶不可堆叠的铁桶/粘土桶排液时的单次安全数量上限。 */
-        public static final int MAX_SAFE_BUCKET_DRAIN_FALLBACK = 2;
+        public static final int MAX_SAFE_BUCKET_DRAIN_FALLBACK =
+                com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.MAX_SAFE_BUCKET_DRAIN_FALLBACK;
 
         private EmptyDrainContainerPolicy() {}
 
-        /** 计算在保证背包留有周转余量且目标流体确实支持桶装的前提下，单趟允许兜底提取的空铁桶/粘土桶上限。 */
-        public static int computeSafeBucketDrainCap(int remainingCellNeed,
-                                                    int freeMainInvSlots,
-                                                    boolean bucketCanAcceptStageFluid) {
-            if (!bucketCanAcceptStageFluid || remainingCellNeed <= 0) {
-                return 0;
-            }
-            int safeByFreeSlots = Math.max(0, freeMainInvSlots - 3);
-            return Math.min(MAX_SAFE_BUCKET_DRAIN_FALLBACK, Math.min(remainingCellNeed, safeByFreeSlots));
+        public static int computeSafeBucketDrainCap(int remainingCellNeed, int freeMainInvSlots, boolean bucketCanAcceptStageFluid) {
+            return com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.computeSafeBucketDrainCap(
+                    remainingCellNeed, freeMainInvSlots, bucketCanAcceptStageFluid);
         }
 
-        /** 生成与当前及并行涉液工序提取策略严格对称的空排液容器保护键集合，防止刚取出的空单元/空桶被下一 tick 误当杂物卸回箱子。 */
-        public static Set<ItemKey> computeProtectedDrainContainerKeys(boolean hasFluidWork,
-                                                                      ItemKey ufcKey,
-                                                                      boolean allowStandardCells,
-                                                                      boolean allowBuckets) {
-            if (!hasFluidWork) {
-                return Collections.emptySet();
-            }
-            Set<ItemKey> keep = new LinkedHashSet<>(4);
-            keep.add(ufcKey != null ? ufcKey : ItemKey.of("IC2:itemFluidCell", 0, "Universal Fluid Cell"));
-            if (allowStandardCells) {
-                keep.add(ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell"));
-            }
-            if (allowBuckets) {
-                keep.add(ItemKey.of("minecraft:bucket", 0, "Bucket"));
-                keep.add(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket"));
-            }
-            return keep;
+        public static Set<ItemKey> computeProtectedDrainContainerKeys(boolean hasFluidWork, ItemKey ufcKey,
+                                                                      boolean allowStandardCells, boolean allowBuckets) {
+            return com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(
+                    hasFluidWork, ufcKey, allowStandardCells, allowBuckets);
         }
     }
 }

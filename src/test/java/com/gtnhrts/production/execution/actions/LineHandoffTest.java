@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.click.PortClickReceipt;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy;

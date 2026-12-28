@@ -1,6 +1,6 @@
 package com.gtnhrts.world;
 
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.StorageObservation.Source;
 import net.minecraft.entity.player.InventoryPlayer;

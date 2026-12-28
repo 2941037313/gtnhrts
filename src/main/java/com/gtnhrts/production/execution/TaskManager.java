@@ -1,8 +1,9 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.FailureLog;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.api.ui.OreSimUiApi;
@@ -144,6 +145,7 @@ public final class TaskManager {
         CompletableFuture<ProductionPlan> result;
         boolean choosingTool, waitingForArea, reusedScan;
         int count, retries, stationCount;
+        List<WorldStation> plannedStations = List.of();
         String previousInputStall;
         Map<String, String> pins;
         Map<ItemKey, Integer> stock;
@@ -907,6 +909,7 @@ public final class TaskManager {
         JobRecoveryManager.RecoverySnapshot snap = checkpointJob();
         if (!activeJobIsForProjection) rememberOrder(mc, snap);
         else if (activeProjection != null && snap.needsHarvest()) pendingHarvests.put(activeProjection, snap);
+        activeJob.closeRecording(mc, "REPLANNED");
         activeJob.cancel(mc);
         activeJob = null;
         NavigationEngine.get().cancel();
@@ -1027,6 +1030,8 @@ public final class TaskManager {
         replanningReport = null;
         activeJob = new ProductionJob(plan, activeOrder.confirmedRecipes, activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         rememberOrder(mc, checkpointJob());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
                 "Resumed %s: %d/%d remaining (%d stages replanned)",
@@ -1776,8 +1781,9 @@ public final class TaskManager {
             GtnhRtsMod.LOG.info("[CraftPlan] {} {} x{} stations={} refresh={}",
                     ghost != null ? "projection" : request.recovery == null ? "order" : "recovery",
                     request.target.canonicalKey(), needed, stations.size(), request.retries);
+            request.plannedStations = List.copyOf(stations);
             request.result = CraftPlanning.submit(++planSerial, request.target, needed, ghost != null,
-                    request.stock, List.copyOf(stations), request.pins, cell, request.origin, context);
+                    request.stock, request.plannedStations, request.pins, cell, request.origin, context);
             return;
         }
         // 背包内能做的仍然可以做。领地或区块未到时，不把暂时看不见的设备记作缺失。
@@ -1912,6 +1918,8 @@ public final class TaskManager {
                 request.pins, committed).bind(entry.entryId);
         activeJob = new ProductionJob(plan, Collections.emptyMap(), activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob);
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
@@ -2070,6 +2078,7 @@ public final class TaskManager {
                 if (sameWorld) rememberOrder(mc, saved);
                 else JobRecoveryManager.get().saveBeforeWorldChange(saved);
             }
+            if (!notify) activeJob.closeRecording(mc, "INTERRUPTED");
             activeJob.cancel(mc);
             activeJob = null;
         }
@@ -2239,7 +2248,10 @@ public final class TaskManager {
             tickAutomation(mc);
         } catch (ClickReceipts.Hold hold) {
             ClickReceipts.leaveDispatch();
-            if (!recoverHeldItem(mc, receipts, hold.getMessage())) holdForReview(mc, hold.getMessage());
+            if (!recoverAcceptedWindowLoss(mc, receipts, hold.getMessage())
+                    && !recoverHeldItem(mc, receipts, hold.getMessage())) {
+                holdForReview(mc, hold.getMessage());
+            }
         } finally {
             ClickReceipts.leaveDispatch();
             // 暂停、等待收货、自动盘点和顺延时仍要用原来的工作范围。
@@ -2257,6 +2269,31 @@ public final class TaskManager {
         if (expected > applied) setNotice(RtsI18n.zhEn("设备或配置已变化，请重新编辑产线 × ",
                 "Changed devices or settings. Review lines × ") + (expected - applied));
         else if (applied > 0) setNotice(RtsI18n.zhEn("产线更改已生效 × ", "Line changes applied × ") + applied);
+    }
+
+    /**
+     * 服务端已确认本批次全部点击（S32 accepted）、仅因窗口紧接着关闭/丢失而触发 UNKNOWN Hold 时，
+     * 优先尝试按背包增量核验或标记已确认以衔接重开守恒对账，避免无谓中断自动化进度。
+     */
+    private boolean recoverAcceptedWindowLoss(Minecraft mc, ClickReceipts receipts, String reason) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (!receipts.allAcceptedOnSameConnection(mc.getNetHandler())) return false;
+        boolean recovered = false;
+        String notice = "";
+        if (activeCleanupOrRecovery != null && activeCleanupOrRecovery.tryReconcileWindowLoss(mc, true)) {
+            recovered = true;
+            notice = activeCleanupOrRecovery.getStatusText();
+        } else if (activeJob != null && activeJob.tryAcceptBeforeWindowLoss(mc)) {
+            recovered = true;
+            notice = activeJob.getCurrentStepText();
+        }
+        if (!recovered) return false;
+        NavigationEngine.get().input().stopAll(mc);
+        FailureLog.event("窗口变化但点击已获服务端确认，自动对账续跑 " + receipts.detail() + " " + reason);
+        receipts.reset();
+        if (notice != null && !notice.isEmpty()) setNotice(notice);
+        return true;
     }
 
     private boolean recoverHeldItem(Minecraft mc, ClickReceipts receipts, String reason) {
@@ -3211,6 +3248,8 @@ public final class TaskManager {
         activeJob = new ProductionJob(plan, request.recovery == null ? Collections.emptyMap() : request.recovery.confirmedRecipes,
                 activeOrder.returns);
         activeJob.setPlanSource(planSource(request));
+        activeJob.recordProduction(mc, activeOrder.entryId, activeOrder.originalCount, request.plannedStations,
+                request.recovery != null, request.projection != null);
         next.setStatus(GhostProjection.Status.CRAFTING, RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",

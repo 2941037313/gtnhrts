@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionInventory;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.item.ItemStack;

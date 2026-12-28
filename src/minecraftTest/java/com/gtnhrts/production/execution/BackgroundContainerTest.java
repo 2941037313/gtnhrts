@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.InteractionHost;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.inventory.GuiContainer;
@@ -32,6 +34,7 @@ class BackgroundContainerTest {
         var jobs = mock(TaskManager.class);
         when(jobs.isAutoControlActive()).thenReturn(true);
         when(jobs.isContainerAutomationActive()).thenReturn(true);
+        InteractionHost.bind(CommanderInteractionHost.INSTANCE);
         try (var games = mockStatic(Minecraft.class); var tasks = mockStatic(TaskManager.class)) {
             games.when(Minecraft::getMinecraft).thenReturn(mc);
             tasks.when(TaskManager::get).thenReturn(jobs);
@@ -69,6 +72,7 @@ class BackgroundContainerTest {
         } finally {
             HeadlessContainerHelper.tickInventoryRequest(null);
             HeadlessContainerHelper.closeServerContainerSafely(null);
+            InteractionHost.reset();
         }
     }
 

@@ -1,6 +1,7 @@
 package com.gtnhrts;
 
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.BinnieSyncPolicy;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.CompartmentProxyHelper;
 import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
@@ -35,20 +36,20 @@ class CompartmentAccessTest {
         assertFalse(HeadlessContainerHelper.AsyncSlotSyncPolicy.shouldWaitForDynamicSlotRegistration(vanillaChestCls, 63, false, 0));
 
         // BinnieSyncPolicy：必须同时满足 36 玩家格 + 400 存储格 + fullWindowSynced
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 400, 400, false),
+        assertFalse(BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 400, 400, false),
                 "Unconfirmed S30 must not be treated as ready");
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.isFullSlotRegistrationComplete(0, 400, 400, true),
+        assertFalse(BinnieSyncPolicy.isFullSlotRegistrationComplete(0, 400, 400, true),
                 "Packet 1 (400 storage slots without 36 player slots) must not be treated as ready");
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 399, 400, true),
+        assertFalse(BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 399, 400, true),
                 "Incomplete compartment slot count must not be treated as ready");
-        assertTrue(CompartmentProxyHelper.BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 400, 400, true));
+        assertTrue(BinnieSyncPolicy.isFullSlotRegistrationComplete(36, 400, 400, true));
 
         // Shift 取物禁用规则：Binnie 组合箱与匠魂合成站代理一律禁用 Shift，原版箱子保持放行
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.allowShiftClickWithdraw(binnieCls, false));
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.allowShiftClickWithdraw(tconCls, true));
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.allowShiftClickWithdraw(tconCls, false));
-        assertFalse(CompartmentProxyHelper.BinnieSyncPolicy.allowShiftClickWithdraw(vanillaChestCls, true));
-        assertTrue(CompartmentProxyHelper.BinnieSyncPolicy.allowShiftClickWithdraw(vanillaChestCls, false));
+        assertFalse(BinnieSyncPolicy.allowShiftClickWithdraw(binnieCls, false));
+        assertFalse(BinnieSyncPolicy.allowShiftClickWithdraw(tconCls, true));
+        assertFalse(BinnieSyncPolicy.allowShiftClickWithdraw(tconCls, false));
+        assertFalse(BinnieSyncPolicy.allowShiftClickWithdraw(vanillaChestCls, true));
+        assertTrue(BinnieSyncPolicy.allowShiftClickWithdraw(vanillaChestCls, false));
     }
 
     @Test

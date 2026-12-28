@@ -127,6 +127,7 @@ final class JobReservations {
     /** 按工序顺序结算。后续返还的桶或单元不能抵扣开工时必需的那一只。 */
     Map<ItemKey, Integer> solidReservationsExcluding(int excludeStageIdx) {
         Map<ItemKey, Integer> reserve = new LinkedHashMap<>();
+        var owners = ProductionRecorder.observing() ? new ArrayList<ProductionRecorder.Hold>() : null;
         Map<ItemKey, Integer> future = new LinkedHashMap<>();
         Set<ItemKey> tools = new HashSet<>();
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -142,7 +143,7 @@ final class JobReservations {
                 // 与实际备料使用同样的匹配顺序，防止前序产物先被通配需求占用。
                 if (!future.isEmpty() && sorted.size() > 1)
                     sorted.sort(Comparator.comparingInt(input -> StageSupplies.rank(input.getKey())));
-                for (var input : sorted) hold(reserve, future, input.getKey(), input.getValue());
+                for (var input : sorted) hold(reserve, future, input.getKey(), input.getValue(), owners, i);
             }
             // 排除本工序的需求时仍保留它对后续工序的供给。已收到的部分已经在现实库存中。
             ItemKey primary = stage.recipe.primaryOutput;
@@ -163,27 +164,33 @@ final class JobReservations {
                 if (left > 0) future.merge(key, left, StageSupplies::add);
             }
         }
-        hold(reserve, future, plan.target, plan.targetCount);
+        hold(reserve, future, plan.target, plan.targetCount, owners, -1);
+        ProductionRecorder.observe(r -> r.reservations("SOLID_RESERVE", excludeStageIdx, reserve, owners));
         return reserve;
     }
 
-    private static void hold(Map<ItemKey, Integer> reserve, Map<ItemKey, Integer> future, ItemKey key, int amount) {
+    private static void hold(Map<ItemKey, Integer> reserve, Map<ItemKey, Integer> future, ItemKey key, int amount,
+                             java.util.List<ProductionRecorder.Hold> owners, int stage) {
         if (key == null || amount <= 0 || key.isFluid() || key.isSmelteryFluid()) return;
         int produced = FluidContainerReservationPolicy.consumeMatchingReservation(future, key, amount);
         if (amount > produced) reserve.merge(key, amount - produced, StageSupplies::add);
+        if (owners != null && amount > produced) owners.add(new ProductionRecorder.Hold(stage, key.canonicalKey(), amount - produced));
     }
 
     /** 箱子里已留足的物品无需随身携带。数量不足时，差额必须保留在背包里。 */
     Map<ItemKey, Integer> playerReservationsExcluding(int excludeStageIdx) {
         Map<ItemKey, Integer> globalRes = solidReservationsExcluding(excludeStageIdx);
         if (globalRes.isEmpty()) {
+            ProductionRecorder.observe(r -> r.reservations("CARRIED_RESERVE", excludeStageIdx, globalRes, null));
             return globalRes;
         }
         Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getStorageContentsSnapshot();
         Map<ItemKey, Integer> allChestSolid = FluidContainerReservationPolicy
                 .collectAllOtherStoragesSolidStock(rawChestSnap, null);
-        return FluidContainerReservationPolicy
+        var local = FluidContainerReservationPolicy
                 .computeLocalSolidReservationsAfterElsewhereStock(globalRes, allChestSolid);
+        ProductionRecorder.observe(r -> r.reservations("CARRIED_RESERVE", excludeStageIdx, local, null));
+        return local;
     }
 
     /**

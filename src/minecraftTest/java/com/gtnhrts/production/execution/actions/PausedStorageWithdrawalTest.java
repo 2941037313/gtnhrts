@@ -1,9 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionJob;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.production.execution.RecordedTransfer;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -240,6 +241,7 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
         assertFalse(fetch.hasPendingTransfer());
         assertEquals(0, fetch.getTotalFetchedCount());
+        assertFalse(fetch.sessionResult().hasAnyPhysicalTransfer());
         assertEquals(0, fetch.remainingUnits(key));
     }
 
@@ -297,6 +299,7 @@ class PausedStorageWithdrawalTest {
         assertEquals(64, bag.mainInventory[9].stackSize);
         assertEquals(1, bag.mainInventory[10].stackSize);
         assertEquals(0, fetch.getTotalFetchedCount());
+        assertFalse(fetch.sessionResult().hasAnyPhysicalTransfer());
         assertEquals(0, fetch.remainingUnits(key));
         assertNull(bag.getItemStack());
     }
@@ -310,6 +313,7 @@ class PausedStorageWithdrawalTest {
         assertEquals(48, chest.getStackInSlot(19).stackSize);
         assertEquals(64, bag.mainInventory[9].stackSize);
         assertEquals(0, fetch.getTotalFetchedCount());
+        assertFalse(fetch.sessionResult().hasAnyPhysicalTransfer());
         assertEquals(0, fetch.remainingUnits(key));
         assertNull(bag.getItemStack());
     }
@@ -390,6 +394,7 @@ class PausedStorageWithdrawalTest {
         assertFalse(fetch.hasPendingTransfer());
         complete();
         assertEquals(7, fetch.getTotalFetchedCount());
+        assertEquals(Map.of(key, 7), fetch.sessionResult().itemsTakenFromTarget());
         assertEquals(7, StorageFetchAction.countInPlayerMainInv(mc, key));
         assertEquals(41, chest.getStackInSlot(19).stackSize);
         assertNull(bag.getItemStack());
@@ -417,15 +422,19 @@ class PausedStorageWithdrawalTest {
     }
 
     @Test void wholeStackInBagAfterReopenIsCreditedOnceAfterSync() {
-        pickup(1);
-        fetch.pauseSplit();
-        reopen(48);
-        for (int i = 0; i < 8; i++) assertEquals(RUNNING, fetch.tick(mc));
-        assertEquals(1, fetch.remainingUnits(key));
-        ChestWindowSync.applied(window, 91, 90);
-        complete();
+        var transfers = RecordedTransfer.capture(() -> {
+            pickup(1);
+            fetch.pauseSplit();
+            reopen(48);
+            for (int i = 0; i < 8; i++) assertEquals(RUNNING, fetch.tick(mc));
+            assertEquals(1, fetch.remainingUnits(key));
+            ChestWindowSync.applied(window, 91, 90);
+            complete();
+        });
+        assertEquals(List.of(new RecordedTransfer("FETCH", key.canonicalKey(), 48, "item")), transfers);
         assertEquals(0, fetch.remainingUnits(key));
         assertEquals(48, fetch.getTotalFetchedCount());
+        assertEquals(Map.of(key, 48), fetch.sessionResult().itemsTakenFromTarget());
         assertEquals(48, bag.mainInventory[20].stackSize);
         assertEquals(1, sent);
     }
@@ -530,5 +539,36 @@ class PausedStorageWithdrawalTest {
         pickup(1);
         reopen(48);
         expectReview();
+    }
+
+    @Test void cancelAfterContainerReplacementDoesNotCloseTheNextWindow() {
+        pickup(1);
+        acknowledge();
+        window.slotClick(19, 0, 0, player);
+        assertNull(bag.getItemStack());
+        player.openContainer = new ContainerChest(bag, new InventoryBasic("other", false, 27));
+        player.openContainer.windowId = 98;
+        fetch.cancel(mc);
+        verify(player, never()).closeScreen();
+    }
+
+    @Test void cancellationPreservesConfirmedFluidInMillibucketsAndExcludesPendingItems() {
+        var water = ItemKey.fluid("water");
+        fetch = new StorageFetchAction(pos, Map.of(water, 1500, key, 3));
+        open(89);
+        var transfers = RecordedTransfer.capture(() -> {
+            fetch.beginStorageMove(water, 500, 2, 1500);
+            assertEquals(RUNNING, fetch.confirmStorageMove(2000));
+            assertEquals(RUNNING, fetch.confirmStorageMove(2000));
+            assertEquals(DONE, fetch.confirmStorageMove(2000));
+            fetch.beginStorageMove(key, 0, 3, 3);
+            fetch.cancel(mc);
+        });
+        assertEquals(List.of(new RecordedTransfer("FETCH", water.canonicalKey(), 1500, "mB")), transfers);
+        var result = fetch.sessionResult();
+        assertFalse(result.isOk());
+        assertEquals(Map.of("water", 1500), result.fluidsDrainedMb());
+        assertTrue(result.itemsTakenFromTarget().isEmpty());
+        assertEquals(2, fetch.getTotalFetchedCount());
     }
 }

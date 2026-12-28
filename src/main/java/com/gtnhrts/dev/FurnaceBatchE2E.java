@@ -4,7 +4,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

@@ -2,7 +2,7 @@ package com.gtnhrts.mixin.late.ae2;
 
 import appeng.client.gui.implementations.GuiMEMonitorable;
 import appeng.core.sync.packets.PacketMonitorableTypeFilter;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import org.spongepowered.asm.mixin.Mixin;

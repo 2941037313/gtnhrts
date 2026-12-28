@@ -4,7 +4,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.NavigationInputBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;

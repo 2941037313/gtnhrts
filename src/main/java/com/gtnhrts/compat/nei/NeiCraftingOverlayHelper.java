@@ -1,8 +1,8 @@
 package com.gtnhrts.compat.nei;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -339,7 +339,7 @@ public final class NeiCraftingOverlayHelper {
                         || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
                     throw new ClickReceipts.Hold("NEI 填格后窗口或光标已变化，请核对合成格");
                 }
-                if (sent) com.gtnhrts.production.execution.gui.ClickPrediction.recordOverlay(mc.thePlayer.inventory, window, before);
+                if (sent) com.gtnhrts.interaction.click.ClickPrediction.recordOverlay(mc.thePlayer.inventory, window, before);
                 return checkedTransfer(window, before, transferred, mult, sent, overlayHandler.getClass().getName());
             } finally {
                 if (savedOffsets != null) {

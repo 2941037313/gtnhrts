@@ -1,7 +1,7 @@
 package com.gtnhrts.mixin.early;
 
 import com.gtnhrts.client.AutoInputGuard;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import org.objectweb.asm.Opcodes;
