@@ -110,8 +110,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
 
-        ItemStack outStack = extractPrimaryOutput(handlerRef);
-        ItemKey cardOutKey = outStack != null ? ItemKeyAdapter.fromRecipeOrNeiStack(outStack) : null;
+        ItemKey cardOutKey = resolveMode ? null : queriedProduct(mc.currentScreen);
+        ItemStack outStack = cardOutKey == null ? extractPrimaryOutput(handlerRef) : ItemKeyAdapter.toStack(cardOutKey);
+        if (cardOutKey == null && outStack != null) cardOutKey = ItemKeyAdapter.fromRecipeOrNeiStack(outStack);
         if (cardOutKey == null) {
             List<ItemKey> flOuts = extractAllOutputFluidKeys(handlerRef);
             if (!flOuts.isEmpty()) {
@@ -177,6 +178,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         orderFromCard(handlerRef, machineId, cardOutKey, outStack, false);
     }
 
+    private ItemKey queriedProduct(GuiScreen screen) {
+        ItemKey item = NeiBridge.queriedProduct(screen);
+        return item != null && RtsRecipeButtonHandler.recipeProduces(handlerRef, item) ? item : null;
+    }
+
     // 本单固定配方，配方内允许替换的材料仍按库存选取。
     private static void orderFromCard(RecipeHandlerRef ref, String machineId, ItemKey key, ItemStack stack,
                                       boolean fromHotkey) {
@@ -218,9 +224,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             for (int index : gui.getRecipeIndices()) {
                 var mouse = gui.getRecipeMousePosition(index);
                 PositionedStack result = handler.getResultStack(index);
-                var outputs = result != null ? List.of(result) : handler.getOtherStacks(index);
-                if (outputs != null && outputs.stream().anyMatch(slot -> slot != null && slot.contains(mouse.x, mouse.y))) {
-                    card = RecipeHandlerRef.of(handler, index);
+                boolean over = result != null && result.contains(mouse.x, mouse.y);
+                if (!over) {
+                    var others = handler.getOtherStacks(index);
+                    over = others != null && others.stream().anyMatch(slot -> slot != null && slot.contains(mouse.x, mouse.y));
+                }
+                if (over) {
+                    var hovered = RecipeHandlerRef.of(handler, index);
+                    if (RtsRecipeButtonHandler.recipeProduces(hovered, key)) card = hovered;
                     break;
                 }
             }
@@ -271,10 +282,16 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.select_desc", "Click to use this recipe & return to RTS"));
             }
         } else {
-            ItemStack result = extractPrimaryOutput(handlerRef);
-            ItemKey key = result == null ? null : ItemKeyAdapter.fromRecipeOrNeiStack(result);
+            ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
+            String title = tr("gui.gtnhrts.nei_btn.add_title", "Craft preview");
+            if (key != null) {
+                title += " · " + key.displayName;
+            } else {
+                ItemStack result = extractPrimaryOutput(handlerRef);
+                if (result != null) key = ItemKeyAdapter.fromRecipeOrNeiStack(result);
+            }
             boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
-            currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Craft preview"));
+            currenttip.add("\u00a7b" + title);
             currenttip.add("\u00a77" + (fluid
                     ? RtsI18n.zhEn("左键预览 · Shift 预填 1 桶 · Ctrl 预填 16 桶",
                             "Click to preview · Shift fills 1 bucket · Ctrl fills 16 buckets")
@@ -562,21 +579,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             // 对照卡片的实际产量。同一种原料和机器在换包后可能只剩下另一条收率不同的配方。
             java.util.Set<Integer> yields = new java.util.HashSet<>();
             if (gt != null) {
+                var chances = GtOutputBatch.Chances.forRecipe(machineId, gt);
                 if (gt.mOutputs != null) {
                     for (int i = 0; i < gt.mOutputs.length; i++) {
                         ItemStack stack = gt.mOutputs[i];
                         if (primaryTarget.isFluid() || primaryTarget.isSmelteryFluid()) {
                             addMatchingYield(yields, stack, primaryTarget);
                         } else if (ItemKeyAdapter.stackMatchesRecipeOutput(stack, primaryTarget)) {
-                            var batch = GtOutputBatch.of(gt.mOutputs, gt.mOutputChances, i);
+                            var batch = GtOutputBatch.of(gt.mOutputs, chances.items(), i);
                             if (batch.first() == i && batch.amount() > 0) yields.add(batch.amount());
                         }
                     }
                 }
                 if (gt.mFluidOutputs != null) {
-                    for (FluidStack fluid : gt.mFluidOutputs) {
+                    for (int i = 0; i < gt.mFluidOutputs.length; i++) {
+                        FluidStack fluid = gt.mFluidOutputs[i];
                         if (fluid != null && ItemKeyAdapter.MatchLogic.matchesKey(ItemKeyAdapter.fromFluid(fluid), primaryTarget)) {
-                            yields.add(fluid.amount);
+                            var batch = GtOutputBatch.ofFluid(gt.mFluidOutputs, chances.fluids(), i);
+                            if (batch.first() == i && batch.amount() > 0) yields.add(batch.amount());
                         }
                     }
                 }
@@ -590,6 +610,20 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 } else if (result != null) addMatchingYield(yields, result.item, primaryTarget);
             }
             if (!yields.isEmpty()) candidates.removeIf(step -> !yields.contains(step.primaryOutputCount));
+            if (gt != null) {
+                // 一张 GT 卡可能在多个槽位给出同名产物。先定位原卡和收取槽，保留该槽的各组可选输入。
+                RecipeStep preferred = null;
+                for (RecipeStep step : candidates) {
+                    if (step.isProductOf(gt) && step.primaryOutput.equals(primaryTarget)
+                            && step.preferredOutputTo(preferred)) preferred = step;
+                }
+                if (preferred != null) {
+                    RecipeStep output = preferred;
+                    candidates.removeIf(step -> !step.isProductOf(gt) || !step.primaryOutput.equals(primaryTarget)
+                            || step.primaryOutputSlotIndex != output.primaryOutputSlotIndex
+                            || step.primaryOutputCount != output.primaryOutputCount || step.outputChance != output.outputChance);
+                }
+            }
             if (!candidates.isEmpty()) {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
@@ -645,9 +679,26 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return reg != null && reg.contains("integrated_circuit");
     }
 
-    /** Ender IO 的 NEI 卡会把机内工具附在原料后面，不能将这些展示槽写入样板。 */
-    private static List<PositionedStack> materialSlots(String machineId, List<PositionedStack> shown) {
+    /** 部分机器会在实际原料后展示设备要求，不能把这些图标当作投料槽。 */
+    private static List<PositionedStack> materialSlots(String machineId, List<PositionedStack> shown, GTRecipe gt) {
         if (shown == null || shown.isEmpty()) return List.of();
+        if (gt != null && gt.mInputs != null) {
+            // GT 的 neiItemInputsGetter 在 mInputs 后追加粒子束或专用仓的催化剂。
+            // 这两个配方表的流体都从 mFluidInputs 单独读取，物品仍沿用玩家锁定的 NEI 选项。
+            int extra = switch (machineId) {
+                case "gt.recipe.beamcrafter" -> 2;
+                case "gt.recipe.quantumforcesmelter" -> 1;
+                default -> 0;
+            };
+            if (extra > 0) {
+                int materials = 0;
+                // 可选模组未加载时，mInputs 中可能留有空位，NEI 不绘制这些槽。
+                for (ItemStack input : gt.mInputs) {
+                    if (input != null && input.getItem() != null) materials++;
+                }
+                if (shown.size() >= materials + extra) return shown.subList(0, materials);
+            }
+        }
         if (EnderIoMachine.SAG.id.equals(machineId)) {
             // SAG 只有一个进料槽，后面轮播的是可选研磨球。
             return shown.subList(0, 1);
@@ -693,7 +744,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
         List<PositionedStack> ingStacks = ref.handler.getIngredientStacks(ref.recipeIndex);
         if (ingStacks != null) {
-            for (PositionedStack ps : materialSlots(machineId, ingStacks)) {
+            for (PositionedStack ps : materialSlots(machineId, ingStacks, gtRecipe)) {
                 if (ps == null) continue;
                 FluidStack tankFs = extractFluidFromPositionedStack(ps);
                 if (gtRecipe != null && (cutter || gtRecipe.mAltFluidInputs != null)) {

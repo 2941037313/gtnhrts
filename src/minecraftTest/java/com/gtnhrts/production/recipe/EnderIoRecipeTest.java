@@ -72,6 +72,10 @@ class EnderIoRecipeTest {
         assertTrue(guaranteed.extraOutputs.isEmpty());
         assertEquals(10000, guaranteed.outputChance);
         assertEquals(1500, steps.get(1).outputChance);
+        assertEquals(List.of(key(3)), guaranteed.otherProducts());
+        assertEquals(List.of(key(2)), steps.get(1).otherProducts());
+        assertTrue(guaranteed.sharesProductsWith(steps.get(1)));
+        assertTrue(guaranteed.withPinnedInputs(guaranteed.inputs, List.of()).sharesProductsWith(steps.get(1)));
         assertEquals(key(2), steps.get(1).extraOutputs.get(0).item);
         var stage = new ProductionPlan.PlannedStage(0, guaranteed, station(SAG, 20), 1, 1, Map.of(key(1), 1), List.of());
         var run = new ActiveMachineRun(stage, 0);

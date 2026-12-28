@@ -1153,7 +1153,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                 0, -1, cookTime,
                                 Collections.singletonList(inSpec),
                                 null, false,
-                                solidOutKey, solidAmt, extras));
+                                solidOutKey, solidAmt, extras).withProductsOf(rec));
                     }
                     if (fluidOutKey != null) {
                         List<RecipeStep.ItemAmount> extras = solidOutKey != null
@@ -1166,7 +1166,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                 0, -1, cookTime,
                                 Collections.singletonList(inSpec),
                                 null, false,
-                                fluidOutKey, fluidAmt, extras));
+                                fluidOutKey, fluidAmt, extras).withProductsOf(rec));
                     }
                     idx++;
                 } catch (Throwable ignored) {}

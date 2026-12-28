@@ -185,6 +185,11 @@ public final class NeiBridge {
         }
     }
 
+    // NEI 的一张卡可能先展示固体副产物。仅在这次打开的配方页中保留玩家实际查找的目标。
+    private static final java.util.Map<GuiScreen, ItemKey> queriedProducts = new java.util.WeakHashMap<>();
+
+    static ItemKey queriedProduct(GuiScreen screen) { return queriedProducts.get(screen); }
+
     public static void openRecipesFor(ItemStack stack) {
         openRecipesFor(null, stack);
     }
@@ -531,6 +536,9 @@ public final class NeiBridge {
             }
             if (!opened) {
                 ProductionQueue.get().clearPendingResolution();
+            } else if (Minecraft.getMinecraft().currentScreen instanceof GuiCraftingRecipe gui) {
+                ItemKey requested = key != null ? key : ItemKeyAdapter.fromRecipeOrNeiStack(stack);
+                if (requested != null) queriedProducts.put(gui, requested);
             }
         }
 

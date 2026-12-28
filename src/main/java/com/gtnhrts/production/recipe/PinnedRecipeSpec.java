@@ -117,6 +117,8 @@ public final class PinnedRecipeSpec {
                 || "gt.recipe.fakeassemblylineprocess".equalsIgnoreCase(id)
                 || "gt.recipe.fakeassemblyline".equalsIgnoreCase(id)
                 || "gt.recipe.researchstation".equalsIgnoreCase(id)
+                // HTGR 这一页列出从燃料制备到后处理的整套工序，实际做法在各自的机器表中。
+                || "kubatech.htgrrecipes".equalsIgnoreCase(id)
                 || "gt.recipe.treefarm".equalsIgnoreCase(id)
                 || "gt.recipe.rockbreaker".equalsIgnoreCase(id);
     }

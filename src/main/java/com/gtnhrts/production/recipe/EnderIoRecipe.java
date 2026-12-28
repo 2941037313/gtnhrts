@@ -112,6 +112,7 @@ public final class EnderIoRecipe {
         // An optional output can itself be requested. Never promise it as a guaranteed
         // byproduct of another step. Duplicate SAG bonus rolls must not replace a certain yield.
         var steps = new ArrayList<RecipeStep>();
+        var optional = results.stream().filter(o -> o.chance < 10000).map(Output::item).toList();
         for (int i = 0; i < results.size(); i++) {
             var target = results.get(i);
             if (target.chance < 10000 && results.stream().anyMatch(o -> o.item.equals(target.item) && o.chance == 10000))
@@ -124,7 +125,7 @@ public final class EnderIoRecipe {
             String id = identity + "->" + i + "=" + target.count + "x" + target.item.canonicalKey();
             steps.add(new RecipeStep(id, RecipeStep.Kind.ENDER_IO, machine.id, 0, -1, 0, false, false,
                     target.chance, 0, i, layout.ticks(null), items, List.of(), false, target.item, target.count, extras)
-                    .withEnderIo(layout));
+                    .withEnderIo(layout).withProductsOf(recipe, 0, optional));
         }
         return steps;
     }

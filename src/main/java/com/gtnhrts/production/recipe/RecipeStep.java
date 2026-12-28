@@ -336,6 +336,48 @@ public final class RecipeStep {
     public final ItemKey primaryOutput;
     public final int primaryOutputCount;
     public final List<ItemAmount> extraOutputs;
+
+    // 同一张机器配方会按每个可收取的产物分别建索引。序号只在单个产物的查询中有效，
+    // 不能靠它或相似的输入反推另一条做法。这个关联只随当前索引存活，存档仍使用各自的配方签名。
+    private record Products(Object source, int variant, List<ItemKey> optional) {}
+    private transient Products products;
+
+    public RecipeStep withProductsOf(Object source) {
+        return withProductsOf(source, 0, List.of());
+    }
+
+    RecipeStep withProductsOf(Object source, int variant, List<ItemKey> optional) {
+        if (!extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000)
+            products = new Products(Objects.requireNonNull(source), variant, List.copyOf(optional));
+        return this;
+    }
+
+    /** 概率产物可以单独作为目标，但绝不能混入规划器按必出入账的 extraOutputs。 */
+    public List<ItemKey> otherProducts() {
+        if (products == null) return List.of();
+        var keys = new java.util.LinkedHashSet<ItemKey>();
+        for (var extra : extraOutputs) keys.add(extra.item);
+        keys.addAll(products.optional);
+        keys.remove(primaryOutput);
+        return List.copyOf(keys);
+    }
+
+    public boolean isProductOf(Object source) {
+        return products != null && products.source == source;
+    }
+
+    public boolean sharesProductsWith(RecipeStep other) {
+        return products != null && other != null && other.isProductOf(products.source)
+                && products.variant == other.products.variant && kind == other.kind && machineId.equals(other.machineId);
+    }
+
+    /** 同一产物的必出槽已合并。只有概率槽时保留一条真实的收取路线，不将多次抽取相加。 */
+    public boolean preferredOutputTo(RecipeStep other) {
+        if (other == null || outputChance != other.outputChance) return other == null || outputChance > other.outputChance;
+        if (primaryOutputCount != other.primaryOutputCount) return primaryOutputCount > other.primaryOutputCount;
+        return primaryOutputSlotIndex < other.primaryOutputSlotIndex;
+    }
+
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
@@ -432,6 +474,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
         step.primarySlots = primarySlots;
+        step.products = products;
         step.enderIo = enderIo;
         step.controllerItems = controllerItems;
         step.toolMaterial = toolMaterial;
@@ -489,6 +532,7 @@ public final class RecipeStep {
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.appliedSlotSignature = slotSignature;
         copy.primarySlots = primarySlots;
+        copy.products = products;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
@@ -509,6 +553,7 @@ public final class RecipeStep {
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.appliedSlotSignature = appliedSlotSignature;
         copy.primarySlots = primarySlots;
+        copy.products = products;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;

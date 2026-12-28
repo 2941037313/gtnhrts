@@ -52,6 +52,26 @@ class RecipePatternsTest {
         assertTrue(queue.reloadPatterns(false).isEmpty());
     }
 
+    @Test void movingOnePatternPreservesOtherMethodsAndTheOriginalPauseState() {
+        var queue = open();
+        var plate = choice("press", PLATE);
+        var alternate = choice("bend", PLATE);
+        assertTrue(queue.saveEditedPattern(GEAR, OLD, null));
+        assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
+        assertTrue(queue.saveEditedPattern(PLATE, alternate, null));
+        var selected = queue.patternChoices().stream().filter(p -> LOCAL.equals(p.pin())).findFirst().orElseThrow();
+        assertTrue(queue.setPatternPaused(selected, true));
+        var paused = queue.patternChoices().stream().filter(ProductionQueue.Pattern::paused).findFirst().orElseThrow();
+        assertTrue(queue.saveEditedPattern(PLATE, plate, paused));
+        assertFalse(queue.saveEditedPattern(PLATE, alternate, paused));
+        var reloaded = open();
+        assertEquals(OLD, reloaded.patternFor(GEAR));
+        assertNull(reloaded.patternFor(PLATE));
+        assertEquals(3, reloaded.patternChoices().size());
+        assertTrue(reloaded.patternChoices().stream().anyMatch(p -> p.pin().equals(plate) && p.paused()));
+        assertTrue(reloaded.patternChoices().stream().anyMatch(p -> p.pin().equals(alternate) && !p.paused()));
+    }
+
     @Test void gridEditsOnlyTheChosenPatternAndPromotesTheMostRecentSave() {
         var queue = open();
         assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
@@ -73,6 +93,23 @@ class RecipePatternsTest {
         assertEquals(modified, reloaded.patternFor(GEAR));
         assertTrue(reloaded.removePattern(KEY, modified));
         assertEquals(LOCAL, open().patternFor(GEAR));
+    }
+
+    @Test void movingAFavoriteToAnAlreadySavedProductStillRemovesTheOldGridEntryOnReload() {
+        var queue = open();
+        var plate = choice("press", PLATE);
+        assertTrue(queue.saveEditedPattern(PLATE, plate, null));
+        assertTrue(queue.replaceNeiFavorites(Map.of(KEY, NEI)));
+        var old = queue.patternChoices().stream().filter(ProductionQueue.Pattern::fromNei).findFirst().orElseThrow();
+        assertTrue(queue.saveEditedPattern(PLATE, plate, old));
+        var reloaded = open();
+        assertTrue(reloaded.replaceNeiFavorites(Map.of(KEY, NEI)));
+        assertEquals(1, reloaded.patternChoices().size());
+        assertEquals(plate, reloaded.patternFor(PLATE));
+        assertNull(reloaded.patternFor(GEAR));
+        assertTrue(reloaded.replaceNeiFavorites(Map.of()));
+        assertTrue(reloaded.replaceNeiFavorites(Map.of(KEY, NEI)));
+        assertEquals(NEI, reloaded.patternFor(GEAR));
     }
 
     @Test void savingAFavoriteMakesALocalCopyWithoutDroppingOtherMethods() {

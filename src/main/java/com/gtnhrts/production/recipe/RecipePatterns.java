@@ -220,11 +220,15 @@ final class RecipePatterns {
     }
 
     boolean edit(String key, String pin, ProductionQueue.Pattern expected) {
-        if (!readable || expected != null && (!expected.key().equals(key) || !choices.contains(expected))) return false;
+        if (!readable || expected != null && !choices.contains(expected)) return false;
         var next = new Data(data);
-        next.edit(key, pin, expected == null || expected.fromNei() ? null : expected.pin());
+        // 切换到同配方的另一种产物时，原格移除和新产物写入必须同一次落盘。
+        boolean moved = expected != null && !expected.key().equals(key);
+        if (moved) removeFrom(next, expected.key(), expected.pin());
+        next.edit(key, pin, expected == null || moved || expected.fromNei() ? null : expected.pin());
         if (expected != null && expected.paused()) next.pause(key, pin, true);
-        return next.local.equals(data.local) && next.alternatives.equals(data.alternatives) || commit(next);
+        return next.local.equals(data.local) && next.alternatives.equals(data.alternatives)
+                && next.dismissed.equals(data.dismissed) && next.paused.equals(data.paused) || commit(next);
     }
 
     boolean pause(ProductionQueue.Pattern expected, boolean pause) {

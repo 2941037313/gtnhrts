@@ -59,7 +59,6 @@ final class PatternEditor {
     // 居中置顶「编辑样板」弹窗状态
     private SavedPattern editing;
     private ItemKey target;
-    private List<RecipeStep> recipes = List.of();
     private PatternInputs draft;
     private long revision;
     private Consumer<String> treeCommit;
@@ -171,14 +170,14 @@ final class PatternEditor {
         bagStart = 0;
         bagSnapshot = readBackpackItems();
         resetSearch(materialSearch);
-        recipes = CraftingUiApi.get().treeRecipeChoices(item).recipes();
+        var recipes = CraftingUiApi.get().treeRecipeChoices(item).recipes();
         revision = source.getIndexRevision();
         draft = null;
         modalWindow.invalidate();
         if (requested != null && !requested.isEmpty()) {
             for (RecipeStep step : recipes) {
                 if (PinnedRecipeSpec.matchesExactRecipe(step, requested)) {
-                    draft = new PatternInputs(step, recipes, requested);
+                    draft = inputs(step, recipes, requested);
                     return;
                 }
             }
@@ -188,14 +187,18 @@ final class PatternEditor {
             }
             for (RecipeStep step : recipes) {
                 if (PinnedRecipeSpec.matchesMachine(step, requested)) {
-                    draft = new PatternInputs(step, recipes, null);
+                    draft = inputs(step, recipes, null);
                     return;
                 }
             }
         }
         if (!recipes.isEmpty()) {
-            draft = new PatternInputs(recipes.get(0), recipes, null);
+            draft = inputs(recipes.get(0), recipes, null);
         }
+    }
+
+    private PatternInputs inputs(RecipeStep step, List<RecipeStep> recipes, String pin) {
+        return new PatternInputs(step, recipes, pin, treeCommit == null ? InGameRecipeSource.get() : null);
     }
 
     private enum Destination { SAVE, PREVIEW, TREE }
@@ -230,7 +233,7 @@ final class PatternEditor {
             return;
         }
         String key = target.canonicalKey();
-        editing = SavedPattern.all().stream().filter(saved -> !saved.fromNei() && saved.preferred()
+        editing = SavedPattern.all().stream().filter(saved -> !saved.fromNei() && saved.snapshot().preferred()
                 && saved.key.equals(key) && selected.equals(saved.recipePin())).findFirst().orElse(null);
         CraftingUiApi.get().requestQueuePreview();
         toast.accept(zhEn("已保存样板 · ", "Pattern saved · ") + RecipeLabels.name(draft.output()));
@@ -253,8 +256,7 @@ final class PatternEditor {
                     () -> {
                         ui.closePopup();
                         if (active) return;
-                        recipes = indexed.recipes();
-                        draft = new PatternInputs(step, recipes, null);
+                        draft = inputs(step, indexed.recipes(), null);
                         pickingSlot = PICK_NONE;
                         modalWindow.invalidate();
                     }));
@@ -301,7 +303,7 @@ final class PatternEditor {
         if (draft == null) return;
         ItemKey direct = cursorItem();
         if (direct != null) {
-            PatternInputs next = draft.chooseItemDirect(inputIndex, direct, recipes);
+            PatternInputs next = draft.chooseItemDirect(inputIndex, direct, draft.recipes);
             if (next != null) {
                 draft = next;
                 dragging = null;
@@ -315,27 +317,34 @@ final class PatternEditor {
         if (draft.editable(inputIndex)) openPicker(inputIndex);
     }
 
+    private boolean setOutput(ItemKey item) {
+        PatternInputs next = draft.chooseOutput(item);
+        if (next == null) return false;
+        if (next.step != draft.step) target = next.step.primaryOutput;
+        draft = next;
+        modalWindow.invalidate();
+        return true;
+    }
+
     private void clickOutputSlot(int mouse) {
         if (draft == null) return;
         if (mouse == 1) {
             if (!draft.output().equals(draft.step.primaryOutput)) {
-                draft = draft.chooseOutput(draft.step.primaryOutput);
-                modalWindow.invalidate();
+                setOutput(draft.step.primaryOutput);
                 toast.accept(zhEn("已还原默认输出", "Restored default output"));
             }
             return;
         }
         ItemKey direct = cursorItem();
         if (direct != null) {
-            PatternInputs next = draft.chooseOutput(direct);
-            if (next != null) {
-                draft = next;
+            if (setOutput(direct)) {
                 dragging = null;
-                modalWindow.invalidate();
                 toast.accept(zhEn("已指定实际输出 · ", "Set output · ") + RecipeLabels.name(direct));
                 return;
             }
-            toast.accept(zhEn("仅能指定相同具体矿辞的产物", "Choose an output with the same specific ore dictionary tag"));
+            toast.accept(treeCommit == null
+                    ? zhEn("请选择本配方的产物或同矿辞成品", "Choose a product of this recipe or an equivalent item")
+                    : zhEn("本节点只能更换同矿辞成品", "This step requires an equivalent item"));
             return;
         }
         openPicker(PICK_OUTPUT);
@@ -437,7 +446,6 @@ final class PatternEditor {
         target = null;
         editing = null;
         dropSlots.clear();
-        recipes = List.of();
         draft = null;
         treeCommit = null;
         pickingSlot = PICK_NONE;
@@ -553,11 +561,13 @@ final class PatternEditor {
         // 由 MUI 刷新鼠标下的实际控件，滚动或缩放后也只能放入可见的有效槽位。
         for (var slot : dropSlots.entrySet()) {
             if (!slot.getKey().isBelowMouse() || !canDrop(drop.item, slot.getValue())) continue;
-            var next = slot.getValue() == PICK_OUTPUT ? draft.chooseOutput(drop.item)
-                    : draft.chooseItemDirect(slot.getValue(), drop.item, recipes);
-            if (next != null) {
-                draft = next;
-                modalWindow.invalidate();
+            if (slot.getValue() == PICK_OUTPUT) setOutput(drop.item);
+            else {
+                var next = draft.chooseItemDirect(slot.getValue(), drop.item, draft.recipes);
+                if (next != null) {
+                    draft = next;
+                    modalWindow.invalidate();
+                }
             }
             break;
         }
@@ -736,13 +746,14 @@ final class PatternEditor {
                     if (row.selected) rect(0, 0, w, h - 1, 4, p.trmAccentSoft());
                     else if (over) rect(0, 0, w, h - 1, 4, p.hover);
                     rect(0, h - 1, w, 1, 0, p.trmHairline());
-                    String badge = row.bagCount > 0
+                    boolean output = pickingSlot == PICK_OUTPUT;
+                    String badge = output ? row.amount : row.bagCount > 0
                             ? zhEn("背包 ", "Bag ") + OrderMaterials.amount(row.item, row.bagCount)
                             : row.stockCount > 0
                             ? zhEn("库存 ", "Stock ") + OrderMaterials.amount(row.item, row.stockCount)
-                            : row.originalOutput ? zhEn("原配方", "Default") : row.amount;
-                    int badgeColor = row.bagCount > 0 ? p.trmOk() : row.stockCount > 0 ? p.accent : p.muted;
-                    int badgeW = Math.min(w / 3, 120);
+                            : row.amount;
+                    int badgeColor = output ? p.accent : row.bagCount > 0 ? p.trmOk() : row.stockCount > 0 ? p.accent : p.muted;
+                    int badgeW = output ? Math.min(w / 2, 150) : Math.min(w / 3, 120);
                     String name = RecipeLabels.name(row.item);
                     text(name, 32, 0, w - badgeW - 36, h, 12.5f, row.selected ? p.accent : p.ink);
                     right(badge, w - badgeW, 0, badgeW - 6, h, 11, badgeColor);
@@ -750,17 +761,17 @@ final class PatternEditor {
                         String tip = name + " (" + row.item.canonicalKey() + ")";
                         if (row.bagCount > 0) tip += "\n" + zhEn("背包已有：", "In bag: ") + OrderMaterials.amount(row.item, row.bagCount);
                         if (row.stockCount > 0) tip += "\n" + zhEn("仓库已有：", "In stock: ") + OrderMaterials.amount(row.item, row.stockCount);
-                        if (!row.amount.isEmpty()) tip += "\n" + zhEn("用量：", "Amount: ") + row.amount;
+                        if (!row.amount.isEmpty()) tip += "\n" + (output ? zhEn("每批产出 ", "Yield per batch ")
+                                : zhEn("用量：", "Amount: ")) + row.amount;
                         k.tooltip(tip);
                     }
                 }, (i, mouse) -> {
                     if (mouse != 0 || i < 0 || i >= rows.size() || draft == null) return;
                     PickerRow row = rows.get(i);
                     if (pickingSlot == PICK_OUTPUT) {
-                        PatternInputs next = draft.chooseOutput(row.item);
-                        if (next != null) draft = next;
+                        setOutput(row.item);
                     } else if (row.inputChoice != null) {
-                        draft = draft.choose(pickingSlot, row.inputChoice, recipes);
+                        draft = draft.choose(pickingSlot, row.inputChoice, draft.recipes);
                     }
                     closePicker();
                 });
@@ -780,8 +791,12 @@ final class PatternEditor {
             LinkedHashMap<String, ItemKey> candidates = new LinkedHashMap<>();
             ItemKey orig = draft.step.primaryOutput;
             ItemKey current = draft.output();
-            candidates.put(orig.canonicalKey(), orig);
-            candidates.put(current.canonicalKey(), current);
+            Map<ItemKey, RecipeStep> products = new LinkedHashMap<>();
+            for (var product : draft.products()) {
+                products.put(product.primaryOutput, product);
+                candidates.put(product.primaryOutput.canonicalKey(), product.primaryOutput);
+            }
+            candidates.putIfAbsent(current.canonicalKey(), current);
             // 收集同矿辞等价成品（如 IC2 铁板 <-> GT 铁板）
             for (String tag : orig.oreTags) {
                 if (!ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag(tag)) continue;
@@ -801,7 +816,8 @@ final class PatternEditor {
             }
             for (ItemKey item : candidates.values()) {
                 if (parsed != null && !matchesItemQuery(item, rawQuery, parsed)) continue;
-                result.add(new PickerRow(item, null, TerminalCatalog.badge(item, draft.step.primaryOutputCount),
+                RecipeStep product = products.getOrDefault(item, draft.step);
+                result.add(new PickerRow(item, null, yieldLabel(product),
                         item.equals(current), bagMap.getOrDefault(item, 0), pickerStock.getOrDefault(item, 0),
                         item.equals(orig)));
             }
@@ -827,6 +843,12 @@ final class PatternEditor {
             return RecipeLabels.name(a.item).compareToIgnoreCase(RecipeLabels.name(b.item));
         });
         return result;
+    }
+
+    static String yieldLabel(RecipeStep product) {
+        String amount = TerminalCatalog.fluid(product.primaryOutput)
+                ? product.primaryOutputCount + " L" : "× " + product.primaryOutputCount;
+        return product.outputChance < 10000 ? amount + " · " + product.outputChance / 100.0 + "%" : amount;
     }
 
     private static boolean matchesItemQuery(ItemKey item, String rawQuery, InventoryQuery parsed) {
@@ -1036,11 +1058,12 @@ final class PatternEditor {
                 (w,h,over) -> center("→",0,0,w,h,18,k.colors.muted));
         ItemKey outItem = draft.output();
         boolean outOverridden = !outItem.equals(recipe.primaryOutput);
-        String outTip = RecipeLabels.name(outItem) + " × " + OrderMaterials.amount(outItem, recipe.primaryOutputCount)
+        String outTip = RecipeLabels.name(outItem) + " " + yieldLabel(recipe)
                 + (outOverridden ? zhEn("\n已改实际输出（原配方：", "\nOverridden output (default: ")
                 + RecipeLabels.name(recipe.primaryOutput) + zhEn("）· 右键还原", ") · Right-click to reset")
-                : zhEn("\n点击可改实际输出（防跨模组产物不一致卡单）",
-                "\nClick to override actual output item"));
+                : draft.hasOtherProducts()
+                ? zhEn("\n点击选择本配方的其他产物或同矿辞成品", "\nClick to select another product or equivalent item")
+                : zhEn("\n点击更换同矿辞成品", "\nClick to select an equivalent item"));
         var result = slot(k, outItem, cellPitch, TerminalCatalog.badge(outItem, recipe.primaryOutputCount),
                 outTip, true, PICK_OUTPUT, this::clickOutputSlot);
         k.root.child(result.pos(left + gridWidth + cellPitch, b.cy() - cellPitch / 2));

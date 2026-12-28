@@ -516,7 +516,7 @@ public class RecipePinningRegressionTest {
         assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler(
                 "gregtech.nei.GTNEIDefaultHandler", "gt.recipe.fakeassemblyline", "gt.recipe.fakeassemblyline"));
         for (var id : List.of("gt.recipe.fakeAssemblylineProcess", "gt.recipe.researchStation",
-                "gt.recipe.rockbreaker", "gt.recipe.treefarm")) {
+                "gt.recipe.rockbreaker", "gt.recipe.treefarm", "kubatech.htgrrecipes")) {
             assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", id, ""));
             assertTrue(PinnedRecipeSpec.isUnsupportedNonCraftingHandler("GTNEIDefaultHandler", "", id));
         }

@@ -241,7 +241,7 @@ public final class ProductionLineRecipeBridge {
                             primary.item,
                             primary.count,
                             extras
-                    ));
+                    ).withProductsOf(r));
                 }
             } else if (line.mode == ProductionLine.Mode.PASSIVE) {
                 for (ItemKey pout : line.passiveOutputs) {
