@@ -150,6 +150,28 @@ final class SettingsOptions {
                     ProductionQueue.get().setRequirePatterns(required);
                     com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
                 });
+        r.heading(zhEn("调度与记录", "Scheduling and recording"));
+        String strategyMode = RtsConfig.normalizeSchedulingStrategy(RtsConfig.schedulingStrategy);
+        int strategyIdx = RtsConfig.SCHEDULER_CONSTRAINT.equals(strategyMode) ? 1
+                : (RtsConfig.SCHEDULER_ORTOOLS.equals(strategyMode) ? 2 : 0);
+        r.choice(SCHEDULING_STRATEGY,
+                new String[]{zhEn("启发式", "Heuristic"), zhEn("约束规划", "Constraint"), "OR-Tools"},
+                strategyIdx,
+                0,
+                i -> {
+                    RtsConfig.schedulingStrategy = switch (i) {
+                        case 1 -> RtsConfig.SCHEDULER_CONSTRAINT;
+                        case 2 -> RtsConfig.SCHEDULER_ORTOOLS;
+                        default -> RtsConfig.SCHEDULER_HEURISTIC;
+                    };
+                    RtsConfig.save();
+                });
+        r.toggle(PRODUCTION_RECORDER, false,
+                () -> RtsConfig.productionRecorderEnabled,
+                v -> {
+                    RtsConfig.productionRecorderEnabled = v;
+                    RtsConfig.save();
+                });
         r.heading(zhEn("工具补做","Replacement tools"));
         r.number(DURABILITY,RtsConfig.toolMinDurability,0,100,5,RtsUiApi.config()::setToolMinDurability);
         var queue = ProductionQueue.get();

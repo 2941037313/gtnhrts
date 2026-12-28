@@ -34,7 +34,8 @@ public final class FailureLog {
     }
 
     public static boolean productionEnabled() {
-        return sink != null && !Boolean.getBoolean("gtnhrts.disableProductionRecorder");
+        return sink != null && RtsConfig.productionRecorderEnabled
+                && !Boolean.getBoolean("gtnhrts.disableProductionRecorder");
     }
 
     public static boolean production(ProductionRecorder.Event event) {

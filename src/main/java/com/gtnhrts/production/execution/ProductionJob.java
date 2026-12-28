@@ -392,7 +392,19 @@ public final class ProductionJob {
                 + (activeStepIsLoad ? " 投料" : activeStepIsCollect ? " 收货/补料" : "");
     }
     private final InputStall inputStall = new InputStall();
-    private IJobScheduler scheduler = new com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner();
+    private IJobScheduler scheduler = createConfiguredScheduler();
+
+    /** 根据当前 {@link com.gtnhrts.RtsConfig#schedulingStrategy} 设置实例化订单调度器。 */
+    public static IJobScheduler createConfiguredScheduler() {
+        String mode = RtsConfig.normalizeSchedulingStrategy(RtsConfig.schedulingStrategy);
+        if (RtsConfig.SCHEDULER_CONSTRAINT.equals(mode)) {
+            return new com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner();
+        }
+        if (RtsConfig.SCHEDULER_ORTOOLS.equals(mode)) {
+            return new OrToolsJobScheduler();
+        }
+        return new HeuristicJobScheduler();
+    }
 
     public ProductionJob withScheduler(IJobScheduler customScheduler) {
         if (customScheduler != null) {

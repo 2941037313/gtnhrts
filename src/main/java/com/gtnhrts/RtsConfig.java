@@ -40,6 +40,20 @@ public final class RtsConfig {
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
     public static boolean requirePatterns = false;
+    /** 传统启发式规则调度器标识（默认）。 */
+    public static final String SCHEDULER_HEURISTIC = "HEURISTIC";
+    /** 纯 Java 统一约束状态空间规划器标识。 */
+    public static final String SCHEDULER_CONSTRAINT = "CONSTRAINT";
+    /** 本地 OR-Tools CP-SAT 桥接调度器标识。 */
+    public static final String SCHEDULER_ORTOOLS = "ORTOOLS";
+    /** 默认本机 OR-Tools 求解服务地址（仅限 127.0.0.1）。 */
+    public static final String DEFAULT_ORTOOLS_SERVER_URL = "http://127.0.0.1:25576/solve";
+    /** 当前启用的生产调度策略（HEURISTIC / CONSTRAINT / ORTOOLS，默认保持原版启发式）。 */
+    public static String schedulingStrategy = SCHEDULER_HEURISTIC;
+    /** 是否启用生产记录器（默认关闭，减少对非开发用户的磁盘读写）。 */
+    public static boolean productionRecorderEnabled = false;
+    /** 本地 OR-Tools HTTP 求解服务地址。 */
+    public static String orToolsServerUrl = DEFAULT_ORTOOLS_SERVER_URL;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -144,6 +158,32 @@ public final class RtsConfig {
         cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
     }
 
+    public static String normalizeSchedulingStrategy(String raw) {
+        if (SCHEDULER_CONSTRAINT.equalsIgnoreCase(raw)) return SCHEDULER_CONSTRAINT;
+        if (SCHEDULER_ORTOOLS.equalsIgnoreCase(raw)) return SCHEDULER_ORTOOLS;
+        return SCHEDULER_HEURISTIC;
+    }
+
+    public static void readSchedulingAndRecorderConfig(Configuration cfg) {
+        schedulingStrategy = normalizeSchedulingStrategy(cfg.getString("schedulingStrategy", "execution",
+                SCHEDULER_HEURISTIC,
+                "Active production scheduling strategy: HEURISTIC (default), CONSTRAINT (pure-Java planner), or ORTOOLS (local solver)."));
+        productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", false,
+                "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Default false.");
+        String url = cfg.getString("orToolsServerUrl", "execution", DEFAULT_ORTOOLS_SERVER_URL,
+                "Localhost HTTP endpoint for the optional OR-Tools CP-SAT scheduling server.");
+        orToolsServerUrl = (url == null || url.trim().isEmpty()) ? DEFAULT_ORTOOLS_SERVER_URL : url.trim();
+    }
+
+    public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
+        cfg.get("execution", "schedulingStrategy", SCHEDULER_HEURISTIC)
+                .set(normalizeSchedulingStrategy(schedulingStrategy));
+        cfg.get("execution", "productionRecorderEnabled", false).set(productionRecorderEnabled);
+        cfg.get("execution", "orToolsServerUrl", DEFAULT_ORTOOLS_SERVER_URL)
+                .set(orToolsServerUrl != null && !orToolsServerUrl.trim().isEmpty()
+                        ? orToolsServerUrl.trim() : DEFAULT_ORTOOLS_SERVER_URL);
+    }
+
     private static String knownTheme(String id) {
         return "trm-dark".equals(id) || "trm-light".equals(id) ? id : DEFAULT_UI_THEME_ID;
     }
@@ -212,6 +252,7 @@ public final class RtsConfig {
                     "Minimum remaining durability required for GT crafting tools.");
             requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
                     "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
+            readSchedulingAndRecorderConfig(cfg);
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -327,6 +368,7 @@ public final class RtsConfig {
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
             cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
+            writeSchedulingAndRecorderConfig(cfg);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");
