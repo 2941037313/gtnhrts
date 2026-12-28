@@ -8,6 +8,7 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.BiomeObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.DungeonObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.OilSpringObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 import gregtech.api.interfaces.IOreMaterial;
@@ -125,6 +126,12 @@ public final class WorldFeatureScanner {
     synchronized NaturalSurvey.Prepared naturalSamples() { return natural.prepare(); }
     public synchronized int originOres() { return natural.prepare().ores().originCount(); }
     public synchronized int rockSamples() { return natural.rockCount(); }
+    public synchronized List<OilSpringObs> getOilSprings() { return natural.springs(); }
+    public synchronized boolean removeOilSpring(OilSpringObs spring) {
+        if (!natural.removeSpring(spring)) return false;
+        surveyRevision++;
+        return true;
+    }
     public synchronized boolean supportsSmallOres() { return lastDimId == 0 && natural.supportsOres(); }
     private final Set<DungeonObs> dungeons = new LinkedHashSet<>();
 

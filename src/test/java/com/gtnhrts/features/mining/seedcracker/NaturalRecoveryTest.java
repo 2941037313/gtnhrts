@@ -2,6 +2,7 @@ package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Grain;
 import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Layer;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.OilSpringObs;
 import com.gtnhrts.features.mining.seedcracker.StoneEvidence.Deposit;
 import com.gtnhrts.features.mining.seedcracker.StoneEvidence.Rock;
 import org.junit.jupiter.api.Test;
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NaturalRecoveryTest {
     // 取自 5.09.54.277 实际客户端收到的方块。删去了大多数小矿和岩石，没有记录生成顺序。
-    private static final long WORLD = -7219675136706345067L;
+    static final long WORLD = -7219675136706345067L;
     private static final long LOW = WORLD & ((1L << 48) - 1);
     private static final List<Layer> LAYERS = List.of(
             new Layer(35, 32, 60, 180), new Layer(57, 32, 80, 220), new Layer(535, 24, 120, 250),
@@ -71,6 +72,59 @@ class NaturalRecoveryTest {
 
     private static List<Long> candidates(SmallOreSearch search) {
         return search.find(new AtomicBoolean(), new AtomicLong(), new AtomicLong());
+    }
+
+    // 独立按该世界的生成规则构造喷口，和上面的实测小矿、岩石组合验证。
+    private static final List<OilSpringObs> SPRINGS = List.of(
+            new OilSpringObs(-1103, 70, -156, false), new OilSpringObs(-794, 80, 18, true),
+            new OilSpringObs(-760, 80, 171, true), new OilSpringObs(240, 70, -60, false),
+            new OilSpringObs(299, 70, 105, false));
+
+    static OilSpringEvidence oil(int count) {
+        return new OilSpringEvidence(OilSpringEvidence.GTNH, SPRINGS.subList(0, count));
+    }
+
+    static SmallOreSearch originOnly() { return new SmallOreSearch(LAYERS, ORIGIN); }
+    static StoneEvidence rocks() { return new StoneEvidence(deposits(), ROCKS); }
+
+    @Test void originAndFourSpringsReplaceMissingNeighborsButStillNeedIndependentUpperBits() {
+        var search = originOnly();
+        assertFalse(search.ready());
+        assertFalse(search.ready(oil(3)));
+        assertTrue(search.ready(oil(4)));
+        assertFalse(new SmallOreSearch(LAYERS, EAST).ready(oil(5)));
+        var cancel = new AtomicBoolean();
+        var found = search.find(oil(4), cancel, new AtomicLong(), new AtomicLong());
+        assertEquals(List.of(LOW), found);
+        assertEquals(SeedResolution.Kind.ORE_ONLY, SeedResolution.resolve(found, null, cancel).kind());
+        assertEquals(new SeedResolution(SeedResolution.Kind.WORLD, WORLD),
+                SeedResolution.resolve(found, rocks(), cancel));
+    }
+
+    @Test void oneConfirmedNeighborCanCorroborateThreeOfFourSpringsAfterTerrainChanges() {
+        var changed = new ArrayList<>(SPRINGS.subList(0, 4));
+        var last = changed.get(3);
+        changed.set(3, new OilSpringObs(last.x(), last.y(), last.z(), !last.large()));
+        var oil = new OilSpringEvidence(OilSpringEvidence.GTNH, changed);
+        assertEquals(3, oil.matches(WORLD));
+        assertFalse(oil.test(WORLD));
+        var one = new ArrayList<>(ORIGIN);
+        one.addAll(EAST);
+        assertEquals(List.of(LOW), new SmallOreSearch(LAYERS, one).find(oil,
+                new AtomicBoolean(), new AtomicLong(), new AtomicLong()));
+    }
+
+    @Test void aNeighborAndASpringCanConfirmWithoutBreakingRecoveryWhenSpringsAreWrong() {
+        var one = new ArrayList<>(ORIGIN);
+        one.addAll(EAST);
+        var search = new SmallOreSearch(LAYERS, one);
+        assertTrue(search.ready(oil(1)));
+        assertEquals(List.of(LOW), search.find(oil(1), new AtomicBoolean(), new AtomicLong(), new AtomicLong()));
+        var different = new OilSpringEvidence(OilSpringEvidence.GTNH, List.of(new OilSpringObs(-216,83,-141,true)));
+        assertTrue(search.find(different, new AtomicBoolean(), new AtomicLong(), new AtomicLong()).isEmpty());
+        assertEquals(List.of(LOW), new SmallOreSearch(LAYERS, area()).find(different,
+                new AtomicBoolean(), new AtomicLong(), new AtomicLong()));
+        assertTrue(search.find(oil(1), new AtomicBoolean(true), new AtomicLong(), new AtomicLong()).isEmpty());
     }
 
     @Test

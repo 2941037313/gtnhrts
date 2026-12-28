@@ -224,17 +224,48 @@ class SeedScanStoreTest {
     }
 
     @Test
+    void surfaceOilIsScopedDeduplicatedAndRemovableWithoutClearingTheOtherSamples() {
+        var scanner = open(WORLD, 0);
+        var data = scanner.snapshot(0);
+        int[] p = {-216,83,-141,1};
+        data.oilSprings = java.util.Arrays.asList(p, p, new int[]{-215,75,-140,0}, new int[]{-303,71,71,0},
+                new int[]{3,-1,4,1}, new int[]{31,76,43,0}, new int[]{2,66,2,2}, null, new int[0]);
+        scanner.restore(data);
+        scanner.saveObservations(true);
+        var spring = new OilSpringObs(-216,83,-141,true);
+        var second = new OilSpringObs(-303,71,71,false);
+        var resumed = open("mp:example.invalid", 0);
+        assertEquals(List.of(spring,second), resumed.getOilSprings());
+        assertEquals(2, resumed.naturalSamples().oil().matches(7097786));
+        assertTrue(open(WORLD,-1).getOilSprings().isEmpty());
+        assertTrue(open("mp:other.invalid",0).getOilSprings().isEmpty());
+        assertTrue(resumed.removeOilSpring(spring));
+        assertFalse(resumed.removeOilSpring(spring));
+        assertEquals(1, resumed.naturalSamples().oil().size());
+        resumed.addManualStructure(village);
+        resumed.saveObservations(true);
+        var after = open(WORLD,0);
+        assertEquals(List.of(second),after.getOilSprings());
+        assertTrue(after.manual(village));
+        after.clear();
+        after.saveObservations(true);
+        assertTrue(open(WORLD,0).getOilSprings().isEmpty());
+    }
+
+    @Test
     void missingOrMalformedNewFieldsCannotInvalidateOlderStructureData() {
         var scanner = open(WORLD, 0);
         scanner.addManualStructure(village);
         var data = scanner.snapshot(0);
         data.rocks = null;
+        data.oilSprings = null;
         data.grains = java.util.Arrays.asList(null, new int[]{1}, new int[]{12, -3, 12, 90});
         scanner.restore(data);
         scanner.saveObservations(true);
         var after = open(WORLD, 0);
         assertEquals(List.of(village), after.getStructures());
         assertTrue(after.snapshot(0).grains.isEmpty());
+        assertTrue(after.getOilSprings().isEmpty());
         assertEquals(0, after.rockSamples());
     }
 

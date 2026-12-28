@@ -179,7 +179,7 @@ final class LiquidCommanderPages {
     int oreRadiusChunks = savedSearch.chunks();
     // 默认选中 GTNH 2.9.0 地表最易遇到的原生村庄结构（替代被 RWWG/模组接管的原版沙漠神殿）
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
-    String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
+    String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes | springs
     private long lastOreStatusMs = 0L;
     private long oreSeedRevision = -1;
     private GtnhSeedCracker oreScope;
@@ -2280,8 +2280,9 @@ final class LiquidCommanderPages {
         int statY = asY + (compact ? 30 : 36);
         boolean geology = sc.originOres >= 0;
         String[][] stats = geology ? new String[][] {
-                { RtsI18n.zhEn("原点小矿", "Ores"), String.valueOf(sc.originOres) },
+                { RtsI18n.zhEn(leftW >= 270 ? "原点小矿" : "小矿", "Ores"), String.valueOf(sc.originOres) },
                 { RtsI18n.zhEn("岩石", "Rocks"), String.valueOf(sc.rockSamples) },
+                { RtsI18n.zhEn("油池", "Oil"), String.valueOf(sc.oilSprings.size()) },
                 { RtsI18n.zhEn("结构", "Sites"), String.valueOf(sc.structures.size()) },
                 { RtsI18n.zhEn("矿脉", "Veins"), String.valueOf(sc.usableVeins) }
         } : new String[][] {
@@ -2309,8 +2310,8 @@ final class LiquidCommanderPages {
                         ? pal.ink : pal.trmWarn());
         if (mx >= x + 14 && mx < x + leftW - 14 && my >= statY && my < hintY + hintH) {
             ui.deferTooltip(recoveryHint, geology ? RtsI18n.zhEnf(
-                    "主世界 X=16、Z=16 附近可自动采集，无需挖矿。\n也可扫描村庄或神殿。已记录 %d 个区块、%d 个群系样本。",
-                    "Visit Overworld X=16, Z=16. No digging needed.\nVillages or temples also work. Recorded %d chunks and %d biomes.",
+                    "在 X=16、Z=16 附近采集原点小矿，也可扫描村庄或神殿。\n路过天然石油喷口时可补充样本，无需钻探地下油田。\n已记录 %d 个区块、%d 个群系样本。",
+                    "Scan ores at X=16, Z=16 or survey villages and temples.\nSurface oil springs help check candidates. No drilling needed.\nRecorded %d chunks and %d biomes.",
                     sc.scannedChunks, sc.biomes.size()) : RtsI18n.zhEnf("已扫 %d 个区块。矿点只作核验，刷怪笼地牢不算有效结构。",
                     "Scanned %d chunks. Veins verify candidates. Spawner dungeons do not count.", sc.scannedChunks), mx, my);
         }
@@ -2361,6 +2362,7 @@ final class LiquidCommanderPages {
             String detail = idle || sc.status == GtnhSeedCracker.Status.CRACKED || sc.status == GtnhSeedCracker.Status.ORE_ONLY
                     ? RtsI18n.zhEn("已扫区块 ", "Chunks ") + sc.scannedChunks + RtsI18n.zhEn(" · 刷怪笼地牢 ", " · Spawners ") + sc.dungeonCount
                     : failed ? RtsI18n.zhEn("样本已保留，可核对后重新反推。", "Samples kept. Check them and retry.") : sc.guidance;
+            if (!sc.oilResult.isEmpty()) detail = sc.oilResult + " · " + detail;
             fSub.draw(fSub.trim(detail, leftW - 44), x + 22, progY + 3, idle ? pal.muted : pal.ink);
             if (sc.pendingOreSeed != null && progH >= 36)
                 fMono.draw(fMono.trim("S48=" + sc.pendingOreSeed, leftW - 44), x + 22, progY + 20, pal.trmAccentText());
@@ -2426,15 +2428,26 @@ final class LiquidCommanderPages {
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
 
-        // 分段控制器（SegmentControl）：结构 | GTNH 矿脉 | 生物群系
+        // 地表油池只参与主世界反推。油田页仍使用完整种子预测地下资源。
         int segY = valY + 18;
-        final String[] obsKeys = { "structures", "veins", "biomes" };
-        String[] obsLabels = {
-                RtsI18n.zhEn("结构", "Structs") + " (" + sc.structures.size() + ")",
-                RtsI18n.zhEn("已扫矿点", "Scanned veins") + " (" + sc.gtnhVeins.size() + ")",
-                RtsI18n.zhEn("群系", "Biomes") + " (" + sc.biomes.size() + ")"
-        };
-        int obsIdx = "veins".equals(crackerObsTab) ? 1 : ("biomes".equals(crackerObsTab) ? 2 : 0);
+        final String[] obsKeys = st.dimensionId == 0 ? new String[]{"structures", "veins", "biomes", "springs"}
+                : new String[]{"structures", "veins", "biomes"};
+        String[] obsLabels = new String[obsKeys.length];
+        int[] counts = {sc.structures.size(), sc.gtnhVeins.size(), sc.biomes.size(), sc.oilSprings.size()};
+        int room = (rightW - 32) / obsKeys.length - 12;
+        int obsIdx = 0;
+        for (int i = 0; i < obsKeys.length; i++) {
+            if (obsKeys[i].equals(crackerObsTab)) obsIdx = i;
+            String label = switch (obsKeys[i]) {
+                case "veins" -> room >= 80 ? RtsI18n.zhEn("已扫矿点", "Veins") : RtsI18n.zhEn("矿点", "Veins");
+                case "biomes" -> RtsI18n.zhEn("群系", "Biomes");
+                case "springs" -> RtsI18n.zhEn("油池", "Oil");
+                default -> RtsI18n.zhEn("结构", "Sites");
+            };
+            String counted = label + " " + counts[i];
+            obsLabels[i] = fBold.width(counted) <= room ? counted : label;
+        }
+        crackerObsTab = obsKeys[obsIdx];
         ui.drawSegmentControl("cracker_obs_seg", rightX + 14, segY, rightW - 28, 28, obsLabels, null, obsIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { crackerObsTab = obsKeys[idx]; ui.setScrollOffset("cracker_obs", 0); }
         });
@@ -2507,6 +2520,35 @@ final class LiquidCommanderPages {
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
                 fSub.draw(fSub.trim(RtsI18n.zhEn("还没发现矿脉，请开启自动扫描或点“扫描 11×11 区块”", "No GTNH vein observations · Enable auto-scan or click Scan 11×11"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            }
+        } else if ("springs".equals(crackerObsTab)) {
+            int total = sc.oilSprings.size();
+            int oScroll = ui.registerScrollRegion("cracker_obs", rightX + 10, listY, rightW - 20, listH, total, vis);
+            int rowW = total > vis ? rightW - 34 : rightW - 28;
+            int oy = listY;
+            for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
+                var spring = sc.oilSprings.get(i);
+                String size = spring.large() ? RtsI18n.zhEn("大型天然油池", "Large oil spring")
+                        : RtsI18n.zhEn("中型天然油池", "Medium oil spring");
+                String pos = "X " + spring.x() + "   Y " + spring.y() + "   Z " + spring.z();
+                ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
+                fReg.draw(fReg.trim(size, rowW - 44), rightX + 22, oy + 3, pal.ink);
+                fSub.draw(fSub.trim(pos, rowW - 44), rightX + 22, oy + 17, pal.muted);
+                if (mx >= rightX + 14 && mx < rightX + rowW - 14 && my >= oy && my < oy + rowStep - 3)
+                    ui.deferTooltip(size + " · " + pos, RtsI18n.zhEn("喷口位置可核验小矿或结构候选。完整种子还要核对岩石或群系。",
+                            "Oil checks ore or structure candidates. Rocks or biomes verify the full seed."), mx, my);
+                if (!sc.running) ui.icon(rightX + 14 + rowW - 28, oy + 3, 24, RtsIcons.Icon.CLOSE, "text",
+                        RtsI18n.zhEn("移除样本", "Remove sample"), mx, my, () -> {
+                            if (ore.removeOilSpring(spring)) cachedSeedCrackerSnap = null;
+                        });
+                oy += rowStep;
+            }
+            ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
+            if (total == 0) {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("靠近天然石油喷口，开启自动扫描或点放大镜。", "Scan near a surface oil spring."),
+                        rightW - 32), rightX + 16, listY + 12, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("无需开采或钻探地下油田。", "No extraction or drilling needed."),
+                        rightW - 32), rightX + 16, listY + 29, pal.muted);
             }
         } else {
             int total = sc.biomes.size();

@@ -31,6 +31,9 @@ public final class SeedObservations {
 
     private SeedObservations() {}
 
+    /** 主世界 BuildCraft 天然石油喷口的中心方块。Y 只用于展示，不代表地下油田。 */
+    public record OilSpringObs(int x, int y, int z, boolean large) {}
+
     /**
      * 纯无头可测的 GTNH {@code VillageNames} 城镇中心命名木牌文本判定器。
      *

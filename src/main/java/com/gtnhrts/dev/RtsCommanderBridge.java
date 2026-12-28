@@ -3759,6 +3759,8 @@ public final class RtsCommanderBridge {
                 .append(" canStart=").append(sc.canStartCrack)
                 .append(" structures=").append(sc.structures.size())
                 .append(" verificationVeins=").append(sc.usableVeins)
+                .append(" oilSprings=").append(sc.oilSprings.size())
+                .append(" oilResult=").append(sc.oilResult)
                 .append(" scannedChunks=").append(sc.scannedChunks)
                 .append(" crackedSeed64=").append(sc.crackedSeed64)
                 .append(" s48Candidates=").append(sc.crackedStructureSeeds)
@@ -3768,6 +3770,7 @@ public final class RtsCommanderBridge {
         for (SeedObservations.StructureObs s : sc.structures) {
             sb.append("  STRUCT ").append(s).append("\n");
         }
+        for (var spring : sc.oilSprings) sb.append("  OIL ").append(spring).append("\n");
         for (SeedObservations.GtnhVeinObs v : sc.gtnhVeins) {
             sb.append("  VEIN ").append(v).append("\n");
         }

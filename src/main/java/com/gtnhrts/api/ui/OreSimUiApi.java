@@ -494,6 +494,8 @@ public final class OreSimUiApi {
         public final int dungeonCount;
         public final int originOres;
         public final int rockSamples;
+        public final List<SeedObservations.OilSpringObs> oilSprings;
+        public final String oilResult;
         public final String guidance;
         public final int usableVeins;
         public final Long pendingOreSeed;
@@ -504,6 +506,18 @@ public final class OreSimUiApi {
         public final List<SeedObservations.GtnhVeinObs> gtnhVeins;
         public final List<SeedObservations.BiomeObs> biomes;
 
+        /** 兼容尚未提供天然油池观测的调用方。 */
+        public SeedCrackerSnapshot(GtnhSeedCracker.Status status, String statusDetail, boolean running,
+                                   double progressFraction, boolean autoScan, int scannedChunks,
+                                   int dungeonCount, int originOres, int rockSamples, String guidance,
+                                   boolean canStartCrack, int usableVeins, Long pendingOreSeed, Long crackedSeed64,
+                                   List<Long> crackedStructureSeeds, List<SeedObservations.StructureObs> structures,
+                                   List<SeedObservations.GtnhVeinObs> gtnhVeins, List<SeedObservations.BiomeObs> biomes) {
+            this(status, statusDetail, running, progressFraction, autoScan, scannedChunks, dungeonCount,
+                    originOres, rockSamples, List.of(), "", guidance, canStartCrack, usableVeins, pendingOreSeed,
+                    crackedSeed64, crackedStructureSeeds, structures, gtnhVeins, biomes);
+        }
+
         public SeedCrackerSnapshot(GtnhSeedCracker.Status status,
                                    String statusDetail,
                                    boolean running,
@@ -511,6 +525,7 @@ public final class OreSimUiApi {
                                    boolean autoScan,
                                    int scannedChunks,
                                    int dungeonCount, int originOres, int rockSamples,
+                                   List<SeedObservations.OilSpringObs> oilSprings, String oilResult,
                                    String guidance,
                                    boolean canStartCrack, int usableVeins, Long pendingOreSeed,
                                    Long crackedSeed64,
@@ -527,6 +542,8 @@ public final class OreSimUiApi {
             this.dungeonCount = dungeonCount;
             this.originOres = originOres;
             this.rockSamples = rockSamples;
+            this.oilSprings = List.copyOf(oilSprings);
+            this.oilResult = oilResult == null ? "" : oilResult;
             this.guidance = guidance;
             this.usableVeins = usableVeins;
             this.pendingOreSeed = pendingOreSeed;
@@ -559,6 +576,7 @@ public final class OreSimUiApi {
                 MiningConfig.autoScanSeedFeatures,
                 scanner.getScannedChunkCount(),
                 scanner.getDungeons().size(), scanner.supportsSmallOres() ? scanner.originOres() : -1, scanner.rockSamples(),
+                scanner.getOilSprings(), cracker.oilResult(),
                 guidance,
                 canStart, usable.size(), cracker.pendingOreSeed(),
                 cracker.getCrackedSeed64(),
@@ -620,9 +638,14 @@ public final class OreSimUiApi {
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
         int r = Math.max(1, Math.min(8, radiusChunks));
         WorldFeatureScanner scanner = MiningManager.get().getSeedCracker().getScanner();
+        int previousSprings = scanner.getOilSprings().size();
         int scanned = scanner.scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
         if (scanned > 0) scanner.saveObservations(false);
         MiningManager.get().refreshSurvey();
+        int springs = scanner.getOilSprings().size();
+        if (springs > previousSprings) return UiActionResult.ok(RtsI18n.zhEnf(
+                "新发现 %d 处天然油池，已记录 %d 处。", "Found %d new oil springs, %d recorded.",
+                springs - previousSprings, springs));
         if (scanner.supportsSmallOres() && scanner.originOres() > 0 && Math.abs(pcx - 1) <= r && Math.abs(pcz - 1) <= r) {
             return UiActionResult.ok(RtsI18n.zhEnf("已扫 %d 个区块，原点小矿 %d，岩石样本 %d。",
                     "Scanned %d chunks, %d origin ores, %d rock samples.", scanned, scanner.originOres(), scanner.rockSamples()));
@@ -674,6 +697,14 @@ public final class OreSimUiApi {
 
     public boolean removeBiomeObservation(SeedObservations.BiomeObs obs) {
         return MiningManager.get().getSeedCracker().getScanner().removeBiome(obs);
+    }
+
+    public boolean removeOilSpring(SeedObservations.OilSpringObs spring) {
+        var cracker = MiningManager.get().getSeedCracker();
+        if (cracker.isRunning() || !cracker.getScanner().removeOilSpring(spring)) return false;
+        cracker.clearResult();
+        cracker.getScanner().saveObservations(false);
+        return true;
     }
 
     public UiActionResult startSeedCracker() {

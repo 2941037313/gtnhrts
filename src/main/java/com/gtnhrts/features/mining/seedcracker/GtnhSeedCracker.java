@@ -58,6 +58,7 @@ public final class GtnhSeedCracker {
         volatile Long pending;
         List<StructureObs> automatic;
         NaturalSurvey.Prepared natural;
+        volatile int matchingSprings = -1;
         boolean useOres;
         boolean structureFallback;
     }
@@ -89,6 +90,13 @@ public final class GtnhSeedCracker {
     public Long pendingOreSeed() {
         Search run = current;
         return status == Status.ORE_ONLY ? run.pending : null;
+    }
+
+    /** 按启动时的样本报告，途中经过新油池不会改变这次核验的分母。 */
+    public String oilResult() {
+        Search run = current;
+        int hits = run.matchingSprings;
+        return hits < 0 ? "" : RtsI18n.zhEnf("油池吻合 %d/%d", "Oil matches %d/%d", hits, run.natural.oil().size());
     }
 
     public List<GtnhVeinObs> usableVeins(DimensionVeinPool pool) {
@@ -154,14 +162,25 @@ public final class GtnhSeedCracker {
         if (terrain.conflict()) return new StartCheck(false, terrainConflictMessage());
         boolean structuresReady = state == GtnhSeedCrackerMath.Readiness.READY;
         var survey = scanner.naturalSamples();
-        boolean ores = scanner.supportsSmallOres() && survey.ores().ready();
+        boolean ores = scanner.supportsSmallOres() && survey.ores().ready(survey.oil());
         if (!structuresReady && !ores) {
             if (scanner.supportsSmallOres()) {
+                if (survey.ores().hasOrigin()) {
+                    int more = survey.ores().oilNeeded() - survey.oil().size();
+                    return new StartCheck(false, RtsI18n.zhEnf("补扫周边小矿，或再找 %d 处天然油池。",
+                            "Scan nearby ores or find %d more natural oil springs.", more));
+                }
+                if (survey.oil().size() > 0) return new StartCheck(false, RtsI18n.zhEn(
+                        "油池已记录。到 X=16、Z=16 扫小矿，或补充结构。",
+                        "Oil recorded. Scan ores at X=16, Z=16 or add structures."));
                 return new StartCheck(false, RtsI18n.zhEn("到主世界 X=16、Z=16 附近采集小矿。", "Visit Overworld X=16, Z=16 for small ores."));
             }
             return new StartCheck(false, guidance(state));
         }
         if (scanner.dimensionId() == 0 && survey.stone().ready()) {
+            if (survey.oil().size() > 0) return new StartCheck(true, ores
+                    ? RtsI18n.zhEn("可用小矿、油池和岩石反推。", "Ready with ores, oil and rocks.")
+                    : RtsI18n.zhEn("可用结构、油池和岩石反推。", "Ready with structures, oil and rocks."));
             return new StartCheck(true, ores
                     ? RtsI18n.zhEn("小矿和岩石已足够，可以反推。", "Ready to recover from ores and rocks.")
                     : RtsI18n.zhEn("可用岩石核验结构候选。", "Ready to check structures using rocks."));
@@ -279,10 +298,13 @@ public final class GtnhSeedCracker {
         run.automatic = structs.stream().filter(obs -> !scanner.manual(obs)).limit(16).toList();
         run.attempts = pool.veins.isEmpty() ? 0 : GtnhOreSimulator.placementAttempts();
         run.natural = scanner.naturalSamples();
-        run.useOres = run.dimension == 0 && run.natural.ores().ready();
+        run.useOres = run.dimension == 0 && run.natural.ores().ready(run.natural.oil());
         run.structureFallback = GtnhSeedCrackerMath.isReadyToCrack(structs);
         status = Status.CRACKING_48;
-        statusDetail = run.useOres ? RtsI18n.zhEn("正在核对原点和周围的小矿…", "Checking small ores near the origin…")
+        statusDetail = run.natural.oil().size() > 0
+                ? (run.useOres ? RtsI18n.zhEn("正在用小矿和天然油池筛选…", "Checking ores and oil springs…")
+                : RtsI18n.zhEn("正在用结构和天然油池筛选…", "Checking structures and oil springs…"))
+                : run.useOres ? RtsI18n.zhEn("正在核对原点和周围的小矿…", "Checking small ores near the origin…")
                 : RtsI18n.trf("gtnhrts.cracker.cracking_48",
                 "Checking %d structures for candidate seeds…", structs.size());
 
@@ -308,8 +330,12 @@ public final class GtnhSeedCracker {
             if (run.rejectedExample.get() == null) run.rejectedExample.compareAndSet(null, seed);
             return false;
         };
-        List<Long> candidates = GtnhSeedCrackerMath.crackStructureSeeds48(structs, checkCandidate,
+        var oil = run.natural.oil();
+        var springs = oil.size() == 0 ? null : oil.new Filter();
+        LongPredicate verify = springs == null ? checkCandidate : checkCandidate.and(springs);
+        List<Long> candidates = GtnhSeedCrackerMath.crackStructureSeeds48(structs, verify,
                 0, 1 << 28, SeedResolution.MAX_CANDIDATES + 1, run.cancelled, run.checked, run.total);
+        if (springs != null) candidates = springs.result(candidates);
         // 诊断记录不能抢占主分支的正常结构复核流程。
         if (candidates.isEmpty() && structs.size() >= 4 && !run.automatic.isEmpty()) {
             synchronized (this) {
@@ -317,8 +343,9 @@ public final class GtnhSeedCracker {
                 run.retried = true;
                 statusDetail = RtsI18n.zhEn("正在排查可能误识别的结构…", "Checking for misidentified structures…");
             }
-            candidates = GtnhSeedCrackerMath.retryOneOutlier(structs, run.automatic, checkCandidate,
+            candidates = GtnhSeedCrackerMath.retryOneOutlier(structs, run.automatic, verify,
                     run.cancelled, run.checked, run.total);
+            if (springs != null) candidates = springs.result(candidates);
         }
         return candidates;
     }
@@ -327,15 +354,23 @@ public final class GtnhSeedCracker {
                                 List<BiomeObs> biomes, DimensionVeinPool pool, WorldType worldType,
                                 Consumer<SeedResolution> onResolved) {
         try {
+            var oil = run.natural.oil();
             List<Long> candidates = run.useOres
-                    ? run.natural.ores().find(run.cancelled, run.checked, run.total) : List.of();
+                    ? run.natural.ores().find(oil, run.cancelled, run.checked, run.total) : List.of();
             if (run.cancelled.get()) return;
-            if (run.useOres && candidates.size() != 1) {
+            boolean rocks = run.natural.stone().ready();
+            boolean vanilla = run.terrain.allowsVanillaCheck() && !biomes.isEmpty() && usesVanillaBiomes(worldType);
+            // 油池参与时小矿分支会保留完整的候选集合，交给独立的高位证据判定唯一性。
+            boolean canVerifySeveral = oil.size() > 0 && candidates.size() > 1
+                    && candidates.size() <= SeedResolution.MAX_CANDIDATES && (rocks || vanilla);
+            if (run.useOres && candidates.size() != 1 && !canVerifySeveral) {
                 synchronized (this) {
                     if (current != run || run.cancelled.get()) return;
                     if (!run.structureFallback) {
                         status = candidates.isEmpty() ? Status.FAILED : Status.AMBIGUOUS;
-                        statusDetail = RtsI18n.zhEn("小矿分布不符。请在原点重扫，或补充结构。",
+                        statusDetail = oil.size() > 0 ? RtsI18n.zhEn("小矿和油池未能确定种子。请核对油池或补扫结构。",
+                                "Ores and oil inconclusive. Check springs or add structures.")
+                                : RtsI18n.zhEn("小矿分布不符。请在原点重扫，或补充结构。",
                                 "Small ores did not agree. Rescan at the origin or survey structures.");
                         return;
                     }
@@ -347,8 +382,6 @@ public final class GtnhSeedCracker {
             if (!run.useOres) candidates = searchStructures(run, structs, veins, pool);
 
             // GT 岩体独立于地表生成器，RWG 和 RWG2 不经过原版 GenLayer。
-            boolean rocks = run.natural.stone().ready();
-            boolean vanilla = run.terrain.allowsVanillaCheck() && !biomes.isEmpty() && usesVanillaBiomes(worldType);
             boolean verify = !run.retried && run.dimension == 0 && (rocks || vanilla) && !candidates.isEmpty()
                     && candidates.size() <= SeedResolution.MAX_CANDIDATES;
             synchronized (this) {
@@ -421,6 +454,7 @@ public final class GtnhSeedCracker {
                     return;
                 }
                 if (result.seed() != null) {
+                    if (oil.size() > 0) run.matchingSprings = oil.matches(result.seed());
                     VeinEvidence evidence = checkVeins(result.seed(), pool);
                     if (evidence.contradictsSeed()) {
                         reportMismatch(run, result.seed(), usableVeins(pool), pool);

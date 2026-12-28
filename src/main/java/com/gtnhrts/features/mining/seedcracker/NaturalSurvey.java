@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.OilSpringObs;
 import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Grain;
 import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Layer;
 import com.gtnhrts.features.mining.seedcracker.StoneEvidence.Deposit;
@@ -25,16 +26,19 @@ final class NaturalSurvey {
     static final int MAX_ROCKS = 96;
     private final Map<Integer, Grain> grains = new LinkedHashMap<>();
     private final Map<Long, Rock> rocks = new LinkedHashMap<>();
+    private final OilSpringSurvey oil = new OilSpringSurvey();
     private final List<Layer> layers = new ArrayList<>();
     private final List<Deposit> deposits = new ArrayList<>();
     private boolean initialized;
     private Prepared prepared;
 
-    record Prepared(SmallOreSearch ores, StoneEvidence stone) {}
+    record Prepared(SmallOreSearch ores, StoneEvidence stone, OilSpringEvidence oil) {}
 
     void identify(World world) {
         if (initialized || world.provider.dimensionId != 0) return;
         initialized = true;
+        oil.identify();
+        prepared = null;
         try {
             String name = GtnhOreSimulator.getDimensionName(world);
             // GT 使用注册顺序共用本区块的随机序列。不要按矿种排序或套用固定的整合包默认量。
@@ -63,13 +67,20 @@ final class NaturalSurvey {
     Prepared prepare() {
         if (prepared == null) {
             prepared = new Prepared(new SmallOreSearch(List.copyOf(layers), List.copyOf(grains.values())),
-                    new StoneEvidence(List.copyOf(deposits), List.copyOf(rocks.values())));
+                    new StoneEvidence(List.copyOf(deposits), List.copyOf(rocks.values())), oil.prepare());
         }
         return prepared;
     }
 
     int rockCount() { return rocks.size(); }
     boolean supportsOres() { return !layers.isEmpty(); }
+    List<OilSpringObs> springs() { return oil.samples(); }
+
+    boolean removeSpring(OilSpringObs spring) {
+        if (!oil.remove(spring)) return false;
+        prepared = null;
+        return true;
+    }
 
     static boolean nearOrigin(int cx, int cz) {
         return cx >= -1 && cx <= 2 && cz >= -1 && cz <= 2;
@@ -84,11 +95,13 @@ final class NaturalSurvey {
     }
 
     boolean observe(World world, Chunk chunk, int cx, int cz) {
+        // 远离原点且岩石样本已满时，仍然采集地表油池。
+        boolean changed = oil.observe(world, chunk);
+        if (changed) prepared = null;
         boolean ores = supportsOres() && nearOrigin(cx, cz) && grains.size() < MAX_GRAINS;
         boolean stone = !deposits.isEmpty() && rocks.size() < MAX_ROCKS
                 && !rocks.containsKey(chunkKey(cx << 4, cz << 4));
-        if (!ores && !stone) return false;
-        boolean changed = false;
+        if (!ores && !stone) return changed;
         // 只有原点附近的 4×4 个区块需要密查小矿，其他区块稀疏采一处地下岩石即可。
         for (int x = ores ? 0 : 2; x < 16; x += ores ? 1 : 4) {
             for (int z = ores ? 0 : 2; z < 16; z += ores ? 1 : 4) {
@@ -153,6 +166,7 @@ final class NaturalSurvey {
         // 使用数值数组，兼容整合包自带的不支持 record 反序列化的 Gson。
         data.grains = grains.values().stream().map(g -> new int[]{g.x(), g.y(), g.z(), g.material()}).toList();
         data.rocks = rocks.values().stream().map(r -> new int[]{r.x(), r.y(), r.z(), r.material()}).toList();
+        data.oilSprings = oil.samples().stream().map(s -> new int[]{s.x(), s.y(), s.z(), s.large() ? 1 : 0}).toList();
     }
 
     void restore(SeedScanStore.Data data) {
@@ -162,6 +176,12 @@ final class NaturalSurvey {
         }
         if (data.rocks != null && data.rocks.size() <= MAX_ROCKS) {
             for (int[] r : data.rocks) if (r != null && r.length == 4) addRock(r[0], r[1], r[2], r[3]);
+        }
+        if (data.oilSprings != null && data.oilSprings.size() <= OilSpringSurvey.LIMIT) {
+            for (int[] s : data.oilSprings) {
+                if (s != null && s.length == 4 && (s[3] == 0 || s[3] == 1)
+                        && oil.add(new OilSpringObs(s[0], s[1], s[2], s[3] == 1))) prepared = null;
+            }
         }
     }
 }
