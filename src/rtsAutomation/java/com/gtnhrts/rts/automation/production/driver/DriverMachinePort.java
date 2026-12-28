@@ -2,6 +2,8 @@ package com.gtnhrts.rts.automation.production.driver;
 
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.resource.ResourceKey;
+import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
+import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
 import java.util.*;
 
 /**
@@ -36,6 +38,20 @@ public interface DriverMachinePort extends MachineRunPort {
         return Map.of();
     }
     default Set<String> confirmedEmptyPorts(MachineRun slice, CollectionResult result) { return Set.of(); }
+    /** Host evidence for one physical shared-input merge; absent evidence fails closed. */
+    record SharedInputEvidence(String key, List<SharedInputMerger.Contribution> contributions, int availableBefore) {
+        public SharedInputEvidence {
+            key = key == null ? "" : key;
+            contributions = List.copyOf(Objects.requireNonNull(contributions, "contributions"));
+        }
+    }
+    default Optional<SharedInputEvidence> sharedInputEvidence(PlanStage stage, String orderId, int stageIndex) {
+        return Optional.empty();
+    }
+    /** Host-assembled real P067 ReleaseGate input; absent evidence fails closed before any stage completion. */
+    default Optional<ReleaseGate.Input> releaseInput(PlanStage stage, MachineRun slice, CollectionResult result, OutputPolicy policy) {
+        return Optional.empty();
+    }
     /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
     default int batchQuantum(PlanStage stage) { return 1; }
     /** Host machine slot capacity in batch units; default all stage batches in one slice. */

@@ -5,6 +5,8 @@ import com.gtnhrts.rts.api.blueprint.GridPos;
 import com.gtnhrts.rts.autocore.production.driver.*;
 import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import com.gtnhrts.rts.autocore.production.shared.SharedGroupRegistry;
+import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
+import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
 import java.util.*;
 
 /**
@@ -26,10 +28,12 @@ public final class ProductionDriverImpl implements ProductionDriver {
         final Map<Integer, SliceSet> sliceSets = new LinkedHashMap<>();
         final Map<Integer, StageClaim> claims = new LinkedHashMap<>();
         final Map<Integer, Map<String, Long>> consumed = new LinkedHashMap<>();
+        final Map<Integer, SharedInputMerger.Result> inputMerges = new LinkedHashMap<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
         Map<Integer, Map<String, Long>> txConsumed = new LinkedHashMap<>();
+        Map<Integer, SharedInputMerger.Result> txInputMerges = new LinkedHashMap<>();
         Run(ProductionOrder order) { this.order = order; }
     }
     private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
@@ -66,6 +70,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.sliceSets.clear();
         run.claims.clear();
         run.consumed.clear();
+        run.inputMerges.clear();
         run.waitingSince = -1L;
     }
     private static Map<Integer, Map<String, Long>> copyConsumed(Map<Integer, Map<String, Long>> source) {
@@ -106,6 +111,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.txActive = true; run.txOrder = run.order; run.txPlan = run.plan; run.txStages = run.stages;
         run.txWaitingSince = run.waitingSince; run.txSliceSets = copySlices(run.sliceSets);
         run.txClaims = new LinkedHashMap<>(run.claims); run.txConsumed = copyConsumed(run.consumed);
+        run.txInputMerges = new LinkedHashMap<>(run.inputMerges);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -121,6 +127,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 run.waitingSince = run.txWaitingSince; run.sliceSets.clear(); run.sliceSets.putAll(copySlices(run.txSliceSets));
                 run.claims.clear(); run.claims.putAll(run.txClaims);
                 run.consumed.clear(); run.consumed.putAll(copyConsumed(run.txConsumed));
+                run.inputMerges.clear(); run.inputMerges.putAll(run.txInputMerges);
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -252,6 +259,10 @@ public final class ProductionDriverImpl implements ProductionDriver {
             if (stageClaim != null && stageClaim.outputGroup() && actualScheduler == null) {
                 attention(run, "RTS-EXEC-007", "shared_output_scheduler_required", true); return;
             }
+            if (stageClaim != null && stageClaim.group() != null
+                    && (stageClaim.group().kind() == SharedKind.INPUT_ITEM || stageClaim.group().kind() == SharedKind.INPUT_FLUID)) {
+                if (!ensureInputMerged(run, i, spec, stageClaim.group(), tick)) return;
+            }
             boolean sharedPort = constraints.flags().contains(StageFlag.SHARED_PORT);
             if (sharedPort && !busy.isEmpty()) {
                 waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "shared_port_single_feed_serialized"); continue;
@@ -363,6 +374,32 @@ public final class ProductionDriverImpl implements ProductionDriver {
             attention(run, "RTS-EXEC-013", "shared_output_evidence_failed", true); return false;
         }
     }
+    private boolean ensureInputMerged(Run run, int index, PlanStage spec, SharedGroup group, long tick) {
+        if (run.inputMerges.containsKey(index)) return true;
+        if (wiring.portClaims == null) { attention(run, "RTS-EXEC-006", "shared_input_merger_missing", true); return false; }
+        Optional<DriverMachinePort.SharedInputEvidence> evidence = wiring.machines.sharedInputEvidence(spec, run.order.orderId(), index);
+        if (evidence == null || evidence.isEmpty()) { attention(run, "RTS-EXEC-006", "shared_input_evidence_missing", true); return false; }
+        DriverMachinePort.SharedInputEvidence input = evidence.get();
+        if (input == null || input.key() == null || input.key().isBlank() || input.contributions().isEmpty()) {
+            attention(run, "RTS-EXEC-006", "shared_input_evidence_invalid", true); return false;
+        }
+        SharedInputMerger.Result merged;
+        try {
+            merged = wiring.portClaims.inputMerger().merge(group, input.key(), input.contributions(), input.availableBefore(), tick);
+        } catch (SharedGroupRegistry.Rejection rejection) {
+            attention(run, rejection.code(), "shared_input_merge_rejected", true); return false;
+        } catch (RuntimeException failure) {
+            attention(run, "RTS-EXEC-006", "shared_input_merge_failed", true); return false;
+        }
+        if (merged == null) { attention(run, "RTS-EXEC-006", "shared_input_merge_missing", true); return false; }
+        run.inputMerges.put(index, merged);
+        wiring.evidence.emit(run.order.orderId(), spec.stageId(), "RTS-EXEC-006",
+                "shared_input_merged:group=" + group.groupId() + ":members=" + group.memberStations()
+                        + ":total=" + merged.feed().total() + ":availableBefore=" + input.availableBefore()
+                        + ":newlyDeducted=" + merged.newlyDeducted() + ":physicalDeposits=" + merged.feed().physicalDeposits()
+                        + ":contributions=" + merged.feed().contributions().size());
+        return true;
+    }
     private boolean releaseClaimIfReady(Run run, int index, StageRun stage, PlanStage spec, long tick) {
         StageClaim stageClaim = run.claims.get(index);
         if (stageClaim == null) return true;
@@ -470,13 +507,26 @@ public final class ProductionDriverImpl implements ProductionDriver {
     }
     private boolean collectSlice(Run run, int stageIndex, int sliceIndex, PlanStage spec, StageRun stage,
             MachineRun machine, long tick, SliceSet set) {
+        OutputPolicy policy = new OutputPolicy(OutputDisposition.COLLECT_AND_COUNT, OutputDisposition.COLLECT_AND_COUNT,
+                OutputDisposition.COLLECT_OBSERVED, TailingsDisposition.RETURN_TO_SOURCE, true, 8, 10);
         CollectionResult result;
-        try { result = wiring.machines.collect(machine, new OutputPolicy(OutputDisposition.COLLECT_AND_COUNT, OutputDisposition.COLLECT_AND_COUNT,
-                OutputDisposition.COLLECT_OBSERVED, TailingsDisposition.RETURN_TO_SOURCE, true, 8, 10)); }
+        try { result = wiring.machines.collect(machine, policy); }
         catch (RuntimeException failure) { attention(run, "RTS-RES-015", "collection_failed", true); return false; }
         if (result == null) { attention(run, "RTS-RES-015", "collection_missing", true); return false; }
         CollectionCoordinator.Decision decision = collections.evaluate(result, 0);
         if (!decision.needsAttention() && decision.releaseAllowed()) {
+            Optional<ReleaseGate.Input> gateInput = wiring.machines.releaseInput(spec, machine, result, policy);
+            if (gateInput == null || gateInput.isEmpty() || gateInput.get() == null) {
+                attention(run, "RTS-EXEC-008", "p067_release_evidence_missing", true); return false;
+            }
+            ReleaseGate.Decision gate;
+            try { gate = ReleaseGate.evaluate(gateInput.get()); }
+            catch (RuntimeException invalid) { attention(run, "RTS-EXEC-011", "p067_release_input_invalid", true); return false; }
+            if (gate == null || !gate.canRelease() || !gate.blockerCode().isEmpty()) {
+                String code = gate == null || gate.blockerCode().isEmpty() ? "RTS-EXEC-011" : gate.blockerCode();
+                String action = gate == null ? "BLOCKED" : gate.recoveryAction();
+                attention(run, code, "p067_release_blocked:" + action, true); return false;
+            }
             List<Receipt> receipts = new ArrayList<>(stage.receipts());
             Set<String> receiptIds = new HashSet<>();
             for (Receipt receipt : receipts) receiptIds.add(receipt.receiptId());

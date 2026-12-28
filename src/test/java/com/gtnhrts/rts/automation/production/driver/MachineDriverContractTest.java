@@ -8,10 +8,15 @@ import com.gtnhrts.rts.api.machine.StationId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.recipe.RecipeId;
 import com.gtnhrts.rts.api.recipe.RecipeCatalog;
+import com.gtnhrts.rts.api.recipe.OutputRole;
+import com.gtnhrts.rts.api.recipe.OutputSpec;
 import com.gtnhrts.rts.api.resource.*;
 import com.gtnhrts.rts.api.world.Confidence;
 import com.gtnhrts.rts.api.world.Observation;
 import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
+import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
+import com.gtnhrts.rts.autocore.production.collect.CollectionPlan;
+import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -53,11 +58,41 @@ final class DriverFixture {
     final Map<PlanStage, SharedGroup> sharedGroups = new HashMap<>();
     Map<String, Integer> consumedObserved = Map.of();
     Set<String> emptyPortsConfirmed = Set.of();
+    final Map<PlanStage, DriverMachinePort.SharedInputEvidence> sharedInputEvidence = new HashMap<>();
+    boolean p067Strict, gateEvidenceMissing;
+    boolean gateMachineStopped = true, gateTailingsResolved = true, gateCatalystReturned = true,
+            gateOutputReadbackConfirmed = true, gateOutputPortsEmpty = true, gateOutputBlocked = false,
+            gateSharedGroupReady = true;
+    int gateLocalTopUpsUsed, gateOrderReplansUsed;
+    Set<String> gateExplicitLeaveConfirmed = Set.of();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
         public Optional<SharedGroup> sharedGroup(PlanStage spec) { return Optional.ofNullable(sharedGroups.get(spec)); }
         public Map<String, Integer> observedConsumed(PlanStage spec, MachineRun slice, CollectionResult result) { return consumedObserved; }
         public Set<String> confirmedEmptyPorts(MachineRun slice, CollectionResult result) { return emptyPortsConfirmed; }
+        public Optional<DriverMachinePort.SharedInputEvidence> sharedInputEvidence(PlanStage spec, String orderId, int stageIndex) {
+            return Optional.ofNullable(sharedInputEvidence.get(spec));
+        }
+        public Optional<ReleaseGate.Input> releaseInput(PlanStage spec, MachineRun slice, CollectionResult result, OutputPolicy policy) {
+            calls.add("release-input");
+            if (gateEvidenceMissing) return Optional.empty();
+            List<OutputSpec> outputs = List.of(new OutputSpec(STONE, null, 5, 10000, OutputRole.PRIMARY));
+            Map<String, Integer> received = new LinkedHashMap<>();
+            for (Receipt receipt : result.receipts())
+                if (receipt.key().equals(STONE.canonical())
+                        && (receipt.status() == ReceiptStatus.CONFIRMED || receipt.status() == ReceiptStatus.PARTIAL))
+                    received.merge(STONE.canonical(), receipt.observed(), Integer::sum);
+            Map<String, Integer> expected = p067Strict ? slice.expectedOutputs() : received;
+            CollectionPlan plan;
+            try {
+                plan = new CollectionPlan(slice.runId(), slice.recipeRef(), slice.batches(), outputs, expected, received, Map.of());
+            } catch (RuntimeException invalidEvidence) {
+                return Optional.empty();
+            }
+            return Optional.of(new ReleaseGate.Input(plan, policy, gateMachineStopped, gateTailingsResolved,
+                    gateCatalystReturned, gateOutputReadbackConfirmed, gateOutputPortsEmpty, gateOutputBlocked,
+                    gateSharedGroupReady, gateExplicitLeaveConfirmed, gateLocalTopUpsUsed, gateOrderReplansUsed));
+        }
         public int batchQuantum(PlanStage spec) { return batchQuantum; }
         public int machineSlotCapacity(PlanStage spec) { return machineSlotCapacity == null ? Math.max(1, spec.batches()) : machineSlotCapacity; }
         public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
@@ -367,6 +402,8 @@ final class MachineDriverContractTest {
         f.sharedGroups.put(f.stage, group);
         PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
         f.wiring.withPortClaims(scheduler);
+        List<SharedInputMerger.Contribution> contributions = List.of(new SharedInputMerger.Contribution(id, 0, 8));
+        f.sharedInputEvidence.put(f.stage, new DriverMachinePort.SharedInputEvidence("minecraft:stone", contributions, 10));
         for (int i = 0; i < 80; i++) {
             f.clock++; f.tick(id);
             Optional<DriverPersistence.Record> r = f.persistence.load(id);
@@ -382,6 +419,15 @@ final class MachineDriverContractTest {
         assertEquals(List.of("progress:5"), f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList());
         assertTrue(scheduler.heldBy("group-in").isEmpty());
         assertEquals(0, scheduler.occupiedPorts().size());
+        assertEquals(1, scheduler.inputMerger().feeds().size());
+        assertEquals(8, scheduler.inputMerger().attributedTo(id, 0));
+        assertEquals(1, scheduler.inputMerger().feeds().get(0).physicalDeposits());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("shared_input_merged")
+                && s.contains("availableBefore=10") && s.contains("total=8") && s.contains("physicalDeposits=1")), f.evidence.toString());
+        SharedInputMerger.Result retry = scheduler.inputMerger().merge(group, "minecraft:stone", contributions, 10, f.clock + 1);
+        assertFalse(retry.newlyCommitted());
+        assertEquals(0, retry.newlyDeducted(), "same logical merge is idempotent and never double-deducts");
+        assertEquals(1, scheduler.inputMerger().feeds().size());
     }
     @Test void sharedPortClaimBlocksSecondStageUntilReleaseThenSecondProceeds() {
         DriverFixture f = new DriverFixture(); String id = "order-shared-port-fairness";
@@ -393,6 +439,10 @@ final class MachineDriverContractTest {
         SharedGroup group = new SharedGroup("shared-port", SharedKind.INPUT_ITEM,
                 Set.of("station-0", "station-1"), Set.of("port-a"), 1, null, "minecraft:stone");
         f.sharedGroups.put(f.stage, group); f.sharedGroups.put(f.stage2, group);
+        f.sharedInputEvidence.put(f.stage, new DriverMachinePort.SharedInputEvidence("minecraft:stone",
+                List.of(new SharedInputMerger.Contribution(id, 0, 2)), 10));
+        f.sharedInputEvidence.put(f.stage2, new DriverMachinePort.SharedInputEvidence("minecraft:stone",
+                List.of(new SharedInputMerger.Contribution(id, 1, 2)), 10));
         PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
         f.wiring.withPortClaims(scheduler);
         for (int i = 0; i < 80; i++) {
@@ -411,5 +461,82 @@ final class MachineDriverContractTest {
         assertTrue(f.evidence.stream().anyMatch(s -> s.contains("shared_claim_wait")), f.evidence.toString());
         assertTrue(scheduler.heldBy("shared-port").isEmpty());
         assertTrue(scheduler.occupiedPorts().isEmpty());
+    }
+    private static void driveP067(DriverFixture f, String id) {
+        for (int i = 0; i < 80; i++) {
+            f.clock++; f.tick(id);
+            Optional<DriverPersistence.Record> r = f.persistence.load(id);
+            if (r.isPresent() && (r.get().order().state() == OrderState.COMPLETED
+                    || r.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+    }
+    @Test void p067ReleaseGateBlocksShortfallAndSettledFlagsAndOnlyPassesOnce() {
+        DriverFixture ok = new DriverFixture(); ok.p067Strict = true; String okId = "order-p067-ok";
+        driveP067(ok, okId);
+        assertEquals(OrderState.COMPLETED, ok.persisted(okId).state(), ok.evidence.toString());
+        assertEquals(1, ok.calls.stream().filter("release-input"::equals).count());
+        assertEquals(1, ok.lifecycleCalls.stream().filter("completed:5"::equals).count());
+        int calls = ok.calls.size(); ok.tick(okId); assertEquals(calls, ok.calls.size());
+
+        DriverFixture shortfall = new DriverFixture(); shortfall.p067Strict = true; shortfall.scaledReceipts = true;
+        driveP067(shortfall, "order-p067-shortfall");
+        assertEquals(OrderState.NEEDS_ATTENTION, shortfall.persisted("order-p067-shortfall").state());
+        assertTrue(shortfall.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-011:p067_release_blocked")), shortfall.evidence.toString());
+        assertTrue(shortfall.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+
+        DriverFixture unconfirmed = new DriverFixture(); unconfirmed.p067Strict = true; unconfirmed.collectUnconfirmed = true;
+        driveP067(unconfirmed, "order-p067-unconfirmed");
+        assertEquals(OrderState.NEEDS_ATTENTION, unconfirmed.persisted("order-p067-unconfirmed").state());
+        assertTrue(unconfirmed.evidence.stream().anyMatch(s -> s.startsWith("RTS-RES-012")), unconfirmed.evidence.toString());
+        assertTrue(unconfirmed.calls.stream().noneMatch("release-input"::equals));
+        assertTrue(unconfirmed.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+
+        for (String caseName : List.of("readback", "tailings", "ports", "shared", "missing")) {
+            DriverFixture bad = new DriverFixture(); bad.p067Strict = true; String badId = "order-p067-" + caseName;
+            switch (caseName) {
+                case "readback" -> bad.gateOutputReadbackConfirmed = false;
+                case "tailings" -> bad.gateTailingsResolved = false;
+                case "ports" -> bad.gateOutputPortsEmpty = false;
+                case "shared" -> bad.gateSharedGroupReady = false;
+                default -> bad.gateEvidenceMissing = true;
+            }
+            driveP067(bad, badId);
+            assertEquals(OrderState.NEEDS_ATTENTION, bad.persisted(badId).state(), caseName + " " + bad.evidence);
+            assertTrue(bad.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")), caseName);
+            assertTrue(bad.persistence.load(badId).orElseThrow().receipts().isEmpty(), caseName + " blocked collect commits no receipt");
+            String expectedCode = switch (caseName) {
+                case "readback", "missing" -> "RTS-EXEC-008";
+                case "tailings", "ports" -> "RTS-EXEC-013";
+                default -> "RTS-EXEC-012";
+            };
+            assertTrue(bad.evidence.stream().anyMatch(s -> s.contains(expectedCode) && s.contains("p067_release_blocked")
+                    || caseName.equals("missing") && s.contains("p067_release_evidence_missing")), caseName + " " + bad.evidence);
+        }
+    }
+    @Test void sharedInputMissingEvidenceOrInsufficientAvailableFailsClosedBeforeDispatch() {
+        for (String caseName : List.of("missing", "insufficient")) {
+            DriverFixture f = new DriverFixture(); String id = "order-input-" + caseName;
+            f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 4, Map.of(DriverFixture.STONE, 8),
+                    Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+            f.batchQuantum = 2; f.machineSlotCapacity = 4; f.rotatingStations = true;
+            SharedGroup group = new SharedGroup("group-in", SharedKind.INPUT_ITEM,
+                    Set.of("station-rot-1", "station-rot-2", "station-rot-3", "station-rot-4"), Set.of("in-port"), 1, null, "minecraft:stone");
+            f.sharedGroups.put(f.stage, group);
+            PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
+            f.wiring.withPortClaims(scheduler);
+            if (caseName.equals("insufficient")) {
+                f.sharedInputEvidence.put(f.stage, new DriverMachinePort.SharedInputEvidence("minecraft:stone",
+                        List.of(new SharedInputMerger.Contribution(id, 0, 8)), 5));
+            }
+            for (int i = 0; i < 20; i++) { f.clock++; f.tick(id); }
+            assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+            assertTrue(f.calls.stream().noneMatch("dispatch"::equals));
+            assertTrue(f.seen.isEmpty());
+            assertTrue(scheduler.inputMerger().feeds().isEmpty());
+            assertTrue(f.evidence.stream().anyMatch(s -> caseName.equals("missing")
+                    ? s.contains("RTS-EXEC-006:shared_input_evidence_missing")
+                    : s.contains("RTS-EXEC-006:shared_input_merge_rejected")), f.evidence.toString());
+            assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        }
     }
 }
