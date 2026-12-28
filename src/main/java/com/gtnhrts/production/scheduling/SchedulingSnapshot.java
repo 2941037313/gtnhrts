@@ -15,14 +15,15 @@ import java.util.Set;
 /**
  * 喂给 {@link IJobScheduler} 的纯只读订单状态快照（零 Minecraft 实体 / 容器 / 世界引用）。
  *
- * <p>使调度算法（无论是启发式评分器还是未来的滚动时域约束求解器）都成为完全确定性、无副作用的纯函数，
- * 既可在每 tick 实时构建，也可直接由 {@code ProductionRecorder} 录制的离线状态回放驱动测试。
+ * <p>使调度算法（无论是默认启发式评分器还是未来的滚动时域约束求解器）都成为完全确定性、无副作用的纯函数，
+ * 既可在主循环每 tick 实时构建，也可直接由 {@code ProductionRecorder} 录制的离线状态回放驱动测试。
  */
 public record SchedulingSnapshot(
         ProductionPlan plan,
         long jobTick,
         BlockPos3 playerFeet,
         int freeBagSlots,
+        int runningMachineCount,
         int maxConcurrentMachines,
         boolean pauseNewDispatches,
         boolean cellBootstrapPending,
@@ -30,13 +31,16 @@ public record SchedulingSnapshot(
         int cellTarget,
         BlockPos3 openCraftingStationPos,
         int stickyFetchStageIndex,
+        int readySmelteryTopUpStageIndex,
+        BlockPos3 readySmelteryTopUpPos,
+        boolean allowPrepareAhead,
         Map<ItemKey, Integer> playerStock,
         Map<ItemKey, Integer> totalAvailableStock,
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnapshots,
         List<RunningMachineView> runningMachines,
         List<PendingStageView> pendingStages
 ) {
-    /** 运行中机器的只读调度视图（含输出满 64 堵死预腾空时刻与本波预计完工时刻）。 */
+    /** 运行中机器的只读调度视图（含输出满 64 堵死预腾空时刻、重探退让标志与本波预计完工时刻）。 */
     public record RunningMachineView(
             int stageIndex,
             ProductionPlan.PlannedStage stage,
@@ -48,6 +52,9 @@ public record SchedulingSnapshot(
             boolean readyToCollectNow,
             boolean prioritizeOutputRelease,
             boolean willSaturateOutputSlot,
+            boolean retryingProbe,
+            boolean furnaceWaveDue,
+            int activeControllers,
             long nextCheckTick,
             long estimatedFinishTick,
             long refillBranchTicks,
@@ -81,10 +88,13 @@ public record SchedulingSnapshot(
             Map<ItemKey, Integer> missingDeficits,
             long estimatedDurationTicks,
             long criticalPathTicks,
+            long machineTicks,
             int bucketOrder,
+            int bucketSlotGrowth,
             boolean essential,
             int dependencyLayer,
-            double candidateCost
+            double candidateCost,
+            boolean openCraftingGridCandidate
     ) {
         public PendingStageView {
             Objects.requireNonNull(stage, "stage");
@@ -95,7 +105,16 @@ public record SchedulingSnapshot(
         }
 
         public boolean isBootstrap(ProductionPlan plan) {
-            return plan != null && stageIndex <= plan.fluidCellBootstrapStageIndex;
+            return plan != null && plan.fluidCellBootstrapStageIndex >= 0
+                    && stageIndex <= plan.fluidCellBootstrapStageIndex;
+        }
+
+        public boolean canLoadNow() {
+            return inputsInBag || canStreamWaveFromBag;
+        }
+
+        public long readyBranchTicks() {
+            return canLoadNow() ? criticalPathTicks : 0L;
         }
     }
 

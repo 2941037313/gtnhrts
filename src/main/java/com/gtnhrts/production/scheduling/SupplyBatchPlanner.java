@@ -3,28 +3,24 @@ package com.gtnhrts.production.scheduling;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 跨工序物流合批与闲时提前备料规划器（纯 Java 零副作用）。
+ * 跨工序物流拼单与闲时提前备料规划器（纯 Java 零副作用）。
  *
- * <p>集中落地两项核心物流效率优化：
- * <ol>
- *   <li><b>整单熔炉燃料合批（Whole-Order Furnace Fuel Batching）</b>：
- *       当为某台原版熔炉开箱取燃料时，一次性统计整张计划中其余尚未启动的 {@link StationType#VANILLA_FURNACE}
- *       工序所需的总燃烧热值（tick），在背包槽位预算与箱内可用未预留存量允许范围内一趟拿齐整单燃料，消除多炉逐台折返取煤；</li>
- *   <li><b>机器加工期提前备下游料（Idle Prepare-Ahead）</b>：
+ * <p>聚焦于纯物流效率优化（不包含任何特定机器的燃料特判，熔炉统一视为自动补燃的单输入单输出机器）：
+ * <ul>
+ *   <li><b>机器加工期提前备下游静态料（Idle Prepare-Ahead）</b>：
  *       当所有前沿工序都在等待运行中机器产出、人物本将进入空等时，扫描下游工序所需的<b>静态非在途原料与工具</b>
- *       （严格排除任何未完成上游工序即将产出的中间半成品），提前前往最佳仓库备入背包，并朝最快完工的机器站位候命。</li>
- * </ol>
+ *       （严格排除任何未完成上游工序即将产出的中间半成品），在不挤占安全收货空槽的前提下提前前往最佳仓库备入背包，
+ *       并朝最快完工的机器站位候命。</li>
+ * </ul>
  */
 public final class SupplyBatchPlanner {
     /** 触发闲时提前备料所需的最低背包空闲格数，避免在背包紧张时挤占即将出炉产物的收货空间。 */
@@ -35,55 +31,6 @@ public final class SupplyBatchPlanner {
     public static final int MAX_PREPARE_AHEAD_SOLID_QTY = 256;
 
     private SupplyBatchPlanner() {}
-
-    /**
-     * 统计计划中除 {@code currentStageIdx}、已完成工序和运行中工序之外，其余所有待启动原版熔炉工序还需要的总燃烧 tick 数。
-     */
-    public static long computeRemainingOtherFurnaceBurnTicks(ProductionPlan plan,
-                                                             boolean[] completedStages,
-                                                             Set<Integer> runningStageIndices,
-                                                             int currentStageIdx) {
-        if (plan == null || plan.stages == null) return 0L;
-        long totalBurnTicks = 0L;
-        for (ProductionPlan.PlannedStage stage : plan.stages) {
-            int idx = stage.stageIndex;
-            if (idx == currentStageIdx) continue;
-            if (completedStages != null && idx >= 0 && idx < completedStages.length && completedStages[idx]) continue;
-            if (runningStageIndices != null && runningStageIndices.contains(idx)) continue;
-            if (stage.station == null || stage.station.type != StationType.VANILLA_FURNACE) continue;
-            long batches = Math.max(0, stage.batches);
-            long perBatchTicks = Math.max(1, stage.recipe.durationTicks);
-            totalBurnTicks += batches * perBatchTicks;
-        }
-        return totalBurnTicks;
-    }
-
-    /**
-     * 在当前取料单已选定某种熔炉燃料（单件热值 {@code burnTicksPerItem}、堆叠上限 {@code maxStackSize}）时，
-     * 计算为了覆盖整单其余待启动熔炉（{@code additionalBurnTicksNeeded}）应当在本次同箱顺手多拿后的目标总件数。
-     */
-    public static int computeWholeOrderFuelFetchTarget(int primaryStageFuelPlanned,
-                                                       long additionalBurnTicksNeeded,
-                                                       int burnTicksPerItem,
-                                                       int availableUnreservedInChest,
-                                                       int maxStackSize,
-                                                       int extraSlotBudget) {
-        int base = Math.max(0, primaryStageFuelPlanned);
-        if (additionalBurnTicksNeeded <= 0L || burnTicksPerItem <= 0 || availableUnreservedInChest <= base) {
-            return base;
-        }
-        int safeStack = Math.max(1, maxStackSize);
-        long extraItemsWanted = (additionalBurnTicksNeeded + burnTicksPerItem - 1L) / burnTicksPerItem;
-        long desiredTotal = Math.min(availableUnreservedInChest,
-                Math.min(MAX_PREPARE_AHEAD_SOLID_QTY, (long) base + extraItemsWanted));
-        if (desiredTotal <= base) return base;
-
-        int slotsBefore = base > 0 ? Math.max(1, (base + safeStack - 1) / safeStack) : 0;
-        int maxSlots = slotsBefore + Math.max(0, extraSlotBudget);
-        if (maxSlots <= 0) return base;
-        int maxBySlots = maxSlots * safeStack;
-        return (int) Math.max(base, Math.min(desiredTotal, maxBySlots));
-    }
 
     /**
      * 在没有立即可启动/收货的机器工序、且至少有一台机器正在后台运行时，规划一次“闲时提前备下游静态原料”意图。
@@ -200,12 +147,29 @@ public final class SupplyBatchPlanner {
         if (running == null || running.isEmpty()) return null;
         SchedulingSnapshot.RunningMachineView soonest = null;
         for (SchedulingSnapshot.RunningMachineView r : running) {
-            if (r.collectPos() == null) continue;
+            if (r.collectPos() == null || WorldStation.isZeroWalkVirtualStorage(r.collectPos())) continue;
             if (soonest == null || r.nextCheckTick() < soonest.nextCheckTick()) {
                 soonest = r;
             }
         }
         return soonest != null ? soonest.collectPos() : null;
+    }
+
+    public static BlockPos3 findNearestRunningMachinePos(List<SchedulingSnapshot.RunningMachineView> running,
+                                                         BlockPos3 playerFeet) {
+        if (running == null || running.isEmpty()) return null;
+        BlockPos3 nearest = null;
+        double bestDist = Double.MAX_VALUE;
+        for (SchedulingSnapshot.RunningMachineView r : running) {
+            BlockPos3 pos = r.collectPos();
+            if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) continue;
+            double d = r.distanceFrom(playerFeet);
+            if (d < bestDist) {
+                bestDist = d;
+                nearest = pos;
+            }
+        }
+        return nearest;
     }
 
     private static boolean isProducedByFutureStage(ItemKey candidate, Set<ItemKey> futureOutputs) {
