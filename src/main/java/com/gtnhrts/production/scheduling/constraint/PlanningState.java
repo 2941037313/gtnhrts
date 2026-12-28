@@ -241,6 +241,7 @@ public final class PlanningState {
                 if (stage.recipe.primaryOutput != null && remainingOut > 0) {
                     nextBag.merge(stage.recipe.primaryOutput, remainingOut, Integer::sum);
                 }
+                creditExtraOutputs(nextBag, stage);
                 nextRunning.remove(collect.stageIndex());
                 nextCompleted.add(collect.stageIndex());
                 nextRunningCount = Math.max(0, nextRunningCount - 1);
@@ -259,6 +260,7 @@ public final class PlanningState {
             if (stage.recipe.primaryOutput != null && stage.expectedOutputCount > 0) {
                 nextBag.merge(stage.recipe.primaryOutput, stage.expectedOutputCount, Integer::sum);
             }
+            creditExtraOutputs(nextBag, stage);
             Set<Integer> nextCompleted = new LinkedHashSet<>(completedStages);
             nextCompleted.add(craft.stageIndex());
             return new PlanningState(
@@ -305,6 +307,15 @@ public final class PlanningState {
             }
         }
         return 64;
+    }
+
+    private static void creditExtraOutputs(Map<ItemKey, Integer> bag, ProductionPlan.PlannedStage stage) {
+        for (com.gtnhrts.production.recipe.RecipeStep.ItemAmount extra : stage.actualExtraOutputs()) {
+            if (extra != null && extra.item != null && extra.count > 0
+                    && !extra.item.isFluid() && !extra.item.isSmelteryFluid()) {
+                bag.merge(extra.item, extra.count, Integer::sum);
+            }
+        }
     }
 
     private static int consumeStageInputs(Map<ItemKey, Integer> bag, ProductionPlan.PlannedStage stage) {

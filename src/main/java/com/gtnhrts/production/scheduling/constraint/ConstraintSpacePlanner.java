@@ -282,44 +282,154 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
     }
 
     /**
-     * 简单透明的状态评分函数（不求复杂最优，只引导规划器“稳步推进并尽快完工”）：
-     * <ul>
-     *   <li>完成工序数权重最高（推动任务走向 100% 完工）；</li>
-     *   <li>并行开启中的机器权重次之（鼓励同时开动多台空闲机器，减少串行等待）；</li>
-     *   <li>随身已备齐的下游静态原料种类加分（机器空档期自动涌现提前备料与同箱拼单）；</li>
-     *   <li>减去当前时间戳（偏好走位更短、总耗时更早的方案）。</li>
-     * </ul>
+     * 计算当前状态的全局完工时间下界（单位：tick），融合两项经典调度下界：
+     * <ol>
+     *   <li><b>DAG 关键路径前向推算</b>：按拓扑序递推所有未完成工序的最早完工时刻；</li>
+     *   <li><b>单机瓶颈串行负载下界（Jackson 释放时间 + 下游尾部链）</b>：对共享同一物理坐标的多道机器工序
+     *       （如 3 波耐火砖共用 1 台青铜蒸汽压缩机），按最早就绪时刻串行排班，防止把串行瓶颈误判为可并行。</li>
+     * </ol>
      */
-    private static double evaluate(PlanningState state, SchedulingSnapshot snapshot, boolean waitedFirst) {
-        int totalStages = snapshot.plan().stages.size();
-        int completed = state.completedStages.size();
-        int running = state.runningMachines.size();
-        double goalBonus = completed >= totalStages ? 1_000_000.0D : 0.0D;
+    static long estimateMakespanTicks(PlanningState state, SchedulingSnapshot snapshot) {
+        List<ProductionPlan.PlannedStage> stages = snapshot.plan().stages;
+        int n = stages.size();
+        long now = state.currentTick;
+        long[] estStart = new long[n];
+        long[] estFinish = new long[n];
+        long[] stageDur = new long[n];
+        long dagBound = now;
 
-        // 统计随身背包已经覆盖了多少后续工序静态原料（鼓励同箱拼单与机器空档期提前备料）
-        int satisfiedStaticInputs = 0;
-        for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
-            if (state.completedStages.contains(s.stageIndex) || state.runningMachines.containsKey(s.stageIndex)) continue;
-            for (Map.Entry<ItemKey, Integer> req : s.consumedInputs.entrySet()) {
-                if (req.getKey() == null || req.getValue() == null || req.getValue() <= 0) continue;
-                if (PlanningState.countMatching(state.bagStock, req.getKey()) >= req.getValue()) {
-                    satisfiedStaticInputs++;
+        Map<BlockPos3, List<Integer>> unstartedByMachine = new LinkedHashMap<>();
+        Map<BlockPos3, Long> runningFinishByMachine = new LinkedHashMap<>();
+
+        for (int i = 0; i < n; i++) {
+            ProductionPlan.PlannedStage stage = stages.get(i);
+            if (state.completedStages.contains(i)) {
+                estStart[i] = now;
+                estFinish[i] = now;
+                stageDur[i] = 0L;
+                continue;
+            }
+            PlanningState.ActiveMachine running = state.runningMachines.get(i);
+            if (running != null) {
+                long remFinish = Math.max(now, running.readyTick());
+                if (running.willSaturateOutputSlot() && !running.complete()) {
+                    int remainingAfterWave = Math.max(0, running.expectedOutput() - running.collectedOutput()
+                            - com.gtnhrts.production.scheduling.MachineTimingModel.SINGLEBLOCK_OUTPUT_SLOT_CAP);
+                    if (remainingAfterWave > 0) {
+                        int perBatchOut = Math.max(1, stage.recipe.primaryOutputCount);
+                        int remBatches = (remainingAfterWave + perBatchOut - 1) / perBatchOut;
+                        long perBatchTicks = Math.max(1L, WorldStation.estimateDurationTicksOn(running.station(), stage.recipe, 1));
+                        remFinish += remBatches * perBatchTicks + PlanningState.INTERACTION_OVERHEAD_TICKS;
+                    }
+                }
+                estStart[i] = now;
+                estFinish[i] = remFinish + PlanningState.INTERACTION_OVERHEAD_TICKS;
+                stageDur[i] = Math.max(0L, estFinish[i] - now);
+                dagBound = Math.max(dagBound, estFinish[i]);
+                if (running.station() != null && running.station().pos != null) {
+                    runningFinishByMachine.merge(running.station().pos, estFinish[i], Math::max);
+                }
+                continue;
+            }
+
+            long ready = now;
+            for (int dep : stage.dependsOn) {
+                if (dep >= 0 && dep < n) {
+                    ready = Math.max(ready, estFinish[dep]);
                 }
             }
-            for (ItemKey tool : s.requiredTools) {
-                if (tool != null && PlanningState.countMatching(state.bagStock, tool) >= 1) {
-                    satisfiedStaticInputs++;
+            if (!state.chestStocks.isEmpty() && !computeMissingSolidAndToolDeficits(state.bagStock, stage).isEmpty()) {
+                ready += PlanningState.INTERACTION_OVERHEAD_TICKS;
+            }
+            WorldStation ws = resolveStation(snapshot, stage);
+            long dur;
+            if (stage.runsIndependently()) {
+                long machTicks = Math.max(1L, WorldStation.estimateDurationTicksOn(ws, stage.recipe, stage.batches));
+                dur = machTicks + 2L * PlanningState.INTERACTION_OVERHEAD_TICKS;
+            } else {
+                dur = 2L * PlanningState.INTERACTION_OVERHEAD_TICKS;
+            }
+            estStart[i] = ready;
+            estFinish[i] = ready + dur;
+            stageDur[i] = dur;
+            dagBound = Math.max(dagBound, estFinish[i]);
+
+            if (stage.runsIndependently() && ws != null && ws.pos != null) {
+                unstartedByMachine.computeIfAbsent(ws.pos, k -> new ArrayList<>()).add(i);
+            }
+        }
+
+        // 单机瓶颈串行负载下界（Jackson 释放时间 + 尾部链）
+        long bottleneckBound = dagBound;
+        for (Map.Entry<BlockPos3, List<Integer>> entry : unstartedByMachine.entrySet()) {
+            BlockPos3 pos = entry.getKey();
+            List<Integer> list = entry.getValue();
+            boolean hasRunning = runningFinishByMachine.containsKey(pos);
+            if (list.size() < 2 && !hasRunning) continue;
+
+            list.sort(Comparator.comparingLong((Integer idx) -> estStart[idx])
+                    .thenComparing(Comparator.comparingLong((Integer idx) ->
+                            snapshot.plan().criticalPathTicks(idx, 0L)).reversed()));
+
+            long machineClock = runningFinishByMachine.getOrDefault(pos, now);
+            for (int idx : list) {
+                long sStart = Math.max(machineClock, estStart[idx]);
+                long sEnd = sStart + stageDur[idx];
+                machineClock = sEnd;
+                long tail = snapshot.plan().criticalPathTicks(idx, 0L);
+                bottleneckBound = Math.max(bottleneckBound, sEnd + tail);
+            }
+        }
+        return bottleneckBound;
+    }
+
+    /**
+     * 全局完工时间下界导向的状态评价函数（越高越好）：
+     * <ol>
+     *   <li><b>首要目标</b>：最小化 {@link #estimateMakespanTicks}（直接穿透整张 60+ 步 DAG 与单机瓶颈负载）；</li>
+     *   <li><b>次要引导</b>：相同完工下界下，优先推进关键路径剩余权重大的未启动工序（鼓励在瓶颈机加工空档内
+     *       主动启动并行机器、备齐下一波瓶颈前置链与静态原料）；</li>
+     *   <li><b>末级平局打破</b>：偏好完成更多工序、经过更少走位耗时。</li>
+     * </ol>
+     */
+    private static double evaluate(PlanningState state, SchedulingSnapshot snapshot, boolean waitedFirst) {
+        List<ProductionPlan.PlannedStage> stages = snapshot.plan().stages;
+        int totalStages = stages.size();
+        int completed = state.completedStages.size();
+        long estMakespan = estimateMakespanTicks(state, snapshot);
+        double goalBonus = completed >= totalStages ? 1_000_000.0D : 0.0D;
+
+        // 统计剩余工作加权量：未启动的高关键路径工序权重高，一旦开机即大幅减重，完工归零
+        double remainingWorkWeight = 0.0D;
+        int satisfiedStaticInputs = 0;
+        for (ProductionPlan.PlannedStage s : stages) {
+            if (state.completedStages.contains(s.stageIndex)) continue;
+            long cp = Math.max(20L, snapshot.plan().getCriticalPathTicks(s.stageIndex));
+            if (state.runningMachines.containsKey(s.stageIndex)) {
+                remainingWorkWeight += cp * 0.25D;
+            } else {
+                remainingWorkWeight += cp + 60.0D;
+                for (Map.Entry<ItemKey, Integer> req : s.consumedInputs.entrySet()) {
+                    if (req.getKey() == null || req.getValue() == null || req.getValue() <= 0) continue;
+                    if (PlanningState.countMatching(state.bagStock, req.getKey()) >= req.getValue()) {
+                        satisfiedStaticInputs++;
+                    }
+                }
+                for (ItemKey tool : s.requiredTools) {
+                    if (tool != null && PlanningState.countMatching(state.bagStock, tool) >= 1) {
+                        satisfiedStaticInputs++;
+                    }
                 }
             }
         }
 
         long elapsed = Math.max(0L, state.currentTick - snapshot.jobTick());
-        double waitPenalty = waitedFirst ? 25.0D : 0.0D;
+        double waitPenalty = waitedFirst ? 150.0D : 0.0D;
         return goalBonus
-                + completed * 10_000.0D
-                + running * 2_500.0D
-                + satisfiedStaticInputs * 180.0D
-                - elapsed * 1.0D
+                - estMakespan * 100.0D
+                - remainingWorkWeight * 0.25D
+                + satisfiedStaticInputs * 40.0D
+                - elapsed * 0.1D
                 - waitPenalty;
     }
 

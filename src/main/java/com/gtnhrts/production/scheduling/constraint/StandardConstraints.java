@@ -159,14 +159,56 @@ public final class StandardConstraints {
         }
     };
 
-    /** 返回标准 5 组默认硬约束列表。 */
+    /**
+     * 约束 6：容器/水桶防死锁约束（银行家安全留底）。
+     * 若计划中仍有未完成工序同时要求“空容器 + 满容器”（例如 GTNH 混凝土桶同时消耗 1 空铁桶 + 1 铁水桶），
+     * 则禁止打水/灌装工序把背包里最后一个空容器也灌满，防止出现“3 满 0 空”的物理死锁。
+     */
+    public static final SchedulingConstraint CONTAINER_SAFETY = new SchedulingConstraint() {
+        @Override
+        public String name() {
+            return "CONTAINER_SAFETY";
+        }
+
+        @Override
+        public boolean isSatisfied(PlanningState state, PlannedAction action, SchedulingSnapshot snapshot) {
+            if (!(action instanceof PlannedAction.LoadMachine load)) return true;
+            ProductionPlan.PlannedStage stage = snapshot.plan().stages.get(load.stageIndex());
+            if (stage.recipe.kind != com.gtnhrts.production.recipe.RecipeStep.Kind.WATER_FILL) return true;
+            if (stage.recipe.primaryOutput == null) return true;
+            ItemKey filledKey = stage.recipe.primaryOutput;
+            for (Map.Entry<ItemKey, Integer> req : stage.consumedInputs.entrySet()) {
+                ItemKey emptyKey = req.getKey();
+                int take = req.getValue() == null ? 0 : req.getValue();
+                if (emptyKey == null || take <= 0) continue;
+                int emptyAfter = PlanningState.countMatching(state.bagStock, emptyKey) - take;
+                if (emptyAfter >= 1) continue;
+                // 检查是否存在未完成工序同时依赖该空容器与该满容器
+                for (ProductionPlan.PlannedStage other : snapshot.plan().stages) {
+                    if (state.completedStages.contains(other.stageIndex)
+                            || state.runningMachines.containsKey(other.stageIndex)) continue;
+                    boolean needsEmpty = other.consumedInputs.keySet().stream()
+                            .anyMatch(k -> k != null && k.matches(emptyKey));
+                    boolean needsFilled = other.consumedInputs.keySet().stream()
+                            .anyMatch(k -> k != null && k.matches(filledKey));
+                    if (needsEmpty && needsFilled) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+    };
+
+    /** 返回标准 6 组默认硬约束列表。 */
     public static List<SchedulingConstraint> defaults() {
         return List.of(
                 DEPENDENCY,
                 MACHINE_CAPACITY,
                 MACHINE_TIMING,
                 INVENTORY_AND_STOCK,
-                BAG_SLOT_BUDGET
+                BAG_SLOT_BUDGET,
+                CONTAINER_SAFETY
         );
     }
 

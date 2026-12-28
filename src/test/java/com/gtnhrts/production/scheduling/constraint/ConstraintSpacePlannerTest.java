@@ -240,6 +240,47 @@ class ConstraintSpacePlannerTest {
         assertEquals(f1Pos, load.machine().pos);
     }
 
+    @Test
+    void containerSafetyConstraintPreventsZeroEmptyBucketConcreteDeadlock() {
+        ItemKey emptyBucket = ItemKey.of("minecraft:bucket");
+        ItemKey waterBucket = ItemKey.of("minecraft:water_bucket");
+        ItemKey concreteBucket = ItemKey.of("dreamcraft:dreamcraft_Concrete_bucket");
+
+        RecipeStep fillWater = new RecipeStep(
+                "fill_water", RecipeStep.Kind.WATER_FILL, "storage:chest", 0, -1, 16,
+                List.of(IngredientSpec.consumed(emptyBucket, 1)), List.of(), false,
+                waterBucket, 1, List.of());
+        RecipeStep craftConcrete = new RecipeStep(
+                "craft_concrete", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(IngredientSpec.consumed(emptyBucket, 1), IngredientSpec.consumed(waterBucket, 1)),
+                List.of(), false, concreteBucket, 1,
+                List.of(new RecipeStep.ItemAmount(emptyBucket, 1)));
+
+        WorldStation tank = WorldStation.storage(new BlockPos3(2, 64, 0), "Water Tank");
+        WorldStation table = WorldStation.craftingStation(new BlockPos3(4, 64, 0), "Crafting Table");
+        ProductionPlan.PlannedStage sFill = new ProductionPlan.PlannedStage(
+                0, fillWater, tank, 1, 1, Map.of(emptyBucket, 1), List.of());
+        ProductionPlan.PlannedStage sConcrete = new ProductionPlan.PlannedStage(
+                1, craftConcrete, table, 1, 1, Map.of(emptyBucket, 1, waterBucket, 1), List.of());
+        ProductionPlan plan = ProductionPlan.ok(concreteBucket, 1, List.of(sFill, sConcrete), Map.of(), Map.of(), null);
+
+        // 仅剩 1 空桶 + 1 水桶时，若把最后 1 个空桶也灌成水桶就会变成“0 空 2 水”导致混凝土工序死锁
+        PlanningState tightState = new PlanningState(
+                0L, new BlockPos3(0, 64, 0), 20,
+                Map.of(emptyBucket, 1, waterBucket, 1), Map.of(), Set.of(), Map.of(), 0);
+        SchedulingSnapshot snapTight = toSnapshot(plan, tightState);
+        assertFalse(StandardConstraints.CONTAINER_SAFETY.isSatisfied(
+                        tightState, new PlannedAction.LoadMachine(0, tank), snapTight),
+                "严禁把最后一个空桶灌满水导致同时需要空桶+水桶的下游工序死锁");
+
+        // 有 2 空桶 + 1 水桶时，灌满 1 个后仍保留 1 个空桶，安全放行
+        PlanningState safeState = new PlanningState(
+                0L, new BlockPos3(0, 64, 0), 20,
+                Map.of(emptyBucket, 2, waterBucket, 1), Map.of(), Set.of(), Map.of(), 0);
+        assertTrue(StandardConstraints.CONTAINER_SAFETY.isSatisfied(
+                safeState, new PlannedAction.LoadMachine(0, tank), toSnapshot(plan, safeState)));
+    }
+
     private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state) {
         List<SchedulingSnapshot.RunningMachineView> running = new ArrayList<>();
         for (PlanningState.ActiveMachine m : state.runningMachines.values()) {
