@@ -907,4 +907,61 @@ final class MachineDriverContractTest {
             assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
         }
     }
+    @Test void cancelSafelyFinishesAllActiveSlicesCollectsEachOnceAndReportsTruthfully() {
+        DriverFixture f = new DriverFixture(); String id = "order-cancel-multi";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 2, Map.of(DriverFixture.STONE, 4),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 1; f.machineSlotCapacity = 1; f.rotatingStations = true; f.scaledReceipts = true;
+        for (int i = 0; i < 20 && f.seen.stream().filter(r -> r.phase() == MachinePhase.WAIT).count() < 2; i++) {
+            f.clock++; f.tick(id);
+        }
+        assertEquals(2, f.seen.stream().filter(r -> r.phase() == MachinePhase.WAIT).map(MachineRun::runId).distinct().count(),
+                f.calls.toString());
+        CancelReport report = f.driver.cancel(id);
+        assertTrue(report.recoveryRequired());
+        assertEquals(2, report.machineLeftovers().size());
+        assertTrue(report.machineLeftovers().containsAll(f.seen.stream().filter(r -> r.phase() == MachinePhase.WAIT).map(MachineRun::runId).toList()));
+        assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state());
+        int dispatchBefore = (int) f.calls.stream().filter("dispatch"::equals).count();
+        int submitBefore = (int) f.calls.stream().filter("submit"::equals).count();
+        int advancesBefore = (int) f.calls.stream().filter(s -> s.startsWith("advance:")).count();
+        for (int i = 0; i < 20; i++) { f.clock++; f.tick(id); }
+        assertEquals(dispatchBefore, f.calls.stream().filter("dispatch"::equals).count(), "cancel halts new dispatch");
+        assertEquals(submitBefore, f.calls.stream().filter("submit"::equals).count(), "cancel never new-submits");
+        assertEquals(advancesBefore, f.calls.stream().filter(s -> s.startsWith("advance:")).count(), "only finishSafely used after cancel");
+        assertEquals(2, f.calls.stream().filter("finish:COLLECT"::equals).count(), "each active slice safely finishes");
+        assertEquals(2, f.calls.stream().filter("finish:DRAIN"::equals).count());
+        assertEquals(2, f.calls.stream().filter("finish:RELEASE"::equals).count());
+        assertEquals(2, f.calls.stream().filter("collect"::equals).count(), "each slice collected exactly once");
+        assertEquals(2, f.persistence.load(id).orElseThrow().receipts().size());
+        assertEquals(2, f.persisted(id).confirmedProduced());
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed") || s.startsWith("progress")));
+        CancelReport settled = f.driver.lastCancelReport(id);
+        assertFalse(settled.recoveryRequired());
+        assertTrue(settled.machineLeftovers().isEmpty());
+        int calls = f.calls.size(); f.clock++; f.tick(id);
+        assertEquals(calls, f.calls.size(), "settled cancel never replays/acts");
+    }
+    @Test void cancelWithPendingAe2OnlyPollsExistingNeverResubmitsOrCompletesAndReportsOutstanding() {
+        DriverFixture f = new DriverFixture(); String id = "order-cancel-ae2"; RecordingAe2Port fake = new RecordingAe2Port();
+        f.ae2Drafts.put(f.stage, new Ae2Request("ae2-cancel", id, "stage-0", null, Ae2RequestKind.WITHDRAW_EXISTING,
+                "grid", "terminal", DriverFixture.STONE.canonical(), 5, 0, Ae2RequestState.DRAFT, 0L, "draft"));
+        f.wiring.withPorts(null, fake, null, null);
+        for (int i = 0; i < 16; i++) { f.clock++; f.tick(id); }
+        assertEquals(1, fake.submits);
+        CancelReport report = f.driver.cancel(id);
+        assertTrue(report.recoveryRequired());
+        assertTrue(report.outstandingOrders().contains("ae2:ae2-cancel"), report.toString());
+        assertTrue(report.inFlightUnconfirmed().isEmpty());
+        int polls = fake.polls;
+        for (int i = 0; i < 4; i++) { f.clock++; f.tick(id); }
+        assertEquals(1, fake.submits, "cancel never resubmits AE2");
+        assertTrue(fake.polls > polls, "existing AE2 request is only polled read-only");
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        fake.set(Ae2RequestState.CONFIRMED, 5); f.clock++; f.tick(id);
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "cancel remains recovery/attention, never auto-completes");
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        assertEquals(1, fake.submits);
+    }
 }

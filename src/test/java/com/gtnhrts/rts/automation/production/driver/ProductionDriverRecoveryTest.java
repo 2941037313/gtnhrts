@@ -38,14 +38,25 @@ final class ProductionDriverRecoveryTest {
         assertTrue(report.inFlightUnconfirmed().isEmpty()); assertTrue(report.outstandingOrders().isEmpty());
         assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state()); assertEquals(0, f.persisted(id).confirmedProduced());
         assertTrue(f.lifecycleCalls.stream().anyMatch(s -> s.startsWith("cancelled:true")));
-        int calls = f.calls.size(); f.tick(id); f.clock++; f.tick(id); assertEquals(calls, f.calls.size());
+        int cancelledDispatches = (int) f.calls.stream().filter("dispatch"::equals).count();
+        int cancelledAdvances = (int) f.calls.stream().filter(s -> s.startsWith("advance:")).count();
+        f.clock++; f.tick(id);
+        for (int i = 0; i < 20; i++) { f.clock++; f.tick(id); }
+        assertEquals(cancelledDispatches, f.calls.stream().filter("dispatch"::equals).count(), "cancel never dispatches new work");
+        assertEquals(cancelledAdvances, f.calls.stream().filter(s -> s.startsWith("advance:")).count(), "cancel only uses host finishSafely, never normal advance/replay");
         assertEquals(0, f.lifecycleCalls.stream().filter(s -> s.startsWith("progress") || s.startsWith("completed")).count());
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "cancel/emergency never completes an order");
 
         DriverFixture g = new DriverFixture(); String gid = "order-estop";
         tickUntil(g, gid, g.driver, "advance:WAIT"); int gCalls = g.calls.size();
         g.driver.emergencyStop(gid); assertEquals(OrderState.NEEDS_ATTENTION, g.persisted(gid).state());
         g.driver.resume(gid); assertEquals(OrderState.NEEDS_ATTENTION, g.persisted(gid).state(), "resume cannot bypass attention gate");
-        g.tick(gid); g.clock++; g.tick(gid); assertEquals(gCalls, g.calls.size(), "emergency stop sends no new or replayed machine action");
+        int gDispatches = (int) g.calls.stream().filter("dispatch"::equals).count();
+        int gAdvances = (int) g.calls.stream().filter(s -> s.startsWith("advance:")).count();
+        for (int i = 0; i < 20; i++) { g.clock++; g.tick(gid); }
+        assertEquals(gDispatches, g.calls.stream().filter("dispatch"::equals).count());
+        assertEquals(gAdvances, g.calls.stream().filter(s -> s.startsWith("advance:")).count());
+        assertEquals(0, g.lifecycleCalls.stream().filter(s -> s.startsWith("progress") || s.startsWith("completed")).count());
         assertTrue(g.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-027")));
     }
     @Test void restartLoadsOnlyIntentThenRecoveringReplansLatestGenerationAndCompletesFresh() {

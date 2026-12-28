@@ -36,6 +36,9 @@ public final class ProductionDriverImpl implements ProductionDriver {
         final Map<String, MachineActionResult> p066Collects = new LinkedHashMap<>();
         final Map<Integer, Ae2Request> ae2Requests = new LinkedHashMap<>();
         final Map<Integer, LpOrder> lpOrders = new LinkedHashMap<>();
+        boolean safeFinish;
+        CancelReport lastReport;
+        final Set<String> releasedClaimIds = new LinkedHashSet<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
@@ -44,6 +47,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         Map<String, MachineActionResult> txP066Collects = new LinkedHashMap<>();
         Map<Integer, Ae2Request> txAe2Requests = new LinkedHashMap<>();
         Map<Integer, LpOrder> txLpOrders = new LinkedHashMap<>();
+        boolean txSafeFinish; CancelReport txLastReport; Set<String> txReleasedClaimIds = new LinkedHashSet<>();
         Run(ProductionOrder order) { this.order = order; }
     }
     private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
@@ -84,6 +88,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.p066Collects.clear();
         run.ae2Requests.clear();
         run.lpOrders.clear();
+        run.releasedClaimIds.clear();
         run.waitingSince = -1L;
     }
     private static Map<Integer, Map<String, Long>> copyConsumed(Map<Integer, Map<String, Long>> source) {
@@ -128,6 +133,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.txP066Collects = new LinkedHashMap<>(run.p066Collects);
         run.txAe2Requests = new LinkedHashMap<>(run.ae2Requests);
         run.txLpOrders = new LinkedHashMap<>(run.lpOrders);
+        run.txSafeFinish = run.safeFinish; run.txLastReport = run.lastReport;
+        run.txReleasedClaimIds = new LinkedHashSet<>(run.releasedClaimIds);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -147,6 +154,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 run.p066Collects.clear(); run.p066Collects.putAll(run.txP066Collects);
                 run.ae2Requests.clear(); run.ae2Requests.putAll(run.txAe2Requests);
                 run.lpOrders.clear(); run.lpOrders.putAll(run.txLpOrders);
+                run.safeFinish = run.txSafeFinish; run.lastReport = run.txLastReport;
+                run.releasedClaimIds.clear(); run.releasedClaimIds.addAll(run.txReleasedClaimIds);
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -167,6 +176,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
     }
     private void tickInternal(Run run) {
         String orderId = run.order.orderId(); long tick = now();
+        if (run.safeFinish) { pausedTick(run, tick); return; }
         if (terminal(run.order.state())) return;
         if (run.order.state() == OrderState.PAUSED) { pausedTick(run, tick); return; }
         if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
@@ -179,7 +189,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 false, run.plan.worldRevision() >= 0L);
         if (!gate.executable()) { attention(run, gate.code(), "plan_gate_" + gate.kind().name().toLowerCase(Locale.ROOT), true); return; }
         boolean changed = false;
-        if (!processExternalRequests(run, tick)) return;
+        if (!processExternalRequests(run, tick, true)) return;
         // Advance every active machine slice; slices of one stage run independently and aggregate once.
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
@@ -471,6 +481,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
             }
             wiring.portScheduler.beginRelease(stageClaim.claim().claimId());
             wiring.portScheduler.confirmReleased(stageClaim.claim().claimId());
+            run.releasedClaimIds.add(stageClaim.claim().claimId());
             run.claims.remove(index);
             replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
                     stage.assignedStation(), stage.deviation(), stage.machineRun(), stage.receipts(), stage.retryCount()));
@@ -494,34 +505,100 @@ public final class ProductionDriverImpl implements ProductionDriver {
     /** Pause/emergency only finishes an already-touched run through host finishSafely; never dispatches. */
     private void pausedTick(Run run, long tick) {
         if (run.plan == null) return;
+        boolean changed = false;
+        if (!processExternalRequests(run, tick, false)) {
+            if (run.safeFinish) run.lastReport = buildCancelReport(run);
+            persist(run); return;
+        }
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i);
             SliceSet set = run.sliceSets.get(i);
-            if (set == null || set.active.isEmpty()) continue;
-            for (Map.Entry<Integer, MachineRun> entry : new ArrayList<>(set.active.entrySet())) {
-                int sliceIndex = entry.getKey(); MachineRun before = entry.getValue();
-                if (before.phase() == MachinePhase.FAILED) continue;
-                if (before.phase() == MachinePhase.DONE) {
-                    if (collectSlice(run, i, sliceIndex, run.plan.stages().get(i), stage, before, tick, set)) persist(run);
-                    return;
+            if (set != null && !set.active.isEmpty()) {
+                for (Map.Entry<Integer, MachineRun> entry : new ArrayList<>(set.active.entrySet())) {
+                    int sliceIndex = entry.getKey(); MachineRun before = entry.getValue();
+                    if (before.phase() == MachinePhase.FAILED) continue;
+                    if (before.phase() != MachinePhase.DONE) {
+                        MachineRun safe = wiring.machines.finishSafely(before, tick);
+                        if (safe == null) {
+                            attention(run, "RTS-EXEC-027", "safe_finish_unconfirmed", false);
+                            if (run.safeFinish) run.lastReport = buildCancelReport(run);
+                            return;
+                        }
+                        if (safe.phase() == before.phase()) continue;
+                        set.active.put(sliceIndex, safe); changed = true;
+                        if (safe.phase() == MachinePhase.FAILED) {
+                            replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED,
+                                    stage.assignedStation(), stage.deviation(), Optional.of(safe), stage.receipts(), stage.retryCount()));
+                            attention(run, "RTS-EXEC-027", "safe_finish_failed_evidence_retained", false);
+                            if (run.safeFinish) run.lastReport = buildCancelReport(run);
+                            return;
+                        }
+                        if (safe.phase() != MachinePhase.DONE) {
+                            syncStage(run, i, stage, set);
+                            stage = run.stages.get(i);
+                        }
+                    }
+                    if (entry.getValue().phase() == MachinePhase.DONE || set.active.get(sliceIndex) != null
+                            && set.active.get(sliceIndex).phase() == MachinePhase.DONE) {
+                        if (!collectSlice(run, i, sliceIndex, run.plan.stages().get(i), stage,
+                                set.active.get(sliceIndex), tick, set)) {
+                            if (run.safeFinish) run.lastReport = buildCancelReport(run);
+                            persist(run); return;
+                        }
+                        changed = true; stage = run.stages.get(i);
+                    }
                 }
-                MachineRun safe = wiring.machines.finishSafely(before, tick);
-                if (safe == null) { attention(run, "RTS-EXEC-027", "safe_finish_unconfirmed", false); return; }
-                if (safe.phase() == before.phase()) return;
-                set.active.put(sliceIndex, safe);
-                if (safe.phase() == MachinePhase.FAILED) {
-                    replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED,
-                            stage.assignedStation(), stage.deviation(), Optional.of(safe), stage.receipts(), stage.retryCount()));
-                    attention(run, "RTS-EXEC-027", "safe_finish_failed_evidence_retained", false); return;
-                }
-                if (safe.phase() == MachinePhase.DONE) {
-                    if (!collectSlice(run, i, sliceIndex, run.plan.stages().get(i), stage, safe, tick, set)) return;
-                } else {
-                    syncStage(run, i, stage, set);
-                }
-                persist(run);
-                return;
             }
+            stage = run.stages.get(i);
+            if (stage.state() == StageState.RELEASING && set != null && set.allCompleted()) {
+                if (run.claims.containsKey(i)) {
+                    if (releaseClaimIfReady(run, i, stage, run.plan.stages().get(i), tick)) changed = true;
+                } else if (externalRequestsSatisfied(run, i)) {
+                    replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
+                            stage.assignedStation(), stage.deviation(), stage.machineRun(), stage.receipts(), stage.retryCount()));
+                    changed = true;
+                }
+            }
+        }
+        if (run.safeFinish) run.lastReport = buildCancelReport(run);
+        if (changed || run.safeFinish) persist(run);
+    }
+    private CancelReport buildCancelReport(Run run) {
+        String orderId = run.order.orderId();
+        LinkedHashSet<String> released = new LinkedHashSet<>(wiring.machines.releasedClaims(orderId));
+        released.addAll(run.releasedClaimIds);
+        LinkedHashSet<String> unconfirmed = new LinkedHashSet<>();
+        LinkedHashSet<String> leftovers = new LinkedHashSet<>();
+        for (SliceSet set : run.sliceSets.values()) for (MachineRun active : set.active.values()) {
+            if (active.phase() == MachinePhase.DONE || active.phase() == MachinePhase.FAILED) continue;
+            leftovers.add(active.runId());
+        }
+        for (StageRun stage : run.stages) {
+            for (Receipt receipt : stage.receipts()) {
+                if (receipt.status() == ReceiptStatus.UNCONFIRMED || receipt.status() == ReceiptStatus.STALE)
+                    unconfirmed.add(receipt.receiptId());
+            }
+            if (stage.machineRun().isPresent()) {
+                MachineRun machine = stage.machineRun().get();
+                if (machine.phase() != MachinePhase.DONE && machine.phase() != MachinePhase.FAILED)
+                    leftovers.add(machine.runId());
+            }
+        }
+        LinkedHashSet<String> outstanding = new LinkedHashSet<>(wiring.machines.outstandingOrders(orderId));
+        for (Ae2Request request : run.ae2Requests.values())
+            if (request.state() != Ae2RequestState.CONFIRMED) outstanding.add("ae2:" + request.requestId());
+        for (LpOrder order : run.lpOrders.values())
+            if (order.state() != LpOrderState.FULFILLED) outstanding.add("lp:" + order.orderId());
+        boolean recovery = !unconfirmed.isEmpty() || !leftovers.isEmpty() || !outstanding.isEmpty();
+        return new CancelReport(List.copyOf(released), List.copyOf(unconfirmed), List.copyOf(leftovers),
+                List.copyOf(outstanding), recovery);
+    }
+    /** Latest truthful CancelReport from cancel or emergencyStop; empty report for an unknown order. */
+    public CancelReport lastCancelReport(String orderId) {
+        synchronized (this) {
+            Run run = runs.get(orderId);
+            return run == null || run.lastReport == null
+                    ? new CancelReport(List.of(), List.of(), List.of(), List.of(), false) : run.lastReport;
         }
     }
     private boolean tryReplan(Run run, long tick, String reason) {
@@ -570,13 +647,14 @@ public final class ProductionDriverImpl implements ProductionDriver {
         LpOrder lp = run.lpOrders.get(stageIndex);
         return lp == null || lp.state() == LpOrderState.FULFILLED;
     }
-    private boolean processExternalRequests(Run run, long tick) {
+    private boolean processExternalRequests(Run run, long tick, boolean allowSubmit) {
         String orderId = run.order.orderId();
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i);
             PlanStage spec = run.plan.stages().get(i);
             if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED || stage.state() == StageState.DONE) continue;
             if (!run.ae2Requests.containsKey(i)) {
+                if (allowSubmit) {
                 Optional<Ae2Request> draft = wiring.machines.ae2Draft(spec, run.order, tick);
                 if (draft != null && draft.isPresent()) {
                     if (wiring.ae2 == null) { attention(run, "RTS-EXEC-017", "ae2_port_missing", true); return false; }
@@ -586,6 +664,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                     if (submitted == null) { attention(run, "RTS-EXEC-008", "ae2_submit_no_result", true); return false; }
                     run.ae2Requests.put(i, submitted);
                     wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-017", "ae2_submitted:" + submitted.requestId() + ":" + submitted.state());
+                }
                 }
             } else {
                 Ae2Request current = run.ae2Requests.get(i);
@@ -608,6 +687,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 }
             }
             if (!run.lpOrders.containsKey(i)) {
+                if (allowSubmit) {
                 Optional<LpOrder> draft = wiring.machines.lpDraft(spec, run.order, tick);
                 if (draft != null && draft.isPresent()) {
                     if (wiring.lp == null) { attention(run, "RTS-EXEC-021", "lp_port_missing", true); return false; }
@@ -617,6 +697,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                     if (submitted == null) { attention(run, "RTS-EXEC-008", "lp_submit_no_result", true); return false; }
                     run.lpOrders.put(i, submitted);
                     wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-021", "lp_submitted:" + submitted.orderId() + ":" + submitted.state() + ":remaining=" + submitted.remaining());
+                }
                 }
             } else {
                 LpOrder current = run.lpOrders.get(i);
@@ -775,8 +856,13 @@ public final class ProductionDriverImpl implements ProductionDriver {
                     targetDelta += receipt.observed();
             int previousProduced = run.order.confirmedProduced();
             int produced = (int) Math.min(run.order.targetCount(), (long) previousProduced + targetDelta);
-            run.order = withProgress(run.order, produced, run.order.state() == OrderState.PAUSED ? OrderState.PAUSED : OrderState.RUNNING, run.order.planGeneration());
-            if (produced > previousProduced && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
+            OrderState currentState = run.order.state();
+            OrderState progressState = run.safeFinish || currentState == OrderState.PAUSED
+                    || currentState == OrderState.NEEDS_ATTENTION || currentState == OrderState.CANCELLED
+                    ? currentState : OrderState.RUNNING;
+            run.order = withProgress(run.order, produced, progressState, run.order.planGeneration());
+            if (produced > previousProduced && !run.safeFinish
+                    && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
                 { attention(run, "RTS-EXEC-030", "progress_callback_rejected", true); return false; }
             if (set.allCompleted() && stageClaim != null && updated.state() == StageState.RELEASING) {
                 if (!releaseClaimIfReady(run, stageIndex, updated, spec, tick)
@@ -812,7 +898,13 @@ public final class ProductionDriverImpl implements ProductionDriver {
     @Override public void emergencyStop(String orderId) {
         synchronized (this) {
             Run run = run(orderId); if (run == null) return; checkpoint(run); PauseResumePolicy.Decision d = pauses.emergencyStop(run.order);
-            if (d.accepted()) { run.pauseRequested = true; run.order = withState(run.order, OrderState.NEEDS_ATTENTION); wiring.evidence.emit(orderId, "", d.code(), "emergency_stop_new_actions_halted"); persist(run); }
+            if (d.accepted()) {
+                run.pauseRequested = true; run.safeFinish = true;
+                run.order = withState(run.order, OrderState.NEEDS_ATTENTION);
+                run.lastReport = buildCancelReport(run);
+                wiring.evidence.emit(orderId, "", d.code(), "emergency_stop_new_actions_halted");
+                persist(run);
+            }
         }
     }
     @Override public CancelReport cancel(String orderId) {
@@ -820,15 +912,18 @@ public final class ProductionDriverImpl implements ProductionDriver {
             Run run = run(orderId);
             if (run == null) return new CancelReport(List.of(), List.of(), List.of(), List.of(), false);
             checkpoint(run);
-            List<String> outstanding = new ArrayList<>(wiring.machines.outstandingOrders(orderId));
+            CancelReport truth = buildCancelReport(run);
             DriverCancelPolicy.Decision d = cancels.cancel(run.order, new DriverCancelPolicy.Facts(run.stages,
-                    wiring.machines.releasedClaims(orderId), List.of(), outstanding, List.of()));
+                    truth.releasedClaims(), truth.inFlightUnconfirmed(), truth.outstandingOrders(), truth.machineLeftovers()));
             if (d.accepted()) {
-                run.order = withState(run.order, d.state()); run.pauseRequested = true; persist(run);
-                wiring.lifecycle.cancelled(run.order.scope(), run.order.entryId(), orderId, d.report().recoveryRequired());
+                run.pauseRequested = true; run.safeFinish = true;
+                run.order = withState(run.order, truth.recoveryRequired() ? OrderState.NEEDS_ATTENTION : OrderState.CANCELLED);
+                run.lastReport = truth; persist(run);
+                wiring.lifecycle.cancelled(run.order.scope(), run.order.entryId(), orderId, truth.recoveryRequired());
                 wiring.evidence.emit(orderId, "", "RTS-EXEC-027", "cancel_retains_inflight_no_replay");
+                return truth;
             }
-            return d.report();
+            return truth;
         }
     }
 }
