@@ -104,20 +104,27 @@ public final class StandardConstraints {
                 SchedulingSnapshot.PendingStageView view = rootTick ? findPendingView(snapshot, idx) : null;
                 if (rootTick) {
                     if (view != null) {
-                        if (view.blockedByPowerOrTool() || !view.inputsPhysicallyAvailable()) return false;
+                        if (!view.dependenciesComplete() || view.blockedByPowerOrTool() || !view.inputsPhysicallyAvailable()) {
+                            return false;
+                        }
                         if (view.canLoadNow()) return true;
                         if (state.chestStocks.isEmpty()) return true;
-                    } else if (state.chestStocks.isEmpty() && !snapshot.pendingStages().isEmpty()) {
+                    } else if (snapshot.completedStageIndices() != null
+                            || (state.chestStocks.isEmpty() && !snapshot.pendingStages().isEmpty())) {
                         return false;
                     }
                 }
+                Set<ItemKey> futureOutputs = rootTick
+                        ? snapshot.inFlightOrFutureStageOutputs(state.completedStages)
+                        : Set.of();
                 for (Map.Entry<ItemKey, Integer> req : stage.consumedInputs.entrySet()) {
                     ItemKey key = req.getKey();
                     int need = req.getValue() == null ? 0 : req.getValue();
                     if (key == null || need <= 0) continue;
                     if (PlanningState.countMatching(state.bagStock, key) < need) {
-                        // 若该项属于流体或未放入固体箱存快照的特化原料（如水桶/高温物品），且根节点已确认物理可用，交由执行层处理
+                        // 若该项属于流体或未放入固体箱存快照的特化原料（如水桶/高温物品），且根节点已确认物理可用且绝非尚未产出的半成品，交由执行层处理
                         boolean unmodeledAtRoot = rootTick && view != null && view.inputsPhysicallyAvailable()
+                                && !matchesAny(key, futureOutputs)
                                 && (key.isFluid() || key.isSmelteryFluid() || !existsInAnyChest(state.chestStocks, key));
                         if (!unmodeledAtRoot) return false;
                     }
@@ -125,6 +132,7 @@ public final class StandardConstraints {
                 for (ItemKey tool : stage.requiredTools) {
                     if (tool != null && PlanningState.countMatching(state.bagStock, tool) < 1) {
                         boolean unmodeledAtRoot = rootTick && view != null && view.inputsPhysicallyAvailable()
+                                && !matchesAny(tool, futureOutputs)
                                 && !existsInAnyChest(state.chestStocks, tool);
                         if (!unmodeledAtRoot) return false;
                     }

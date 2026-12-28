@@ -91,10 +91,8 @@ public final class PlanningState {
 
     /** 从只读 {@link SchedulingSnapshot} 构建规划搜索的初始状态。 */
     public static PlanningState fromSnapshot(SchedulingSnapshot snapshot) {
-        Set<Integer> activeOrPending = new LinkedHashSet<>();
         Map<Integer, ActiveMachine> running = new LinkedHashMap<>();
         for (SchedulingSnapshot.RunningMachineView r : snapshot.runningMachines()) {
-            activeOrPending.add(r.stageIndex());
             long readyTick = r.readyForVisit() ? snapshot.jobTick() : Math.max(snapshot.jobTick(), r.nextCheckTick());
             running.put(r.stageIndex(), new ActiveMachine(
                     r.stageIndex(),
@@ -107,15 +105,7 @@ public final class PlanningState {
                     r.collectedOutput(),
                     r.stage().expectedOutputCount));
         }
-        for (SchedulingSnapshot.PendingStageView p : snapshot.pendingStages()) {
-            activeOrPending.add(p.stageIndex());
-        }
-        Set<Integer> completed = new LinkedHashSet<>();
-        for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
-            if (!activeOrPending.contains(s.stageIndex)) {
-                completed.add(s.stageIndex);
-            }
-        }
+        Set<Integer> completed = snapshot.resolveCompletedStages();
         return new PlanningState(
                 snapshot.jobTick(),
                 snapshot.playerFeet(),

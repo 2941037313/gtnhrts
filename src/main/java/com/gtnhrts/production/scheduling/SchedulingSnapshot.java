@@ -40,9 +40,10 @@ public record SchedulingSnapshot(
         List<RunningMachineView> runningMachines,
         List<PendingStageView> pendingStages,
         BlockPos3 depositChestPos,
-        int depositableBagSlots
+        int depositableBagSlots,
+        Set<Integer> completedStageIndices
 ) {
-    /** 兼容旧版 20 参构造（无主动卸货预览箱信息时默认不开启规划期主动卸货）。 */
+    /** 兼容旧版 20 参构造（无主动卸货预览箱与显式已完成集时使用）。 */
     public SchedulingSnapshot(
             ProductionPlan plan,
             long jobTick,
@@ -68,7 +69,38 @@ public record SchedulingSnapshot(
                 pauseNewDispatches, cellBootstrapPending, emptyUniversalCells, cellTarget,
                 openCraftingStationPos, stickyFetchStageIndex, readySmelteryTopUpStageIndex,
                 readySmelteryTopUpPos, allowPrepareAhead, playerStock, totalAvailableStock,
-                storageSnapshots, runningMachines, pendingStages, null, 0);
+                storageSnapshots, runningMachines, pendingStages, null, 0, null);
+    }
+
+    /** 兼容 22 参构造（未显式传入已完成工序集时退回按活跃/待执行补集推断）。 */
+    public SchedulingSnapshot(
+            ProductionPlan plan,
+            long jobTick,
+            BlockPos3 playerFeet,
+            int freeBagSlots,
+            int runningMachineCount,
+            int maxConcurrentMachines,
+            boolean pauseNewDispatches,
+            boolean cellBootstrapPending,
+            int emptyUniversalCells,
+            int cellTarget,
+            BlockPos3 openCraftingStationPos,
+            int stickyFetchStageIndex,
+            int readySmelteryTopUpStageIndex,
+            BlockPos3 readySmelteryTopUpPos,
+            boolean allowPrepareAhead,
+            Map<ItemKey, Integer> playerStock,
+            Map<ItemKey, Integer> totalAvailableStock,
+            Map<BlockPos3, Map<ItemKey, Integer>> storageSnapshots,
+            List<RunningMachineView> runningMachines,
+            List<PendingStageView> pendingStages,
+            BlockPos3 depositChestPos,
+            int depositableBagSlots) {
+        this(plan, jobTick, playerFeet, freeBagSlots, runningMachineCount, maxConcurrentMachines,
+                pauseNewDispatches, cellBootstrapPending, emptyUniversalCells, cellTarget,
+                openCraftingStationPos, stickyFetchStageIndex, readySmelteryTopUpStageIndex,
+                readySmelteryTopUpPos, allowPrepareAhead, playerStock, totalAvailableStock,
+                storageSnapshots, runningMachines, pendingStages, depositChestPos, depositableBagSlots, null);
     }
     /** 运行中机器的只读调度视图（含输出满 64 堵死预腾空时刻、重探退让标志与本波预计完工时刻）。 */
     public record RunningMachineView(
@@ -166,6 +198,34 @@ public record SchedulingSnapshot(
         runningMachines = runningMachines == null ? List.of() : List.copyOf(runningMachines);
         pendingStages = pendingStages == null ? List.of() : List.copyOf(pendingStages);
         depositableBagSlots = Math.max(0, depositableBagSlots);
+        completedStageIndices = completedStageIndices == null
+                ? null
+                : Collections.unmodifiableSet(new java.util.LinkedHashSet<>(completedStageIndices));
+    }
+
+    /**
+     * 返回权威已完成工序索引集合：运行期直接取自 {@code ProductionJob.completedStages[]}，
+     * 彻底杜绝因机器临时被占（NO_STATION）漏出 {@code pendingStages} 而被补集逻辑误判为“已完成”；
+     * 仅在未显式传参的旧版单测快照中回退至补集推断。
+     */
+    public Set<Integer> resolveCompletedStages() {
+        if (completedStageIndices != null) {
+            return completedStageIndices;
+        }
+        java.util.Set<Integer> activeOrPending = new java.util.LinkedHashSet<>();
+        for (RunningMachineView r : runningMachines) {
+            activeOrPending.add(r.stageIndex());
+        }
+        for (PendingStageView p : pendingStages) {
+            activeOrPending.add(p.stageIndex());
+        }
+        java.util.Set<Integer> inferred = new java.util.LinkedHashSet<>();
+        for (ProductionPlan.PlannedStage s : plan.stages) {
+            if (!activeOrPending.contains(s.stageIndex)) {
+                inferred.add(s.stageIndex);
+            }
+        }
+        return Collections.unmodifiableSet(inferred);
     }
 
     private static Map<ItemKey, Integer> copyMap(Map<ItemKey, Integer> src) {

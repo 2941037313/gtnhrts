@@ -483,6 +483,112 @@ class ConstraintSpacePlannerTest {
         assertEquals(DispatchIntent.VisitMode.COLLECT, collectStep.mode());
     }
 
+    @Test
+    void plannerNeverHallucinatesOccupiedStageAsCompletedWhenOmittedFromPendingViews() {
+        // 复现真实游戏内 LV 机器外壳同机竞争事故：
+        // Stage 0（15 钢锭 -> 10 钢板）与 Stage 1（3 铸铁锭 -> 2 铸铁板）共用同一台蒸汽锻造锤；
+        // Stage 2（8 钢板 + 扳手 -> LV 机械方块，dependsOn={0}）；
+        // Stage 3（LV 机器外壳，dependsOn={0,1,2}）。
+        // 当 Stage 1 正在占用锻造锤时，Stage 0 因 NO_STATION 未出现在 pendingStages 中，
+        // 规划器必须依据权威 completedStageIndices={} 识别 Stage 0 尚未完成，绝不可误判为已完成而强行合成 Stage 2！
+        ItemKey steelIngot = ItemKey.of("gregtech:gt.metaitem.01:11305");
+        ItemKey steelPlate = ItemKey.of("gregtech:gt.metaitem.01:17305");
+        ItemKey wrench = ItemKey.of("gregtech:gt.metatool.01:16");
+        ItemKey lvCasing = ItemKey.of("gregtech:gt.blockcasings:1");
+        ItemKey tinCable = ItemKey.of("gregtech:gt.blockmachines:1246");
+        ItemKey lvHull = ItemKey.of("gregtech:gt.blockmachines:11");
+
+        BlockPos3 hammerPos = new BlockPos3(-488, 63, -1017);
+        BlockPos3 tablePos = new BlockPos3(-495, 63, -1021);
+        BlockPos3 chestPos = new BlockPos3(-495, 65, -1022);
+        WorldStation hammerWs = WorldStation.gtMachine(hammerPos, "gt.recipe.hammer", "Bronze Forge Hammer", 1, 102, -1)
+                .withExtraTag("gt:steam_bronze");
+        WorldStation tableWs = WorldStation.craftingStation(tablePos, "Crafting Table");
+
+        RecipeStep rSteelPlate = new RecipeStep(
+                "hammer_steel", RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer", 1, -1, 56,
+                List.of(IngredientSpec.consumed(steelIngot, 3)), List.of(), false, steelPlate, 2, List.of());
+        RecipeStep rWroughtPlate = new RecipeStep(
+                "hammer_wrought", RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer", 1, -1, 56,
+                List.of(IngredientSpec.consumed(WROUGHT_INGOT, 3)), List.of(), false, WROUGHT_PLATE, 2, List.of());
+        RecipeStep rLvCasing = new RecipeStep(
+                "craft_casing", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(IngredientSpec.consumed(steelPlate, 8), IngredientSpec.nonConsumedCatalyst(wrench)),
+                List.of(), false, lvCasing, 1, List.of());
+        RecipeStep rLvHull = new RecipeStep(
+                "craft_hull", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(
+                        IngredientSpec.consumed(WROUGHT_PLATE, 2),
+                        IngredientSpec.consumed(steelPlate, 1),
+                        IngredientSpec.consumed(tinCable, 2),
+                        IngredientSpec.consumed(lvCasing, 1)),
+                List.of(), false, lvHull, 1, List.of());
+
+        ProductionPlan.PlannedStage s0 = new ProductionPlan.PlannedStage(
+                0, rSteelPlate, hammerWs, 5, 10, Map.of(steelIngot, 15), List.of());
+        ProductionPlan.PlannedStage s1 = new ProductionPlan.PlannedStage(
+                1, rWroughtPlate, hammerWs, 1, 2, Map.of(WROUGHT_INGOT, 3), List.of());
+        ProductionPlan.PlannedStage s2 = new ProductionPlan.PlannedStage(
+                2, rLvCasing, tableWs, 1, 1, Map.of(steelPlate, 8), List.of(wrench), Set.of(0));
+        ProductionPlan.PlannedStage s3 = new ProductionPlan.PlannedStage(
+                3, rLvHull, tableWs, 1, 1, Map.of(WROUGHT_PLATE, 2, steelPlate, 1, tinCable, 2, lvCasing, 1),
+                List.of(), Set.of(0, 1, 2));
+        ProductionPlan plan = ProductionPlan.ok(lvHull, 1, List.of(s0, s1, s2, s3), Map.of(), Map.of(), null);
+
+        // 构造 Tick 53 现场快照：Stage 1 运行中，Stage 0 因 NO_STATION 缺席 pendingStages，
+        // 仅有 Stage 2 / Stage 3 的闲时备料视图（dependenciesComplete=false），权威已完成集明确为空 Set.of()！
+        SchedulingSnapshot.RunningMachineView run1 = new SchedulingSnapshot.RunningMachineView(
+                1, s1, hammerWs, hammerPos, true, false, false, false, false, false,
+                false, false, 1, 165L, 165L, 0L, false, false, 0, 0.0D);
+        SchedulingSnapshot.PendingStageView pv2 = new SchedulingSnapshot.PendingStageView(
+                2, s2, false, false, null, 1, false, false, false, false, "",
+                Map.of(steelPlate, 8, wrench, 1), 20L, 31L, 0L, 0, 0, false, 1, 0.0D, false);
+        SchedulingSnapshot.PendingStageView pv3 = new SchedulingSnapshot.PendingStageView(
+                3, s3, false, false, null, 1, false, false, false, false, "",
+                Map.of(WROUGHT_PLATE, 2, steelPlate, 1, tinCable, 2, lvCasing, 1), 20L, 30L, 0L, 0, 0, false, 2, 0.0D, false);
+
+        Map<BlockPos3, Map<ItemKey, Integer>> chests = Map.of(
+                chestPos, Map.of(steelIngot, 195, wrench, 3, tinCable, 15));
+        SchedulingSnapshot tick53Snap = new SchedulingSnapshot(
+                plan, 53L, new BlockPos3(-492, 63, -1019), 14, 1, 32, false, false, 0, 0,
+                null, -1, -1, null, true, Map.of(), Map.of(), chests,
+                List.of(run1), List.of(pv2, pv3), null, 0, Set.of());
+
+        PlanningState parsedState = PlanningState.fromSnapshot(tick53Snap);
+        assertTrue(parsedState.completedStages.isEmpty(),
+                "权威 completedStageIndices 为空时，绝不可把缺席 pendingStages 的 Stage 0 误判为已完成");
+        assertFalse(StandardConstraints.DEPENDENCY.isSatisfied(
+                        parsedState, new PlannedAction.CraftAtStation(2, tableWs, false), tick53Snap),
+                "Stage 0 未完成，DEPENDENCY 必须严格拦下 Stage 2");
+
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
+                StandardConstraints.defaults(),
+                snap -> { throw new AssertionError("同机占用现场不应回退兜底"); },
+                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
+                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+
+        DispatchIntent intent = planner.decide(tick53Snap);
+        assertFalse(intent instanceof DispatchIntent.CraftStage,
+                "Stage 0 尚未锻打钢板，绝不能提前派发 CraftStage，实际=" + intent);
+        if (intent instanceof DispatchIntent.FetchSupplies fetch) {
+            assertFalse(fetch.itemsToTake().containsKey(steelPlate), "绝不能去箱子里取尚未产出的钢板");
+            assertTrue(fetch.primaryStageIndex() == 0 || fetch.prepareAhead(),
+                    "在锻造锤空档只允许提前备 Stage 0 钢锭或下游静态非在途料，实际=" + fetch);
+        }
+
+        // 若钢锭/工具/锡线全已在包，则必须老实等待 Stage 1 锻造锤完工，绝不偷跑 Stage 2
+        SchedulingSnapshot allStaticInBagSnap = new SchedulingSnapshot(
+                plan, 53L, new BlockPos3(-492, 63, -1019), 14, 1, 32, false, false, 0, 0,
+                null, -1, -1, null, true,
+                Map.of(steelIngot, 15, wrench, 1, tinCable, 2),
+                Map.of(steelIngot, 15, wrench, 1, tinCable, 2),
+                Map.of(), List.of(run1), List.of(pv2, pv3), null, 0, Set.of());
+        DispatchIntent waitIntent = planner.decide(allStaticInBagSnap);
+        DispatchIntent.WaitIdle wait = assertInstanceOf(DispatchIntent.WaitIdle.class, waitIntent,
+                "静态料已齐且锻造锤被 Stage 1 占用时，应精准等待 Stage 1 到期收货");
+        assertEquals(165L, wait.wakeUpJobTick());
+    }
+
     private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state) {
         return toSnapshot(plan, state, null);
     }
@@ -537,6 +643,6 @@ class ConstraintSpacePlannerTest {
                 plan, state.currentTick, state.playerPos, state.freeBagSlots, state.runningMachineCount,
                 8, false, false, 0, 0, state.openCraftingPos, -1, -1, null, true,
                 state.bagStock, state.bagStock, state.chestStocks, running, pending,
-                depositChestPos, state.depositableBagSlots);
+                depositChestPos, state.depositableBagSlots, state.completedStages);
     }
 }

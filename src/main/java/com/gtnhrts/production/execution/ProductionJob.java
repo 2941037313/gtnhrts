@@ -5700,12 +5700,14 @@ public final class ProductionJob {
         int emptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         int ufcTarget = cellTarget();
 
+        Set<Integer> completedSet = collectCompletedStageIndices();
         if (runningResult.hasReleaseOutput) {
             SchedulingSnapshot snap = new SchedulingSnapshot(
                     plan, jobTick, feet, freeSlots, runningCount, MAX_CONCURRENT_MACHINES,
                     pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                     openCraftingStationPos, stickyFetchStageIdx, -1, null, false,
-                    Map.of(), Map.of(), Map.of(), runningResult.views, List.of());
+                    Map.of(), Map.of(), Map.of(), runningResult.views, List.of(),
+                    null, 0, completedSet);
             return new SnapshotContext(snap, Map.of(), Map.of(), null);
         }
 
@@ -5782,7 +5784,7 @@ public final class ProductionJob {
                     });
                     if (deficits.isEmpty()) continue;
                     pendingViews.add(new SchedulingSnapshot.PendingStageView(
-                            i, s, false, depsRunningOrDone, null, 1, false, false, true, false, "",
+                            i, s, false, depsRunningOrDone, null, 1, false, false, false, false, "",
                             deficits, s.recipe.durationTicks, plan.getCriticalPathTicks(i), 0L,
                             0, 0, false, plan.dependencyLayer(i), 0.0D, false));
                 }
@@ -5809,8 +5811,17 @@ public final class ProductionJob {
                 pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                 openCraftingStationPos, stickyFetchStageIdx, readySmelteryIdx, readySmelteryPos,
                 allowPrepareAhead, playerInv, playerInv, chestSnap, runningResult.views, pendingViews,
-                depositChestPos, depositableBagSlots);
+                depositChestPos, depositableBagSlots, completedSet);
         return new SnapshotContext(snap, rawChestSnap, globalSolidReserve, previewDeposit);
+    }
+
+    /** 汇总当前订单真实已完成的工序索引集合，避免规划器靠活跃/待执行补集反推导致同机占用工序被误判为已完成。 */
+    private Set<Integer> collectCompletedStageIndices() {
+        Set<Integer> done = new LinkedHashSet<>();
+        for (int i = 0; i < completedStages.length; i++) {
+            if (completedStages[i]) done.add(i);
+        }
+        return Collections.unmodifiableSet(done);
     }
 
     /** 汇总全部未完成工序的原料与工具键，供规划期主动卸货预检使用（确保只卸非订单杂物/多余容器，不引发取存乒乓）。 */

@@ -221,12 +221,12 @@ public final class OrToolsJobScheduler implements IJobScheduler {
             pendingById.put(p.stageIndex(), p);
         }
 
-        // 裁剪已经完成或已经开跑的旧步骤
+        // 裁剪已经完成或已经开跑的旧步骤（使用权威已完成集，绝不把临时 NO_STATION 的未开工工序误裁为已完成）
+        Set<Integer> completedSet = snapshot.resolveCompletedStages();
         while (!queue.isEmpty()) {
             PlannedOp head = queue.peekFirst();
             int sid = head.stageIndex();
-            boolean stageDone = sid >= 0 && sid < snapshot.plan().stages.size()
-                    && !runningSet.contains(sid) && !pendingById.containsKey(sid);
+            boolean stageDone = sid >= 0 && completedSet.contains(sid);
             if (stageDone) {
                 queue.pollFirst();
                 continue;
@@ -398,10 +398,8 @@ public final class OrToolsJobScheduler implements IJobScheduler {
             root.put("depositableBagSlots", snapshot.depositableBagSlots());
         }
 
-        Set<Integer> runningOrPending = new HashSet<>();
         List<Map<String, Object>> runningList = new ArrayList<>();
         for (SchedulingSnapshot.RunningMachineView r : snapshot.runningMachines()) {
-            runningOrPending.add(r.stageIndex());
             Map<String, Object> rm = new LinkedHashMap<>();
             rm.put("stageIndex", r.stageIndex());
             if (r.collectPos() != null) {
@@ -412,15 +410,9 @@ public final class OrToolsJobScheduler implements IJobScheduler {
             rm.put("collectedOutput", r.collectedOutput());
             runningList.add(rm);
         }
-        for (SchedulingSnapshot.PendingStageView p : snapshot.pendingStages()) {
-            runningOrPending.add(p.stageIndex());
-        }
-        List<Integer> completed = new ArrayList<>();
+        List<Integer> completed = new ArrayList<>(snapshot.resolveCompletedStages());
         List<Map<String, Object>> stages = new ArrayList<>();
         for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
-            if (!runningOrPending.contains(s.stageIndex)) {
-                completed.add(s.stageIndex);
-            }
             Map<String, Object> sm = new LinkedHashMap<>();
             sm.put("stageIndex", s.stageIndex);
             sm.put("kind", s.recipe.kind.name());
