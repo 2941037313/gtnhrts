@@ -202,6 +202,36 @@ public final class DataStoreImpl implements DataStore {
         }
 
         @Override
+        public Optional<String> currentChecksum() {
+            ensureOpen();
+            KindSpec spec = spec(key);
+            Path file = path(key, spec);
+            synchronized (lock(key)) {
+                String block = blocked.get(key);
+                if (block != null) {
+                    throw code(block, "blocked");
+                }
+                try {
+                    if (!ops.exists(file)) {
+                        return Optional.empty();
+                    }
+                    long size = ops.size(file);
+                    if (size > spec.maxBytes()) {
+                        throw code("RTS-DATA-003", "size");
+                    }
+                    byte[] bytes = ops.readAllBytes(file);
+                    // Same envelope/codec/kind/scope/checksum validation as load/save. This
+                    // read-only probe never quarantines, rebuilds, deletes, blocks or emits.
+                    return Optional.of(decode(key, codec, bytes).checksum());
+                } catch (DataStoreException failure) {
+                    throw failure;
+                } catch (IOException failure) {
+                    throw failure("RTS-DATA-004", "rts.core.data.diag.io", failure);
+                }
+            }
+        }
+
+        @Override
         public String save(T value, String expectedChecksum) {
             ensureOpen();
             Objects.requireNonNull(value, "value");
