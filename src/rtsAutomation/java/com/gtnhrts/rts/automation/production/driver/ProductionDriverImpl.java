@@ -107,10 +107,21 @@ public final class ProductionDriverImpl implements ProductionDriver {
         if (orderId == null || orderId.isBlank()) throw new IllegalArgumentException("orderId");
         Run existing = runs.get(orderId);
         if (existing != null) return existing;
-        Optional<DriverPersistence.Record> stored = wiring.persistence.load(orderId);
+        Optional<DriverPersistence.Record> stored;
+        try {
+            stored = wiring.persistence.load(orderId);
+        } catch (RuntimeException failure) {
+            wiring.evidence.emit(orderId, "", "RTS-EXEC-025", "persistence_load_rejected");
+            return null;
+        }
         if (stored != null && stored.isPresent()) {
             ProductionOrder p = stored.get().order();
             Run loaded = new Run(p);
+            List<Receipt> restored = new ArrayList<>();
+            for (DriverPersistence.ReceiptRef ref : stored.get().receipts())
+                restored.add(new Receipt(ref.receiptId(), ref.kind(), ref.key(), ref.expected(), ref.observed(),
+                        ref.status(), "p009-reloaded", ref.observedTick(), "p009-reloaded"));
+            loaded.retainedReceipts = List.copyOf(restored);
             if (p.state() == OrderState.RUNNING || p.state() == OrderState.READY || p.state() == OrderState.WAITING) {
                 loaded.order = withState(p, OrderState.RECOVERING);
                 loaded.replans = 1;

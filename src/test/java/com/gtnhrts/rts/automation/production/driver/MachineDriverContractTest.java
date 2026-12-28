@@ -213,7 +213,8 @@ final class DriverFixture {
         public Optional<Record> load(String orderId) { return delegate.load(orderId); }
         public void save(Record record) throws Failure { if (failSave) throw new Failure("RTS-EXEC-025"); delegate.save(record); }
     }
-    final FailingStore persistence = new FailingStore();
+    final FailingStore persistence;
+    final DriverPersistence injectedStore;
     final List<String> lifecycleCalls = new ArrayList<>();
     boolean rejectLifecycle;
     final DriverWiring.LifecycleBridge lifecycle = new DriverWiring.LifecycleBridge() {
@@ -227,19 +228,22 @@ final class DriverFixture {
     };
     final DriverWiring wiring;
     final ProductionDriverImpl driver;
-    DriverFixture() {
+    DriverFixture() { this(null); }
+    DriverFixture(DriverPersistence externalPersistence) {
+        persistence = new FailingStore();
+        injectedStore = externalPersistence == null ? persistence : externalPersistence;
         Observation obs = new Observation(0L, 1L, "driver-test", Confidence.OBSERVED);
         PortTopology topology = new PortTopology("topology-1", 1L, List.of(), Map.of(), List.of(), obs);
         request = new PlanRequest(new PlanId("request-1"), 0L, 1L, new Goal(STONE, 5), Map.of(), obs,
                 new RecipeCatalog("catalog-1", 1L, List.of(), List.of()), List.of(), topology, policy, PlanBudget.standard());
-        wiring = new DriverWiring(plans, machines, persistence, (orderId, stageId, code, reason) -> evidence.add(code + ":" + reason),
+        wiring = new DriverWiring(plans, machines, injectedStore, (orderId, stageId, code, reason) -> evidence.add(code + ":" + reason),
                 (id, tick) -> Optional.of(order(id, OrderState.PLANNING)), (order, tick) -> Optional.of(request), lifecycle, () -> clock);
         driver = new ProductionDriverImpl(wiring);
     }
     ProductionOrder order(String id, OrderState state) {
         return new ProductionOrder(id, "task-1", "entry-1", scope, STONE.canonical(), 5, 0, state, 0, "baseline-" + id, 0L);
     }
-    ProductionOrder persisted(String id) { return persistence.load(id).orElseThrow().order(); }
+    ProductionOrder persisted(String id) { return injectedStore.load(id).orElseThrow().order(); }
     void tick(String id) { driver.tick(id); }
     void driveToComplete(String id) {
         for (int i = 0; i < 20; i++) {

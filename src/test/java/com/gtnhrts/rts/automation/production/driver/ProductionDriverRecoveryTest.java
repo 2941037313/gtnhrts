@@ -150,4 +150,79 @@ final class ProductionDriverRecoveryTest {
             try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
         }
     }
+    @Test void realP009InjectedDriverRestartRecoversFreshGenerationAndPreservesConfirmedReceiptOnce() throws Exception {
+        Path temp = Files.createTempDirectory("rts-p073-driver-p009-");
+        try {
+            java.time.Clock fixed = java.time.Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+            ScopeId scope = ScopeId.solo("p073-driver");
+            DataStoreImpl data = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(), fixed,
+                    event -> { }, "p073-driver");
+            DriverPersistence.P009Store store = new DriverPersistence.P009Store(data, scope);
+            DriverFixture f = new DriverFixture(store); String id = "order-p009-restart";
+            f.stage = new PlanStage(0, "stage-0", new com.gtnhrts.rts.api.recipe.RecipeId("minecraft:stone"), 2,
+                    Map.of(DriverFixture.STONE, 4), Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0,
+                    Optional.empty(), Set.of(), Set.of());
+            f.batchQuantum = 1; f.machineSlotCapacity = 1; f.rotatingStations = false; f.scaledReceipts = true;
+            DriverPersistence.Record old = null;
+            for (int i = 0; i < 30; i++) {
+                f.clock++; f.driver.tick(id);
+                Optional<DriverPersistence.Record> current = store.load(id);
+                if (current.isPresent() && current.get().order().confirmedProduced() > 0) { old = current.get(); break; }
+            }
+            assertNotNull(old, "first driver persisted confirmed partial progress");
+            assertEquals(1, old.order().confirmedProduced());
+            String oldReceipt = old.receipts().get(0).receiptId();
+            int oldCalls = f.calls.size();
+            DataStoreImpl reopened = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(), fixed,
+                    event -> { }, "p073-driver");
+            DriverPersistence.P009Store reloadedStore = new DriverPersistence.P009Store(reopened, scope);
+            DriverFixture g = new DriverFixture(reloadedStore); String gid = id;
+            g.planSeq = old.order().planGeneration();
+            g.clock++; g.driver.tick(gid);
+            assertTrue(g.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-027:restart_requires_latest_replan")), g.evidence.toString());
+            assertEquals(1, g.calls.stream().filter("submit"::equals).count(), "one fresh PlanService generation after real disk reload");
+            assertEquals(OrderState.RUNNING, g.persisted(gid).state());
+            assertEquals(2, g.persisted(gid).planGeneration());
+            assertEquals(1, g.persisted(gid).confirmedProduced(), "stored confirmed retained, not re-counted from old Plan");
+            for (int i = 0; i < 60 && g.persisted(gid).state() != OrderState.COMPLETED
+                    && g.persisted(gid).state() != OrderState.NEEDS_ATTENTION; i++) { g.clock++; g.driver.tick(gid); }
+            assertEquals(OrderState.COMPLETED, g.persisted(gid).state(), g.evidence.toString());
+            DriverPersistence.Record done = reloadedStore.load(gid).orElseThrow();
+            assertEquals(5, done.order().confirmedProduced());
+            assertEquals(2, done.receipts().size(), "old confirmed receipt plus one fresh confirmed receipt");
+            assertEquals(2, done.receipts().stream().map(DriverPersistence.ReceiptRef::receiptId).distinct().count());
+            assertTrue(done.receipts().stream().anyMatch(r -> r.receiptId().equals(oldReceipt)));
+            assertTrue(g.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).allMatch(r -> r.runId().contains(":0:2:")),
+                    "restart never re-advances old generation machine run");
+            assertEquals(oldCalls, f.calls.size(), "old driver instance performed no further actions");
+        } finally {
+            try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
+        }
+    }
+    @Test void realP009CorruptFileDriverFailsClosedWithoutCreatingOrOverwritingOrder() throws Exception {
+        Path temp = Files.createTempDirectory("rts-p073-driver-corrupt-");
+        try {
+            java.time.Clock fixed = java.time.Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+            ScopeId scope = ScopeId.solo("p073-corrupt");
+            DataStoreImpl data = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(), fixed,
+                    event -> { }, "p073-corrupt");
+            DriverPersistence.P009Store store = new DriverPersistence.P009Store(data, scope);
+            DriverFixture f = new DriverFixture(store); String id = "order-p009-corrupt";
+            f.clock++; f.driver.tick(id);
+            assertTrue(store.load(id).isPresent());
+            Path file = null;
+            try (var walk = Files.walk(temp)) { file = walk.filter(p -> p.toString().endsWith(".rtsd")).findFirst().orElseThrow(); }
+            Files.writeString(file, "corrupted-not-a-valid-store-file");
+            DataStoreImpl reopened = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(), fixed,
+                    event -> { }, "p073-corrupt");
+            DriverFixture g = new DriverFixture(new DriverPersistence.P009Store(reopened, scope));
+            g.clock++; g.driver.tick(id);
+            assertTrue(g.evidence.stream().anyMatch(s -> s.contains("RTS-EXEC-025") && s.contains("persistence_load_rejected")),
+                    g.evidence.toString());
+            assertTrue(g.calls.stream().noneMatch(s -> s.equals("preview") || s.equals("submit") || s.equals("dispatch")));
+            assertTrue(g.seen.isEmpty());
+        } finally {
+            try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
+        }
+    }
 }
