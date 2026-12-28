@@ -1,0 +1,10 @@
+# P073 AE2 continuation / LP rejection / multi-station assignment hotfix（米酿审计#3/#5/#6）
+
+- 状态：**已合入本地 rewrite-v2 @525beb7e（非编号hotfix）**。最终候选 `pkg/P073-ae2-lp-site-hotfix @ 0e75c934`（基 d3f07739/代码48feb6d1；年糕）。
+- 改动4路径（§3原路径）：DriverWiring、ProductionDriverImpl、MachineDriverContractTest、P073 handoff §18；未改P071/P072/P078/API/他包。
+- ①AE2：terminalAe2移除WINDOW_INTERRUPTED→按P071 pollInFlight下一tick继续poll到CONFIRMED/FAILED等；PARTIAL/TIMEOUT/STORAGE_UNAVAILABLE经真实P071 Ae2RequestPort continuation适配（DriverWiring新增Ae2Continuation→continueRequest(original,next,terminal,true)，新id`<old>.r`提交一次并替换run.ae2Requests继续poll，不重投旧请求）；无continuation/空返回/异常/同id→attention017/019/021 failclosed不挂死、不重复。
+- ②LP：submit返回后校验orderId一致/状态；RECORDED未登记→attention023 `lp_submit_outstanding_unregistered`，不存run.lpOrders、不poll未登记订单、不重发/不撤单；STALE→021/TIMEOUT→022/id不一致→021；仅成功SUBMITTED才只读poll。
+- ③P078：每stage首切片真实SiteDispatcher仅调用一次，消费全部Assignment→MachineSlice(index,batchCount,1)+同序station表；校验非空/station唯一非空/batchCount>0/count≤32/sum==PlanStage.batches，否则attention site_assignment_invalid/batch_mismatch failclosed；用assignment切片替默认BatchAllocator切片，逐片按对应station+batchCount在tick并行建MachineRun；缓存siteStations不重复调dispatcher，不与busy站并发；siteStations入checkpoint/clear，证据 `site_dispatcher_assignment:<station>:batches=<n>`。
+- 测试：MachineDriverContractTest29→32（总r2 42，P073总60=18 pure+42r2）：WINDOW_INTERRUPTED后继续poll成功；PARTIAL经注入continuation fake一次调用新id/自动true/原terminal/旧submit1/新请求CONFIRMED完成；无continuation PARTIAL→attention017 polls不增；LP outstanding RECORDED→attention023 polls0不completed；真实SiteDispatcher单stage4批/两站→2Assignment各2批，2MachineRun batches=2站分别同tick started、证据batches=2、neutral dispatch0。
+- 总控独立复核：`compileRtsAutoCoreJava compileRtsAutomationJava r2Check --offline --no-daemon` BUILD SUCCESSFUL1m51s：**2944 PASSED/0 FAILED=纯1419+r2Test1525**（334纯/326 r2套件bad0；MachineDriverContractTest32、ProductionDriverRecoveryTest10全绿；P016全绿）。
+- Caveats：真实P071 continuation层用真实API绑定+recording fake验证，未在test构造完整P071窗口/transport对象；LP outstanding由recording LpPort fake复现，未实例化完整EnvGate/文件；P078真实Station/Topology+dispatcher无头验证，无客户端/实机；若中途撤站需host ReplanNeed；未新增源码到P071/P072/P078；未实机/未打包/无独立reviewer仅总控复核。
