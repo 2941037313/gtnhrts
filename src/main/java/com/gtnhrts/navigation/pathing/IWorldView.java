@@ -17,6 +17,13 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
 
     boolean isLoaded(int x, int z);
 
+    @Override
+    default boolean isSafeGround(int x, int y, int z) {
+        return y >= 1 && y <= 253 && isLoaded(x,z) && canWalkOn(x,y-1,z)
+                && !isFarmland(x,y-1,z) && !isClimbable(x,y-1,z) && !isWater(x,y-1,z)
+                && !isFlightHazard(x,y-1,z) && FlightPlan.clearBody(this,x,y,z);
+    }
+
     /** 能确认是普通整块地面时，允许沿任意角度直跑。 */
     default boolean isPlainFloor(int x, int y, int z) { return false; }
 

@@ -71,7 +71,7 @@ final class CraftPlanning {
     static CompletableFuture<ProductionPlan> submit(long serial, ItemKey target, int quantity, boolean projection,
                                                     Map<ItemKey, Integer> stock, List<WorldStation> stations,
                                                     Map<String, String> pins, ItemKey cell, BlockPos3 feet,
-                                                    List<?> context) {
+                                                    List<?> context, Map<ItemKey, Integer> recovered) {
         CompletableFuture<ProductionPlan> result = new CompletableFuture<>();
         List<?> key = QueuePlanCache.orderKey(context, target, quantity, pins, stock);
         ProductionPlan cached = QueuePlanCache.get(key);
@@ -84,7 +84,7 @@ final class CraftPlanning {
                 int count = quantity;
                 while (!result.isCancelled()) {
                     ProductionPlan plan = ProductionPlanner.planWithPreview(target, count, true, stock, stations,
-                            InGameRecipeSource.get(), pins, cell, feet, null, result::isCancelled);
+                            InGameRecipeSource.get(), pins, cell, feet, null, result::isCancelled, recovered);
                     if (plan.success || !projection || count == 1) {
                         // 折半后的投影计划不能缓存到原数量的键上。
                         if (result.complete(plan) && count == quantity) QueuePlanCache.remember(key, plan);

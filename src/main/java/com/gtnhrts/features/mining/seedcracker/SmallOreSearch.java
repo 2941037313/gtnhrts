@@ -36,10 +36,12 @@ final class SmallOreSearch {
         this.layers = layers;
         Map<Integer, Patch> patches = new HashMap<>();
         Map<Integer, List<Grain>> byMaterial = new HashMap<>();
+        Map<Integer, Integer> limits = new HashMap<>();
         int min = 0, max = 0;
         for (var layer : layers) {
             if (layer.amount <= 0 || layer.amount > 128 || layer.maxY <= layer.minY || layer.material < 0) return;
             byMaterial.put(layer.material, new ArrayList<>());
+            limits.merge(layer.material, layer.most(), Integer::sum);
             max += 1 + layer.most() * 3;
             if (max > MAX_TURNS) return;
         }
@@ -48,13 +50,14 @@ final class SmallOreSearch {
             if (cx < -1 || cx > 1 || cz < -1 || cz > 1 || point.y < 1 || point.y >= 128
                     || !byMaterial.containsKey(point.material)) continue;
             if (cx == 0 && cz == 0) {
-                if (center.add(point)) byMaterial.get(point.material).add(point);
+                if (center.add(point, limits.get(point.material))) byMaterial.get(point.material).add(point);
             } else {
-                patches.computeIfAbsent((cx + 1) * 3 + cz + 1, ignored -> new Patch(cx, cz)).add(point);
+                patches.computeIfAbsent((cx + 1) * 3 + cz + 1, ignored -> new Patch(cx, cz))
+                        .add(point, limits.get(point.material));
             }
         }
-        patches.values().stream().filter(p -> p.total >= MIN_NEIGHBOR)
-                .sorted(Comparator.comparingInt((Patch p) -> -p.total)).limit(4).forEach(neighbors::add);
+        patches.values().stream().filter(p -> p.comparable >= MIN_NEIGHBOR)
+                .sorted(Comparator.comparingInt((Patch p) -> -p.comparable)).limit(4).forEach(neighbors::add);
         max = 0;
         for (var layer : layers) {
             var points = byMaterial.get(layer.material);
@@ -70,21 +73,25 @@ final class SmallOreSearch {
     }
 
     int originCount() { return center.total; }
-    boolean ready() { return center.total >= MIN_CENTER && !groups.isEmpty() && neighbors.size() >= 2; }
+    boolean ready() { return center.comparable >= MIN_CENTER && !groups.isEmpty() && neighbors.size() >= 2; }
 
     private static final class Patch {
         final int x, z;
         // 扫描结果会随新区块刷新，按实测高度分配，避免每次为九片稀疏区域建九个完整体素表。
         private final int[][] at = new int[128][];
-        int total;
+        private final Map<Integer, Integer> counts = new HashMap<>();
+        int total, comparable;
         Patch(int x, int z) { this.x = x; this.z = z; }
 
-        boolean add(Grain g) {
+        boolean add(Grain g, int limit) {
             int i = (((g.x - 8) & 15) << 4) | ((g.z - 8) & 15);
             if (at[g.y] == null) at[g.y] = new int[256];
             if (at[g.y][i] != 0) return false;
             at[g.y][i] = g.material + 1;
             total++;
+            // 大矿脉附近可能额外出现同种小矿。保留每个坐标供重放命中，只有普通散布可能
+            // 生成的数量参与比例核验。按各区域、各矿种独立累计，不能按扫描顺序截掉后来的真矿。
+            if (counts.merge(g.material, 1, Integer::sum) <= limit) comparable++;
             return true;
         }
 
@@ -104,7 +111,7 @@ final class SmallOreSearch {
                     }
                 }
             }
-            return matches >= minimum && matches * 3 >= total * 2 && kinds >= 3;
+            return matches >= minimum && matches * 3 >= comparable * 2 && kinds >= 3;
         }
     }
 

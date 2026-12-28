@@ -36,7 +36,7 @@ class FluidDeliveryTest {
         assertTrue(delivery.ordinaryTail(350, 1000));
         assertTrue(delivery.ordinaryTail(900, 1000));
         assertFalse(delivery.ordinaryTail(350, 64000));
-        assertFalse(FluidDelivery.ordinaryCellRecipe(stage(1), RUBBER));
+        assertTrue(FluidDelivery.ordinaryCellRecipe(stage(1), RUBBER));
         for (int extra : List.of(0, 1, 13)) {
             var run = new ActiveMachineRun(stage, 0);
             run.confirmFluidInput(A, oil, 5000, null, false, -1);
@@ -52,6 +52,34 @@ class FluidDeliveryTest {
             run.collectedOutput += extra * 60;
             assertTrue(run.isComplete());
         }
+    }
+
+    @Test void circuitCastingAccountsForEachBlankMoldFromTheLastUniversalCell() {
+        var station = WorldStation.gtMachine(A, "gt.recipe.fluidsolidifier", "Solidifier", 2, 1, -1);
+        var brass = ItemKey.fluid("molten.brass");
+        var mold = ItemKey.of("TConstruct:blankPattern", 1);
+        var recipe = new RecipeStep("blank", RecipeStep.Kind.GT_MACHINE, station.machineId, 2, 1, 20,
+                List.of(IngredientSpec.consumed(brass, 144)), null, false, mold, 1, List.of());
+        var stage = new PlannedStage(0, recipe, station, 1, 1, Map.of(brass, 144), List.of());
+        assertTrue(FluidDelivery.ordinaryCellRecipe(stage, brass));
+        for (int amount : List.of(288, 432, 576, 1000)) {
+            var run = new ActiveMachineRun(stage, 0);
+            assertEquals(144, run.confirmFluidInput(A, brass, amount, null));
+            assertEquals(amount % 144, run.useLastCell());
+            assertEquals(amount / 144, run.expectedHarvest());
+            run.collectedOutput = 1;
+            assertFalse(run.isComplete());
+            run.collectedOutput = amount / 144;
+            assertTrue(run.isComplete());
+            assertEquals(0, run.borrowedMb);
+        }
+        var stopped = new ActiveMachineRun(stage, 0);
+        stopped.confirmFluidInput(A, brass, 576, null);
+        assertTrue(stopped.finishCellAt(432));
+        assertTrue(stopped.finishCellAt(288));
+        assertTrue(stopped.finishCellAt(288));
+        assertEquals(2, stopped.expectedHarvest());
+        assertEquals(288, stopped.borrowedMb);
     }
 
     @Test void pouringRequiresASafeUseForTheRemainderAndCannotStartAnExtraBatch() {

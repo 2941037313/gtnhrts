@@ -90,6 +90,27 @@ class NaturalRecoveryTest {
     }
 
     @Test
+    void excessOfOneSmallOreDoesNotDrownOutIndependentPatchesOrReplaceThem() {
+        var extra = new ArrayList<Grain>();
+        for (int[] start : new int[][]{{8,8}, {24,8}, {-8,24}}) {
+            for (int i = 0; i < 25; i++) extra.add(new Grain(start[0] + i % 5, 30, start[1] + i / 5, 86));
+        }
+        assertFalse(new SmallOreSearch(LAYERS, extra).ready());
+        var grains = new ArrayList<>(extra);
+        grains.addAll(area());
+        var search = new SmallOreSearch(LAYERS, grains);
+        assertEquals(ORIGIN.size() + 25, search.originCount());
+        var found = candidates(search);
+        assertEquals(List.of(LOW), found);
+        assertEquals(new SeedResolution(SeedResolution.Kind.WORLD, WORLD),
+                SeedResolution.resolve(found, new StoneEvidence(deposits(), ROCKS), new AtomicBoolean()));
+
+        // 只有原点和一个可靠邻区时，第三处的额外小矿不可代替邻区核验。
+        grains.removeAll(SOUTH_WEST);
+        assertTrue(candidates(new SmallOreSearch(LAYERS, grains)).isEmpty());
+    }
+
+    @Test
     void onePatchRepeatedOrIncompleteAndCancelledSurveysDoNotPublishGuesses() {
         var missing = new ArrayList<>(ORIGIN);
         missing.addAll(EAST);

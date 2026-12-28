@@ -1855,7 +1855,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             boolean target = ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput);
                             if (!target && run.isComplete()) continue;
                             if (target && !run.catalystsLoaded.isEmpty() && !run.hasRemainingInputsToLoad()
-                                    && solidifierFinish.waitForLastItems(stage.expectedOutputCount - run.collectedOutput,
+                                    && solidifierFinish.waitForLastItems(run.expectedHarvest() - run.collectedOutput,
                                     outSt.stackSize, Math.min(outSt.getMaxStackSize(), outSlot.getSlotStackLimit()))) {
                                 return Status.RUNNING;
                             }
@@ -1906,15 +1906,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         if (++returnSyncWait <= FLUID_SYNC_TICKS * 4) return Status.RUNNING;
                         throw unresolved("等待末批加工停止超时，请核对输入槽余液");
                     }
-                    if (run.extraFluidBatches() > 0 && !run.extraFluidReported) {
-                        int extra = run.expectedHarvest() - stage.expectedOutputCount;
-                        String name = stage.recipe.primaryOutput.displayName;
-                        TaskManager.sendChat(RtsI18n.zhEn("末只单元多加工 " + run.extraFluidBatches()
-                                + " 批，已多收 " + extra + " L " + name,
-                                "Collected an extra " + extra + " L of " + name + " from the last cell ("
-                                        + run.extraFluidBatches() + " extra batches)."));
-                        run.extraFluidReported = true;
-                    }
+                    reportExtraBatches();
                     if (EnderIoMachine.SAG.id.equals(stage.recipe.machineId)) {
                         Status settled = settleSagMill(mc, open, te, slots);
                         if (settled != Status.DONE) return settled;
@@ -2005,10 +1997,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             FluidGuiHelper.DrainFit emptyCell = cokeBucketStage
                                     ? findEmptyContainerForFilledOutput(slots, curOut, stage.recipe.primaryOutput)
                                     : drainContainer(mc, slots, outTank, curOut, false);
-                            if (run.safeFluidOnly && emptyCell != null
+                            if (emptyCell != null
                                     && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, emptyCell.filled())) {
-                                phase = Phase.CLOSING;
-                                return Status.RUNNING;
+                                failureReason = HotItemSafetyHelper.carrierWarning(emptyCell.filled()) + " @" + station.pos;
+                                return Status.FAILED;
                             }
                             long neededMb = cokeBucketStage ? (long) remaining * minDrainMb
                                     : target ? remaining : curOut.amount;
@@ -2304,7 +2296,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 // 空箱时回到原有的停机、概率配方和超时判断，不能每次开箱都重置等待时间。
                 boolean empty = run.collectedOutput == collectedBeforeChest;
                 // 成品进了相邻箱子，输入槽里的本单余液仍需回原机核对并回收。
-                boolean recoverFluid = run.borrowedMb > 0 || MachineTransfer.hasFinishedRemainder(run, machineTile);
+                if (run.isComplete()) reportExtraBatches();
+                boolean recoverFluid = run.borrowedMb > 0 || run.castingSwitch != null
+                        || run.isDirectSolidifier() || MachineTransfer.hasFinishedRemainder(run, machineTile);
                 if (empty || recoverFluid || AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
                         run.isComplete(),
                         mode == Mode.FULL,
@@ -2605,7 +2599,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 produced += slot.getStack().stackSize;
             }
         }
-        return produced >= stage.expectedOutputCount;
+        return produced >= run.expectedHarvest();
     }
 
     /** A permanently mounted mold is on loan only between an acknowledged removal and its return. */
@@ -2811,6 +2805,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return false;
     }
 
+    private void reportExtraBatches() {
+        if (run.extraFluidBatches() <= 0 || run.extraFluidReported || !run.isComplete()) return;
+        int extra = run.expectedHarvest() - stage.expectedOutputCount;
+        var product = stage.recipe.primaryOutput;
+        String quantity = product.isFluid() ? extra + " L " + product.displayName : product.displayName + " ×" + extra;
+        TaskManager.sendChat(RtsI18n.zhEn("末只单元多加工 " + run.extraFluidBatches() + " 批，已多收 " + quantity,
+                "Collected extra " + quantity + " from the last cell (" + run.extraFluidBatches() + " extra batches)."));
+        run.extraFluidReported = true;
+    }
+
     private void recordCollection(int amount) {
         if (amount <= 0) return;
         windowRecovery.onProgress();
@@ -2927,21 +2931,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private FluidGuiHelper.DrainFit drainContainer(Minecraft mc, ContainerSlotAdapter slots,
                                                      FluidSlotSyncHandler tank, FluidStack liquid, boolean preferBulk) {
-        var reserved = buildLiveReservedSolidItems();
-        var fit = FluidGuiHelper.findDrainContainer(slots, liquid, reserved, tank, preferBulk);
-        if (fit == null || HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return fit;
-        var safe = FluidGuiHelper.findCarryableContainer(slots, liquid, reserved, tank,
-                stack -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack));
-        // 没有替代品时仍交给原有的防护和即时转存规则判断。
-        return safe != null ? safe : fit;
+        return FluidGuiHelper.preferSafeContainer(mc, slots, liquid, buildLiveReservedSolidItems(),
+                tank, preferBulk, Integer.MAX_VALUE);
     }
 
     private boolean beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
                                          FluidSlotSyncHandler targetTank,
                                          FluidStack fluid, long neededMb) {
         ItemStack empty = fit.source().getStack();
-        if (phase == Phase.INSERT_INPUTS && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
-            throw unresolved("收取原有残液需要防热或防寒装备");
+        if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
+            throw unresolved(HotItemSafetyHelper.carrierWarning(fit.filled()));
         }
         int room = fit.room();
         // 点击送达时液槽可能已补满。若并非整组可用，不能越过余量或占用后续工序预留的空单元。
@@ -2980,6 +2979,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private void trackTake(Minecraft mc, Slot src, Kind kind, ItemKey key, int requested) {
         if (!src.canTakeStack(mc.thePlayer)) throw unresolved("机器槽位不可取");
+        if (HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, src.getStack())) {
+            throw unresolved(HotItemSafetyHelper.carrierWarning(src.getStack()));
+        }
         if (kind == Kind.RESIDUE && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, src.getStack())) {
             throw unresolved("收取原有物品需要防热或防寒装备");
         }
@@ -4041,7 +4043,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 stage.recipe.primaryOutput.isFluid(),
                 active,
                 run.collectedOutput,
-                stage.expectedOutputCount,
+                run.expectedHarvest(),
                 anyOutInMachine,
                 run.loadedOnce,
                 triedAdjacentAutoOutputThisVisit)) {

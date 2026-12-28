@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.gui;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.FluidDelivery;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -611,6 +612,7 @@ public final class FluidGuiHelper {
         SelectedFluidSlot best = null;
         SelectedFluidSlot metered = null;
         SelectedFluidSlot tail = null;
+        int smallestTail = Integer.MAX_VALUE;
         int smallestCell = Integer.MAX_VALUE;
         // Pouring a partial cell first can leave a tail that the next whole cell cannot safely cover.
         boolean preferWhole = privateInput && run != null && run.isDirectSolidifier()
@@ -679,12 +681,15 @@ public final class FluidGuiHelper {
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
                             if (privateInput && run.parallel == null && run.boundLine == null && !bulk
                                     && transfer == fs.amount && delivery.ordinaryTail(needMb, transfer)
-                                    && run.canOwnInputRemainder(fluidName)
+                                    && (keepPrivate || run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer))
                                     && FluidDelivery.ordinaryCellRecipe(run.stage, ItemKeyAdapter.fromFluid(fs))) {
                                 boolean canReturn = tank.canDrainSlot() && (recoverable || canRecover(slots, st, fs,
                                         transfer, transfer - needMb, reservedSolidItems, tank));
-                                if (tail == null || canReturn && !tail.canReturnCell)
+                                if (tail == null || canReturn && !tail.canReturnCell
+                                        || canReturn == tail.canReturnCell && fs.amount < smallestTail) {
                                     tail = new SelectedFluidSlot(s, 1, false, false, true, canReturn);
+                                    smallestTail = fs.amount;
+                                }
                             }
                             // 大单元可能额外开工。限于有准确液位、可核实模具和回收容器的独立固化器。
                             // 在实际投液前再次确认工作开关或取模条件。
@@ -868,6 +873,16 @@ public final class FluidGuiHelper {
         return findDrainContainer(slots, fluid, reserved, source, false, false, Integer.MAX_VALUE, canCarry);
     }
 
+    /** 保留原有装量和预留限制。没有安全替代品时，调用方仍需用模拟结果提示防护要求。 */
+    public static DrainFit preferSafeContainer(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid,
+            Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, boolean preferBulk, int quota) {
+        var best = findDrainContainer(slots, fluid, reserved, source, preferBulk, quota);
+        if (best == null || HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, best.filled())) return best;
+        var safe = findDrainContainer(slots, fluid, reserved, source, preferBulk, false, quota,
+                stack -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack));
+        return safe != null ? safe : best;
+    }
+
     private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
             int quotaMb, Predicate<ItemStack> canCarry) {
@@ -894,7 +909,7 @@ public final class FluidGuiHelper {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
             if (oven && (slots.fluidContainerInSlot == null || !slots.fluidContainerInSlot.isItemValid(st))) continue;
-            boolean bulk = source != null && ItemKeyAdapter.isBulkFluidCarrier(st);
+            boolean bulk = (source != null || canCarry != null) && ItemKeyAdapter.isBulkFluidCarrier(st);
             if (!bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             int maxUsable = st.stackSize;
             if (!invTotals.isEmpty()) {

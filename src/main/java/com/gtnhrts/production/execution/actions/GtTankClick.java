@@ -5,6 +5,7 @@ import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -50,7 +51,8 @@ final class GtTankClick {
                             int need, boolean exact) {
         var fluid = tank.getValue();
         var fit = FluidGuiHelper.drainFit(slots, src, fluid);
-        if (fit.source() == null || !FluidGuiHelper.canDrainInto(tank, src.getStack())) return null;
+        if (fit.source() == null || !FluidGuiHelper.canDrainInto(tank, src.getStack())
+                || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return null;
         int n = cells(available, fit.room(), fit.unitMb(), need, fluid.amount, exact);
         if (n == 0) return null;
         return new GtTankClick(mc, driver, open, tile, slots, src, tank, fluid, fit.filled(), fit.unitMb(), n);

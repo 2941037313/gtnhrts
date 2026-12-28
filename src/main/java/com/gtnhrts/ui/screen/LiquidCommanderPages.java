@@ -2096,8 +2096,8 @@ final class LiquidCommanderPages {
                         "区块 (" + oil.chunkX + ", " + oil.chunkZ + ") · 坐标 (" + ox + ", " + oz + ")",
                         "Chunk (" + oil.chunkX + ", " + oil.chunkZ + ") · Pos (" + ox + ", " + oz + ")"), oilTxtMax), x + 14, ly + 21, pal.muted);
                 ui.icon(x + rowW - 34, ly + 5, 28, RtsIcons.Icon.WORLD, "text",
-                        RtsI18n.zhEn("前往此处", "Navigate"), mx, my, new Runnable() {
-                    @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(ox, 65, oz), 2).message); }
+                        RtsI18n.zhEn("前往油田附近的安全地面", "Navigate to safe ground near the oilfield"), mx, my, new Runnable() {
+                    @Override public void run() { toast.accept(RtsUiApi.world().walkToGround(ox, oz, 2).message); }
                 });
                 ly += rowStep;
             }

@@ -104,6 +104,14 @@ public final class HeadlessContainerHelper {
                 || ClickReceipts.live().unsettled() || mc.thePlayer.inventory.getItemStack() != null);
     }
 
+    /** 收起指挥台只等当前这次搬运，无需等待机器完工或隐藏窗口关闭。 */
+    public static boolean transferringOnClose(Minecraft mc) {
+        return mc != null && mc.thePlayer != null && TaskManager.get().isContainerAutomationActive()
+                && !isPlayerOwnedWindow(mc) && (ClickReceipts.live().unsettled()
+                || activeHeadlessGui != null && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer
+                && mc.thePlayer.inventory.getItemStack() != null);
+    }
+
     static void tickInventoryRequest(Minecraft mc) {
         var request = inventoryRequest;
         if (request == null) return;

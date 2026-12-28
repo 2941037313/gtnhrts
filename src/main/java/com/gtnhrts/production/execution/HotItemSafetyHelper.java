@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.client.RtsI18n;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
@@ -377,7 +378,7 @@ public final class HotItemSafetyHelper {
             int[] oreIds = OreDictionary.getOreIDs(stack);
             for (int id : oreIds) {
                 String ore = OreDictionary.getOreName(id);
-                if (ore != null && (ore.startsWith("ingotHot") || ore.startsWith("cellPlasma"))) {
+                if (ore != null && (ore.startsWith("ingotHot") || isThermalCellTag(ore))) {
                     hasHotOreTag = true;
                     break;
                 }
@@ -407,7 +408,7 @@ public final class HotItemSafetyHelper {
             return true;
         }
         for (String tag : key.oreTags) {
-            if (tag != null && (tag.startsWith("ingotHot") || tag.startsWith("cellPlasma"))) {
+            if (tag != null && (tag.startsWith("ingotHot") || isThermalCellTag(tag))) {
                 return true;
             }
         }
@@ -510,6 +511,30 @@ public final class HotItemSafetyHelper {
             }
         } catch (Throwable ignored) {}
         return ProtectionPolicy.isHazardousFluidDescriptor(fl, temp);
+    }
+
+    private static boolean isThermalCellTag(String tag) {
+        return tag.startsWith("cellMolten") || tag.startsWith("cellPlasma");
+    }
+
+    /** GT 固定装量单元可能只带矿辞，没有动态容器的 #fluid 标记。 */
+    public static boolean isFluidOrCell(ItemKey key) {
+        if (key == null) return false;
+        if (key.isFluid() || extractContainedFluidName(key) != null) return true;
+        for (String tag : key.oreTags) if (tag != null && isThermalCellTag(tag)) return true;
+        return false;
+    }
+
+    /** 只拦截实际会伤害当前玩家的装液容器。普通热锭仍按直送冷冻机的规则调度。 */
+    public static boolean unsafeCarrier(EntityPlayer player, ItemStack stack) {
+        return stack != null && !isPlayerProtectedAgainst(player, stack)
+                && (ItemKeyAdapter.getContainedFluid(stack) != null || isFluidOrCell(ItemKeyAdapter.fromStack(stack)));
+    }
+
+    public static String carrierWarning(ItemStack stack) {
+        return isCryogenicStack(stack)
+                ? RtsI18n.zhEnf("%s 会冻伤，请换安全容器或穿好防寒装备", "%s can cause frost damage. Use a safe container or frost protection", stack.getDisplayName())
+                : RtsI18n.zhEnf("%s 会烫伤，请换安全容器或穿好隔热装备", "%s can cause heat damage. Use a safe container or heat protection", stack.getDisplayName());
     }
 
     private static boolean isHotDisplayName(String disp) {

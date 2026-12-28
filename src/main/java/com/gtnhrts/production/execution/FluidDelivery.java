@@ -7,7 +7,7 @@ import com.gtnhrts.world.BlockPos3;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** 一次真实点击的上限由容器和槽位决定。余液须能留在本机或取回，且不能额外开工。 */
+/** 按真实槽位和容器限量投液。末只普通单元另按实际消耗核算额外批次。 */
 public record FluidDelivery(int perBatch, boolean solidLimited) {
     public static FluidDelivery forInput(ProductionPlan.PlannedStage stage, String name) {
         int total = 0;
@@ -38,7 +38,9 @@ public record FluidDelivery(int perBatch, boolean solidLimited) {
     public static boolean ordinaryCellRecipe(ProductionPlan.PlannedStage stage, ItemKey input) {
         return stage.station != null && stage.station.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK
                 && stage.recipe.kind == com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE
-                && stage.recipe.primaryOutput.isFluid() && stage.recipe.primaryOutputCount > 0
+                && stage.recipe.primaryOutputCount > 0
+                && (stage.recipe.primaryOutput.isFluid() || !stage.station.solidifierProxy
+                        && stage.recipe.extraOutputs.isEmpty() && stage.recipe.supplied().isEmpty())
                 && stage.recipe.outputChance == 10000 && !stage.recipe.hasChancedInputs()
                 && stage.consumedInputs.size() == 1 && stage.consumedInputs.containsKey(input)
                 && input.isFluid() && !stage.recipe.piped(input.getFluidName())

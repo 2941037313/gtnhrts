@@ -77,6 +77,15 @@ class StockOnlyPatternTest {
         var ingots = result.rootTree.children.get(0);
         assertEquals(0, ingots.fromStockCount);
         assertEquals(2, ingots.children.size());
+        // 订单恢复后可以接着用已收的中间产物。手选配方仍锁定，多余旧库存不能补缺。
+        var resumed = ProductionPlanner.planWithPreview(wire, 1, true, stock, List.of(), source, pins,
+                null, null, null, () -> false, Map.of(alloy, 1));
+        assertTrue(resumed.success, resumed.summary);
+        assertEquals(Map.of(alloy, 1, silver, 1, blue, 4), resumed.baseResourcesUsed);
+        var ready = ProductionPlanner.planWithPreview(wire, 1, true, stock, List.of(), source, pins,
+                null, null, null, () -> false, Map.of(alloy, 2));
+        assertEquals(1, ready.stages.size());
+        assertFalse(ProductionQueue.useStock(pins, alloy));
         row.setUseStock(alloy, true);
         pins = queue.getEffectivePinnedRecipes(row);
         assertTrue(ProductionQueue.useStock(pins, alloy));

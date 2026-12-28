@@ -43,7 +43,7 @@ public final class ProductionQueue {
                 || !MAKE_NEW.equals(pins.get(STOCK_ONLY + item.registryId + "@" + ItemKey.WILDCARD_META)));
     }
 
-    static java.util.Set<ItemKey> freshInputs(Map<String, String> pins) {
+    public static java.util.Set<ItemKey> freshInputs(Map<String, String> pins) {
         if (pins == null || !pins.containsValue(MAKE_NEW)) return java.util.Set.of();
         var items = new java.util.LinkedHashSet<ItemKey>();
         pins.forEach((key, value) -> {

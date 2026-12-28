@@ -44,6 +44,10 @@ class BackgroundContainerTest {
             assertTrue(open.isCanceled());
             var held = new ItemStack(new Item());
             mc.thePlayer.inventory.setItemStack(held);
+            assertTrue(HeadlessContainerHelper.transferringOnClose(mc));
+            when(jobs.isContainerAutomationActive()).thenReturn(false);
+            assertFalse(HeadlessContainerHelper.transferringOnClose(mc));
+            when(jobs.isContainerAutomationActive()).thenReturn(true);
             HeadlessContainerHelper.onBuilderScreenClosed(mc);
             assertSame(real, mc.thePlayer.openContainer);
             assertSame(held, mc.thePlayer.inventory.getItemStack());
@@ -56,6 +60,7 @@ class BackgroundContainerTest {
             HeadlessContainerHelper.get().onGuiOpen(request);
             assertTrue(request.isCanceled());
             mc.thePlayer.inventory.setItemStack(null);
+            assertFalse(HeadlessContainerHelper.transferringOnClose(mc));
             HeadlessContainerHelper.onBuilderScreenClosed(mc);
             HeadlessContainerHelper.tickInventoryRequest(mc);
             verify(mc, never()).displayGuiScreen(inventory);

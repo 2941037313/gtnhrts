@@ -130,6 +130,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private int itemsExtracted;
     private int receivedTarget;
     private boolean pickingTarget;
+    private boolean pickingOutput;
+    private final Map<ItemKey, Integer> recoveredOutputs = new HashMap<>();
+
+    /** 只登记输出槽的实收，退回的原料和回抽的余液不属于本单新产物。 */
+    public Map<ItemKey, Integer> takeRecoveredOutputs() {
+        if (recoveredOutputs.isEmpty()) return Map.of();
+        var result = Map.copyOf(recoveredOutputs);
+        recoveredOutputs.clear();
+        return result;
+    }
 
     public int takeReceivedTarget() {
         int amount = receivedTarget;
@@ -440,6 +450,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                     itemsExtracted += moved;
                     if (pickingTarget) receivedTarget += moved;
+                    if (pickingOutput) {
+                        var item = ItemKeyAdapter.fromStack(pickupStack);
+                        if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
+                        pickingOutput = false;
+                    }
                     waitWorkingTicks = 0;
                     pickingTarget = false;
                     com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED " + currentPos + " slot="
@@ -519,8 +534,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         if (mustWaitForFluid(harvestOutputsOnlyIfWorking, output, fh.canDrainSlot(), drainAttempts))
                             return blocked("输出液未收完，请核对液位与容器", "Uncollected fluid output", currentPos);
                         if (fh.canDrainSlot() && (output || balance != null || drainAttempts < 4)) {
-                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.findDrainContainer(
-                                    slots, cur, Map.of(), harvestOutputsOnlyIfWorking ? fh : null, balance != null);
+                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.preferSafeContainer(mc,
+                                    slots, cur, Map.of(), harvestOutputsOnlyIfWorking ? fh : null, balance != null, Integer.MAX_VALUE);
                             if (fit == null && harvestOutputsOnlyIfWorking && ProductionInventory.freeSlots(mc) == 0
                                     && needsRoomForFilledCell(slots, cur)) {
                                 return startOffload(mc);
@@ -533,8 +548,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                 return Status.RUNNING;
                             }
                             if (fit != null) {
-                                if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()))
-                                    return blocked("排液前请装备防热或防寒装备", "Thermal protection required to drain", currentPos);
+                                if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
+                                    failureReason = HotItemSafetyHelper.carrierWarning(fit.filled()) + " @" + currentPos;
+                                    return Status.FAILED;
+                                }
                                 settledTicks = 0;
                                 drainAttempts++;
                                 drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
@@ -644,8 +661,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         }
         if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {
             settledTicks = 0;
-            pickingTarget = orderTarget != null && !orderTarget.isFluid() && !orderTarget.isSmelteryFluid()
-                    && (slots.machineOutputSlots.contains(source) || slots.fluidContainerOutSlot == source)
+            pickingOutput = slots.machineOutputSlots.contains(source) || slots.fluidContainerOutSlot == source;
+            pickingTarget = pickingOutput && orderTarget != null && !orderTarget.isFluid() && !orderTarget.isSmelteryFluid()
                     && ItemKeyAdapter.stackMatches(source.getStack(), orderTarget);
             pickupSource = source;
             pickupStack = source.getStack().copy();
@@ -805,10 +822,12 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             clicker.tick(mc);
             return true;
         }
-        if (orderTarget != null && orderTarget.isFluid()
-                && orderTarget.getFluidName().equalsIgnoreCase(recoveryDrain.name)
-                && (boundPort != null ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
-                        : !pendingDrainTank.canFillSlot())) receivedTarget += confirmed;
+        if (boundPort != null ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
+                : !pendingDrainTank.canFillSlot()) {
+            recoveredOutputs.merge(ItemKey.fluid(recoveryDrain.name), confirmed, Math::addExact);
+            if (orderTarget != null && orderTarget.isFluid()
+                    && orderTarget.getFluidName().equalsIgnoreCase(recoveryDrain.name)) receivedTarget += confirmed;
+        }
         com.gtnhrts.FailureLog.event("回收排液已核对 @" + currentPos + " " + recoveryDrain.name + " " + confirmed + " mB");
         if (returningFluid != null) {
             returningFluid.settle(balances, confirmed);

@@ -1181,8 +1181,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                 blockedByQueuedFluid = true;
                                 continue;
                             }
-                            FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
-                                    slots, cur, buildLiveReservedSolidItems(), fh, true);
+                            FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.preferSafeContainer(mc,
+                                    slots, cur, buildLiveReservedSolidItems(), fh, true, Integer.MAX_VALUE);
                             if (emptyCell != null) {
                                 hatchCleanAttempts++;
                                 run.beforePreviousOutput(mc);
@@ -1628,7 +1628,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         GtnhRtsMod.LOG.info("[Multiblock] Output Hatch@{} holds byproduct {}L {} (skipping on target-fluid pass for {})",
                                 activeHatchPos, curOut.amount, curOut.getFluid().getName(), targetFluidName);
                     } else {
-                        FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.findDrainContainer(
+                        FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.preferSafeContainer(mc,
                                 slots, curOut, buildLiveReservedSolidItems(), tank, false, quota);
                         if (emptyCell != null) {
                             int remNeedMb;
@@ -1756,7 +1756,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         throw hold("无法核对输入仓余液 " + due.getKey() + "，应回收 " + due.getValue() + " L，当前 " + live + " L");
                     }
                     if (drainZeroAttempts >= 3) throw hold("无法确认输入仓退液 @" + activeHatchPos);
-                    var fit = FluidGuiHelper.findDrainContainer(slots, tank.getValue(), buildLiveReservedSolidItems(), tank, true);
+                    var fit = FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE);
                     if (fit == null) return requestDrainSupplies(tank.getValue(), false, 0);
                     beginFluidDrainClick(mc, open, fit, tank, tank.getValue(), live);
                     busSyncWait = 0;
@@ -1777,7 +1777,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     if (live > 0) {
                         if (drainZeroAttempts >= 3) throw hold("无法确认共用输入仓退液 @" + activeHatchPos);
-                        var fit = FluidGuiHelper.findDrainContainer(slots, tank.getValue(), buildLiveReservedSolidItems(), tank, true);
+                        var fit = FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE);
                         if (fit == null) return requestDrainSupplies(tank.getValue(), false, 0);
                         beginFluidDrainClick(mc, open, fit, tank, tank.getValue(), live);
                         busSyncWait = 0;
@@ -1876,13 +1876,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 return invalidPort("共用输出仓有旧液，请核对归属并手动收取 " + name);
             TileEntity tile = mc.theWorld.getTileEntity(activeHatchPos.x, activeHatchPos.y, activeHatchPos.z);
             var slots = ContainerSlotAdapter.inspect(open, owner, tile);
-            var fit = FluidGuiHelper.findDrainContainer(slots, fluid, buildLiveReservedSolidItems(), tank, true);
+            var fit = FluidGuiHelper.preferSafeContainer(mc, slots, fluid, buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE);
             if (fit == null) {
                 return requestDrainSupplies(fluid, true, target ? stage.expectedOutputCount
                         : (int) Math.min(Integer.MAX_VALUE, extraMb));
             }
-            if (!com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
-                failureReason = "收取原有产液需要防热或防寒装备 @" + activeHatchPos;
+            if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) {
+                failureReason = HotItemSafetyHelper.carrierWarning(fit.filled()) + " @" + activeHatchPos;
                 return Status.FAILED;
             }
             run.beforePreviousOutput(mc);
@@ -2398,7 +2398,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private void beginFluidDrainClick(Minecraft mc, Container open, FluidGuiHelper.DrainFit fit,
                                       FluidSlotSyncHandler tank, FluidStack fluid, int neededMb) {
         if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()))
-            throw hold("收取流体需要防热或防寒装备");
+            throw hold(HotItemSafetyHelper.carrierWarning(fit.filled()));
         int stack = fit.source().getStack().stackSize;
         MachineProcessAction.DrainBatch batch = MachineProcessAction.DrainBatch.plan(fluid.amount, fit.unitMb(),
                 neededMb, stack, fit.room(), true);

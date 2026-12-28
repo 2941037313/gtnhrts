@@ -6,10 +6,26 @@ import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HotItemInventoryTest {
+    @Test void moltenGlassCellsRequireProtectionEvenWithNoFluidSuffixOrDownstreamDelay() {
+        var glass = new ItemKey("gregtech:gt.metaitem.01", 30013, "玻璃单元", Set.of("cellMoltenGlass"));
+        assertTrue(HotItemSafetyHelper.isHotKey(glass));
+        assertTrue(HotItemSafetyHelper.isFluidOrCell(glass));
+        assertTrue(HotItemSafetyHelper.isFluidOrCell(ItemKey.of("IC2:itemFluidCell#fluid=molten.glass", 0)));
+        assertFalse(HotItemSafetyHelper.isFluidOrCell(ItemKey.of("gregtech:gt.metaitem.01", 12080, "热钽锭")));
+        assertFalse(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=oil", 0)));
+        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+                3.0f, glass.registryId, glass.meta, "molten.glass", 1500, false, null, null));
+        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+                0.0f, "IC2:itemFluidCell", 0, "molten.glass", 1500, false, null, null));
+    }
+
     public static final class Armor {
         static final Armor worn = new Armor();
         public float fireResistance;

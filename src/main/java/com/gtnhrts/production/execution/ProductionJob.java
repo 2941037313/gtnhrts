@@ -336,9 +336,9 @@ public final class ProductionJob {
             return new TaskReport(TaskReport.State.WAITING, target,
                     TaskReport.stage(run.stage, plan.stages.size(), run.assignedStation),
                     RtsI18n.zhEn("产物暂留机器，等待安全收取", "Output left in machine until safe to collect"),
-                    run.stage.recipe.primaryOutput.isFluid()
-                            ? RtsI18n.zhEn("备好安全容器、防护或可用的存放处后自动收取",
-                                    "Bring a safe container, protection or storage to resume")
+                    HotItemSafetyHelper.isFluidOrCell(run.stage.recipe.primaryOutput)
+                            ? RtsI18n.zhEn("换用安全容器或穿好对应防护后自动收取",
+                                    "Bring a safe container or wear suitable protection to resume")
                             : RtsI18n.zhEn("备好防护或可用的存放处后自动收取", "Provide protection or storage to resume"),
                     run.shortLabel());
         }
@@ -2438,8 +2438,12 @@ public final class ProductionJob {
                     ? Collections.emptyMap() : reservations.protectedIngredients();
             Set<String> disposableCells = wasteSources.isEmpty() ? Collections.emptySet() : recyclableFluidNames(mc, protectedForTrash);
             Set<ItemKey> heldForActiveStage = new HashSet<>();
-            ItemKey firstHot = null;
+            // 防护在途中失效或旧订单已经拿着烫手单元时，先卸到安全箱，不能带着它等其余材料。
+            ItemKey urgentCarrier = hotSlots.values().stream().filter(HotItemSafetyHelper::isFluidOrCell)
+                    .findFirst().orElse(null);
+            ItemKey firstHot = urgentCarrier;
             for (ItemKey carriedHot : new LinkedHashSet<>(hotSlots.values())) {
+                if (urgentCarrier != null) break;
                 ActiveMachineRun hotTopUp = findRunningHotTopUpStage(carriedHot);
                 ProductionPlan.PlannedStage hotConsumer = hotTopUp == null
                         ? findReadyHotConsumerStage(mc, feet, carriedHot) : null;
@@ -2509,7 +2513,7 @@ public final class ProductionJob {
                     startStep(stash, -1, false, false, stash.getChestPos());
                     return;
                 }
-                if (mc.thePlayer.getHealth() < mc.thePlayer.getMaxHealth() * 0.5F) {
+                if (urgentCarrier != null || mc.thePlayer.getHealth() < mc.thePlayer.getMaxHealth() * 0.5F) {
                     failureReason = RtsI18n.zhEn(
                             "防烫保护已暂停生产，无法自动转移 " + firstHot.displayName
                                     + "。请手动移入安全箱或穿上对应防护装备后继续。",
@@ -4091,9 +4095,11 @@ public final class ProductionJob {
             if (!run.isReadyForVisit(mc, jobTick)
                     && (ufcPending || pauseNewDispatches || !run.solidRefillDue(jobTick) || run.steamStopPending(jobTick)
                         || !hasTopUpPayload(stock.available(mc), run))) continue;
+            ItemKey product = run.stage.recipe.primaryOutput;
             run.safeFluidOnly = false;
-            if (!run.isComplete() && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, run.stage.recipe.primaryOutput)
-                    && !hasImmediateHotDestination(mc, feet, run.stage.recipe.primaryOutput)) {
+            // 送往下一台机器也要携带单元。只有实物安全才收液，不能把空闲下游或空箱当成防护。
+            if (!run.isComplete() && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, product)
+                    && (HotItemSafetyHelper.isFluidOrCell(product) || !hasImmediateHotDestination(mc, feet, product))) {
                 if (!canCollectInSafeContainer(mc, run)) {
                     if (waitingForProtection == null) waitingForProtection = run;
                     continue;
@@ -4185,8 +4191,7 @@ public final class ProductionJob {
 
     private boolean canCollectInSafeContainer(Minecraft mc, ActiveMachineRun run) {
         ItemKey output = run.stage.recipe.primaryOutput;
-        if (!output.isFluid() || run.assignedStation == null || run.assignedStation.type != StationType.GT_SINGLEBLOCK
-                || run.isProductionLineRun()) return false;
+        if (!output.isFluid() || run.assignedStation == null) return false;
         var fluid = ItemKeyAdapter.toFluidStack(output, run.stage.expectedOutputCount - run.collectedOutput);
         if (fluid == null) return false;
         var slots = ContainerSlotAdapter.inspect(mc.thePlayer.inventoryContainer, null, null);

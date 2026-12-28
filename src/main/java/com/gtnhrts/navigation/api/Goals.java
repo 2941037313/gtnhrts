@@ -29,6 +29,7 @@ public final class Goals {
     public static BlockPos3 approach(Goal goal, BlockPos3 start) {
         if (goal instanceof GoalBlock g) return new BlockPos3(g.x,g.y,g.z);
         if (goal instanceof GoalXZ g) return new BlockPos3(g.x,start.y,g.z);
+        if (goal instanceof GroundNear g) return new BlockPos3(g.x,start.y,g.z);
         if (goal instanceof GoalNear g) return new BlockPos3(g.x,g.y,g.z);
         if (goal instanceof GoalGetToBlock g) return new BlockPos3(g.x,g.y,g.z);
         if (goal instanceof GoalAdjacentBlock g) return new BlockPos3(g.x,g.y,g.z);
@@ -49,6 +50,26 @@ public final class Goals {
 
     public static Goal xz(int x, int z) {
         return new GoalXZ(x, z);
+    }
+
+    /** 油田只提供水平坐标。未加载目标区块时先向中心靠近，每段路线都按实际地形检查落点。 */
+    public record GroundNear(int x, int z, int radius) implements Goal {
+        @Override public boolean requiresGround() { return true; }
+
+        @Override public boolean isInGoal(int px, int py, int pz) {
+            long dx = (long) px - x, dz = (long) pz - z;
+            return dx * dx + dz * dz <= (long) radius * radius;
+        }
+
+        @Override public boolean canStopAt(StopView world, int px, int py, int pz) {
+            return world != null && Goal.super.canStopAt(world, px, py, pz) && world.isSafeGround(px, py, pz);
+        }
+
+        @Override public double heuristic(int px, int py, int pz) {
+            return Math.max(0, blockHeuristic(x - px, 0, z - pz) - radius * ActionCosts.SPRINT_ONE_BLOCK_COST);
+        }
+
+        @Override public String toString() { return "(X=" + x + ", Z=" + z + ", r=" + radius + ")"; }
     }
 
     public static Goal composite(List<Goal> goals) {

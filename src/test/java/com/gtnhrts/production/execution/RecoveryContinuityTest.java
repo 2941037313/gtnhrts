@@ -57,6 +57,31 @@ class RecoveryContinuityTest {
         assertFalse(snapshot.matchesOrder("A", ItemKey.of("test:plate", ItemKey.WILDCARD_META)));
     }
 
+    @Test void resumeCountsOnlyTheBrassAndSteelMadeForThisTube(@TempDir Path dir) {
+        var brass = ItemKey.fluid("molten.brass");
+        var steel = ItemKey.fluid("molten.steel");
+        var pins = Map.of("gtnhrts.stock-only/" + brass.canonicalKey(), "make-new",
+                "gtnhrts.stock-only/" + steel.canonicalKey(), "make-new");
+        var opening = OrderIntermediates.begin(TARGET, pins, item -> item.equals(brass) ? 288 : 0);
+        var first = stage(0, brass, 144);
+        var second = stage(1, steel, 576);
+        var plan = ProductionPlan.ok(TARGET, 1, List.of(first, second), Map.of(), Map.of(), null);
+        var run = new ActiveMachineRun(second, 0);
+        var order = order().withIntermediates(opening).sharingInventory();
+        var saved = order.withProgress(plan, i -> i == 0, List.of(run), item -> item.equals(brass) ? 432 : 0);
+        var file = dir.resolve("tube.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, saved);
+        var resumed = JobRecoveryManager.readSnapshot(file).bind("A").forEntry(1, pins);
+        assertEquals(Map.of(brass, 144), resumed.intermediates.available(item -> 10000));
+        var fetched = resumed.intermediates.received(Map.of(steel, 576, INPUT, 99),
+                item -> item.equals(brass) ? 432 : 576);
+        var replanned = resumed.withIntermediates(fetched).afterHarvest(0).checkpoint(true, List.of(), 42);
+        assertEquals(Map.of(brass, 144, steel, 576), replanned.intermediates.available(item -> 10000));
+        assertEquals(Map.of(steel, 100), replanned.intermediates.available(item -> 100));
+        assertTrue(replanned.intermediates.available(item -> 0).isEmpty());
+        assertTrue(order.intermediates.available(item -> 10000).isEmpty());
+    }
+
     @Test void confirmedReceiptsSurviveOffloadAndRepeatedReplansWithoutDoubleCredit(@TempDir Path dir) {
         var first = stage(0, TARGET, 3);
         var second = stage(1, TARGET, 7);

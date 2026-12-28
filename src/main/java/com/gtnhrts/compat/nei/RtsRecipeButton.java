@@ -13,8 +13,6 @@ import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
-import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
-import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.world.EnderIoMachine;
 import codechicken.nei.PositionedStack;
 import codechicken.nei.recipe.FurnaceRecipeHandler;
@@ -41,7 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NEI 配方卡片上的「+」按钮打开合成树草稿。在合成树选配方模式下显示勾号。
+ * NEI 配方卡片上的「+」左键预览，Shift 左键直接入队。在合成树选配方模式下显示勾号。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
@@ -189,37 +187,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                       boolean fromHotkey) {
         String pin = selectPin(ref, machineId, key, null, false);
         if (pin == null) return;
-        int count = quickCount(key, stack);
-        if (!fromHotkey) {
-            var draft = cardDraft(key, stack, pin, count);
-            var screen = openRtsRecipeTreeScreen(Minecraft.getMinecraft());
-            if (screen != null) screen.openPatternTree(draft);
-        } else if (count > 0) quickCraft(key, stack, count, pin);
-        else StandaloneQuantityPickerOverlay.get().open(key, stack, pin, count);
-    }
-
-    static ProductionQueue.QueueEntry cardDraft(ItemKey key, ItemStack stack, String pin, int count) {
-        int amount = count > 0 ? count : LiquidOverlays.QuantityMath.defaultQuantity(key.isFluid() || key.isSmelteryFluid());
-        return new ProductionQueue.QueueEntry(key, stack, amount, pin);
-    }
-
-    static int quickCount(ItemKey key, ItemStack stack) {
-        return RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(GuiScreen.isShiftKeyDown(),
-                GuiScreen.isCtrlKeyDown(), stack != null ? stack.getMaxStackSize() : 64, key.isFluid() || key.isSmelteryFluid());
-    }
-
-    /** Report the outcome of an explicit quick-craft hotkey, including rejected requests. */
-    static String quickCraft(ItemKey key, ItemStack outStack, int quickCount, String pin) {
-        var tasks = TaskManager.get();
-        boolean busy = tasks.willAppendOrder();
-        boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, pin);
-        String status = !ok ? RtsI18n.zhEn("无法合成", "Could not start")
-                : busy ? RtsI18n.zhEn("已加入队列", "Queued") : RtsI18n.zhEn("已开始合成", "Crafting");
-        String name = outStack != null ? outStack.getDisplayName() : key.displayName;
-        String quantity = key.isFluid() || key.isSmelteryFluid() ? " " + quickCount + " L" : " ×" + quickCount;
-        String detail = ok ? name + quantity : tasks.getLastNotice();
-        MuoniumIslandBridge.publishNotice(status, detail, ok ? "ok" : "warn");
-        return detail == null || detail.isBlank() ? status : status + " · " + detail;
+        RecipeButtonOrder.submitCard(key, stack, pin, fromHotkey, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown());
     }
 
     /** 快捷键只认鼠标下的产物，不能把侧栏、原料或同页另一张配方误锁到本单。 */
@@ -292,7 +260,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } else {
             ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
-            String title = tr("gui.gtnhrts.nei_btn.add_title", "Crafting tree");
+            String title = tr("gui.gtnhrts.nei_btn.add_title", "Crafting preview");
             if (key != null) {
                 title += " · " + key.displayName;
             } else {
@@ -302,8 +270,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
             currenttip.add("\u00a7b" + title);
             currenttip.add("\u00a77" + (fluid
-                    ? RtsI18n.zhEn("左键打开合成树 · Shift 预填 1 桶 · Ctrl 预填 16 桶",
-                            "Open crafting tree · Shift fills 1 bucket · Ctrl fills 16 buckets")
+                    ? RtsI18n.zhEn("左键预览 · Shift＋左键加入队列（1 桶） · Ctrl＋左键预填 16 桶",
+                            "Left-click to preview · Shift-click to queue 1 bucket · Ctrl-click to preview 16 buckets")
                     : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
         }
         return currenttip;

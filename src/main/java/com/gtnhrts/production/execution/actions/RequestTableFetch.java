@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 import com.gtnhrts.production.execution.actions.RequestTableNetwork.Kind;
@@ -281,6 +282,10 @@ final class RequestTableFetch {
     }
 
     private Status collectOrRequest(Minecraft mc) {
+        if (HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, sample)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return fail(HotItemSafetyHelper.carrierWarning(sample));
+        }
         int space = 0;
         Slot dst = null;
         for (Object o : window.inventorySlots) {

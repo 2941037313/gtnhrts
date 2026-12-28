@@ -187,6 +187,7 @@ public final class TaskManager {
             tracedDimension = mc.thePlayer.dimension;
             tracedAction = null;
             FailureLog.startSession(tracedDimension);
+            FailureLog.announceReporting(mc);
         }
         Object action = activeJob != null ? activeJob : pendingPlan != null ? pendingPlan
                 : activeDirectFetch != null ? activeDirectFetch : activeDirectDeposit != null ? activeDirectDeposit
@@ -1919,6 +1920,9 @@ public final class TaskManager {
         if (request.origin == null) request.origin = feet;
         List<?> context = QueuePlanCache.context(request.generation, InGameRecipeSource.get().getIndexRevision(),
                 StorageAccessConfig.get().getRevision(), RtsI18n.activeLanguageCode(), request.origin, cell, stations);
+        var recovered = request.recovery == null ? Map.<ItemKey, Integer>of()
+                : request.recovery.intermediates.available(item -> JobRecoveryManager.countTargetInInventory(mc, item));
+        if (!recovered.isEmpty()) context = List.of(context, recovered);
         ProductionPlan plan = null;
         try {
             if (request.result != null) plan = request.result.join();
@@ -1957,7 +1961,7 @@ public final class TaskManager {
             } else {
                 request.batch = null;
                 request.result = CraftPlanning.submit(++planSerial, request.target, needed, ghost != null,
-                        request.stock, List.copyOf(stations), request.pins, cell, request.origin, context);
+                        request.stock, List.copyOf(stations), request.pins, cell, request.origin, context, recovered);
             }
             return;
         }
@@ -2120,6 +2124,11 @@ public final class TaskManager {
         if (target == null) return;
         stopAll(false);
         NavigationEngine.get().setGoalAndPath(radius <= 0 ? Goals.block(target) : Goals.near(target, radius));
+    }
+
+    public void walkToGround(int x, int z, int radius) {
+        stopAll(false);
+        NavigationEngine.get().setGoalAndPath(new Goals.GroundNear(x, z, radius), false, false, true, true);
     }
 
     public void walkToStation(WorldStation station) {
@@ -2414,6 +2423,7 @@ public final class TaskManager {
         }
         wasInWorld = true;
         traceSession(mc);
+        FailureLog.showReceipt(mc);
         waitingForPlayer = false;
         var receipts = ClickReceipts.live();
         try {
@@ -2426,10 +2436,15 @@ public final class TaskManager {
                 return;
             }
             if (status == ClickReceipts.Outcome.REJECTED || status == ClickReceipts.Outcome.UNKNOWN) {
-                throw new ClickReceipts.Hold(status == ClickReceipts.Outcome.REJECTED
-                        ? "服务器重同步后槽位或光标与预期不符，请核对物品" : "窗口已变化或回执不明，已停止后续点击");
+                throw new ClickReceipts.Hold(receipts.failureReason(mc.getNetHandler(), open, open == null ? -1 : open.windowId));
             }
             receipts.reset();
+            // 关屏动画期间仍接收回执、放下光标上的物品。光标一空就先交还画面，再启动下一次搬运。
+            if (mc.currentScreen instanceof LiquidCommanderScreen screen && screen.closingCommander()
+                    && isContainerAutomationActive() && mc.thePlayer.inventory.getItemStack() == null) {
+                NavigationEngine.get().input().stopAll(mc);
+                return;
+            }
             ClickReceipts.enterDispatch();
             tickAutomation(mc);
         } catch (ClickReceipts.Hold hold) {
@@ -2606,7 +2621,13 @@ public final class TaskManager {
                 if (!activeJobIsForProjection) rememberOrder(mc, pendingResumeSnapshot);
             }
             int received = activeCleanupOrRecovery.takeReceivedTarget();
-            if (received > 0 && pendingResumeSnapshot != null && !activeJobIsForProjection) {
+            var recovered = activeCleanupOrRecovery.takeRecoveredOutputs();
+            if (!recovered.isEmpty() && pendingResumeSnapshot != null) {
+                var items = pendingResumeSnapshot.intermediates.received(recovered,
+                        key -> JobRecoveryManager.countTargetInInventory(mc, key));
+                pendingResumeSnapshot = pendingResumeSnapshot.withIntermediates(items);
+            }
+            if ((received > 0 || !recovered.isEmpty()) && pendingResumeSnapshot != null && !activeJobIsForProjection) {
                 pendingResumeSnapshot = pendingResumeSnapshot.receivedTarget(received);
                 rememberOrder(mc, pendingResumeSnapshot);
             }

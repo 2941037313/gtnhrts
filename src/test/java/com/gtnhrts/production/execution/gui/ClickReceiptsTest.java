@@ -100,15 +100,19 @@ class ClickReceiptsTest {
         click(4);
         batch.confirmed(connection, 12, (short) 4, true);
         assertEquals(UNKNOWN, batch.poll(connection, new Object(), 12));
+        assertTrue(batch.failureReason(connection, new Object(), 12).contains("被替换"));
+        assertTrue(batch.failureReason(connection, container, 0).contains("12 → 0"));
         batch.reset();
         click(5);
         assertEquals(UNKNOWN, batch.poll(new Object(), container, 12));
+        assertTrue(batch.failureReason(new Object(), container, 12).contains("连接已切换"));
     }
 
     @Test void timeoutCannotBeRetriedOrConvertedByLateReplies() {
         click(-1);
         for (int i = 1; i < ClickReceipts.TIMEOUT; i++) assertEquals(PENDING, batch.poll(connection, container, 12));
         assertEquals(UNKNOWN, batch.poll(connection, container, 12));
+        assertTrue(batch.failureReason(connection, container, 12).contains("超时"));
         batch.confirmed(connection, 12, (short) -1, true);
         assertEquals(UNKNOWN, batch.poll(connection, container, 12));
         assertFalse(batch.arm(connection, container, 12, 42, 0, 0));

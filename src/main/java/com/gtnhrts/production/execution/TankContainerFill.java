@@ -8,6 +8,8 @@ import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.IFluidContainerItem;
 
+import java.util.function.Predicate;
+
 /** 取料前用一只容器的副本验证目标液体，并确定该怎么与独立储罐交互。 */
 public enum TankContainerFill {
     UNAVAILABLE, NORMAL, SNEAK;
@@ -32,6 +34,16 @@ public enum TankContainerFill {
 
     /** 指定产物时，打水工序需要一整桶水，同时需要返回配方指定的实体容器。 */
     public static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank, ItemKey requestedOutput) {
+        return check(empty, fluid, standaloneTank, requestedOutput, filled -> true);
+    }
+
+    /** 交互前用副本模拟满容器。独立罐普通右键和潜行取液的结果可能不同。 */
+    public static TankContainerFill standalone(ItemStack empty, FluidStack fluid, Predicate<ItemStack> canCarry) {
+        return check(empty, fluid, true, null, canCarry);
+    }
+
+    private static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank, ItemKey requestedOutput,
+                                           Predicate<ItemStack> canCarry) {
         if (empty == null || empty.stackSize <= 0 || fluid == null || fluid.getFluid() == null || fluid.amount <= 0
                 || ItemKeyAdapter.isDedicatedFluidComponentStack(empty) || !ItemKeyAdapter.isEmptyFluidContainer(empty)) {
             return UNAVAILABLE;
@@ -44,7 +56,7 @@ public enum TankContainerFill {
         ItemStack single = empty.copy();
         single.stackSize = 1;
         ItemStack filled = FluidContainerRegistry.fillFluidContainer(fluid.copy(), single);
-        if (matchesResult(filled, fluid, requestedOutput)) return NORMAL;
+        if (matchesResult(filled, fluid, requestedOutput)) return canCarry.test(filled) ? NORMAL : UNAVAILABLE;
 
         // 潜行时 IC2 通用单元能通过物品自己的 onItemUse 从 IFluidHandler 取液。
         // 其它动态容器可能只有 GUI 灌装接口，不能仅凭它实现 IFluidContainerItem 就用来右键。
@@ -57,6 +69,7 @@ public enum TankContainerFill {
             if (container.fill(single, fluid.copy(), true) <= 0 || !matchesResult(single, fluid, requestedOutput)) {
                 return UNAVAILABLE;
             }
+            if (!canCarry.test(single)) return UNAVAILABLE;
             return standaloneTank ? SNEAK : NORMAL;
         } catch (RuntimeException ignored) {
             return UNAVAILABLE;

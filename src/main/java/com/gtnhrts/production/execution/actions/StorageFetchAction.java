@@ -18,6 +18,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.gui.ChestWindowSync;
@@ -556,14 +557,29 @@ public final class StorageFetchAction implements IExecutionStep {
         return actual != null && (key.equals(actual) || StorageAccessConfig.get().isStorageReadable(chestPos, null, actual));
     }
 
+    private String thermalWarning = "";
+
+    /** 检查即将进入背包的实物。退回光标物品仍用原权限规则，防止把危险单元困在手上。 */
+    private boolean canCarry(Minecraft mc, ItemStack filled) {
+        if (!HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, filled)) return true;
+        thermalWarning = HotItemSafetyHelper.carrierWarning(filled) + " @" + chestPos;
+        return false;
+    }
+
+    private Status thermalFailure() {
+        storageUnavailable = false;
+        failureReason = thermalWarning;
+        return Status.FAILED;
+    }
+
     private record DrawerChoice(StorageDrawerBridge.SlotMatch match, int available) {}
 
     /** 同一流体在不同格可能有不同装量。先排除禁用、超量和预留的实物，再选实际点击的格子。 */
-    private DrawerChoice chooseDrawerSlot(TileEntity tile, ItemKey key, int need) {
+    private DrawerChoice chooseDrawerSlot(Minecraft mc, TileEntity tile, ItemKey key, int need) {
         if (!FunctionalDrawer.isDrawer(tile)) {
             var match = StorageDrawerBridge.findMatchingSlot(tile, key);
             if (match == null || match.storedCount <= 0 || !permittedStack(key, match.prototype)
-                    || !fitsPortion(key, match.prototype, need)) return null;
+                    || !fitsPortion(key, match.prototype, need) || !canCarry(mc, match.prototype)) return null;
             int reserved = key.isFluid() ? ProductionJob.FluidContainerReservationPolicy.countMatchingSolidReservation(
                     reservedSolidItems, ItemKeyAdapter.fromStack(match.prototype)) : 0;
             return match.storedCount > reserved ? new DrawerChoice(match, match.storedCount - reserved) : null;
@@ -578,7 +594,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (slot.count() <= 0 || !ItemKeyAdapter.stackMatches(stack, key) || !permittedStack(key, stack)) continue;
             int reserved = key.isFluid() ? ProductionJob.FluidContainerReservationPolicy.consumeMatchingReservation(
                     pending, ItemKeyAdapter.fromStack(stack), slot.count()) : 0;
-            if (slot.count() <= reserved || !fitsPortion(key, stack, need)) continue;
+            if (slot.count() <= reserved || !fitsPortion(key, stack, need) || !canCarry(mc, stack)) continue;
             long rank = key.isFluid() ? ItemKeyAdapter.fluidSupplyScore(stack, need) : 0;
             if (rank <= score) continue;
             score = rank;
@@ -1086,7 +1102,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     int need = req.getValue();
                     if (need <= 0) continue;
                     ItemKey key = req.getKey();
-                    var choice = chooseDrawerSlot(te, key, need);
+                    var choice = chooseDrawerSlot(mc, te, key, need);
                     if (choice == null) continue;
                     var match = choice.match();
                     int unreservedDrawerCount = choice.available();
@@ -1151,6 +1167,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 // 当前抽屉中的所有待取物料均已拿齐！
                 StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                if (!fetchedAnything && !thermalWarning.isEmpty()) return thermalFailure();
                 return Status.DONE;
             }
 
@@ -1183,13 +1200,14 @@ public final class StorageFetchAction implements IExecutionStep {
                     int need = request.getValue();
                     if (need <= 0 || !key.isFluid()) continue;
                     fluidDrawer = FunctionalDrawerAction.fill(mc, chestPos, tile, clicker, tanks, key, playerReservations,
-                            stack -> fitsPortion(key, stack, need));
+                            stack -> fitsPortion(key, stack, need) && canCarry(mc, stack));
                     if (fluidDrawer != null) {
                         drawerClicksDone++;
                         return Status.RUNNING;
                     }
                 }
                 StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                if (!fetchedAnything && !thermalWarning.isEmpty()) return thermalFailure();
                 return fetchedAnything ? Status.DONE : unavailable(RtsI18n.zhEn("流体抽屉没有匹配的可取液体或兼容空容器",
                         "No matching fluid or compatible empty container for drawer") + " @" + chestPos);
             }
@@ -1272,6 +1290,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // 保留未取得的数量。ProductionJob 会把这个来源标为本轮不可取，并检查其它库存。
                         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                         if (fetchedAnything) return Status.DONE;
+                        if (!thermalWarning.isEmpty()) return thermalFailure();
                         storageUnavailable = true;
                         failureReason = "找不到能从储罐 " + chestPos + " 取出" + key.displayName + "的可用容器";
                         return Status.FAILED;
@@ -1515,7 +1534,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             int limit = (int) Math.min(available, Math.min(need, portions.getOrDefault(key, need)));
                             if (limit > 0) {
                                 ae2Fluid = Ae2FluidTransfer.fill(mc, open, clicker, key, limit, playerReservations,
-                                        stack -> fitsPortion(key, stack, need));
+                                        stack -> fitsPortion(key, stack, need) && canCarry(mc, stack));
                                 if (ae2Fluid != null) {
                                     ae2PacketsSent++;
                                     ae2PriorRevision = beforeRead.inventoryRevision();
@@ -1529,8 +1548,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         boolean fullStack = itemsNeeded >= 16 && ProductionInventory.freeSlots(mc) > 0;
                         ae2NoSpace = false;
                         trySingleCarrier = false;
-                        java.util.function.Predicate<ItemStack> filter = cellFilter != null ? cellFilter
-                                : stack -> fitsPortion(key, stack, need);
+                        java.util.function.Predicate<ItemStack> filter = stack ->
+                                (cellFilter != null ? cellFilter.test(stack) : fitsPortion(key, stack, need)) && canCarry(mc, stack);
                         int budget = MAX_WITHDRAW_PACKETS_PER_VISIT - ae2PacketsSent;
                         var transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key,
                                 fullStack, need, stack -> filter.test(stack)
@@ -1681,6 +1700,11 @@ public final class StorageFetchAction implements IExecutionStep {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
+                        if (!canCarry(mc, filled)) {
+                            failureReason = thermalWarning;
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
                         if (directFetch && content != null && (long) content.amount * filled.stackSize > need) {
                             if (tankInput != null) return unknown("储罐灌装量超出本次请求，请核对输出槽");
                             return unavailable("储罐输出整组超过本次需求 @" + chestPos);
@@ -1766,7 +1790,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     FluidStack available = tankFs != null ? tankFs : ItemKeyAdapter.toFluidStack(nextFluidKey, 1000);
-                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots, available,
+                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(mc, slots, available,
                             Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)));
                     if (emptyContainerSlot == null) {
                         if (!fetchedAnything) {
@@ -1940,7 +1964,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (!s.canTakeStack(mc.thePlayer)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key) || !permittedStack(key, st)) continue;
                         if (cellFilter != null && !cellFilter.test(st)) continue;
-                        if (!fitsPortion(key, st, need)) continue;
+                        if (!fitsPortion(key, st, need) || !canCarry(mc, st)) continue;
                         if (key.isFluid()) {
                             int maxAllowFromSlot = st.stackSize;
                             if (storageSolidTotals != null && !storageSolidTotals.isEmpty()) {
@@ -2074,6 +2098,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                 }
+                if (!fetchedAnything && !thermalWarning.isEmpty() && (failureReason.isEmpty() || storageUnavailable))
+                    return thermalFailure();
                 return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
             }
         }
@@ -2284,6 +2310,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private Status finishBarrel(Minecraft mc) {
         NavigationEngine.get().cancel();
         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+        if (!fetchedAnything && !thermalWarning.isEmpty()) return thermalFailure();
         return Status.DONE;
     }
 
@@ -2317,7 +2344,8 @@ public final class StorageFetchAction implements IExecutionStep {
         for (var entry : remainingToTake.entrySet()) {
             ItemKey key = entry.getKey();
             int need = entry.getValue();
-            if (need <= 0 || !ItemKeyAdapter.stackMatches(sample, key) || !permittedStack(key, sample)) continue;
+            if (need <= 0 || !ItemKeyAdapter.stackMatches(sample, key) || !permittedStack(key, sample)
+                    || !canCarry(mc, sample)) continue;
             int units = 1;
             if (key.isFluid()) {
                 FluidStack fluid = ItemKeyAdapter.getContainedFluid(sample);
@@ -2427,7 +2455,7 @@ public final class StorageFetchAction implements IExecutionStep {
         for (int i = 0; i < limit; i++) {
             ItemStack st = inv[i];
             if (ProductionInventory.availableInStack(st, pending) <= 0) continue;
-            TankContainerFill mode = TankContainerFill.check(st, fluid, true);
+            TankContainerFill mode = TankContainerFill.standalone(st, fluid, filled -> canCarry(mc, filled));
             if (mode == TankContainerFill.UNAVAILABLE) continue;
             if (!fitsTankFill(st, fluid, need)) continue;
             if (!hasRoom && st.stackSize > 1) {
@@ -2441,7 +2469,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /** 在已打开容器的玩家槽位中查找可放入 GT 超级缸 0 号输入槽灌装的空流体容器（优先通用流体单元 UFC，FIX-069）。 */
-    private Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots, FluidStack fluid, int need) {
+    private Slot findEmptyFluidContainerGuiSlot(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid, int need) {
         Slot fallback = null;
         Slot large = null;
         int bestFill = 0;
@@ -2454,6 +2482,8 @@ public final class StorageFetchAction implements IExecutionStep {
             if (available <= 0) continue;
             if ((directFetch || !externalInputs.isEmpty())
                     && (!ItemKeyAdapter.isEmptyFluidContainer(st) || !fitsTankFill(st, fluid, need))) continue;
+            var fit = FluidGuiHelper.drainFit(slots, ps, fluid);
+            if (fit.filled() == null || !canCarry(mc, fit.filled())) continue;
             if (ItemKeyAdapter.isBulkFluidCarrier(st)) {
                 int fill = TankContainerFill.bulkFillAmount(st, fluid, need, false);
                 if (fill > bestFill) {
@@ -2495,7 +2525,7 @@ public final class StorageFetchAction implements IExecutionStep {
         if (FunctionalDrawer.isDrawer(te)) {
             for (var req : remainingToTake.entrySet()) {
                 if (req.getValue() <= 0) continue;
-                var choice = chooseDrawerSlot(te, req.getKey(), req.getValue());
+                var choice = chooseDrawerSlot(mc, te, req.getKey(), req.getValue());
                 if (choice != null) return FunctionalDrawer.aim(mc, chestPos, te, choice.match().slotIndex) != null;
             }
             return true;

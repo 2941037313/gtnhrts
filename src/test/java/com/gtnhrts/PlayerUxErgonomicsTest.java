@@ -212,7 +212,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(neiSrc.contains("GuiUsageRecipe.openRecipeGui("),
                 "NeiBridge.onMouseUp right-click must call GuiUsageRecipe.openRecipeGui");
 
-        // 2. RtsRecipeButton 点击边界判定、Shift=1 个 / Ctrl=1 组预填数量，以及悬浮提示本地化
+        // 2. RtsRecipeButton 点击边界、Shift 入队数量、Ctrl 预填数量和悬浮提示
         assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(100, 50, 100, 50, 12, 12));
         assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(111, 61, 100, 50, 12, 12));
         assertFalse(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(99, 50, 100, 50, 12, 12));
@@ -222,11 +222,11 @@ public class PlayerUxErgonomicsTest {
 
         assertEquals(0, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, false, 64));
         assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(true, false, 64),
-                "Shift+Left-Click must craft 1 item immediately");
+                "Shift-click queues one item");
         assertEquals(64, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 64),
-                "Ctrl+Left-Click must craft 1 stack (64) immediately");
+                "Ctrl-click previews one stack (64)");
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
-                "Ctrl+Left-Click on 16-stack item crafts 1 stack (16)");
+                "Ctrl-click on a 16-stack item previews 16");
         assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 1),
                 "A stack of a non-stackable tool is one tool");
         assertEquals(16000, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 1, true));
@@ -236,11 +236,13 @@ public class PlayerUxErgonomicsTest {
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 16, false));
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 64, false));
         assertEquals(64000, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, true));
-        assertEquals("左键打开合成树 · Shift 预填 1 个 · Ctrl 预填 1 组",
+        assertEquals("左键预览 · Shift＋左键加入队列（1 个） · Ctrl＋左键预填 1 组",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
         assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.compat.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
+        assertTrue(readUtf8("src/main/resources/assets/gtnhrts/lang/en_US.lang")
+                .contains("gui.gtnhrts.nei_btn.add_desc=" + RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN));
 
         // 3. 数量选择器：普通回车 -> OPEN_RECIPE_TREE（查看合成树），Shift+回车 -> START_IMMEDIATELY（立即合成），Ctrl+回车 -> QUEUE_ONLY（加入队列），以及滚轮调节（±1 / ±10 / ±64）
         assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.OPEN_RECIPE_TREE,

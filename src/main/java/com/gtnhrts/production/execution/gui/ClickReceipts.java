@@ -212,6 +212,15 @@ public final class ClickReceipts {
         return overlay || state == Outcome.PENDING || state == Outcome.UNKNOWN || state == Outcome.REJECTED;
     }
 
+    public synchronized String failureReason(Object link, Object owner, int number) {
+        if (state == Outcome.REJECTED) return "服务器重同步后槽位或光标与预期不符，请核对物品";
+        if (connection != link) return "点击后服务器连接已切换，未确认物品转移";
+        if (window != number) return "物品转移时窗口已切换（" + window + " → " + number + "），已停止后续点击";
+        if (container != owner) return "物品转移时原窗口已被替换，已停止后续点击";
+        if (age >= TIMEOUT) return "等待服务器确认物品转移超时（" + accepted + "/" + sent.size() + "），已停止后续点击";
+        return "未能核对本次点击与服务器回执，已停止后续点击";
+    }
+
     /** A refusal is usable only after the original window AND its cursor were replaced by the server.
      * Never treat a timeout or a local prediction as a withdrawal receipt. */
     public synchronized boolean canReturnCursor(Object link, Object owner, int number) {

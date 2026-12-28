@@ -1,0 +1,97 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.function.IntPredicate;
+import java.util.function.ToIntFunction;
+
+/** “重新做”隔离开工前的库存。重排只放行这单已产出、目前仍在背包中的部分。 */
+record OrderIntermediates(Map<ItemKey, Balance> items) {
+    private static final String PREFIX = "intermediate.";
+    static final OrderIntermediates EMPTY = new OrderIntermediates(Map.of());
+
+    record Balance(int opening, int collected) {
+        int available(int held) {
+            return Math.min(collected, Math.max(0, held - opening));
+        }
+    }
+
+    OrderIntermediates {
+        items = Map.copyOf(items);
+    }
+
+    static OrderIntermediates begin(ItemKey target, Map<String, String> pins, ToIntFunction<ItemKey> inBag) {
+        var items = new LinkedHashMap<ItemKey, Balance>();
+        for (var item : ProductionQueue.freshInputs(pins)) {
+            if (!item.matches(target) && !item.isSmelteryFluid() && item.meta != ItemKey.WILDCARD_META)
+                items.put(item, new Balance(inBag.applyAsInt(item), 0));
+        }
+        return items.isEmpty() ? EMPTY : new OrderIntermediates(items);
+    }
+
+    // 基于本次开工时的快照重算，同一次运行反复存档不会累加同一笔产量。
+    OrderIntermediates checkpoint(ProductionPlan plan, IntPredicate done, List<ActiveMachineRun> runs,
+                                  ToIntFunction<ItemKey> inBag) {
+        if (items.isEmpty()) return this;
+        var produced = new LinkedHashMap<ItemKey, Integer>();
+        for (var stage : plan.stages) {
+            if (items.containsKey(stage.recipe.primaryOutput) && done.test(stage.stageIndex))
+                produced.merge(stage.recipe.primaryOutput, stage.expectedOutputCount, OrderIntermediates::add);
+        }
+        for (var run : runs) {
+            if (run != null && !run.checkingOldOutputs && !done.test(run.stage.stageIndex) && run.collectedOutput > 0
+                    && items.containsKey(run.stage.recipe.primaryOutput))
+                produced.merge(run.stage.recipe.primaryOutput, run.collectedOutput, OrderIntermediates::add);
+        }
+        return received(produced, inBag);
+    }
+
+    OrderIntermediates received(Map<ItemKey, Integer> produced, ToIntFunction<ItemKey> inBag) {
+        if (items.isEmpty()) return this;
+        var next = new LinkedHashMap<ItemKey, Balance>();
+        items.forEach((item, old) -> {
+            int held = inBag.applyAsInt(item);
+            int quantity = add(old.collected, produced.getOrDefault(item, 0));
+            next.put(item, new Balance(old.opening, Math.min(quantity, Math.max(0, held - old.opening))));
+        });
+        return items.equals(next) ? this : new OrderIntermediates(next);
+    }
+
+    Map<ItemKey, Integer> available(ToIntFunction<ItemKey> inBag) {
+        if (items.isEmpty()) return Map.of();
+        var result = new LinkedHashMap<ItemKey, Integer>();
+        items.forEach((item, balance) -> {
+            int usable = balance.available(inBag.applyAsInt(item));
+            if (usable > 0) result.put(item, usable);
+        });
+        return Map.copyOf(result);
+    }
+
+    private static int add(int a, int b) {
+        return (int) Math.min(Integer.MAX_VALUE, (long) a + Math.max(0, b));
+    }
+
+    void write(Properties p) {
+        items.forEach((key, value) -> p.setProperty(PREFIX + key.canonicalKey(), value.opening + "," + value.collected));
+    }
+
+    static OrderIntermediates read(Properties p) {
+        var items = new LinkedHashMap<ItemKey, Balance>();
+        for (String key : p.stringPropertyNames()) {
+            if (!key.startsWith(PREFIX)) continue;
+            var item = ItemKey.fromCanonicalKey(key.substring(PREFIX.length()));
+            var pair = p.getProperty(key).split(",", 2);
+            if (item == null || pair.length != 2) continue;
+            int opening = Integer.parseInt(pair[0]);
+            int collected = Integer.parseInt(pair[1]);
+            if (opening >= 0 && collected >= 0) items.put(item, new Balance(opening, collected));
+        }
+        return items.isEmpty() ? EMPTY : new OrderIntermediates(items);
+    }
+}

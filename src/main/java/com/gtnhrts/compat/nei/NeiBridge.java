@@ -734,9 +734,9 @@ public final class NeiBridge {
                 return true;
             }
             if (RtsRecipeButton.orderHoveredOutput(gui, key, hovered)) return true;
-            int quickCount = RtsRecipeButton.quickCount(key, hovered);
+            int quickCount = RecipeButtonOrder.quickCount(key, hovered);
             if (quickCount > 0) {
-                String message = RtsRecipeButton.quickCraft(key, hovered, quickCount, null);
+                String message = RecipeButtonOrder.quickCraft(key, hovered, quickCount, null);
                 if (gui instanceof BuilderScreen builder) builder.onQueueMutatedFromNei(message);
                 else if (gui instanceof LiquidCommanderScreen commander) commander.onQueueMutatedFromNei(message);
                 return true;

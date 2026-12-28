@@ -58,6 +58,13 @@ public final class WorldNavUiApi {
         return UiActionResult.ok(RtsI18n.zhEn("正在寻路前往 ", "Pathing to ") + pos);
     }
 
+    public UiActionResult walkToGround(int x, int z, int range) {
+        if (!isInWorld()) return UiActionResult.notInWorld();
+        TaskManager.get().walkToGround(x, z, Math.max(0, Math.min(8, range)));
+        return UiActionResult.ok(RtsI18n.zhEnf("正在前往 (%d, %d) 附近的安全地面",
+                "Heading to safe ground near (%d, %d)", x, z));
+    }
+
     public UiActionResult wrenchConnect(BlockPos3 pos, List<ForgeDirection> sides) {
         if (!isInWorld()) return UiActionResult.notInWorld();
         if (pos == null || sides == null || sides.isEmpty()) {

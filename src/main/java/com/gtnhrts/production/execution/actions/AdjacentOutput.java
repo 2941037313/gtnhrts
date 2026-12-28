@@ -438,7 +438,7 @@ final class AdjacentOutput {
             if (count == 0 && wait < 10) return Status.RUNNING;
             if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
         } else if (!run.stage.recipe.primaryOutput.isFluid()) {
-            int need = available(count, info.initialCount(), run.stage.expectedOutputCount, run.collectedOutput);
+            int need = available(count, info.initialCount(), run.expectedHarvest(), run.collectedOutput);
             if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
                 need = Math.min(need, Math.max(0, run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput));
             // 传送带与自动输出可能略晚于停机回包。在同一窗口只读等待，不重新点击或重开。

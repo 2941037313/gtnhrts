@@ -93,7 +93,7 @@ public final class ActiveMachineRun {
     }
 
     public int maximumOutput(int perBatch) {
-        return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (long) stage.batches + retryBatches)
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (long) stage.batches + retryBatches + extraFluidBatches)
                 * Math.max(0, perBatch));
     }
     public boolean outputBlockedByInventory;
@@ -193,7 +193,7 @@ public final class ActiveMachineRun {
     public int unlitFurnaceInputs;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
     public int waitingForCellsVisits;
-    /** 只有模拟灌装结果可安全携带时才允许这一趟收料，开窗后还需按真实液量复核。 */
+    /** 仅能使用安全容器收液时，不提前调度补料。 */
     public boolean safeFluidOnly;
     private int treeCycleStart = -1;
 
@@ -252,7 +252,7 @@ public final class ActiveMachineRun {
                 if (received < expected) return extra.item.displayName + " " + received + "/" + expected;
             }
         }
-        return stage.recipe.primaryOutput.displayName + " " + collectedOutput + "/" + stage.expectedOutputCount;
+        return stage.recipe.primaryOutput.displayName + " " + collectedOutput + "/" + expectedHarvest();
     }
 
     public boolean lineOutputsComplete() {
@@ -1078,7 +1078,7 @@ public final class ActiveMachineRun {
     String outputWaitText(long now) {
         long ticks = ticksToOutputCheck(now);
         if (ticks < 0) return "";
-        String counts = RtsI18n.zhEn("已收 ", "Collected ") + collectedOutput + "/" + stage.expectedOutputCount;
+        String counts = RtsI18n.zhEn("已收 ", "Collected ") + collectedOutput + "/" + expectedHarvest();
         if (isComplete()) return counts + RtsI18n.zhEn(" · 正在收尾", " · Finishing");
         if (outputBlockedByInventory) return counts + RtsI18n.zhEn(" · 等待背包空间", " · Need inventory space");
         if (waitingForCellsVisits > 0) return counts + RtsI18n.zhEn(" · 等待空容器", " · Need empty containers");
@@ -1173,7 +1173,7 @@ public final class ActiveMachineRun {
         if (stage != null && stage.recipe.primaryOutput.isFluid()
                 && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && sinceVisit >= 40) {
-            int neededRem = stage.expectedOutputCount - collectedOutput;
+            int neededRem = expectedHarvest() - collectedOutput;
             if (neededRem > 0) {
                 int inTank = GtMachineInspector.getSingleblockOutputFluidAmount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput.getFluidName());
@@ -1188,11 +1188,11 @@ public final class ActiveMachineRun {
                 && !stage.recipe.primaryOutput.isSmelteryFluid()
                 && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && sinceVisit >= 40) {
-            int neededRem = stage.expectedOutputCount - collectedOutput;
+            int neededRem = expectedHarvest() - collectedOutput;
             if (neededRem > 0) {
                 int inOut = GtMachineInspector.getSingleblockOutputItemCount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput);
-                if (shouldVisitForSolidOutputSlot(inOut, neededRem, stage.expectedOutputCount, sinceVisit)) {
+                if (shouldVisitForSolidOutputSlot(inOut, neededRem, expectedHarvest(), sinceVisit)) {
                     return true;
                 }
             }

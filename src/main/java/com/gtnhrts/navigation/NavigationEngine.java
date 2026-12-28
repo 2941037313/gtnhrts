@@ -192,7 +192,7 @@ public final class NavigationEngine {
             return;
         }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (goal.canStopAt(MinecraftWorldView.liveStops(mc.theWorld), feet)
+        if (goal.canFinishAt(MinecraftWorldView.liveStops(mc.theWorld), feet, mc.thePlayer.onGround)
                 && (InputOverrideHandler.grounded(mc.thePlayer) || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder())) {
             cancel();
             lastEndpoint = feet;
@@ -438,7 +438,7 @@ public final class NavigationEngine {
             return;
         }
         boolean stableHeight = flightRoute || InputOverrideHandler.grounded(mc.thePlayer)
-                || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
+                || !activeGoal.requiresGround() && (mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder());
         boolean transition = exec != null && exec.getPath().transition != PathResult.Transition.NONE;
         if (flightRoute && (requestLanding || transition) && settleTicks > 0) {
             int x = feet.x, z = feet.z;
@@ -546,7 +546,7 @@ public final class NavigationEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
-        if (!player.onGround && InputOverrideHandler.grounded(player)) {
+        if (!activeGoal.requiresGround() && !player.onGround && InputOverrideHandler.grounded(player)) {
             // 贴地悬停没有地面摩擦。先收掉横向惯性，不再发潜行或重复降落指令。
             double dx = feet.x + .5 - player.posX, dz = feet.z + .5 - player.posZ;
             if (!FlightMotion.centered(dx,dz,player.motionX,player.motionZ) && ++settleTicks <= 30) {
@@ -555,12 +555,12 @@ public final class NavigationEngine {
                 applyMotion(mc);
                 return;
             }
-        } else if (flightRoute && !player.onGround && !input.walkOnly()) {
+        } else if (!player.onGround && (activeGoal.requiresGround() || flightRoute && !input.walkOnly())) {
             double speed = Math.hypot(player.motionX, player.motionZ);
             double dx = feet.x + 0.5 - player.posX, dz = feet.z + 0.5 - player.posZ;
             double dy = feet.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
             boolean centered = FlightMotion.centered(dx, dz, player.motionX, player.motionZ);
-            boolean landing = requestLanding && canLandAtGoal(mc, feet);
+            boolean landing = activeGoal.requiresGround() || requestLanding && canLandAtGoal(mc, feet);
             boolean correctingHeight = player.capabilities.isFlying
                     && FlightMotion.nativeLift(dy, player.motionY, false) != FlightMotion.Lift.COAST;
             if (landing || !centered || correctingHeight || !FlightMotion.settled(speed, player.motionY)) {
@@ -576,6 +576,14 @@ public final class NavigationEngine {
                 applyMotion(mc);
                 return;
             }
+        }
+        // 限行区或切换移动模式时，不能跳过着陆就宣告完成。
+        if (activeGoal.requiresGround()
+                && !activeGoal.canFinishAt(MinecraftWorldView.liveStops(mc.theWorld), feet, player.onGround)) {
+            currentExecutor = null;
+            input.stopAll(mc);
+            startPathCalculation(mc, feet, activeGoal);
+            return;
         }
         currentExecutor = null;
         activeGoal = null;

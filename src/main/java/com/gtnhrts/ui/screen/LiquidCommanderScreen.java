@@ -12,6 +12,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.FailureLog;
 import com.gtnhrts.api.ui.AiChatLog;
 import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi;
@@ -804,6 +805,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 && CommanderIslandTransition.currentSample().contentAlpha < 0.78);
     }
 
+    public boolean closingCommander() {
+        return closing;
+    }
+
     @Override
     public boolean doesGuiPauseGame() {
         return false;
@@ -1133,14 +1138,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private int pointerX, pointerY;
     int pointerX() { return pointerX; }
     int pointerY() { return pointerY; }
-    private record TaskBar(boolean running, boolean paused, boolean automation, boolean recovery, boolean building,
+    private record TaskBar(boolean running, boolean paused, boolean automation, boolean recovery, boolean reporting, long reportId,
                            int queue, int issues, String target, int done, int total) {}
 
     private TaskBar taskBar() {
         var job = cachedActiveJob;
         boolean running = job != null && job.active;
         return new TaskBar(running, running && job.isPausedOrSuspended(), TaskManager.get().isAutoControlActive(),
-                cachedGlobalStatus.hasRecoverableJob, cachedAutoBuild, cachedQueueEntries.size(), board.faultCount(),
+                cachedGlobalStatus.hasRecoverableJob, RtsConfig.autoReportFailures, FailureLog.lastReport(),
+                cachedQueueEntries.size(), board.faultCount(),
                 running ? job.targetName : "", running ? job.completedStages : 0, running ? job.totalStages : 0);
     }
 
@@ -1489,11 +1495,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (mouse == 0) focusQueue();
             if (mouse == 1) orderMenu();
         });
-        var build = bar.before(count.w() + 3).right(pitch);
-        CommanderBars.button(k, build, Icon.BOLT, t.building ? zhEn("暂停自动建造", "Pause auto-build")
-                : zhEn("开启自动建造", "Enable auto-build"), t.building ? Tone.SELECTED : Tone.PLAIN, this::toggleBuilding);
-        CommanderBars.divider(k, build.move(-gap, 0).left(gap));
-        var stop = build.move(-pitch - gap, 0);
+        var report = bar.before(count.w() + 3).right(pitch);
+        boolean connected = FailureLog.available();
+        String hint = !connected ? zhEn("未配置报错接收地址 · 仅记录到本地", "No report endpoint · Local logs only")
+                : t.reporting ? zhEn("自动报错已开启 · 点击关闭", "Automatic reports on · Click to disable")
+                : zhEn("自动报错已关闭 · 点击开启", "Automatic reports off · Click to enable");
+        if (connected) hint += zhEn("\n故障时向维护者发送本单操作、游戏坐标、背包和机器槽位",
+                "\nFailures send actions, game coordinates, inventory and machine slots to the maintainer");
+        if (t.reportId > 0) hint += zhEn("\n最近报告 #", "\nLast report #") + t.reportId;
+        if (t.reportId < 0) hint += zhEn("\n上次未送达 · 已保留本地日志", "\nLast report failed · Local log retained");
+        CommanderBars.button(k, report, Icon.SEND, hint, connected && t.reporting ? Tone.SELECTED : Tone.PLAIN,
+                connected ? () -> {
+                    FailureLog.setReporting(!t.reporting);
+                    showToast(t.reporting ? zhEn("已关闭自动报错，仅保留本地日志", "Automatic reports off · Local logs only")
+                            : zhEn("已开启自动报错", "Automatic reports enabled"));
+                    refreshView();
+                } : null);
+        CommanderBars.divider(k, report.move(-gap, 0).left(gap));
+        var stop = report.move(-pitch - gap, 0);
         CommanderBars.button(k, stop, Icon.STOP, zhEn("停止所有任务", "Stop all tasks") + "  Shift+" + RtsKeyHandler.stopAllKeyLabel(),
                 Tone.STOP, () -> { showResult(RtsUiApi.get().stopAll(true)); refreshView(); });
         boolean pause = t.running && !t.paused;
@@ -1565,7 +1584,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         // 每帧渲染前推进一次复刻版 MuoniumPlayer 灵动岛至窗口形态过渡时钟
         CommanderIslandTransition.tick(UiScaleFrame.width(), shellX, shellY, shellW, shellH, 20.0);
         if (closing && CommanderIslandTransition.isFinished()) {
-            this.mc.displayGuiScreen(null);
+            if (!HeadlessContainerHelper.transferringOnClose(this.mc)) this.mc.displayGuiScreen(null);
             lastDrawNs = System.nanoTime() - t0;
             return;
         }

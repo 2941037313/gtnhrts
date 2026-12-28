@@ -88,6 +88,16 @@ public final class ProductionPlanner {
                                       ItemKey autoFluidCellKey, BlockPos3 origin,
                                       Consumer<ProductionPlan> onDiagnostic,
                                       BooleanSupplier cancelled) {
+        return planWithPreview(target, count, produceAdditional, initialStock, availableStations, recipeSource,
+                pinnedRecipes, autoFluidCellKey, origin, onDiagnostic, cancelled, Map.of());
+    }
+
+    public static ProductionPlan planWithPreview(ItemKey target, int count, boolean produceAdditional,
+                                      Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations,
+                                      IRecipeSource recipeSource, Map<String, String> pinnedRecipes,
+                                      ItemKey autoFluidCellKey, BlockPos3 origin,
+                                      Consumer<ProductionPlan> onDiagnostic,
+                                      BooleanSupplier cancelled, Map<ItemKey, Integer> recovered) {
         Map<ItemKey, Integer> initialCopy = copyPositiveStock(initialStock);
         if (target == null || count <= 0) {
             ItemKey safeTarget = target != null ? target : ItemKey.of("unknown");
@@ -103,10 +113,12 @@ public final class ProductionPlanner {
         Map<ItemKey, Integer> usable = initialCopy;
         if (!fresh.isEmpty()) {
             usable = new LinkedHashMap<>(initialCopy);
-            usable.keySet().removeIf(item -> {
-                for (var key : fresh) if (item.matches(key)) return true;
-                return false;
+            usable.replaceAll((item, countInStock) -> {
+                for (var key : fresh) if (item.matches(key))
+                    return Math.min(countInStock, recovered.getOrDefault(item, 0));
+                return countInStock;
             });
+            usable.values().removeIf(n -> n <= 0);
         }
         recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, usable);
         boolean manualTree = pinnedRecipes != null && pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY);

@@ -87,10 +87,34 @@ final class DirectPath {
         return null;
     }
 
+    /** 试飞前从已加载地形找落点。悬空几十格时也能直接下降，不用在空中逐层横向搜索。 */
+    private static BlockPos3 groundApproach(IWorldView world, FlightPlan plan, BlockPos3 start, Goals.GroundNear goal) {
+        if (!world.isLoaded(goal.x(), goal.z())) return null;
+        BlockPos3 best = null;
+        double bestDistance = Double.POSITIVE_INFINITY;
+        for (int x = goal.x() - goal.radius(); x <= goal.x() + goal.radius(); x++) {
+            for (int z = goal.z() - goal.radius(); z <= goal.z() + goal.radius(); z++) {
+                if (!goal.isInGoal(x, start.y, z) || !world.isLoaded(x,z)) continue;
+                for (int y = 253; y > 0; y--) {
+                    if (!world.canWalkOn(x,y-1,z) || !goal.canStopAt(world,x,y,z) || !plan.clear(x,y,z)) continue;
+                    var candidate = new BlockPos3(x,y,z);
+                    double distance = candidate.distSq(start);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        best = candidate;
+                    }
+                    if (y <= start.y) break;
+                }
+            }
+        }
+        return best;
+    }
+
     static PathResult fly(IWorldView world, FlightPlan plan, BlockPos3 start, Goal goal,
                            BooleanSupplier cancelled, long startTime) {
         if (plan.mustLand || !plan.clear(start.x,start.y,start.z)) return null;
-        BlockPos3 target = Goals.approach(goal, start);
+        BlockPos3 target = goal instanceof Goals.GroundNear ground
+                ? groundApproach(world, plan, start, ground) : Goals.approach(goal, start);
         if (target == null) return null;
         int dx = target.x - start.x, dz = target.z - start.z;
         int length = Math.max(Math.abs(dx), Math.abs(dz));

@@ -3,6 +3,7 @@ package com.gtnhrts.navigation.world;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.ActionCosts;
 import com.gtnhrts.navigation.pathing.IWorldView;
 import com.gtnhrts.navigation.pathing.MobilityMath;
@@ -138,6 +139,15 @@ public final class MinecraftWorldView implements IWorldView {
 
             public boolean blocksSight(int x, int y, int z) {
                 return solidCube(world.getBlock(x,y,z));
+            }
+
+            public boolean isSafeGround(int x, int y, int z) {
+                if (!InputOverrideHandler.isStandableTile(world,x,y,z) || world.getBlock(x,y-1,z) == Blocks.farmland
+                        || world.getTileEntity(x,y-1,z) instanceof gregtech.api.metatileentity.BaseMetaPipeEntity)
+                    return false;
+                Block feet = world.getBlock(x,y,z);
+                return feet != Blocks.ladder && feet != Blocks.vine && !feet.getMaterial().isLiquid()
+                        && !world.getBlock(x,y+1,z).getMaterial().isLiquid();
             }
         };
     }

@@ -86,6 +86,7 @@ public final class RtsConfig {
     public static boolean uiIslandShowPing = true;
     public static boolean uiIslandShowClock = true;
     public static boolean uiExpandedRail;
+    public static volatile boolean autoReportFailures = true;
     public static boolean uiShowNeiSidebars = true;
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
@@ -317,6 +318,8 @@ public final class RtsConfig {
             uiIslandShowClock = cfg.getBoolean("uiIslandShowClock", "ui", true,
                     "Show real-time clock chip on Dynamic Island status page.");
             uiExpandedRail = cfg.getBoolean("uiExpandedRail", "ui", false, "Show page names in the navigation sidebar.");
+            autoReportFailures = cfg.getBoolean("autoReportFailures", "diagnostics", true,
+                    "On automation failure, send task actions, in-game coordinates, inventory and machine slots to the mod maintainer. Toggle with the footer paper plane.");
             uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
                     "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
             uiShowBuilderNeiSidebars = cfg.getBoolean("uiShowBuilderNeiSidebars", "ui", false,
@@ -413,6 +416,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);
             cfg.get("ui", "uiIslandShowClock", true).set(uiIslandShowClock);
             cfg.get("ui", "uiExpandedRail", false).set(uiExpandedRail);
+            cfg.get("diagnostics", "autoReportFailures", true).set(autoReportFailures);
             cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));

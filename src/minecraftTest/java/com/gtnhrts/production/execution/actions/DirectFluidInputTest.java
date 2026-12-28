@@ -74,6 +74,27 @@ class DirectFluidInputTest {
         }
     }
 
+    @Test void dangerousFilledCellStaysInTheMachineUnlessThereIsASafeAlternative() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var regular = new ItemStack(new Cell(), 4);
+        var insulated = new ItemStack(new Cell());
+        player.setInventorySlotContents(9, regular);
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        java.util.function.Predicate<ItemStack> safe = filled -> {
+            assertEquals(1000, ((Cell) filled.getItem()).getFluid(filled).amount);
+            return filled.getItem() == insulated.getItem();
+        };
+        assertNull(FluidGuiHelper.findCarryableContainer(slots, fluid(1000), Map.of(), null, safe));
+        player.setInventorySlotContents(10, insulated);
+        var result = FluidGuiHelper.findCarryableContainer(slots, fluid(1000), Map.of(), null, safe);
+        assertNotNull(result);
+        assertSame(insulated, result.source().getStack());
+        assertFalse(regular.hasTagCompound());
+        assertEquals(4, regular.stackSize);
+        assertFalse(insulated.hasTagCompound());
+    }
+
     private static ActiveMachineRun runWithEighteen() {
         var key = ItemKey.fluid("water");
         var machine = WorldStation.gtMachine(new BlockPos3(1, 2, 3), "gt.recipe.fluidsolidifier", "test", 1, 1, -1);
@@ -494,7 +515,7 @@ class DirectFluidInputTest {
         assertNotNull(recoverable);
         assertFalse(recoverable.keepSharedRemainder);
 
-        // 非固体限产的固化器遇到会多开工的大定量单元（1000 L 对 18 L 配方）仍必须拒绝。
+        // 允许用完末只普通单元，但必须给其他工序留足同种液体。
         var solidifier = runWithEighteen();
         solidifier.sharedFluidDemand.add("water");
         solidifier.sharedFluidDemandMb.put("water", 18);
@@ -508,6 +529,11 @@ class DirectFluidInputTest {
         player.setInventorySlotContents(9, bigCells);
         player.setInventorySlotContents(10, null);
         player.setInventorySlotContents(11, null);
+        var last = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), solidifier, tank, true);
+        assertNotNull(last);
+        assertTrue(last.finishCell);
+        assertEquals(1, last.maxPourableCount);
+        bigCells.stackSize = 1;
         assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 18, Map.of(), solidifier, tank, true));
         assertNull(FluidGuiHelper.sharedSupplyForWholePour(
                 slots, ItemKey.fluid("water"), 18, Map.of(), solidifier, tank));
