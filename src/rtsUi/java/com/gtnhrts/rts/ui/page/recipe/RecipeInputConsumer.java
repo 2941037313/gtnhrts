@@ -8,6 +8,7 @@ import com.gtnhrts.rts.ui.core.runtime.InputConsumer;
 import com.gtnhrts.rts.ui.core.runtime.InputRouter;
 import java.util.Objects;
 import java.util.function.LongSupplier;
+import org.lwjgl.input.Keyboard;
 
 /**
  * Handles PAGE-owned input only. Never global keys, mouse capture, NEI or IME lifetime. Composing
@@ -53,11 +54,11 @@ public final class RecipeInputConsumer implements InputConsumer {
                 search.onPreedit(event.text(), now);
                 return reply(true, true, false);
             }
-            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == 10) {
+            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == Keyboard.KEY_RETURN) {
                 search.commitComposition();
                 return reply(true, true, false);
             }
-            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == 27 && event.composing()) {
+            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == Keyboard.KEY_ESCAPE && event.composing()) {
                 search.cancelComposition();
                 return reply(true, true, false);
             }
@@ -70,7 +71,8 @@ public final class RecipeInputConsumer implements InputConsumer {
         }
         if (kind == UiInputKind.KEY_DOWN) {
             int key = event.keyCode();
-            if (key == 27) { // Esc: composition, search focus/detail, then parent page/host.
+            // The real P107 host forwards LWJGL Keyboard event codes; never mix AWT VK codes here.
+            if (key == Keyboard.KEY_ESCAPE) { // Esc: composition, search focus/detail, then parent page/host.
                 if (search.cancelComposition()) return reply(true, true, false);
                 if (search.input().focused()) {
                     search.blur();
@@ -85,18 +87,24 @@ public final class RecipeInputConsumer implements InputConsumer {
             }
             if (key == 0) return reply(true, false, false);
             if (state.activeTab() == RecipeTabs.SEARCH && search.input().focused()) {
-                if (key == 10) {
+                if (key == Keyboard.KEY_RETURN) {
                     search.submitNow(now, state);
                     return reply(true, true, true);
                 }
-                if (key == 9 || key == 38 || key == 40) return reply(false, false, false);
-                // Printable keys are consumed by the focused text field as characters, never as
-                // page/NEI/global shortcuts (B/P/K included).
-                if (key >= 32) return reply(true, true, true);
-                return reply(false, false, false);
+                if (key == Keyboard.KEY_TAB || key == Keyboard.KEY_UP || key == Keyboard.KEY_DOWN)
+                    return reply(false, false, false);
+                // The host emits printable input as KEY_DOWN (with ch/text), not CHAR. Insert like
+                // P108 CommandBar so B/P/K and every other printable key belong to the focused field.
+                if ((event.modifiers() & (2 | 4 | 8)) == 0) {
+                    String incoming = event.text().isEmpty()
+                            ? (event.ch() == '\0' ? "" : String.valueOf(event.ch())) : event.text();
+                    if (!incoming.isEmpty() && incoming.charAt(0) >= 32)
+                        search.onTextInput(incoming, now, state);
+                }
+                return reply(true, true, true);
             }
             if (state.activeTab() == RecipeTabs.TREE) {
-                if (key == 10 || key == 32) {
+                if (key == Keyboard.KEY_RETURN || key == Keyboard.KEY_SPACE) {
                     String focusKey = state.focusedNodeKey();
                     if (focusKey == null || focusKey.isBlank()) return reply(true, true, false);
                     RecipeTreeState.Node node = tree.node(focusKey);

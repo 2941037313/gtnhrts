@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import org.lwjgl.input.Keyboard;
 
 /** Incremental tree rows and local expand/focus/collapse handling; the only side effect is commands. */
 public final class RecipeTreeView {
@@ -124,13 +125,13 @@ public final class RecipeTreeView {
         RecipeTreeState.Node node = state.find(current).orElse(null);
         if (node == null) return false;
         switch (keyCode) {
-            case 38 -> { moveFocus(view, -1); return true; } // VK_UP
-            case 40 -> { moveFocus(view, 1); return true; } // VK_DOWN
-            case 33 -> { moveFocus(view, -Math.max(1, rows.size() / 5)); return true; } // PAGE_UP
-            case 34 -> { moveFocus(view, Math.max(1, rows.size() / 5)); return true; } // PAGE_DOWN
-            case 36 -> { view.focusNode(rows.get(0).nodeKey()); return true; } // HOME
-            case 35 -> { view.focusNode(rows.get(rows.size() - 1).nodeKey()); return true; } // END
-            case 37 -> { // LEFT collapses or moves to parent
+            case Keyboard.KEY_UP -> { moveFocus(view, -1); return true; }
+            case Keyboard.KEY_DOWN -> { moveFocus(view, 1); return true; }
+            case Keyboard.KEY_PRIOR -> { moveFocus(view, -Math.max(1, rows.size() / 5)); return true; }
+            case Keyboard.KEY_NEXT -> { moveFocus(view, Math.max(1, rows.size() / 5)); return true; }
+            case Keyboard.KEY_HOME -> { view.focusNode(rows.get(0).nodeKey()); return true; }
+            case Keyboard.KEY_END -> { view.focusNode(rows.get(rows.size() - 1).nodeKey()); return true; }
+            case Keyboard.KEY_LEFT -> { // collapses or moves to parent
                 if (!node.childKeys().isEmpty() && (rootExpanded(view, current) || view.expanded(current))) {
                     view.setExpanded(current, false, true);
                 } else if (node.parentKey() != null && !node.parentKey().isBlank()) {
@@ -139,7 +140,7 @@ public final class RecipeTreeView {
                 }
                 return true;
             }
-            case 39 -> { // RIGHT expands or moves to first child
+            case Keyboard.KEY_RIGHT -> { // expands or moves to first child
                 if (!node.childKeys().isEmpty() && !view.expanded(current) && !rootExpanded(view, current)) {
                     view.setExpanded(current, true, true);
                 } else if (!node.childKeys().isEmpty()) {

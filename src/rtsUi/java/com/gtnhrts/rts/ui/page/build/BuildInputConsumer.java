@@ -10,6 +10,7 @@ import com.gtnhrts.rts.ui.kit.hit.HitRegion;
 import com.gtnhrts.rts.ui.kit.hit.HitTester;
 import java.util.Objects;
 import java.util.Optional;
+import org.lwjgl.input.Keyboard;
 
 /** Page-local input only: hit regions, wheel scroll and page-local Escape/key navigation. */
 public final class BuildInputConsumer implements InputConsumer {
@@ -46,12 +47,13 @@ public final class BuildInputConsumer implements InputConsumer {
         if (event.kind() == UiInputKind.MOUSE_UP) { pressedRegion = ""; return unhandled(false); }
         if (event.kind() == UiInputKind.KEY_DOWN) {
             int key = event.keyCode();
-            if (key == 1) return page.closeDetail() ? handled() : unhandled(false);
-            if (key == 33) { page.scrollBy(-1); return handled(); }
-            if (key == 34) { page.scrollBy(1); return handled(); }
-            if (key == 38) { page.moveSelection(-1); return handled(); }
-            if (key == 40) { page.moveSelection(1); return handled(); }
-            if (key == 28 || key == 57) { page.openSelected(); return handled(); }
+            // P107 host/CommandBar use LWJGL keyboard codes; never mix AWT VK codes.
+            if (key == Keyboard.KEY_ESCAPE) return page.closeDetail() ? handled() : unhandled(false);
+            if (key == Keyboard.KEY_PRIOR) { page.scrollBy(-1); return handled(); }
+            if (key == Keyboard.KEY_NEXT) { page.scrollBy(1); return handled(); }
+            if (key == Keyboard.KEY_UP) { page.moveSelection(-1); return handled(); }
+            if (key == Keyboard.KEY_DOWN) { page.moveSelection(1); return handled(); }
+            if (key == Keyboard.KEY_RETURN || key == Keyboard.KEY_SPACE) { page.openSelected(); return handled(); }
         }
         return unhandled(false);
     }

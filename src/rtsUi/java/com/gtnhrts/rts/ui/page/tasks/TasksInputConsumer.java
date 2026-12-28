@@ -5,6 +5,7 @@ import com.gtnhrts.rts.api.ui.*;
 import com.gtnhrts.rts.ui.core.runtime.*;
 import com.gtnhrts.rts.ui.kit.hit.*;
 import java.util.*;
+import org.lwjgl.input.Keyboard;
 
 /** Page-local click/hover/navigation consumer; never captures global shortcuts or player input. */
 public final class TasksInputConsumer implements InputConsumer {
@@ -40,12 +41,13 @@ public final class TasksInputConsumer implements InputConsumer {
         }
         if (event.kind() == UiInputKind.KEY_DOWN) {
             int key = event.keyCode();
-            if (key == 1) return page.closeDetail() ? handled() : unhandled(false);
-            if (key == 33) { page.scrollBy(-1); return handled(); }
-            if (key == 34) { page.scrollBy(1); return handled(); }
-            if (key == 38) { page.moveSelection(-1); return handled(); }
-            if (key == 40) { page.moveSelection(1); return handled(); }
-            if (key == 28 || key == 57) { page.openSelected(); return handled(); }
+            // P107 host/CommandBar use LWJGL keyboard codes; never mix AWT VK codes.
+            if (key == Keyboard.KEY_ESCAPE) return page.closeDetail() ? handled() : unhandled(false);
+            if (key == Keyboard.KEY_PRIOR) { page.scrollBy(-1); return handled(); }
+            if (key == Keyboard.KEY_NEXT) { page.scrollBy(1); return handled(); }
+            if (key == Keyboard.KEY_UP) { page.moveSelection(-1); return handled(); }
+            if (key == Keyboard.KEY_DOWN) { page.moveSelection(1); return handled(); }
+            if (key == Keyboard.KEY_RETURN || key == Keyboard.KEY_SPACE) { page.openSelected(); return handled(); }
         }
         return unhandled(false);
     }
