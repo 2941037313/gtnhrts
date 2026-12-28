@@ -16,14 +16,7 @@ sourceSets {
         java.srcDir("src/minecraftTest/java")
     }
     named("main") {
-        java.srcDirs("src/main/java", "src/uiCore/java", "src/uiKit/java")
-        java.exclude(
-            "com/gtnhrts/building/topdown/compat/jei/**",
-            "com/gtnhrts/building/topdown/compat/refinedstorage/**",
-            "com/gtnhrts/building/topdown/mixin/RecipeRegistryOverlayTransferMixin.java",
-            "com/gtnhrts/building/topdown/bootstrap/RtsMixinConfigLoader.java",
-            "com/gtnhrts/building/topdown/bootstrap/RtsLateMixinConfigLoader.java",
-        )
+        java.srcDirs("src/main/java")
     }
 }
 
@@ -102,7 +95,7 @@ val r2MixinConfigs = fileTree("src/main/resources") {
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
     from(r2ModuleOutputs)
     manifest {
-        val existing = listOf("mixins.gtnhrts.json", "mixins.rtsbuilding_gtnh_early.json")
+        val existing = listOf("mixins.gtnhrts.rts.json")
         attributes["MixinConfigs"] = (existing + r2MixinConfigs).distinct().joinToString(",")
     }
 }
