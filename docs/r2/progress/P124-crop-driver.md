@@ -70,3 +70,10 @@
   - 定向 `r2Test --tests "com.gtnhrts.rts.test.addons.crops.driver.*" --no-daemon --console=plain` → **BUILD SUCCESSFUL in41s，11 tests / 0 fail / 0 error**（原7+新4全绿）。
   - 最终强制整树 `compileRtsAddonsJava r2Check --rerun-tasks --no-daemon --console=plain` → **BUILD SUCCESSFUL in4m19s**；`rtsPureTest` **320 classes / 1359 tests / 0 fail /0 error /0 skip**（本整改未改pure），`r2Test` **274 classes / 1283 tests /0 fail /0 error /0 skip**（基线1279+新4），合计 **2642/2642 PASSED**；P016/语言/源规则与旧P124纯7/r2旧7全绿。文件hash与验过的镜像一致。
 - **Caveat/范围**：本次解决原§5.5“load后expected=null续写冲突”真实缺口：合法已有run/seedbank reload后可CAS续写；并发更新或损坏仍fail-closed206不覆盖；P009默认empty对legacy fake保持兼容但无真实checksum保障。真实MC/host/任务调度/P122/P123执行链未新增未实机；数据仍仅modules/crops scope，无新持久化格式/版本/迁移；未独立reviewer/未打包/未自行merge/push。
+
+## checksum持久化整改复核合入（2026-12-28，队长山楂）
+
+- 最终clean pkg/P124-current-checksum-fix @ 5a33b583（基07e12ab8；桃酥在 P009 currentChecksum 合31f84a32 后小修），总控复核合入 ewrite-v2 @eebe8340（同一P124包整改，不增包数）。相对基4路径：CropTaskDriver.java、data/CropSeedBankStore.java、既有CropDriverProductionTest.java、本交接；无新文件/无API/build/P009/他包修改。
+- 整改：onStart/seedbank load前后读真实currentChecksum并校验稳定，已有文件load非空，稳定后设expectedRunChecksum/seedbank expected；saveRun/append以expected做CAS，成功才用save返回新checksum更新，失败保留旧值并run-record-save206停不重放；缺文件保持null首写创建；legacy default-empty fake兼容不清expected；损坏走canonical load保留P009 QUARANTINE/block/emit语义且sticky corrupt拒append不再增隔离；真实@TempDir+NIO+固定Clock+KindRegistry+NioStoreFileOps真实DataStoreImpl测试：reload续写run/seedbank、旧writer stale CAS拒且磁盘/current不变、新load刷新后成功、并发raw writer cB使旧driver cA保存206不覆盖、新driver加载cB继续cC、损坏隔离保留字节+一次隔离后拒重复；定向11/11（原7+新4）。
+- 总控fresh镜像 compileRtsAddonsJava r2Check --offline --no-daemon BUILD SUCCESSFUL1m5s：**2671 PASSED/0 FAILED = 纯1380 + r2Test1291**（324纯/275 r2套件bad0；CropDriverProductionTest11全绿；P016全绿；相对P065基2667净增该4个r2真实store测试，无回归）。
+- 接受DONE_WITH_CAVEAT：仅filesystem DataStoreImpl纯/无头验证真实CAS/重载/隔离，真实MC/作物host/任务调度/P122/P123执行链未新接未实机；P009 default empty legacy fake兼容但无真实checksum保障，真实不存在与legacy empty区分承P009；未打包/无独立reviewer仅总控复核。
