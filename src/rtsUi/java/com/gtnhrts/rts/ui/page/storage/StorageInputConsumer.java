@@ -9,6 +9,7 @@ import com.gtnhrts.rts.ui.core.runtime.InputRouter;
 import com.gtnhrts.rts.ui.kit.widget.TextInputModel;
 import java.util.List;
 import java.util.Objects;
+import org.lwjgl.input.Keyboard;
 
 /**
  * PAGE-owned input only. It never registers IME/NEI/global keys or captures the pointer. Focused
@@ -110,14 +111,14 @@ public final class StorageInputConsumer implements InputConsumer {
         }
         if (event.composing() || composing()) {
             if (!focused()) return reply(false, false, false);
-            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == 10) {
+            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == Keyboard.KEY_RETURN) {
                 String committed = model.commitPreedit();
                 model.setComposing(false);
                 if (!committed.isEmpty()) model.insert(committed);
                 syncDraft();
                 return reply(true, true, true);
             }
-            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == 27) {
+            if (kind == UiInputKind.KEY_DOWN && event.keyCode() == Keyboard.KEY_ESCAPE) {
                 model.cancelPreedit();
                 model.setComposing(false);
                 return reply(true, true, true);
@@ -132,36 +133,44 @@ public final class StorageInputConsumer implements InputConsumer {
         if (kind == UiInputKind.KEY_DOWN) {
             int key = event.keyCode();
             if (focused()) {
-                if (key == 27) { blur(); return reply(true, true, false); }
-                if (key == 10) { page.submitFocusedField(); return reply(true, true, true); }
-                if (key == 9) {
+                // Real host key events carry LWJGL Keyboard codes (see P107 McUiScreen/CommandBar).
+                if (key == Keyboard.KEY_ESCAPE) { blur(); return reply(true, true, false); }
+                if (key == Keyboard.KEY_RETURN) { page.submitFocusedField(); return reply(true, true, true); }
+                if (key == Keyboard.KEY_TAB) {
                     int index = CYCLE.indexOf(focused);
                     focus(CYCLE.get((index + 1) % CYCLE.size()));
                     return reply(true, true, true);
                 }
-                if (key == 8) { model.backspace(); syncDraft(); return reply(true, true, true); }
-                if (key == 46) { model.deleteForward(); syncDraft(); return reply(true, true, true); }
-                if (key == 37) { model.moveCaret(-1); return reply(true, true, true); }
-                if (key == 39) { model.moveCaret(1); return reply(true, true, true); }
+                if (key == Keyboard.KEY_BACK) { model.backspace(); syncDraft(); return reply(true, true, true); }
+                if (key == Keyboard.KEY_DELETE) { model.deleteForward(); syncDraft(); return reply(true, true, true); }
+                if (key == Keyboard.KEY_LEFT) { model.moveCaret(-1); return reply(true, true, true); }
+                if (key == Keyboard.KEY_RIGHT) { model.moveCaret(1); return reply(true, true, true); }
                 if (key == 0) return reply(true, true, true);
-                if (key >= 32) {
-                    if (event.ch() != 0) { model.insert(String.valueOf(event.ch())); syncDraft(); }
-                    return reply(true, true, true);
+                // Host printable input arrives as KEY_DOWN with ch/text; never use numeric key
+                // ranges to decide printability (LWJGL letter codes start below 32).
+                if ((event.modifiers() & (2 | 4 | 8)) == 0) {
+                    String incoming = event.text().isEmpty()
+                            ? (event.ch() == '\0' ? "" : String.valueOf(event.ch())) : event.text();
+                    if (!incoming.isEmpty() && incoming.charAt(0) >= 32) {
+                        model.insert(incoming);
+                        syncDraft();
+                    }
                 }
-                return reply(false, false, true);
+                return reply(true, true, true);
             }
-            if (key == 27) return reply(page.popLayer(), true, false);
-            if (key == 9) {
+            if (key == Keyboard.KEY_ESCAPE) return reply(page.popLayer(), true, false);
+            if (key == Keyboard.KEY_TAB) {
                 page.selectTab(page.state().activeTab().next(1));
                 return reply(true, true, false);
             }
-            if (key == 38) return reply(page.moveSelection(-1), true, false);
-            if (key == 40) return reply(page.moveSelection(1), true, false);
-            if (key == 33) return reply(page.moveSelection(-5), true, false);
-            if (key == 34) return reply(page.moveSelection(5), true, false);
-            if (key == 36) return reply(page.moveSelection(Integer.MIN_VALUE), true, false);
-            if (key == 35) return reply(page.moveSelection(Integer.MAX_VALUE), true, false);
-            if (key == 10 || key == 32) return reply(page.activateCurrentSelection(), true, false);
+            if (key == Keyboard.KEY_UP) return reply(page.moveSelection(-1), true, false);
+            if (key == Keyboard.KEY_DOWN) return reply(page.moveSelection(1), true, false);
+            if (key == Keyboard.KEY_PRIOR) return reply(page.moveSelection(-5), true, false);
+            if (key == Keyboard.KEY_NEXT) return reply(page.moveSelection(5), true, false);
+            if (key == Keyboard.KEY_HOME) return reply(page.moveSelection(Integer.MIN_VALUE), true, false);
+            if (key == Keyboard.KEY_END) return reply(page.moveSelection(Integer.MAX_VALUE), true, false);
+            if (key == Keyboard.KEY_RETURN || key == Keyboard.KEY_SPACE)
+                return reply(page.activateCurrentSelection(), true, false);
             return reply(false, false, false);
         }
         if (kind == UiInputKind.CHAR || kind == UiInputKind.TEXT) {

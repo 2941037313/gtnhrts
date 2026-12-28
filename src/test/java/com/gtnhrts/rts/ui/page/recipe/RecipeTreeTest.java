@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.gtnhrts.rts.api.nav.InputOwner;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
 import com.gtnhrts.rts.api.ui.UiInputKind;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 final class RecipeTreeTest {
     @Test
@@ -87,26 +89,55 @@ final class RecipeTreeTest {
         f.actions.observeRevision(f.state, f.state.revision());
         f.state.focusNode("root");
         RecipeInputConsumer input = f.page.input();
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(40, 0), null).handled());
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_DOWN, 0), null).handled());
         assertEquals("child", f.state.focusedNodeKey(), "Down moves local focus to next visible row");
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(38, 0), null).handled());
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_UP, 0), null).handled());
         assertEquals("root", f.state.focusedNodeKey());
         int before = f.commands.size();
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(37, 0), null).handled());
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_LEFT, 0), null).handled());
         assertTrue(f.state.collapsedKeys().contains("root"));
         assertEquals(List.of("root"), f.treeView.rows(f.state).stream().map(RecipeTreeView.Row::nodeKey).toList());
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(39, 0), null).handled());
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_RIGHT, 0), null).handled());
         assertFalse(f.state.collapsedKeys().contains("root"));
         assertEquals(before, f.commands.size(), "expand/collapse/focus never submits business commands");
         assertEquals("", f.state.selectedNodeKey(), "local focus is not optimistic confirmed selection");
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(10, 0), null).handled());
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.PAGE, key(Keyboard.KEY_RETURN, 0), null).handled());
         assertEquals(before + 1, f.commands.size());
         assertEquals(RecipeActions.SELECT, f.commands.get(0).type());
         assertEquals("root", f.commands.get(0).args().get("nodeKey"));
         assertEquals("recipe-root", f.commands.get(0).args().get("recipeKey"));
         f.treeView.confirmSelected(f.state, "root");
         assertEquals("root", f.state.selectedNodeKey());
-        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.WORLD, key(10, 0), null).handled() == false);
+        assertTrue(input.handle(com.gtnhrts.rts.api.nav.InputOwner.WORLD, key(Keyboard.KEY_RETURN, 0), null).handled() == false);
+    }
+
+    @Test
+    void realLwjglHomeEndPageAndSpaceCodesDriveTreeWithoutLetterDShortcut() {
+        RecipeTestFixture f = new RecipeTestFixture();
+        f.loadTree();
+        f.actions.observeRevision(f.state, f.state.revision());
+        f.state.setExpanded("child", true, true);
+        f.state.focusNode("root");
+        RecipeInputConsumer input = f.page.input();
+        assertEquals(List.of("root", "child", "grand"),
+                f.treeView.rows(f.state).stream().map(RecipeTreeView.Row::nodeKey).toList());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_END, 0), null).handled());
+        assertEquals("grand", f.state.focusedNodeKey());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_HOME, 0), null).handled());
+        assertEquals("root", f.state.focusedNodeKey());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_NEXT, 0), null).handled());
+        assertEquals("child", f.state.focusedNodeKey(), "PageDown uses the real LWJGL KEY_NEXT code");
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_PRIOR, 0), null).handled());
+        assertEquals("root", f.state.focusedNodeKey(), "PageUp uses the real LWJGL KEY_PRIOR code");
+        int before = f.commands.size();
+        assertFalse(input.handle(InputOwner.PAGE, key(Keyboard.KEY_D, 'd'), null).handled(),
+                "LWJGL KEY_D (32) is a letter, not an AWT Space shortcut");
+        assertEquals(before, f.commands.size());
+        assertEquals("root", f.state.focusedNodeKey());
+        assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_SPACE, ' '), null).handled());
+        assertEquals(before + 1, f.commands.size(), "real LWJGL KEY_SPACE still activates the focused tree node");
+        assertEquals(RecipeActions.SELECT, f.commands.get(before).type());
+        assertEquals("root", f.commands.get(before).args().get("nodeKey"));
     }
 
     @Test
