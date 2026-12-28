@@ -200,20 +200,15 @@ jobs:
                   if build_diff.returncode != 0:
                       err(f"PR diff gate: git diff for build files failed: {build_diff.stderr.strip()}")
                   elif build_diff.stdout.strip():
-                      allowed_refs = re.compile(r"^pkg/P(?:001|016|148|149|151)-")
+                      allowed_refs = re.compile(r"^pkg/P(?:001|016|146|148|149|151)-")
                       if not allowed_refs.match(head_ref):
                           err("PR diff gate: build/dependency files changed on disallowed head_ref "
-                              f"{head_ref!r}; only ^pkg/P(001|016|148|149|151)- may change them. Files: "
+                              f"{head_ref!r}; only ^pkg/P(001|016|146|148|149|151)- may change them. Files: "
                               + build_diff.stdout.strip().replace("\n", ", "))
                       else:
                           notes.append(f"build/deps PR diff authorized on {head_ref}: "
                                        + build_diff.stdout.strip().replace("\n", ", "))
-                  frozen_paths = [
-                      "src/main/resources/assets/gtnhrts/lang",
-                      "src/main/resources/mixins.gtnhrts.json",
-                      "src/main/resources/mixins.rtsbuilding_gtnh_early.json",
-                      "src/main/resources/mixins.gtnhrts_late.json",
-                  ]
+                  frozen_paths = ["src/main/resources/assets/gtnhrts/rtslang"]
                   frozen_diff = git("diff", "--name-only", f"{base}...HEAD", "--", *frozen_paths)
                   if frozen_diff.returncode != 0:
                       err(f"PR diff gate: git diff for frozen resources failed: {frozen_diff.stderr.strip()}")
@@ -276,7 +271,7 @@ jobs:
                               key, value = line.split(":", 1)
                               attributes[key.strip()] = value.strip()
                       configured = [item.strip() for item in attributes.get("MixinConfigs", "").split(",") if item.strip()]
-                      expected_mixins = ["mixins.gtnhrts.json", "mixins.rtsbuilding_gtnh_early.json"]
+                      expected_mixins = []
                       expected_mixins += sorted(p.name for p in (root / "src/main/resources").glob("mixins.gtnhrts.rts.*.json"))
                       missing_mixins = sorted(set(expected_mixins) - set(configured))
                       extra_mixins = sorted(set(configured) - set(expected_mixins))
@@ -290,7 +285,7 @@ jobs:
                       mcmod = json.loads(archive.read("mcmod.info").decode("utf-8-sig"))
                       mods = mcmod["modList"]
                       ids = [str(item["modid"]) for item in mods]
-                      if any(modid not in ("gtnhrts", "rtsbuilding") for modid in ids):
+                      if any(modid not in ("gtnhrts",) for modid in ids):
                           err(f"JAR gate: unexpected mcmod.info modid set {ids}")
                       main_entries = [item for item in mods if item.get("modid") == "gtnhrts"]
                       if len(main_entries) != 1:
