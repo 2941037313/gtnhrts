@@ -1,118 +1,72 @@
-# GTNH RTS 合成系统开发指南
+# GTNH RTS R2 开发指南
 
-第一次读代码，可以从 [ProductionPlanner.planWithPreview](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 和 [ProductionJob.tick](src/main/java/com/gtnhrts/production/execution/ProductionJob.java) 开始。前者生成生产计划，后者每个游戏刻推进正在执行的任务。计划与界面之间通过 [ProductionPlan](src/main/java/com/gtnhrts/production/recipe/ProductionPlan.java) 和 [RecipeTreeNode](src/main/java/com/gtnhrts/production/recipe/RecipeTreeNode.java) 传递结果。
+> 适用 R2 工程（`rewrite-v2`），不是旧 v0.1 合成系统的开发说明。旧入口/旧类/旧流程已由 P146 清理；历史仅见 git 与 `docs/releases/`。当前仍为待发布工程，实机验收 NO-GO；本指南不把无头测试写成实机通过。
 
-## 跟一笔订单
+## 1. 架构与 source set
 
-假设合成一件工具需要 5 个锭，手头有 5 份矿石和两台相邻的同级熔炉，每批烧制耗时 200 tick。这个例子只讨论工序和数量，燃料由执行时的补料逻辑处理。
+单 Gradle 工程、单 Forge 模组、单 JAR；各 source set 编译期隔离：
 
-1. **选择路线**。队列和手动预览都可以调用 `ProductionPlanner.plan`。若玩家要求库存达到某个数量，已有成品可以抵扣目标。若要求额外生产，已有成品不能直接抵扣本次产量。
-2. **查配方**。[InGameRecipeSource](src/main/java/com/gtnhrts/production/recipe/InGameRecipeSource.java) 用产物索引找到合成工具和冶炼矿石的配方。[RecipeSearch](src/main/java/com/gtnhrts/production/recipe/RecipeSearch.java) 尝试可用路线，扣除本次搜索中的库存。某条路线失败时，`Snapshot.restore` 还原库存、保留工具、冶炼炉流体和已追加的工序。
-3. **安排工序**。搜索成功后，`RecipeSearch.finishPlan` 负责整理工序。[StageDependencies](src/main/java/com/gtnhrts/production/recipe/StageDependencies.java) 记录每批材料来自哪个工序。[StageMerger](src/main/java/com/gtnhrts/production/recipe/StageMerger.java) 合并兼容且互不依赖的工序。[ParallelScheduler](src/main/java/com/gtnhrts/production/recipe/ParallelScheduler.java) 将 5 批矿石分给两台炉子，分别处理 3 批和 2 批。工具合成依赖两台炉子全部完成。
-4. **执行订单**。[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 创建 `ProductionJob` 并调用 `tick`。执行时会再看机器是否被占用、玩家背包能带多少、箱子里能取到多少。具体点击和移动由 [execution/actions](src/main/java/com/gtnhrts/production/execution/actions) 下的动作完成。
-5. **查看缺料**。如果配方链没有算通，[PlanDiagnostics](src/main/java/com/gtnhrts/production/recipe/PlanDiagnostics.java) 汇总当前诊断树上的缺口。不同分支用掉的同一种材料需要相加，可重复使用的同一工具只计一次。界面可以先显示预览，执行前要确认 `ProductionPlan.success`。
+| source set / 目录 | 职责 | 关键边界 |
+|---|---|---|
+| `src/rtsApi` | 冻结 API/值对象/接口（C01–C10） | 仅 JDK；不依赖实现/Forge |
+| `src/rtsCore` | 运行时、数据/存储、任务、配置、迁移、更新等纯逻辑 | 仅 JDK + rtsApi；必要 Gson 2.2.4 兼容 API |
+| `src/rtsAutoCore` / `src/rtsArchCore` / `src/rtsUiCore` / `src/rtsUiKit` | 自动化/建筑/UI 纯核与控件 | 不依赖 MC/Forge/旧代码/业务实现互越界 |
+| `src/rtsAutomation` / `src/rtsArchitect` / `src/rtsUi` / `src/rtsAddons` | MC/宿主适配、动作/采集/UI 页面/可选模块 | 只经 API/核心接缝；不复制纯逻辑 |
+| `src/main/java/com/gtnhrts/forge` | 唯一 Forge 壳/事件/Mixin/网络/配置/平台适配 | 只有 main 可有 `@Mod`/`@SubscribeEvent`/Mixin；`GtnhRtsMod` 只委托 R2 |
+| `src/rtsPureTest` | 纯逻辑/ArchUnit JUnit5 | 无 MC/Forge classpath；P016 守卫 |
+| `src/test/java/com/gtnhrts/rts` | R2 无头集成/契约测试（r2Test） | 含 MC/Forge classpath 但不启动游戏 |
+| `src/rtsBench` | 性能基准入口（r2Bench） | 不计入实机性能证据 |
 
-对应的例子见 [StagePlanningTest](src/test/java/com/gtnhrts/production/recipe/StagePlanningTest.java) 的 `oddBatchSplitPreservesInputsAndWaitsForBothFurnaces`。
+模块通过 `@RtsModuleType`/注册表发现，状态经 `RtsContext` 注入；模块默认与可选项以 [docs/r2/](docs/r2/) 与源码探针为准。**不得从纯模块 import MC/Forge/旧 `com.gtnhrts.*`**；UI 不得依赖业务实现/服务类型；依赖/版本/构建文件仅特定包改，PR CI 有 diff 守卫。
 
-## 按问题找代码
-
-| 遇到的问题 | 从哪里开始 |
-| --- | --- |
-| 工作台、IC2、MineTweaker、AE2 的配方格子读错 | [CraftingRecipeReader](src/main/java/com/gtnhrts/production/recipe/CraftingRecipeReader.java) 负责格子、替代材料和可达性判断需要的输入组 |
-| 熔炉的通配原料或烧炼结果不对 | [FurnaceRecipeReader](src/main/java/com/gtnhrts/production/recipe/FurnaceRecipeReader.java) 建索引并核对实际烧炼结果 |
-| GT 机器的流体、特殊输入或副产物读错 | [GtRecipeReader](src/main/java/com/gtnhrts/production/recipe/GtRecipeReader.java) 读取 GT 配方，[GtIngredientAlternatives](src/main/java/com/gtnhrts/production/recipe/GtIngredientAlternatives.java) 判断槽位允许的替代物 |
-| 该走哪条路线，为什么没有采用固定配方 | [ProductionQueue](src/main/java/com/gtnhrts/production/recipe/ProductionQueue.java) 和 [PinnedRecipeSpec](src/main/java/com/gtnhrts/production/recipe/PinnedRecipeSpec.java) 保存与匹配选择，`RecipeSearch.solve` 从目标开始递归调用 `produce`，根据 [RecipeSelection](src/main/java/com/gtnhrts/production/recipe/RecipeSelection.java) 的规则尝试候选配方 |
-| 并行批次数或输入槽位不对 | [StageMetrics](src/main/java/com/gtnhrts/production/recipe/StageMetrics.java) 计算工时与槽位，`StageMerger` 和 `ParallelScheduler` 使用这些计算结果 |
-| 需要先合成多少空单元 | [FluidCellBootstrap](src/main/java/com/gtnhrts/production/recipe/FluidCellBootstrap.java) 计算尝试数量，`RecipeSearch.prependFluidCellStages` 仅用剩余的初始库存安排前置工序 |
-| 机器被占用、已有管道供液或选择了远处的机器 | [MachineDispatch](src/main/java/com/gtnhrts/production/execution/MachineDispatch.java) 选择可用站点，`ProductionJob.getStandingInputFluidCredits` 按机器分配已有流体 |
-| 中间产物被当成多余物品，或流体重复计入库存 | [JobReservations](src/main/java/com/gtnhrts/production/execution/JobReservations.java) 分别计算全局预留与玩家背包所需预留 |
-| 收料时少带空单元、燃料、工具或水桶 | [StageSupplies](src/main/java/com/gtnhrts/production/execution/StageSupplies.java) 计算补料清单，[FluidContainers](src/main/java/com/gtnhrts/production/execution/FluidContainers.java) 计算取液和排液容器 |
-| 取料超出背包容量，或有半组物品仍无法归仓 | [StorageCapacity](src/main/java/com/gtnhrts/production/execution/StorageCapacity.java) 根据实际容器、堆叠上限和可合并空间计算 |
-| 任务停在某个实际操作 | 从 `ProductionJob.getCurrentStepText` 和当前 `IExecutionStep` 的 `tick` 查起，接着检查对应动作的状态转换 |
-
-## 缺料时怎样选配方
-
-先看 `RecipeSearch.buildDiagnosticTree`，再看 [ShortageRoutes](src/main/java/com/gtnhrts/production/recipe/ShortageRoutes.java) 和 [ShortageInventory](src/main/java/com/gtnhrts/production/recipe/ShortageInventory.java)。例如芯片和外壳各需要一根线，1 个铜锭能拉出 2 根线。假设仓库没有线和铜锭，两条分支合起来只缺 1 个铜锭。第一批的第二根线会标成余料，仓库的实际数量保持不变。
-
-1. **筛选配方**。先过滤成品回收，再应用玩家钉选。自动选择跳过直接循环，对缺货的拆块、压粒和雕刻配方检查来源。若同一条路径再次需要祖先物品，则停止展开该分支。
-2. **试算整单**。每次从原库存出发，按批次扣除现货。可替代材料会尝试不同的使用顺序，让后面只有一种选择的工序也有机会用到现货。工具只预留一次，可复用确定的副产物和批次余量。机器槽位、等级、洁净室和温度条件沿用实际生产的检查。
-3. **比较路线**。先看能否展开、已有机器能否完成、是否需要从更晚阶段的物品反推，再比较缺口总量、缺料种类、消耗的库存、单位产量的用料和工时。相同用料和产率时优先减少炼药锅洗矿。材料沿用 `RecipeStep.materialUnits` 折算，固体按件，普通流体每 144 mB 算一份，水每 10,000 mB 算一份。这里没有物品市场价。
-4. **补料复算**。把清单里的缺口补到库存副本，用选中的配方再调用 `RecipeSearch.solve`。只对无缺机、可展开的前几条路线复算，最多 4 条。遇到循环、超时或无法复现时，界面会提示仍需核实。试算不会创建执行任务，只有真实库存通过求解的订单才能执行。
-
-预览有时间和规模限制。每个分叉通常最多考虑 12 项，整单最多试 48 次，每轮诊断共用 1,024 个节点和约 120 毫秒的预算，其中预留 40 毫秒用于补料复算。补料复算按剩余时间共用 40 至 100 毫秒。后台完整求解失败且预览未核实时，有可达图的订单会再试一轮。有原料可达图时，首次完整展开最多用 1,200 毫秒，超过 600 毫秒就停止继续试其他分叉。同步查询保留原有时间限制。大配方图可能只检查到部分组合。修改排序时，先运行 [ShortagePlanningTest](src/test/java/com/gtnhrts/production/recipe/ShortagePlanningTest.java)，其中有一个小配方图会枚举 343 种库存组合，对照穷举所得的最小缺口。
-
-### 追溯到粗矿和化工原料
-
-[RawMaterials](src/main/java/com/gtnhrts/production/recipe/RawMaterials.java) 根据矿辞、物品注册名和流体名称识别采集物。GT 的 `rawOre*` 和矿石方块可以作为起点，`crushed*`、矿粉、金属锭和合金仍继续向上游找配方。红石等原版掉落物有洗矿路线时也能追到对应的粗矿。GT 把部分正向工序也标成回收。磨矿、金属锭制粉和橡胶条熔化等基础材料转换仍可使用。
-
-化工原料沿实际配方展开，每一步按整批生产并抵扣仓库现货。原油、水等可直接采集的来源不再从废液反推。若原料能从现有材料或被动产线取得，优先利用已有条件。仍可用的钉选按玩家选择处理。
-
-同一张配方表可以做两次正向推导。第一次只放入实际库存，供正式求解使用。第二次另加常见采集物和主世界矿脉中的粗矿，帮助诊断选出有原料来源的分支。两次都按当前机器能力计算。第二次只影响排序，不能由此增加库存、假定缺失的机器已经安装，或断定玩家能进入某个维度。
-
-[RecipeDirection](src/main/java/com/gtnhrts/production/recipe/RecipeDirection.java) 同时过滤已标记和未标记的回收。按机器、产物、实际消耗的材料和矿辞共同判断。例如电弧炉能炼锻铁，但不能回收机器外壳。合金炉里的模具作为工具保留。一个槽位同时接受原料和成品时只移除成品选项。右键列表、缺料预览、执行规划和旧钉选都要通过这道筛选。GT 和 NEI 注册的配方不变。新增规则时，在 [RecoveryRecipeFilterTest](src/test/java/com/gtnhrts/production/recipe/RecoveryRecipeFilterTest.java) 和 [RecipeDirectionTest](src/test/java/com/gtnhrts/production/recipe/RecipeDirectionTest.java) 里同时测试回收和正常生产。
-
-补料验证只开放诊断树选中的工序。[RefillRoutes](src/main/java/com/gtnhrts/production/recipe/RefillRoutes.java) 在当前配方索引中最多记住 16 个目标的配方选择。同一物品分批使用不同工序时，按所需数量优先试各批原来的配方。再次规划会复查目标数量、玩家钉选、机器属性、配方内容及补料数量，再按真实库存试算。验证失败就回到正常搜索。
-
-树上“待采集”显示还要取得的数量，流体按 mB 计。标成“缺中间件”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/production/recipe/RawMaterialTracingTest.java)。
-
-### 流体供给与副产物
-
-[FluidSupply](src/main/java/com/gtnhrts/production/recipe/FluidSupply.java) 判断一道工序能不能作为目标流体的来源。GT 的物品槽和流体槽分别从零编号，做硝石时，蒸汽也可能排在流体槽零。自动合成不能为了蒸汽生产硝石。订单本来需要硝石时，已产出的蒸汽仍能供后续工序使用。投入、返还同一种流体的配方，只有净增加时才能用来生产这种流体。
-
-普通蒸汽和 IC2 蒸汽分开算。库存不足时可以用登记的供汽产线、热力锅炉或流体加热器烧水，也可以提取现有容器中的蒸汽。锅炉的额定产能不能抵扣储罐缺口。可达图按每个蒸汽槽的单批用量初筛，实际求解再按批次数扣料。改动供给来源时，同步检查 GT 配方索引、可达图和缺料树，见 [FluidSupplyTest](src/test/java/com/gtnhrts/production/recipe/FluidSupplyTest.java)。
-
-缺料时，制气优先考虑水和空气，炼油优先考虑原油脱硫和直接裂化。库存已有可用中间体时仍可走更短的加工路线。普通水默认从水源和现成材料取得，手动仍可指定蒸馏等配方。
-
-### 匠魂冶炼炉何时参与自动合成
-
-例如铁砧订单要分两次补做铁锭。每次先用库存，再尝试普通熔炉和 GT 机器等能完成这批需求的路线。即使炉里已有熔融铁，或者浇铸更省矿，自动规划也优先避开匠魂冶炼炉。普通路线无法完成时允许熔化、炉内合金、浇铸台和浇铸盆。玩家钉选的配方仍然优先，匠魂工具站和部件加工台不受这条规则影响。
-
-`RecipeSelection.OrderCost` 比较单步和整条路线。`RecipeSearch.produce` 还会检查当前分支新增的工序，防止工作台配方间接引入可避免的浇铸。`ShortageRoutes` 先保留能做完的方案，再比较匠魂炉的使用情况。补齐缺料后，若旧方案自动选了匠魂炉，会按新库存限时复查。回归场景见 [SmelteryFallbackTest](src/test/java/com/gtnhrts/production/recipe/SmelteryFallbackTest.java)。
-
-### 工业高炉和整单校验
-
-[MultiblockPower](src/main/java/com/gtnhrts/world/MultiblockPower.java) 按坐标合并控制器和结构扫描得到的普通能源仓。单个普通能源仓按 1 A 计算，多个普通仓按平均输入电压乘以工作电流之和计算。两个 32 V、每仓可用 2 A 的普通能源仓可以满足 MV 配方。炉温另行检查，优先读控制器的实际值。仓室、电路和炉温都符合时，自动规划优先尝试工业高炉。某一批原料不足时保留砖高炉作为备选，明确钉选砖高炉也有效。
-
-整单失败时只汇总最终选中树的缺料叶节点。预览全部可做时，用真实库存重新执行求解，必须得到完整工序才能进入队列。复算失败的分支标为“待核实”，不能拿另一路线的失败物品充当本路线的缺口。参见 [MultiblockPowerTest](src/test/java/com/gtnhrts/world/MultiblockPowerTest.java) 和 [IndustrialFurnacePlanningTest](src/test/java/com/gtnhrts/production/recipe/IndustrialFurnacePlanningTest.java)。
-
-## 机器外置物品箱
-
-1. 从 [MachineIoDraft](src/main/java/com/gtnhrts/api/ui/MachineIoDraft.java) 看三点绑定。保存前 `ProductionLineUiApi.saveMachineIo` 在当前世界重读三个方块，检查双箱、重复占用和黑名单。沿用 `SINGLE_MACHINE_PROXY` 存档格式，新绑定不圈住管道沿途的机器。
-2. 规划器仍选机器原生配方。`ProductionJob` 按最终分配的机器坐标查找绑定，派发 [ProductionLineAction](src/main/java/com/gtnhrts/production/execution/actions/ProductionLineAction.java)。首次访问复用收货路线，只记录输出箱内原有数量。补料不刷新这份记录。
-3. [LinePortInventory](src/main/java/com/gtnhrts/production/execution/actions/LinePortInventory.java) 负责槽位与背包读数。物品可能刚放进箱就被抽走，投料按背包减少量确认。收货同时受已投齐的配方批次、箱内新增库存和订单剩余量限制，按背包实收记账。
-4. [PortClickReceipt](src/main/java/com/gtnhrts/production/execution/actions/PortClickReceipt.java) 按连接、窗口和交易号核对箱子点击。漏斗改动源堆导致点击被拒时，先停掉剩余点击，等服务器同步。收货时光标上可能还有旧货，必须退回输出箱。一次开箱的上限由首次读数确定，`MachineIoProgress.OutputWindow` 按背包累计增量去重，新到货留到下次。
-5. [MachineIoProgress](src/main/java/com/gtnhrts/production/lines/MachineIoProgress.java) 决定访问间隔和无进展超时。机器运转、投料和实收会刷新进度。影子模拟器的预测值可以提前触发一次验货，不能直接完成订单。
-
-回归测试用 `--tests "*MachineIo*Test"`。实机检查时在输出箱预留 8 个同种成品，把原料放在第三个仓库箱，下 257 件订单。另试输入箱只空一格、途中暂停再继续、红石暂锁输出漏斗。检查原料只投一遍、输出箱留下 8 件、其他仓储任务不会征用两个端口。
-
-## 改代码时容易踩的坑
-
-- 生产规划需要回溯。新增可变的搜索状态时，检查快照是否应该保存和恢复它。运行中的库存预留则要读取最新的工序完成标记和机器状态。
-- `PlannedStage.dependsOn` 存储工序下标。合并、拆分或重新排序时，同步更新依赖和 `fluidCellBootstrapStageIndex`。检查下游是否仍能等到每个上游产物。
-- GT 电路槽位要区分指定型号、等级占位符和配方明确提供的替代列表。修改替代规则时，同时检查实际配方与可达性图的输入。
-- 玩家背包中的满流体单元可以同时出现在实体物品和虚拟流体快照里。需要保留实体单元时，应从可自由使用的流体数量中扣除对应体积。
-- Forge 监听器由 [ClientEventRegistrar](src/main/java/com/gtnhrts/client/lifecycle/ClientEventRegistrar.java) 发现。Mixin、NEI 和可选模组还有配置文件或反射入口。删除看似没有直接调用的方法前，检查这些入口。
-
-## 发布版本
-
-GitHub 公开版本从标签读取。例如推送 `v0.1.7` 时，[发布流程](.github/workflows/release.yml)读取[该标签的更新说明](docs/releases/v0.1.7.md)，用 `-PrtsPackageVersion=0.1.7` 编译，并校验 JAR 中的 `mcmod.info`。每个新版本的说明放在 `docs/releases/<标签>.md`，比较范围从上一个公开标签开始。
-
-本地运行 [package.ps1](package.ps1) 时，仍按 [VERSION](VERSION) 的四段编号继续递增。公开发布不改动本地打包计数。
-
-## 在本机验证
-
-仓库的 Gradle 守护进程使用 [Java 25](gradle/gradle-daemon-jvm.properties)，项目的 [编译工具链](gradle.properties) 和 [测试进程](addon.gradle) 使用 Java 17。首次运行需要下载构建插件、Minecraft 和模组依赖。
-
-普通单测放在 [src/test/java](src/test/java)。直接使用 Minecraft 物品栈、NBT 的兼容性测试放在 [src/minecraftTest/java](src/minecraftTest/java)。Gradle 的 `test` 任务会运行这两组测试，无需启动游戏。
-
-在 Windows 项目根目录运行以下命令。Linux 和 macOS 可将 `.\gradlew.bat` 换成 `./gradlew`。
+## 2. 构建、测试与常用任务
 
 ```powershell
-.\gradlew.bat test --tests '*ShortagePlanningTest' --tests '*RawMaterialTracingTest'
-.\gradlew.bat test --tests '*StagePlanningTest' --tests '*JobReservationsTest' --tests '*FluidContainersTest'
-.\gradlew.bat test build --no-daemon
+.\gradlew.bat rtsPureTest --console=plain
+.\gradlew.bat r2Test --console=plain
+.\gradlew.bat r2Check --offline --no-daemon --console=plain
+.\gradlew.bat test build --no-daemon --console=plain
+.\gradlew.bat r2Bench --console=plain
 ```
 
-测试报告位于 `build/reports/tests/test/index.html`。对比重构前后结果时，用相同运行环境，按测试类、方法和失败原因逐项核对。配置与本地化检查见 [CI 工作流](.github/workflows/ci.yml)。
+- `rtsPureTest`：六纯模块 + 纯测试 + ArchUnit/源码/语言守卫；**没有 MC**。`r2Test`：R2 包/适配/无头契约；**不启动客户端，不是实机 R 证据**。`r2Check` 依赖两者；整树验证优先 `r2Check --rerun-tasks --offline --no-daemon`（防 UP-TO-DATE）。
+- 验收手册的标准命令/门禁见 [acceptance/README.md](docs/r2/acceptance/README.md) 与 [manual.md](docs/r2/acceptance/manual.md)。注意 `07-验收与发布.md` 中 `r2PureTest` 是笔误，真实任务名是 `rtsPureTest`。
+- 非 ASCII 工程路径可能导致 Gradle argfile/worker 问题：使用纯 ASCII 镜像工作目录运行；**镜像只用于运行，不复制进 git worktree、不把 Gradle 缓存/构建产物提交**。构建/测试不打包、不递增 `VERSION`、不安装；正式打包只在用户明确要求且经 P148/P149 授权时使用 `package.ps1`/operations 文档。
+- 不要用 `--rerun-tasks` 外的 `--no-daemon` 混用旧 daemon 或省略 `--offline` 在有离线缓存时拉网；提交前工作树 clean、仅改本包 §3 写集。
 
-涉及游戏内交互时，建议在测试存档中分别试一下固定 NEI 配方、两台机器并行收料、箱子和无线 AE2 取料、背包接近满载时排液，以及暂停后继续执行。无头测试不能覆盖这些交互的全部细节。
+## 3. 新增模块、页面、命令、配置、语言与数据
+
+- **模块**：在可选/标准注册处声明 `@RtsModuleType`/描述符与默认关闭策略；缺模组 `UNAVAILABLE`、禁用不删数据、恢复不自动开工；测试加纯模块/适配分层断言。
+- **页面**：`CommanderPage`/`PageFrame`/`InputConsumer` 等纯 UI 核心接缝；`PageId`/页面注册由 P108/宿主，页面只读中性视图/白名单 `UiCommand`；核心 UI 不得 import 业务实现、存储/任务/交互服务。
+- **命令/动作**：只新增 R2 命令表/动作类型内的白名单声明；不把 UI `ok=true` 当业务成功；动作须收据/读数确认，不重放未确认；错误码沿用冻结契约，不自行扩全局码表。
+- **配置**：经配置 schema/registry（默认、范围、热更新策略与迁移）；不在代码中硬编码另一套玩家配置或密钥；敏感值只在密钥存储/受保护目录。
+- **语言**：`src/main/resources/assets/gtnhrts/rtslang/{en_US,zh_CN}/<module>.lang` 成对；键前缀必须 `rts.<module>.`（文件名去 `.lang`，如 `core.update`→`rts.core.update.*`、`automation.production.driver`→`rts.automation.production.driver.*`），UTF-8 无 BOM、无空键/空值、文件间无重复；历史 `assets/gtnhrts/lang/**` 不再用于 R2。
+- **数据 codec**：只经 P009 `DataStore`/`StoreHandle`（信封、dataVersion/formatVersion、checksum、严格解码、原子写/备份/失败策略）；不直接 `Files.write` 玩家数据；schema 变更带旧→新迁移；失败保留现场、不覆盖、不把坏数据当空值。
+- **主线程/线程**：外部 IO/HTTP/任务计算走约定后台接缝；游戏/世界/交互和 UI 回调只在 main；诊断 sink/发布只在 main。
+
+## 4. 数据、迁移、诊断、脱敏与性能
+
+- 数据根 `config/gtnhrts/r2/`；旧源只读，不由 R2 自动改写；迁移/回滚规则见 [C09](docs/r2/contracts/C09-数据、作用域与迁移契约.md)、[迁移指南](docs/r2/operations/migration-guide.md)。
+- 诊断事件有界字段、固定原因码/消息键；不打印完整 URL query/密钥/玩家标识/坐标/NBT/异常栈/内部路径；玩家文本用语言键。
+- 身份/权限/预留/收据不本地猜：UNKNOWN/UNCONFIRMED 不落成功；取消不等于失败；不自动降级/重放；处理见各契约与包文档。
+- 性能只以 `r2Bench` 逻辑基准 + 真实游戏实测（P147 S16）为准；无实机时只写未验证，不用墙钟基准冒充验收。严禁新增隐藏线程/静态可变状态/墙钟影响纯逻辑结果。
+
+## 5. 排障入口
+
+| 症状 | 先检查 |
+|---|---|
+| 测试在非 ASCII 路径失败/无法启动 | 用纯 ASCII 镜像（仅源码+必要资源），不把镜像/缓存入 git；重建 test results |
+| 模块不加载/`UNAVAILABLE` | `@RtsModuleType`/注册表、依赖模组探测、配置默认关闭、日志/诊断（脱敏） |
+| 任务卡住/待核对 | 驱动/队列/收据状态（UNCONFIRMED/STALE/UNKNOWN 保留现场，不重放）；用任务/订单 ID 与诊断码定位；不要重复点击或重启重放 |
+| 缺料/规划无解/预算耗尽 | `PlanDiagnostic`/`ShortageProof`/terminal 权威标记；预算 `016`、库存未知 `001` 不报缺料；看任务/规划页诊断而非猜文案 |
+| 旧数据导入失败/数据损坏 | 保留原件与 quarantine；C09 失败策略、P143–P145 报告；不覆盖/不删证 |
+| 找不到 UI/按键无效 | 确认客户端实例/兼容范围、输入焦点/IME、无 UI 兜底命令；实机问题记 P147 手册证据 |
+| 不能确定是否支持 | 查 [support-matrix.md](docs/r2/acceptance/support-matrix.md)；未验证不标支持 |
+
+## 6. 交付与协作
+
+- 每包从最新 `rewrite-v2` 新建 `pkg/Pxxx-*`，仅改包 §3 写集；不改他包/API/build/CI/历史/许可；不自行 merge/push。
+- 提交前运行对应定向测试；涉及整树/共享/发布时强制 fresh `r2Check --rerun-tasks --offline --no-daemon`；记录实际 HEAD、路径数、测试读数。
+- 回执/交接写 `DONE_WITH_CAVEAT`/`BLOCKED`/`NEED_SHARED_CHANGE` 与真实未实机/触碰边界；不得把 fake/recording 写成真实宿主，不得把 L 写成 R，不得伪造 P147/P150 证据。
+- 发布流程、回退与 P147/P149/P150 门禁以 [docs/r2/operations/release-checklist.md](docs/r2/operations/release-checklist.md)、[docs/r2/acceptance/README.md](docs/r2/acceptance/README.md) 与 P148 发布说明为准；`VERSION` 仅受控发布写，普通 PR 不改。
+- 安全/隐私范围见 [C08](docs/r2/contracts/C08-AI、HTTP与扩展模块安全契约.md)、[P150 签核](docs/r2/security/release-signoff.md)；团队/服务端 D01–D07 延期，不预埋协议/数据。

@@ -1,77 +1,46 @@
-# GTNH RTS 2.0 · 完整工程方案与工程包
+# GTNH RTS 2.0 · 最终文档与交付索引
 
-**状态**：规划交付物（只读研究 + 工程说明；未修改实现代码）。  
-**基线**：`56102a5`（v0.1.15.1）。  
-**分支**：`rewrite-v2`（已快进到基线，并只追加 `docs/r2/`）。  
-**交付形式**：一份总方案 + 10 份共享契约 + **144 个有效工程包施工说明书** + 7 个延期候选（`index/deferred.csv`）+ 机器可读索引。每个有效工程施工一个 `pkg/Pxxx-*` 分支、一个 PR。
+> **交付状态（P151 收口）**：R2 源码与工程包已整合为 **144 个有效工程包 + 7 个延期候选**（P134–P140 不在有效交付内）；本包 P151 仅做文档收口，不改实现/测试/发布脚本。**当前仍为未发布/未实机验收状态：`VERSION=0.1.15.1`，`0.2.0.0` 未发布、未打包、未安装、未打标签。** P147 的 S01–S18 实机证据 **0/18 已通过（全部 NOT_RUN）**、10 条发布门禁 PENDING，发布建议 **NO-GO / 未验证**；P150 安全审计为 `DONE_WITH_CAVEAT`、存在未修/未接受 Medium/Low 残余，不是安全认证或发布批准。不得把本索引当作发布许可证。
 
-> 这份包不是“功能愿望清单”。每个包写明：做什么、不做什么、以什么形式、做到什么程度；精确写集；共享类型；状态机/算法；边界表；可复制命令；PR/回执要求。执行者只需本包说明 + 仓库 + 本文件引用的共享契约。
+## 从这里开始
 
-## 从哪里开始读
+| 读者 | 入口 | 内容 |
+|---|---|---|
+| 玩家/使用者 | [README.md](../../README.md) | R2 状态、安装入口、按键入口、模块、数据/回退、已知限制 |
+| 操作手册 | [operations/player-guide.md](operations/player-guide.md)、[migration-guide.md](operations/migration-guide.md) | 玩家按键/数据导入/备份、迁移/回退步骤 |
+| 运维/发布 | [install-uninstall-rollback.md](operations/install-uninstall-rollback.md)、[backup-and-restore.md](operations/backup-and-restore.md)、[release-checklist.md](operations/release-checklist.md) | P149 安装/卸载/备份/恢复/打包门禁（仅手册/静态自测，未真实演练） |
+| 验收与支持 | [acceptance/README.md](acceptance/README.md)、[support-matrix.md](acceptance/support-matrix.md) | P147 场景/证据规则、四态支持矩阵；当前全部实机未验证/NO-GO |
+| 安全 | [security/release-signoff.md](security/release-signoff.md)、[findings.md](security/findings.md)、[checklist.md](security/checklist.md) | P150 审计发现、残余风险、发布限制 |
+| 发布说明 | [docs/releases/v0.2.0.0.md](../../docs/releases/v0.2.0.0.md) | 0.2.0.0 待发布说明（不是发布记录） |
+| 已知限制 | [known-limits.md](known-limits.md) | 未实机/未支持/延期/隐私/性能/危险边界 |
+| 开发者 | [DEVELOPMENT.md](../../DEVELOPMENT.md)、[UI_API_REFERENCE.md](../../UI_API_REFERENCE.md) | source set/构建测试/模块/数据/排障，R2 UI/AI 安全口径 |
+| 设计与契约 | [00-执行摘要.md](00-执行摘要.md) 至 [10-风险与应对.md](10-风险与应对.md) | 产品目标、架构、工具链、契约、数据迁移、验收、基线、ADR、风险 |
+| 工程包 | [packages/](packages/)、[index/packages.csv](index/packages.csv) | 144 份有效包施工/交接说明与机器索引 |
+| 延期候选 | [index/deferred.csv](index/deferred.csv) | 仅 7 个延期候选（团队/服务端），不计入 144 有效包、2.0 能力、验收或发布门禁 |
+| 契约 | [contracts/](contracts/) | C01–C10：任务/仓储/交互/规划/生产/建筑/UI/AI/数据/构建 |
 
-| 顺序 | 文件 | 回答什么 |
-|---:|---|---|
-| 1 | [00-执行摘要.md](00-执行摘要.md) | 这次重写是什么、最重要决定、多少包、先做什么 |
-| 2 | [01-产品目标与设计推理.md](01-产品目标与设计推理.md) | 为什么这样设计；玩家/调用方得到什么；哪些便利需要哪些能力 |
-| 3 | [02-目标架构与模块边界.md](02-目标架构与模块边界.md) | source set、模块、任务/预留/交互/规划/建筑/UI/AI/扩展点边界 |
-| 4 | [03-工程包目录与施工顺序.md](03-工程包目录与施工顺序.md) | 144 个有效包排序、重要度、波次、并行组、前置、完成后状态 |
-| 5 | [04-施工规范、工具链与GitHub协作.md](04-施工规范、工具链与GitHub协作.md) | 执行者必须遵守的路径、工具版本、测试、Git/PR/CI 规则 |
-| 6 | [05-共享契约总览.md](05-共享契约总览.md) | 10 份契约各自冻结什么；跨模块接口与不变量 |
-| 7 | [06-数据、迁移与回退.md](06-数据、迁移与回退.md) | 旧数据怎么读、新数据怎么存、失败/回退怎么办 |
-| 8 | [07-验收与发布.md](07-验收与发布.md) | 18 个验收场景、测试矩阵、性能、发布/回退 |
-| 9 | [08-现状基线与差距.md](08-现状基线与差距.md) | 当前真实能力/死代码/审计校正/缺口 |
-| 10 | [09-决策记录.md](09-决策记录.md) | 已冻结的 19 条 ADR 与理由/代价/否决方案 |
-| 11 | [10-风险与应对.md](10-风险与应对.md) | 最可能翻车的地方与预防/回退 |
-| 施工 | [packages/](packages/) | 每个有效包一份说明：`P001-build-scaffold.md` … `P151-final-docs.md`（P134–P140 为延期候选，不交付） |
-| 契约 | [contracts/](contracts/) | C01…C10：任务、仓储、交互、规划、生产、建筑、UI、AI、数据、构建 |
+## 当前真实状态（不得夸大）
 
-## 关键决定（先看这 12 条）
+- **包与代码**：P151 为最后的文档包；有效包说明 `docs/r2/packages/*.md` = 144，`index/packages.csv` = 144 行有效包，`index/deferred.csv` = 7 行延期候选（P134–P140）；不得删包说明/索引/契约/历史。多个实现包交接为 `DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE`：真实 MC 宿主/UI/网络/世界动作/外部 IO/性能等未实机；具体余缺以各包交接与 [known-limits.md](known-limits.md) 为准。
+- **逻辑验证 vs 实机验收**：无头 `rtsPureTest`/`r2Test`/`test build` 通过只算逻辑 L 证据，**不替代 P147 实机 R**；支持矩阵当前全部“未验证”。没有 PASS_R 记录；不得把逻辑测试通过写成实机支持。
+- **发布/版本**：P148 发布流水线、P149 打包安装脚本/文档已落盘但未经真实发布/打包/安装/回退演练；`VERSION` 保持 `0.1.15.1`，`docs/releases/v0.2.0.0.md` 明确“待发布/未打包”。P151 不改 `VERSION`/发布脚本/发布说明。
+- **P150 安全**：原审计和后续 hardened 记录均保留；Medium/Low 残余、AI 真实接线/审批/取消、真实 JAR/发布尚未证明；不能写“绝对安全/已安全验收”。发布前须按 P147/P149/P150/P148 证据和授权流程关闭门禁。
+- **模块与延期**：标准 automation/architect/ui 与可选 exploration/seed/crops/bees/research/quest/ai/devtools 默认关闭/缺模组降级为设计目标；实机可用性未验证。团队协作/服务端增强（D01–D07，P134–P140）**EXPLICITLY DEFERRED**：未获明确许可不做，不进入 2.0 能力、验收或发布门禁；不开放服务端网络/协议。
+- **文档清理**：旧 v0.1 README/DEVELOPMENT/UI_API_REFERENCE 中旧入口、旧类、旧截图、旧 HTTP/无审批/默认开启等当前时态已移除或标历史；历史 `docs/releases/`、`LICENSE`、致谢、翻译与第三方许可保留。
 
-1. **单 Gradle 工程、单 Forge 模组、单 JAR、多个编译期隔离的 source set**；不做多 JAR/第二 `@Mod`。可选模块在同一 JAR 内默认关闭、按需加载；2.0 不交付独立附属 JAR。
-2. **纯逻辑与 MC 分层**：`rtsApi`/`rtsCore`/`rtsAutoCore`/`rtsArchCore`/`rtsUiCore`/`rtsUiKit` 不依赖 MC；`rtsAutomation`/`rtsArchitect`/`rtsUi`/`rtsAddons` 做适配；`main` 是唯一 Forge 壳（`@Mod`/事件/Mixin/网络/配置）。
-3. **R2 是重写分支的单一路径**：`GtnhRtsMod` 只启动 R2，旧 `ClientProxy`/旧俯视不再初始化；旧源码保留到 W7 清理，但不在 R2 运行路径。
-4. **一个订单系统**：任务持有持久意图；模块的 `TaskDriver` 持有领域计划；core 只调度“同一玩家全局唯一一条世界动作指令”，并统一暂停/急停/恢复/预留/诊断。
-5. **收据是唯一事实**：点击/取料/存料/投料/灌装/放置/拆除都要回执；未确认不重放、不记成功；未来产出不是现货。
-6. **统一预留账本**：库存/工具/供给/输出四类；流体 mB 与容器实体共用账本；动作前重读来源。
-7. **规划纯 Java、有界、确定性、可解释**：自动样板、替代料、整批量子、循环/回收、短缺证明、共享端口、概率/副产物；预览不占实物，提交复算，预算耗尽显示“未算完”。
-8. **建筑纯核 + 原生执行**：蓝图/变换/差异/结构/布线/保护策略纯 Java；放置/拆除/验收走统一指令。**MM 在 2.0 只做只读适配 + 计划映射 + UI 引导 + 结果验收**，不写其 NBT、不调内部包、不模拟右键。
-9. **UI 单 JAR 多后端**：`rtsUiCore`/`rtsUiKit` 纯，`rtsUi` 宿主；`RtsUiBackend` 可切换；无 UI 时核心仍有 `P`/`Shift+P`/`/rts2 stop`/错误提示。
-10. **模块可禁用、数据不丢**：探索/种子/农业/养蜂/研究/任务书/AI/DevTools 默认关闭；缺模组 `UNAVAILABLE` 不影响核心；禁用不删数据。
-11. **AI 安全**：默认关闭、仅 127.0.0.1、token、审批、取消只停未发送动作、脱敏。**团队协作与服务端增强延期**：未获明确许可不做，2.0 保持纯客户端；不开放 P2P 端口、不注册服务端网络/模块。
-12. **版本与数据**：modid 仍 `gtnhrts`；R2 首个正式系列 `0.2.0.0`；新数据在 `config/gtnhrts/r2/`；旧数据只读导入、源文件不动；发布/更新/回退同源。
+## 施工与验证命令
 
-## 144 个有效包 + 7 个延期候选怎么排
+```powershell
+.\gradlew.bat rtsPureTest --console=plain
+.\gradlew.bat r2Test --console=plain
+.\gradlew.bat r2Check --offline --no-daemon --console=plain
+.\gradlew.bat test build --no-daemon --console=plain
+```
 
-- **W0（16）**：构建骨架、API、模块/配置、存储/WAL、诊断、i18n、测试夹具、启动、命令、时钟、架构/CI。
-- **W1（12）**：任务模型、指令、预留、玩家控制、调度、恢复、诊断、任务组、权限、事件、后台计算、模块健康。
-- **W2（21）**：世界快照、物品身份、仓储目录、转移计划/执行、窗口协议、容器适配、AE2/LP、流体、寻路/站位/输入/动作、访问策略、恢复。
-- **W3（29）**：配方/机器读取、结构拓扑、回收过滤、规划核心/批量/流体/概率/成本/预算/诊断、计划服务、队列、机器动作、收料、共享端口、产线、AE2/LP 代工、驱动、匠魂、搜索、收藏、分派。
-- **W4（25）**：蓝图模型/变换/差异/格式/库、结构模板/验收、保护、投影、施工计划/驱动、放置/拆除、捕获、相机/选择、布线规则/路由/执行、全息、MM 只读/引导、施工诊断。
-- **W5（13）**：UI 运行时/主题/控件/宿主、指挥台、任务/合成/仓储/建筑页、覆盖层、扩展页、设置、NEI。
-- **W6（19）**：探索/挖矿、种子、作物、养蜂、神秘时代、谜题、任务书、AI（核心/供应商/HTTP/UI）、DevTools、基准。
-- **W7（9）**：旧数据读取/导入、旧配置/密钥、旧路径清理、验收、版本/发布、打包、安全审计、最终文档。
+- `07-验收与发布.md` 的 `r2PureTest` 是文档笔误，真实任务名 `rtsPureTest`（见 `build.gradle.kts` 与 `acceptance/README.md`）。非 ASCII 路径使用纯 ASCII 镜像；不要把镜像/缓存提交进 worktree。
+- 文档核对：`docs/r2/packages` 应有 144 个 `.md`；`index/deferred.csv` 仅 7 行 P134–P140；下表链接逐项存在；旧承诺关键词只允许出现在历史/延期/迁移说明。
+- 实机验收：仅按 [acceptance/manual.md](acceptance/manual.md) 与 [scenarios.md](acceptance/scenarios.md) 在独立实例执行并回填证据，不伪造；当前 [acceptance/evidence/README.md](acceptance/evidence/README.md) 无真实证据。
 
-P0/P1/P2 与依赖见 [03](03-工程包目录与施工顺序.md)；完整 144 行机器可读索引在 [index/packages.csv](index/packages.csv)。**团队协作与服务端增强（原 P134–P140）**已移入 [index/deferred.csv](index/deferred.csv)：未获明确许可不做，不进入有效包、验收或发布门禁。
+## 文档一致性声明
 
-## 怎么施工
-
-1. 从最新 `rewrite-v2` 拉 `pkg/Pxxx-<slug>`。
-2. 读 `04` + 本包文档 + 它引用的契约；读上下文包；其余不用看。
-3. 只写本包写集；先补测试再实现（或同步）；每个步骤都可验证。
-4. 跑包文档里的 `r2PureTest` / `r2Test` / `r2Check` 命令；涉及实机的按手册记录。
-5. 提 PR 到 `rewrite-v2`；标题 `[Pxxx] ...`；正文含写集、不做什么、命令与结果、实机/未实机、回执。不要自行合并。
-6. 遇到契约缺口、共享文件必改、工具不可用、写集外问题：停工报告，不自行决策/不顺手修。
-
-## 规划阶段已经做的校验
-
-- 144 个有效包 ID 唯一；依赖全部存在；依赖图无环；按波次/ID 得到稳定拓扑顺序；7 个延期候选单列、不参与依赖/验收。
-- 每个包有：模块、重要度、波次、并行组、直接前置、写集根、完成后状态；施工说明书补齐四层边界、类型/契约、算法/边界表、命令、PR/回执。
-- 写集按 source set/包命名空间/资源前缀分配；共享文件（构建、CI、manifest、旧入口）由 P001/P014/P016/P096/P148/P149 等指定单所有者；模块/配置/语言/命令采用“声明 + 发现/注册表”，避免多包改同一清单。
-- 契约与包文档引用同一套 FQCN/路径；API 只依赖 JDK；纯模块不得引用 MC/Forge/旧代码；由 ArchUnit + CI 守住。
-- 实机/未实机、逻辑测试/验证状态在文档中明确区分；不把未验证能力写成已支持。
-
-## 交付物边界
-
-- 本包**不修改**任何 Java/构建/发布脚本，也不安装 JAR。
-- 研究备忘录原稿在 `内部研究备忘录（未纳入交付）`（未纳入交付树）；本包事实已提炼进 08/09/06/07。
-- 旧的初版计划保留在 [GTNH-RTS-2.0-完整重写计划-第一版.txt](../GTNH-RTS-2.0-完整重写计划-第一版.txt) 作为来源；与本文冲突处，以本包 ADR 为准。
+本索引由 P151 更新；`P151` 仅写 8 个文档（README/DEVELOPMENT/UI_API_REFERENCE、known-limits、operations/player-guide、operations/migration-guide、acceptance/support-matrix、docs/r2/README），不改代码/测试/脚本/CI/VERSION/release.yml/package.ps1/验收证据/安全报告/发布说明。任何发布/`VERSION`/实机 GO 结论必须由对应 P147/P148/P149/P150 与总控授权另行给出，本页始终保持如实 NO-GO / 未验证直到证据齐备。
