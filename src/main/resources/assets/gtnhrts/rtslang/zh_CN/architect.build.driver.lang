@@ -1,0 +1,24 @@
+# P090 施工任务驱动（UTF-8，无 BOM）。
+rts.architect.build.driver.title=施工任务驱动
+rts.architect.build.driver.progress.waiting_material=等待施工材料
+rts.architect.build.driver.progress.dispatching=正在派发下一个施工步骤
+rts.architect.build.driver.progress.awaiting_result=等待施工指令结果
+rts.architect.build.driver.progress.step_done=施工步骤回读已验收
+rts.architect.build.driver.progress.accepted=施工验收通过
+rts.architect.build.driver.progress.partial_replanned=已记录部分进度并重算剩余工作
+rts.architect.build.driver.progress.retry_backoff=等待重试施工步骤
+rts.architect.build.driver.progress.resumed=重读世界后施工驱动已恢复
+rts.architect.build.driver.progress.waiting_world=等待世界目标可读
+rts.architect.build.driver.waiting.material=等待材料供给声明或生产
+rts.architect.build.driver.waiting.retry=等待重试退避
+rts.architect.build.driver.waiting.uncertain=等待未确认指令的核对
+rts.architect.build.driver.waiting.chunk-unloaded=等待目标区块加载
+rts.architect.build.driver.failure.rts_bld_015=施工目标维度不一致
+rts.architect.build.driver.failure.rts_bld_016=施工目标区块未加载
+rts.architect.build.driver.failure.rts_bld_017=保护策略拒绝施工目标
+rts.architect.build.driver.failure.rts_bld_018=施工目标保护状态未知
+rts.architect.build.driver.failure.rts_bld_019=施工目标陈旧或配置不一致
+rts.architect.build.driver.failure.rts_bld_032=施工目标受阻或回读失败
+rts.architect.build.driver.failure.rts_bld_033=施工材料不足或生产受阻
+rts.architect.build.driver.failure.rts_bld_034=施工步骤重试耗尽
+rts.architect.build.driver.failure.rts_bld_035=施工工单或计划陈旧或缺失
