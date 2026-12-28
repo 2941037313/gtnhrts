@@ -1,6 +1,7 @@
 package com.gtnhrts.rts.architect.build.diag;
 
 import com.gtnhrts.rts.api.blueprint.GridPos;
+import com.gtnhrts.rts.api.blueprint.ArraySpec;
 import com.gtnhrts.rts.api.blueprint.Severity;
 import com.gtnhrts.rts.api.build.*;
 import java.util.ArrayList;
@@ -38,40 +39,44 @@ public final class BuildAcceptanceVerifier {
         if (!stale) {
             if (!structures.isEmpty()) {
                 FormationState aggregate = FormationState.FORMED;
-                for (StructureSpec spec : structures) {
-                    FormationResult result = null;
-                    try {
-                        if (formationVerifier != null && world != null) {
-                            result = formationVerifier.verify(spec, site, 0, world);
+                int copies = copyCount(plan);
+                if (copies <= 0) {
+                    // An array count outside the validated plan limits is not a single-copy success.
+                    aggregate = FormationState.UNKNOWN;
+                    unknown = true;
+                    all.add(BuildFinding.of("RTS-BLD-014", -1, Optional.empty(), "FORMED", "UNKNOWN",
+                            "formation-copy-limit", ev));
+                } else {
+                    for (StructureSpec spec : structures) {
+                        for (int copyIndex = 0; copyIndex < copies; copyIndex++) {
+                            FormationResult result = verifyCopy(spec, site, copyIndex);
+                            if (result == null) {
+                                aggregate = aggregate == FormationState.INCOMPLETE ? aggregate : FormationState.UNKNOWN;
+                                all.add(BuildFinding.of("RTS-BLD-014", -1, Optional.empty(), "FORMED", "UNKNOWN",
+                                        "formation-verifier-unavailable", ev));
+                                unknown = true;
+                                continue;
+                            }
+                            if (result.state() == FormationState.UNKNOWN) {
+                                aggregate = aggregate == FormationState.INCOMPLETE ? aggregate : FormationState.UNKNOWN;
+                                unknown = true;
+                            } else if (result.state() == FormationState.INCOMPLETE && aggregate == FormationState.FORMED) {
+                                aggregate = FormationState.INCOMPLETE;
+                            }
+                            if (result.state() != FormationState.FORMED && result.issues().isEmpty()) {
+                                String code = result.state() == FormationState.UNKNOWN ? "RTS-BLD-014" : "RTS-BLD-012";
+                                all.add(BuildFinding.of(code, -1, Optional.empty(), "FORMED", result.state().name(),
+                                        "formation-not-formed", ev));
+                            }
+                            for (FormationIssue issue : result.issues()) {
+                                String code = supportedFormationCode(issue.code());
+                                if (code == null) {
+                                    code = "RTS-BLD-014";
+                                }
+                                all.add(BuildFinding.of(code, -1, Optional.of(issue.worldPos()), "FORMED",
+                                        result.state().name(), "formation-issue", ev));
+                            }
                         }
-                    } catch (RuntimeException unavailable) {
-                        result = null;
-                    }
-                    if (result == null) {
-                        aggregate = aggregate == FormationState.INCOMPLETE ? aggregate : FormationState.UNKNOWN;
-                        all.add(BuildFinding.of("RTS-BLD-014", -1, Optional.empty(), "FORMED", "UNKNOWN",
-                                "formation-verifier-unavailable", ev));
-                        unknown = true;
-                        continue;
-                    }
-                    if (result.state() == FormationState.UNKNOWN) {
-                        aggregate = aggregate == FormationState.INCOMPLETE ? aggregate : FormationState.UNKNOWN;
-                        unknown = true;
-                    } else if (result.state() == FormationState.INCOMPLETE && aggregate == FormationState.FORMED) {
-                        aggregate = FormationState.INCOMPLETE;
-                    }
-                    if (result.state() != FormationState.FORMED && result.issues().isEmpty()) {
-                        String code = result.state() == FormationState.UNKNOWN ? "RTS-BLD-014" : "RTS-BLD-012";
-                        all.add(BuildFinding.of(code, -1, Optional.empty(), "FORMED", result.state().name(),
-                                "formation-not-formed", ev));
-                    }
-                    for (FormationIssue issue : result.issues()) {
-                        String code = supportedFormationCode(issue.code());
-                        if (code == null) {
-                            code = "RTS-BLD-014";
-                        }
-                        all.add(BuildFinding.of(code, -1, Optional.of(issue.worldPos()), "FORMED",
-                                result.state().name(), "formation-issue", ev));
                     }
                 }
                 formation = Optional.of(aggregate);
@@ -99,6 +104,28 @@ public final class BuildAcceptanceVerifier {
         else outcome = BuildAcceptanceReport.Outcome.INCOMPLETE;
         return new BuildAcceptanceReport(plan.planId(), plan.planHash(), plan.worldRevision(), site.observedAtTick(),
                 tick, outcome, accepted, progress, formation, findings, evidence);
+    }
+    private FormationResult verifyCopy(StructureSpec spec, BuildSite site, int copyIndex) {
+        if (formationVerifier == null || world == null) return null;
+        try {
+            return formationVerifier.verify(spec, site, copyIndex, world);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+    /**
+     * Number of array copies that must each pass formation read-back. Mirrors P090's copy formula
+     * (counts include copy 0, non-positive counts fold to one) and caps at the validated array
+     * placement limit; an out-of-range descriptor fails closed instead of checking only copy 0.
+     */
+    private static int copyCount(BuildPlan plan) {
+        long copies = 1L;
+        for (int count : new int[]{plan.array().countX(), plan.array().countY(), plan.array().countZ()}) {
+            long axis = Math.max(1, count);
+            if (copies > ArraySpec.MAX_ARRAY_COPIES / axis) return 0;
+            copies *= axis;
+        }
+        return copies <= 0 || copies > ArraySpec.MAX_ARRAY_COPIES ? 0 : (int) copies;
     }
     private static String supportedFormationCode(String raw) {
         if (raw == null) return null;
