@@ -70,6 +70,54 @@ final class StoragePageTest {
     }
 
     @Test
+    void forgeCatalogKeepsLockedControlsInertAndFiltersRealRowsBeforeOpeningDetails() {
+        var fixture = new StorageTestFixture();
+        var page = new StoragePage(fixture.catalogView);
+        var input = page.input();
+        assertFalse(input.focusRenameWorkspace());
+        assertFalse(input.focusListTarget());
+        assertFalse(input.focusPriority());
+        for (Rect b : List.of(new Rect(61, 42, 408, 198), new Rect(86, 44, 552, 270),
+                new Rect(98, 46, 804, 460), new Rect(155, 60, 1116, 600))) {
+            var canvas = browser(page, b);
+            for (var op : canvas.ops()) if (op.text().startsWith("rts.ui.storage.locked."))
+                assertFalse(input.handle(InputOwner.PAGE, click(canvas, op.text()), null).handled());
+            assertEquals(StorageTabs.CATALOG, page.state().activeTab());
+            assertTrue(input.handle(InputOwner.PAGE, click(canvas, "rts.ui.storage.catalog.search"), null).handled());
+            input.handle(InputOwner.PAGE, text("chest", false), null);
+            canvas = browser(page, b);
+            assertFalse(canvas.ops().stream().anyMatch(op -> op.text().equals("storage:drawer")));
+            assertTrue(input.handle(InputOwner.PAGE, click(canvas, "storage:chest"), null).handled());
+            assertTrue(page.state().detailOpen());
+            assertFalse(input.focused());
+            canvas = browser(page, b);
+            assertTrue(canvas.ops().stream().anyMatch(op -> op.text().equals("warehouse")));
+            assertTrue(canvas.ops().stream().anyMatch(op -> op.text().equals("rts.ui.storage.catalog.unknown")));
+            assertTrue(input.handle(InputOwner.PAGE, key(Keyboard.KEY_ESCAPE), null).handled());
+            assertFalse(page.state().detailOpen());
+            input.handle(InputOwner.PAGE, click(browser(page, b), "rts.ui.storage.catalog.clear"), null);
+            assertEquals("", page.state().filter(StorageViewState.FILTER_QUERY));
+            assertFalse(page.actions().anyPending());
+        }
+    }
+
+    private static UiInputEvent click(Canvas2D canvas, String key) {
+        Rect r = canvas.ops().stream().filter(o -> key.equals(o.text())).findFirst().orElseThrow().rect();
+        return new UiInputEvent(UiInputKind.MOUSE_DOWN, 0, '\0', (int) (r.x() + r.w()/2), (int) (r.y() + r.h()/2), 0, 0, 0, false, "");
+    }
+
+    private static Canvas2D browser(StoragePage page, Rect bounds) {
+        var canvas = new Canvas2D();
+        page.render(canvas, new CommanderPage.PageFrame(bounds, theme(), text(), 1));
+        assertTrue(canvas.invalidOps().isEmpty());
+        for (var op : canvas.ops()) {
+            assertInside(bounds, op.rect());
+            if (op.kind() == DrawOp.DrawOpKind.FILL_ROUND_RECT) assertTrue(op.radius() == 5 || op.radius() == 8);
+        }
+        return canvas;
+    }
+
+    @Test
     void renderAllTabsAtNarrowAndWideUsesOnlyThemeTokensAndNeverInvalidatesCanvas() {
         StorageTestFixture f = new StorageTestFixture();
         f.refresh();
@@ -94,7 +142,7 @@ final class StoragePageTest {
                 List<String> texts = canvas.ops().stream().filter(o -> o.kind() == DrawOp.DrawOpKind.TEXT)
                         .map(DrawOp::text).toList();
                 assertTrue(texts.contains(tab.titleKey()));
-                assertTrue(texts.contains("rts.ui.storage.title"));
+                assertFalse(texts.contains("rts.ui.storage.title"), "The shell owns the page title");
             }
         }
         // Policy PASSIVE and line PASSIVE are explicit display facts, not predictions.

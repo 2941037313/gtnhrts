@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 /** Core registry, installer and lifecycle owner for pure client modules. Main-thread single writer. */
 public final class ModuleRegistry {
 
-    private static final Pattern ID_PATTERN = Pattern.compile("[a-z][a-z0-9-]{1,31}");
+    private static final Pattern ID_PATTERN = Pattern.compile("(?=.{2,32}$)[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*");
 
     private final DiagnosticSink diagnostics;
     private final OptionalModProbe optionalMods;
@@ -257,6 +257,10 @@ public final class ModuleRegistry {
         Objects.requireNonNull(id, "id");
         ModuleEntry entry = entries.get(id);
         return entry == null ? Optional.empty() : Optional.of(entry.status());
+    }
+
+    public List<ModuleDescriptor> descriptors() {
+        return entries.values().stream().map(ModuleEntry::descriptor).toList();
     }
 
     public List<ModuleStatus> statuses() {

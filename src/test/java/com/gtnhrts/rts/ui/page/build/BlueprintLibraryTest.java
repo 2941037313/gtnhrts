@@ -101,7 +101,8 @@ final class BlueprintLibraryTest {
         final CommanderShell shell = new CommanderShell();
         final BuildPage page;
         Fx(BuildPage.BuildSource source) { this(source, null); }
-        Fx(BuildPage.BuildSource source, String seededDraft) {
+        Fx(BuildPage.BuildSource source, String seededDraft) { this(source, seededDraft, true); }
+        Fx(BuildPage.BuildSource source, String seededDraft, boolean commands) {
             runtime = new UiRuntime(UiRuntimeConfig.standard(), new SessionView("world", 0, true, new UUID(0, 1),
                     "fixture", false, 1L), null, events::add);
             theme = ThemeStyle.of(new ThemeTokens("test", true, Map.of(), Map.of(ThemeKeys.FONT_SCALE, 1.0d),
@@ -110,7 +111,7 @@ final class BlueprintLibraryTest {
             services = new HostServices(runtime, bridge, theme, TEXT, events::add);
             if (seededDraft != null) runtime.editDraft(BuildPage.PAGE, BuildPage.DRAFT_FIELD, seededDraft, 0L);
             shell.attach(services, runtime.state());
-            page = new BuildPage(source);
+            page = new BuildPage(source, commands);
             assertTrue(shell.register(page));
             assertTrue(shell.navigation().open(BuildPage.PAGE));
         }
@@ -134,7 +135,7 @@ final class BlueprintLibraryTest {
     }
 
     @Test
-    void identityFourInPageTabsLayoutsAndEmptyDraftStateAreHeadless() {
+    void identitySixInPageTabsLayoutsAndEmptyDraftStateAreHeadless() {
         Fx f = new Fx(BuildPage.EMPTY_SOURCE);
         assertEquals(new PageId("build"), f.page.page());
         assertEquals("rts.ui.build.title", f.page.titleKey());
@@ -145,7 +146,8 @@ final class BlueprintLibraryTest {
                 && text.contains("rts.ui.build.tab.wire") && text.contains("rts.ui.build.tab.build"));
         assertTrue(text.contains("rts.ui.build.blueprint.empty"));
         assertTrue(f.page.lastLayout().wide());
-        assertEquals(4, f.page.hitRegions().stream().filter(r -> r.id().startsWith("build:tab:")).count());
+        assertEquals(6, f.page.hitRegions().stream().filter(r -> r.id().startsWith("build:tab:")).count());
+        assertTrue(text.contains("rts.ui.build.tab.demolition") && text.contains("rts.ui.build.tab.navigation"));
         f.scene(900, 600);
         assertTrue(f.page.lastLayout().medium() && !f.page.lastLayout().wide());
         f.scene(640, 480);
@@ -165,6 +167,26 @@ final class BlueprintLibraryTest {
         Fx corrupt = new Fx(BuildPage.EMPTY_SOURCE, "unknown=1\nbad");
         assertTrue(corrupt.page.stateReadOnly());
         assertTrue(sceneText(corrupt.scene(640, 480)).contains("rts.ui.build.state.outcomeUnknown"));
+    }
+
+    @Test
+    void libraryOnlyHostShowsActualSizesAndToolsButDoesNotExposeWorldCommands() {
+        Fx f = new Fx(BlueprintLibraryTest::sampleData, null, false);
+        assertTrue(sceneText(f.scene(480, 270)).contains("3 × 4 × 5"));
+        assertTrue(f.click("build:blueprint-row:bp-2").handled());
+        String detail = sceneText(f.scene(480, 270));
+        assertTrue(detail.contains("decoration") && detail.contains("rts.ui.build.tool.delete"));
+        assertTrue(f.page.hitRegions().stream().noneMatch(r -> r.id().startsWith("build:blueprint-action:")));
+        f.page.activate("build:blueprint-action:delete:bp-2");
+        assertTrue(f.page.lastConfirmationId().isEmpty());
+        assertTrue(f.click("build:back").handled());
+        for (String tab : List.of("projection", "demolition", "navigation", "wire", "build")) {
+            f.scene(480, 270);
+            assertTrue(f.click("build:tab:" + tab).handled());
+            assertTrue(sceneText(f.scene(480, 270)).contains("rts.ui.build.tool."));
+            assertTrue(f.page.hitRegions().stream().allMatch(r -> r.id().startsWith("build:tab:")));
+        }
+        assertEquals(0, f.bus.calls);
     }
 
     @Test

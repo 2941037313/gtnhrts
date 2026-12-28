@@ -39,7 +39,10 @@ public final class McUiScreen extends GuiScreen {
         if (down) event = host.input().keyDown(key, ch, false, ch == '\0' ? "" : String.valueOf(ch), mods);
         else if (key != 0) event = host.input().keyUp(key, ch, false, "", mods);
         else event = null;
-        if (event != null) host.routeInput(event);
+        if (event != null) {
+            var reply = host.routeInput(event);
+            if (down && key == Keyboard.KEY_ESCAPE && !reply.handled() && !reply.stopPropagation()) host.closeScreen();
+        }
     }
     @Override public void handleMouseInput() {
         if (mc == null) return;
@@ -62,7 +65,8 @@ public final class McUiScreen extends GuiScreen {
     public void refreshViewport() { syncViewport(); host.requestRender(); }
     private void syncViewport() {
         if (mc == null) return;
-        double guiScale = currentGuiScale(); double dpr = 1.0d;
+        double guiScale = currentGuiScale();
+        double dpr = HostViewport.commanderDpr(mc.displayWidth, mc.displayHeight, guiScale);
         if (lastFw == mc.displayWidth && lastFh == mc.displayHeight && lastGuiScale == guiScale && lastDpr == dpr) return;
         lastFw = mc.displayWidth; lastFh = mc.displayHeight; lastGuiScale = guiScale; lastDpr = dpr;
         host.updateViewport(mc.displayWidth, mc.displayHeight, guiScale, dpr);

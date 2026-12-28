@@ -1,9 +1,11 @@
 package com.gtnhrts.rts.ui.page.build;
 
-/** Four in-page build tabs; no new PageId values are introduced. */
+/** Build data and local tool panels share one page and one draft. */
 public enum BuildTabs {
     BLUEPRINTS("blueprint", "rts.ui.build.tab.blueprint"),
     PROJECTION("projection", "rts.ui.build.tab.projection"),
+    DEMOLITION("demolition", "rts.ui.build.tab.demolition"),
+    NAVIGATION("navigation", "rts.ui.build.tab.navigation"),
     WIRING("wire", "rts.ui.build.tab.wire"),
     BUILD("build", "rts.ui.build.tab.build");
 

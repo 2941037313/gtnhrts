@@ -43,26 +43,24 @@ public final class DiagnosticsDetailView {
         DiagnosticView view = selected.get();
         double scale = theme.metric(ThemeKeys.FONT_SCALE), y = area.y() + 6.0d, w = Math.max(0.0d, area.w() - 12.0d), lineH = 12.0d * scale + 4.0d;
         List<String> lines = new ArrayList<>();
-        lines.add(view.severity().name() + " " + view.titleKey());
+        lines.add(view.titleKey() + "  " + view.severity().name());
+        lines.add(view.reasonCode());
         if (view.taskId() != null) lines.add(view.taskId());
         for (DiagnosticField field : view.fields()) {
             String value = (view.sensitiveHidden() || field.sensitive()) ? "***" : field.value();
-            lines.add(field.labelKey() + ": " + value);
+            lines.add(field.labelKey() + "  " + value);
         }
         if (view.exportRef() != null && !view.exportRef().isBlank()) lines.add(view.exportRef());
         if (actions != null && !actions.failureMessageKey().isEmpty()) lines.add(actions.failureMessageKey());
         for (String line : lines) {
             if (y + lineH > area.y() + area.h() - 30.0d) break;
-            TextLayout.Result layout = TextLayout.layout(text, line, scale, w, 1, TextAlign.LEFT);
-            canvas.pushTranslate(area.x() + 6.0d, y);
-            canvas.drawText(layout, TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
-            canvas.pop(); y += lineH;
+            canvas.drawText(line, new Rect(area.x() + 6, y, w, lineH), TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
+            y += lineH;
         }
+        if (view.exportRef() == null && view.actions().isEmpty() && area.h() > 26)
+            TasksListView.button(canvas, theme, new Rect(area.x(), area.y() + area.h() - 26, area.w(), 22), "rts.ui.tasks.exportUnavailable", false);
         for (Button b : buttons(area, view, theme, actions)) {
-            canvas.fillRoundRect(b.bounds(), theme.argb(ThemeKeys.BG_PANEL_ALT), theme.metric(ThemeKeys.RADIUS_SM));
-            canvas.strokeRoundRect(b.bounds(), theme.argb(ThemeKeys.BORDER), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)), theme.metric(ThemeKeys.RADIUS_SM));
-            canvas.drawText(b.labelKey(), new Rect(b.bounds().x() + 3.0d, b.bounds().y() + 3.0d, Math.max(0.0d, b.bounds().w() - 6.0d), 16.0d),
-                    TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
+            TasksListView.button(canvas, theme, b.bounds(), b.labelKey(), b.enabled());
         }
     }
 }

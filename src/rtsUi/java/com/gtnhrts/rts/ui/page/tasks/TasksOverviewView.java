@@ -47,16 +47,14 @@ public final class TasksOverviewView {
     static void render(Canvas2D canvas, Rect area, TasksPage.TasksData data, TasksViewState state, ThemeStyle theme, TextMeasurer text) {
         Overview o = compute(data);
         double scale = theme.metric(ThemeKeys.FONT_SCALE), y = area.y() + 8.0d, w = Math.max(0.0d, area.w() - 16.0d);
-        String[] lines = { "rts.ui.tasks.title", "total=" + o.totalTasks(), "blocked=" + o.blocked(), "failed=" + o.failed(),
+        String[] lines = { "rts.ui.tasks.tab.overview", "total=" + o.totalTasks(), "blocked=" + o.blocked(), "failed=" + o.failed(),
                 "pending=" + o.pending(), "running=" + o.running(), "diagnostics=" + o.diagnostics() };
         for (TaskState st : TaskState.values()) if (o.states().getOrDefault(st, 0) > 0) lines = append(lines, st.name() + "=" + o.states().get(st));
         for (BlockCount block : o.topBlocked()) lines = append(lines, block.count() + " " + block.messageKey());
         for (String line : lines) {
             if (y + 18.0d > area.y() + area.h()) break;
-            TextLayout.Result layout = TextLayout.layout(text, line, scale, w, 1, TextAlign.LEFT);
-            canvas.pushTranslate(area.x() + 8.0d, y);
-            canvas.drawText(layout, TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
-            canvas.pop(); y += Math.max(16.0d, layout.height() + 3.0d);
+            canvas.drawText(line, new Rect(area.x() + 8, y, w, 18), TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
+            y += 18;
         }
     }
     private static String[] append(String[] a, String v) { String[] b = Arrays.copyOf(a, a.length + 1); b[a.length] = v; return b; }

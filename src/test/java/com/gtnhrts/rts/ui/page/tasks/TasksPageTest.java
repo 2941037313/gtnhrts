@@ -89,6 +89,9 @@ final class TasksPageTest {
         Fx(TasksPage.TasksData data) { this(data, null); }
         Fx(TasksPage.TasksData data, TasksPage.TasksReadOnlySource source) { this(data, source, null); }
         Fx(TasksPage.TasksData data, TasksPage.TasksReadOnlySource source, String seededDraft) {
+            this(data, source, seededDraft, true);
+        }
+        Fx(TasksPage.TasksData data, TasksPage.TasksReadOnlySource source, String seededDraft, boolean locate) {
             this.data = data;
             runtime = new UiRuntime(UiRuntimeConfig.standard(), new SessionView("world", 0, true, new UUID(0, 1), "fixture", false, 1L), null, events::add);
             theme = ThemeStyle.of(new ThemeTokens("test", true, Map.of(), Map.of(ThemeKeys.FONT_SCALE, 1.0d), false, false));
@@ -96,7 +99,7 @@ final class TasksPageTest {
             services = new HostServices(runtime, bridge, theme, TEXT, events::add);
             if (seededDraft != null) runtime.editDraft(TasksPage.PAGE, TasksPage.DRAFT_FIELD, seededDraft, 0L);
             shell.attach(services, runtime.state());
-            page = new TasksPage(source == null ? () -> this.data : source);
+            page = new TasksPage(source == null ? () -> this.data : source, locate);
             assertTrue(shell.register(page));
             assertTrue(shell.navigation().open(TasksPage.PAGE));
         }
@@ -138,6 +141,31 @@ final class TasksPageTest {
                 "action.resume", "action.cancel", "action.locate", "action.export", "state.pending", "state.outcomeUnknown",
                 "empty.noTasks", "diag.exportFailed", "confirm.cancel").size());
     }
+    @Test
+    void retainedHistoryAndIssuesAreLocalAndUnavailableCommandsAreNotClickable() {
+        Fx f = new Fx(new TasksPage.TasksData(tasks(), List.of(), List.of(), List.of()), null, null, false);
+        String overview = sceneText(f.scene(1280, 720));
+        assertTrue(overview.contains("rts.ui.tasks.recent") && overview.contains("rts.ui.tasks.quick"));
+        assertNull(f.click("tasks:tab:queue"));
+        assertTrue(f.click("tasks:filter:HISTORY").handled());
+        f.scene(640, 480);
+        assertNull(f.click("tasks:row:" + RUN.canonical()));
+        assertNotNull(f.click("tasks:row:" + DONE.canonical()));
+        assertTrue(f.click("tasks:tab:tasks").handled());
+        f.scene(640, 480);
+        assertTrue(f.click("tasks:filter:ISSUES").handled());
+        f.scene(640, 480);
+        assertNull(f.click("tasks:row:" + PAUSED.canonical()));
+        assertTrue(f.click("tasks:row:" + FAILED.canonical()).handled());
+        f.page.activate("tasks:filter:");
+        f.scene(640, 480);
+        assertTrue(f.click("tasks:row:" + RUN.canonical()).handled());
+        assertTrue(sceneText(f.scene(640, 480)).contains("rts.ui.tasks.locateUnavailable"));
+        assertNull(f.click("tasks:action:locate:" + RUN.canonical()));
+        assertTrue(f.click("tasks:back").handled());
+        assertEquals(0, f.bus.calls);
+    }
+
     @Test
     void narrowSelectionOpensFullDetailAndEscReturnsToListAndStateSurvivesReattach() {
         Fx f = new Fx(sampleData());

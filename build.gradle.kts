@@ -94,10 +94,17 @@ val r2MixinConfigs = fileTree("src/main/resources") {
 
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
     from(r2ModuleOutputs)
+    archiveClassifier.set("dev")
     manifest {
         val existing = emptyList<String>()
         attributes["MixinConfigs"] = (existing + r2MixinConfigs).distinct().joinToString(",")
     }
+}
+
+// Daily builds keep MCP names. Only the explicit release task maps Minecraft references
+// to Forge 1.7.10 SRG names; the development archive is not an installable mod.
+tasks.named("assemble") {
+    setDependsOn(listOf("jar", "sourcesJar"))
 }
 
 tasks.register("r2Jar") {
@@ -145,7 +152,10 @@ tasks.register<Test>("r2Test") {
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform()
-    filter { includeTestsMatching("com.gtnhrts.rts.*") }
+    filter {
+        includeTestsMatching("com.gtnhrts.rts.*")
+        includeTestsMatching("com.gtnhrts.forge.ui.RegistrationTest")
+    }
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(17)
     }

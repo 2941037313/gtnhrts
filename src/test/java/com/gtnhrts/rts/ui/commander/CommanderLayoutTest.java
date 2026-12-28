@@ -29,8 +29,15 @@ final class CommanderLayoutTest {
             PageId cur = s[0] >= 720 ? new PageId("settings") : pages.get(7).page();
             CommanderLayout.Layout l = CommanderLayout.compute(v, pages, cur, 0, 1.0d);
             inside(l.header(), s[0], s[1]); inside(l.tabStrip(), s[0], s[1]); inside(l.content(), s[0], s[1]); inside(l.commandBar(), s[0], s[1]); inside(l.footer(), s[0], s[1]);
-            assertTrue(l.header().y() + l.header().h() <= l.tabStrip().y()); assertTrue(l.tabStrip().y() + l.tabStrip().h() <= l.content().y());
-            assertTrue(l.content().y() + l.content().h() <= l.commandBar().y()); assertTrue(l.commandBar().y() + l.commandBar().h() <= l.footer().y());
+            assertTrue(l.header().y() + l.header().h() <= l.tabStrip().y());
+            assertTrue(l.tabStrip().x() + l.tabStrip().w() <= l.content().x());
+            assertTrue(l.content().y() + l.content().h() <= l.footer().y());
+            assertTrue(l.footer().y() <= l.commandBar().y());
+            assertTrue(l.commandBar().y() + l.commandBar().h() <= l.footer().y() + l.footer().h());
+            for (int i = 1; i < l.tabs().size(); i++) {
+                Rect previous = l.tabs().get(i - 1).bounds();
+                assertTrue(previous.y() + previous.h() <= l.tabs().get(i).bounds().y() + .001);
+            }
             assertTrue(l.content().h() >= 40.0d, "content must remain usable at " + s[0]);
             assertTrue(l.tabs().stream().anyMatch(t -> t.page().equals(cur)), "active page must always be visible");
             if (l.mode() == Breakpoints.Mode.NARROW) {

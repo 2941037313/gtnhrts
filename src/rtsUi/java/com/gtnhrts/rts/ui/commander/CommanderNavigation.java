@@ -13,6 +13,7 @@ import java.util.Objects;
 public final class CommanderNavigation {
     public static final PageId HOME = new PageId("home");
     private final UiRuntime runtime; private final CommanderPageRegistry registry; private final CommanderViewState view; private final DiagnosticSink diagnostics;
+    private final java.util.Deque<PageId> forward = new java.util.ArrayDeque<>();
     public CommanderNavigation(UiRuntime runtime, CommanderPageRegistry registry, CommanderViewState view, DiagnosticSink diagnostics) {
         this.runtime = Objects.requireNonNull(runtime); this.registry = Objects.requireNonNull(registry); this.view = Objects.requireNonNull(view); this.diagnostics = Objects.requireNonNull(diagnostics);
     }
@@ -22,10 +23,27 @@ public final class CommanderNavigation {
         PageId target = requested;
         if (target == null || !registry.contains(target)) { if (requested != null) diag(requested.value()); target = HOME; }
         boolean changed = runtime.openPage(target);
+        if (changed) forward.clear();
         PageId now = runtime.navigation().state().current();
         if (now == null || !registry.contains(now)) { runtime.openPage(HOME); now = runtime.navigation().state().current(); }
         view.current(now); return changed;
     }
-    public boolean back() { boolean moved = runtime.back(); PageId now = runtime.navigation().state().current(); if (now == null || !registry.contains(now)) { now = HOME; runtime.openPage(HOME); moved = true; } view.current(now); return moved; }
+    public boolean canBack() { return !runtime.navigation().state().backStack().isEmpty(); }
+    public boolean canForward() { return !forward.isEmpty() && registry.contains(forward.peek()); }
+    public boolean forward() {
+        if (!canForward()) return false;
+        boolean moved = runtime.openPage(forward.pop());
+        view.current(current());
+        return moved;
+    }
+    public boolean back() {
+        PageId previous = current();
+        boolean moved = runtime.back();
+        if (moved && previous != null) forward.push(previous);
+        PageId now = current();
+        if (now == null) { now = HOME; runtime.openPage(HOME); moved = true; }
+        view.current(now);
+        return moved;
+    }
     private void diag(String page) { try { diagnostics.emit(new DiagnosticEvent(0L, 0L, "ui.commander", "RTS-UI-002", Severity.WARN, "rts.ui.commander.command.rejected", "ui-commander", Map.of("page", page), null, null)); } catch (RuntimeException ignored) { } }
 }

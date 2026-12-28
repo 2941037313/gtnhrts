@@ -5,15 +5,81 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.gtnhrts.rts.api.nav.InputOwner;
+import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.SearchItem;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
 import com.gtnhrts.rts.api.ui.UiInputKind;
+import com.gtnhrts.rts.ui.commander.CommanderPage;
+import com.gtnhrts.rts.ui.core.theme.DefaultThemes;
+import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
+import com.gtnhrts.rts.ui.kit.canvas.DrawOp;
+import com.gtnhrts.rts.ui.kit.text.TextMeasurer;
+import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.input.Keyboard;
 
 final class RecipeSearchTest {
+    @Test
+    void forgeTerminalUsesLiveSearchAndNeverActivatesUnavailableActions() {
+        List<String> calls = new ArrayList<>();
+        var page = new RecipePage((query, seq, revision) -> {
+            calls.add(query);
+            return RecipeSearchView.result(RecipeSearchView.SourceStatus.READY, List.of(
+                    new SearchItem("item:iron", "item", List.of("Iron"), "base", "", "", 1),
+                    new SearchItem("fluid:iron", "fluid", List.of("Molten iron"), "base", "", "", 0)), false, revision, seq);
+        });
+        var input = page.input();
+        input.handle(InputOwner.PAGE, RecipeTestFixture.key(Keyboard.KEY_ESCAPE, 0), null);
+        assertFalse(page.searchView().input().focused());
+        var narrow = new Rect(61, 42, 408, 198);
+        var canvas = terminal(page, narrow);
+        assertTrue(input.handle(InputOwner.PAGE, click(canvas, RecipeSearchInput.PLACEHOLDER_KEY), null).handled());
+        assertTrue(page.searchView().input().focused());
+        input.handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.TEXT, 0, '\0', 0, 0, 0, 0, 0, false, "iron"), null);
+        input.handle(InputOwner.PAGE, click(canvas, "rts.ui.recipe.tab.search"), null);
+        assertEquals(List.of("iron"), calls);
+        for (var bounds : List.of(narrow, new Rect(86, 44, 552, 270), new Rect(98, 46, 804, 460), new Rect(155, 60, 1116, 600))) {
+            canvas = terminal(page, bounds);
+            for (var op : canvas.ops()) if (op.text().startsWith("rts.ui.recipe.locked.")) {
+                assertFalse(input.handle(InputOwner.PAGE, click(canvas, op.text()), null).handled());
+            }
+            assertEquals(RecipeTabs.SEARCH, page.state().activeTab());
+        }
+        input.handle(InputOwner.PAGE, click(canvas, "rts.ui.recipe.search.fluid"), null);
+        canvas = terminal(page, narrow);
+        assertTrue(canvas.ops().stream().anyMatch(op -> op.text().equals("Molten iron")));
+        assertFalse(canvas.ops().stream().anyMatch(op -> op.text().equals("Iron")));
+        input.handle(InputOwner.PAGE, click(canvas, "rts.ui.recipe.search.clear"), null);
+        assertEquals("", page.state().queryDraft());
+        assertTrue(page.searchView().items().isEmpty());
+        assertEquals(List.of("iron"), calls);
+    }
+
+    private static UiInputEvent click(Canvas2D canvas, String key) {
+        Rect r = canvas.ops().stream().filter(o -> key.equals(o.text())).findFirst().orElseThrow().rect();
+        return new UiInputEvent(UiInputKind.MOUSE_DOWN, 0, '\0', (int) (r.x() + r.w()/2), (int) (r.y() + r.h()/2), 0, 0, 0, false, "");
+    }
+
+    private static Canvas2D terminal(RecipePage page, Rect b) {
+        var canvas = new Canvas2D();
+        var text = new TextMeasurer() {
+            @Override public double width(String value, double scale) { return value.length() * 6 * scale; }
+            @Override public double lineHeight(double scale) { return 10 * scale; }
+            @Override public double charWidth(int codePoint, double scale) { return 6 * scale; }
+        };
+        page.render(canvas, new CommanderPage.PageFrame(b, ThemeStyle.of(DefaultThemes.defaultTokens()), text, 1));
+        assertTrue(canvas.invalidOps().isEmpty());
+        for (var op : canvas.ops()) {
+            var r = op.rect();
+            assertTrue(r.x() >= b.x() && r.y() >= b.y() && r.x() + r.w() <= b.x() + b.w() + 1e-6
+                    && r.y() + r.h() <= b.y() + b.h() + 1e-6, op.toString());
+            if (op.kind() == DrawOp.DrawOpKind.FILL_ROUND_RECT) assertTrue(op.radius() == 5 || op.radius() == 8);
+        }
+        return canvas;
+    }
+
     @Test
     void debounceUsesInjectedTicksOnlyAndPlainEnterIssuesExactlyOneQuery() {
         RecipeTestFixture f = new RecipeTestFixture();

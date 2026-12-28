@@ -42,6 +42,7 @@ public final class TasksActions {
     }
     public String pendingRequestId(String key) { return key == null ? null : pendingByKey.get(key); }
     public int pendingConfirmationCount() { return confirmations.size(); }
+    void dismiss(String id) { confirmations.remove(id); }
     private void fail(String code, String key) { failureCode = code == null || code.isBlank() ? "RTS-UI-003" : code; failureMessageKey = key == null || key.isBlank() ? "rts.ui.tasks.state.outcomeUnknown" : key; }
     private void clearFailure() { failureCode = ""; failureMessageKey = ""; }
     private boolean readOnlyBlocked() {
@@ -116,7 +117,7 @@ public final class TasksActions {
         submit("task.resume:" + id.canonical(), "task.resume", Map.of("taskId", id.canonical()), null);
     }
     public void locate(TaskId id) {
-        if (readOnlyBlocked()) return;
+        if (readOnlyBlocked() || !page.locateAvailable()) return;
         clearFailure(); refresh();
         if (find(id) == null) { fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return; }
         submit("task.locate:" + id.canonical(), "task.locate", Map.of("taskId", id.canonical()), null);

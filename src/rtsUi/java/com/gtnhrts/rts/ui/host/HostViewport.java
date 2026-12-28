@@ -19,6 +19,13 @@ public final class HostViewport {
         this.sink = Objects.requireNonNull(sink, "sink");
     }
 
+    /** UiScaleFrame's 1280x720 design grid; cancel vanilla's independent GUI scale only once. */
+    public static double commanderDpr(int width, int height, double guiScale) {
+        double ratio = Math.min(width / 1280d, height / 720d);
+        double pixels = ratio < .85 ? Math.max(.65, ratio) : ratio < 1.12 ? 1 : Math.min(2.5, ratio);
+        return pixels / Math.max(1, guiScale);
+    }
+
     /** Rebuild on framebuffer, GUI scale, DPR, fullscreen or font.scale change; same-frame result. */
     public Viewport update(double framebufferW, double framebufferH, double guiScale, double dpr) {
         Viewport next = Viewport.of(framebufferW, framebufferH, guiScale, dpr);

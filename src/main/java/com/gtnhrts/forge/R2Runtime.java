@@ -7,6 +7,10 @@ import com.gtnhrts.forge.platform.ForgeExecutor;
 import com.gtnhrts.forge.platform.ForgeLogSink;
 import com.gtnhrts.forge.platform.ForgeMainThread;
 import com.gtnhrts.forge.platform.ForgeRtsServices;
+import com.gtnhrts.forge.render.ForgeProjectionRenderBridge;
+import com.gtnhrts.forge.ui.UiModule;
+import com.gtnhrts.rts.architect.projection.ProjectionRenderHost;
+import com.gtnhrts.rts.automation.AutomationRuntime;
 import com.gtnhrts.rts.api.config.ConfigService;
 import com.gtnhrts.rts.api.config.ConfigSnapshot;
 import com.gtnhrts.rts.api.core.CommandId;
@@ -243,6 +247,7 @@ public final class R2Runtime {
         provide(services, owner, InstructionHandlerRegistry.class, instructionHandlers);
         provide(services, owner, RtsServices.class, rtsServices);
         provide(services, owner, LogService.class, logService);
+        provide(services, owner, ProjectionRenderHost.class, ForgeProjectionRenderBridge::install);
     }
 
     public ConfigService config() {
@@ -337,8 +342,15 @@ public final class R2Runtime {
         if (minecraft == null || minecraft.thePlayer == null) {
             return;
         }
-        activeCommandBus = newCommandBus(activeBaseScope.player(minecraft.thePlayer.getUniqueID()));
+        ScopeId player = activeBaseScope.player(minecraft.thePlayer.getUniqueID());
+        activeCommandBus = newCommandBus(player);
         playerScopedBus = true;
+        try {
+            moduleRegistry.services().find(AutomationRuntime.class).ifPresent(a -> a.activate(player, worldRevision));
+        } catch (RuntimeException failure) {
+            moduleRegistry.reportRuntimeFailure(new ModuleId("automation"), "RTS-MOD-004", failure);
+        }
+        moduleRegistry.services().find(UiModule.class).ifPresent(ui -> ui.enterWorld(activeScopeKey, worldRevision));
     }
 
     private void ensurePermissionService() {
@@ -406,6 +418,7 @@ public final class R2Runtime {
         if (closed) {
             return;
         }
+        leavePlayerScope();
         String key = scopeKey == null || scopeKey.trim().isEmpty() ? GLOBAL_SCOPE : scopeKey.trim();
         try {
             config.activateScope(key);
@@ -431,11 +444,17 @@ public final class R2Runtime {
         }
     }
 
+    private void leavePlayerScope() {
+        moduleRegistry.services().find(AutomationRuntime.class).ifPresent(AutomationRuntime::deactivate);
+        moduleRegistry.services().find(UiModule.class).ifPresent(UiModule::leaveWorld);
+    }
+
     /** World unload always returns to the global scope. */
     public void onWorldUnload() {
         if (closed) {
             return;
         }
+        leavePlayerScope();
         activeScopeKey = GLOBAL_SCOPE;
         activeBaseScope = null;
         activeCommandBus = globalCommandBus;
@@ -474,6 +493,7 @@ public final class R2Runtime {
             return;
         }
         closed = true;
+        moduleRegistry.stopAll();
         try {
             asyncService.close();
         } catch (RuntimeException failure) {

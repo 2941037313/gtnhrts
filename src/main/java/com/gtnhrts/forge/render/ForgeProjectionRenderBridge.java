@@ -6,7 +6,9 @@ import com.gtnhrts.rts.api.module.RtsContext;
 import com.gtnhrts.rts.api.module.ServiceRegistry;
 import com.gtnhrts.rts.architect.projection.McProjectionRenderSink;
 import com.gtnhrts.rts.architect.projection.ProjectionCamera;
+import com.gtnhrts.rts.architect.projection.ProjectionPreview;
 import com.gtnhrts.rts.architect.projection.ProjectionRenderConfig;
+import com.gtnhrts.rts.architect.projection.ProjectionRenderHost;
 import com.gtnhrts.rts.architect.projection.ProjectionRenderService;
 import com.gtnhrts.rts.architect.projection.ProjectionRenderSource;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -18,12 +20,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.world.WorldEvent;
 
 /**
  * The only Forge render-frame bridge. It forwards a camera snapshot to the pure render service;
  * it never constructs or mutates a projection model, executes a build task, or writes a world.
  */
-public final class ForgeProjectionRenderBridge {
+public final class ForgeProjectionRenderBridge implements ProjectionRenderHost.Registration {
     private final RtsContext context;
     private final ProjectionRenderService service;
     private final DiagnosticSink diagnostics;
@@ -67,6 +70,7 @@ public final class ForgeProjectionRenderBridge {
     }
 
     /** Instance-safe teardown; repeated calls are idempotent. */
+    @Override
     public void uninstall() {
         if (registered) {
             try {
@@ -95,6 +99,13 @@ public final class ForgeProjectionRenderBridge {
             registered = false;
             diagnose("register", failure);
         }
+    }
+
+    @SubscribeEvent
+    public void onWorldUnload(WorldEvent.Unload event) {
+        if (!registered || event == null || event.world == null || !event.world.isRemote) return;
+        context.services().find(ProjectionPreview.class).ifPresent(ProjectionPreview::clear);
+        service.clear();
     }
 
     @SubscribeEvent

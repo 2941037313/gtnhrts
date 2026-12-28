@@ -45,10 +45,30 @@ public final class StoragePage implements CommanderPage {
     private final LongSupplier tick;
     private CommanderPageContext context;
     private StorageActions.Outcome lastOutcome;
+    private Rect tabs;
+    private StorageBrowser browser;
+
+    boolean catalogOnly() { return browser != null; }
+
+    boolean clickBrowser(int x, int y) {
+        return browser != null && browser.click(x, y);
+    }
+
+    boolean clickTab(int x, int y) {
+        if (tabs == null || x < tabs.x() || x >= tabs.x() + tabs.w() || y < tabs.y() || y >= tabs.y() + tabs.h()) return false;
+        inputConsumer.blur();
+        selectTab(StorageTabs.values()[(int) ((x - tabs.x()) * StorageTabs.values().length / tabs.w())]);
+        return true;
+    }
 
     public StoragePage() {
+        this(emptyCatalog());
+    }
+
+    public StoragePage(StorageCatalogView catalog) {
         this(new StorageViewState(), new StorageActions(command -> null, EMPTY_CONFIRM),
-                emptyCatalog(), emptyWorkspaces(), emptyPermissions(), emptyPolicy(), emptyRegions(), emptyLines());
+                catalog, emptyWorkspaces(), emptyPermissions(), emptyPolicy(), emptyRegions(), emptyLines());
+        browser = new StorageBrowser(this);
     }
 
     public StoragePage(StorageViewState state, StorageActions actions, StorageCatalogView catalogView,
@@ -81,6 +101,7 @@ public final class StoragePage implements CommanderPage {
     public void attach(CommanderPageContext next) {
         context = Objects.requireNonNull(next, "context");
         state.attach(new ContextStatePort(next, state));
+        if (catalogOnly()) state.setTab(StorageTabs.CATALOG);
         actions.bind(next::submit, new StorageActions.ConfirmSink() {
             @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) {
                 return next.confirm(request);
@@ -150,7 +171,9 @@ public final class StoragePage implements CommanderPage {
         return false;
     }
 
-    public void selectTab(StorageTabs tab) { state.setTab(tab); }
+    public void selectTab(StorageTabs tab) {
+        if (!catalogOnly() || tab == StorageTabs.CATALOG) state.setTab(tab);
+    }
 
     public boolean canInvoke(String workspaceId, String permissionKey) {
         StorageWorkspaceView.Workspace workspace = workspaceView.find(workspaceId);
@@ -198,9 +221,12 @@ public final class StoragePage implements CommanderPage {
         if (keys.isEmpty()) return false;
         String selected = currentSelected();
         int index = keys.indexOf(selected);
-        int next = index < 0 ? (delta >= 0 ? 0 : keys.size() - 1)
-                : Math.max(0, Math.min(keys.size() - 1, index + Integer.signum(delta)));
+        if (!catalogOnly()) delta = Integer.signum(delta);
+        int next = delta == Integer.MIN_VALUE ? 0 : delta == Integer.MAX_VALUE ? keys.size() - 1
+                : index < 0 ? (delta >= 0 ? 0 : keys.size() - 1)
+                : (int) Math.max(0L, Math.min(keys.size() - 1L, (long) index + delta));
         String key = keys.get(next);
+        boolean keepDrawer = catalogOnly() && state.detailOpen();
         long now = tick.getAsLong();
         switch (state.activeTab()) {
             case CATALOG -> state.select(StorageViewState.SELECT_CATALOG, key, now);
@@ -209,6 +235,7 @@ public final class StoragePage implements CommanderPage {
             case LINE -> state.select(StorageViewState.SELECT_LINE, key, now);
         }
         state.setScrollAnchor(key);
+        if (keepDrawer) state.pushLayer("detail:" + key);
         return true;
     }
 
@@ -258,8 +285,13 @@ public final class StoragePage implements CommanderPage {
         Objects.requireNonNull(canvas, "canvas");
         Objects.requireNonNull(frame, "frame");
         refresh();
+        if (catalogOnly()) {
+            browser.render(canvas, frame);
+            return;
+        }
         StorageLayout.Geometry geometry = StorageLayout.compute(frame.bounds());
-        double radius = Math.max(0.0d, frame.theme().metric(ThemeKeys.RADIUS_SM));
+        tabs = geometry.tabs();
+        double radius = 8;
         double border = Math.max(1.0d, frame.theme().metric(ThemeKeys.BORDER_WIDTH));
         double font = frame.theme().metric(ThemeKeys.FONT_SCALE);
         int panel = frame.theme().argb(ThemeKeys.BG_PANEL);
@@ -270,14 +302,13 @@ public final class StoragePage implements CommanderPage {
         int borderColor = frame.theme().argb(ThemeKeys.BORDER);
         canvas.fillRoundRect(geometry.primary(), panel, radius);
         if (geometry.mode() == StorageLayout.Mode.WIDE_DUAL) canvas.fillRoundRect(geometry.detail(), panelAlt, radius);
-        canvas.strokeRect(geometry.primary(), borderColor, border);
-        drawText(canvas, frame, new Rect(frame.bounds().x(), frame.bounds().y(), frame.bounds().w(),
-                Math.max(1.0d, geometry.tabs().h())), TITLE_KEY, muted, font);
+        canvas.strokeRoundRect(geometry.primary(), borderColor, border, radius);
         for (int i = 0; i < StorageTabs.values().length; i++) {
             StorageTabs tab = StorageTabs.values()[i];
             Rect tabRect = StorageLayout.tabRect(geometry.tabs(), i, StorageTabs.values().length);
-            canvas.fillRect(tabRect, tab == state.activeTab() ? accent : panelAlt);
-            drawText(canvas, frame, tabRect, tab.titleKey(), tab == state.activeTab() ? text : muted, font);
+            canvas.fillRoundRect(tabRect, panelAlt, 5);
+            if (tab == state.activeTab()) canvas.strokeRoundRect(tabRect, accent, border, 5);
+            drawText(canvas, frame, tabRect, tab.titleKey(), tab == state.activeTab() ? accent : muted, font);
         }
         Rect primary = geometry.primary();
         switch (state.activeTab()) {
@@ -479,6 +510,7 @@ public final class StoragePage implements CommanderPage {
     @Override
     public void dispose() {
         inputConsumer.blur();
+        if (browser != null) browser.reset();
         actions.cancelConfirmation();
         state.clearLayers();
         context = null;

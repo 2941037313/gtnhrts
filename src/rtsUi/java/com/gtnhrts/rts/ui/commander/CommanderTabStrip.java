@@ -2,14 +2,11 @@ package com.gtnhrts.rts.ui.commander;
 
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
-import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
-import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
+import com.gtnhrts.rts.ui.kit.text.TextAlign;
 import com.gtnhrts.rts.ui.kit.text.TextMeasurer;
-import com.gtnhrts.rts.ui.kit.text.TextStyle;
-import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
-import java.util.List;
+import static com.gtnhrts.rts.ui.core.theme.ThemeKeys.*;
 
-/** Renders the tabs chosen by CommanderLayout/NarrowWindowPager; no page logic or hardcoded colors. */
+/** ToolShelf navigation. Unavailable routes keep their artwork and translated hover text. */
 public final class CommanderTabStrip {
     private CommanderTabStrip() { }
     public static String ellipsize(String label, TextMeasurer measure, double fontScale, double width) {
@@ -22,23 +19,39 @@ public final class CommanderTabStrip {
         }
         return dots;
     }
-    public static void render(Canvas2D canvas, CommanderLayout.Layout layout, ThemeStyle theme, TextMeasurer text, PageId current) {
-        canvas.fillRect(layout.tabStrip(), theme.argb(ThemeKeys.BG_PANEL));
-        boolean narrow = layout.mode() == Breakpoints.Mode.NARROW;
-        double buttonW = 22.0d;
-        if (narrow) {
-            canvas.fillRect(new Rect(layout.tabStrip().x(), layout.tabStrip().y(), buttonW, layout.tabStrip().h()), theme.argb(ThemeKeys.BG_PANEL_ALT));
-            canvas.fillRect(new Rect(layout.tabStrip().x() + layout.tabStrip().w() - buttonW, layout.tabStrip().y(), buttonW, layout.tabStrip().h()), theme.argb(ThemeKeys.BG_PANEL_ALT));
-            canvas.drawText("<", new Rect(layout.tabStrip().x(), layout.tabStrip().y(), buttonW, layout.tabStrip().h()), TextStyle.of(layout.fontScale(), theme.argb(ThemeKeys.TEXT), false, com.gtnhrts.rts.ui.kit.text.TextAlign.CENTER));
-            canvas.drawText(">", new Rect(layout.tabStrip().x() + layout.tabStrip().w() - buttonW, layout.tabStrip().y(), buttonW, layout.tabStrip().h()), TextStyle.of(layout.fontScale(), theme.argb(ThemeKeys.TEXT), false, com.gtnhrts.rts.ui.kit.text.TextAlign.CENTER));
-        }
-        for (CommanderLayout.Tab tab : layout.tabs()) {
+    static void render(CommanderWidgets k, CommanderLayout.Layout layout, PageId current) {
+        if (layout.pagerIndex() > 0) arrow(k, layout.arrow(false), false);
+        if (layout.pagerIndex() + 1 < layout.pagerCount()) arrow(k, layout.arrow(true), true);
+        for (var tab : layout.tabs()) {
             Rect r = tab.bounds();
-            boolean active = tab.page().equals(current);
-            canvas.fillRect(r, theme.argb(active ? ThemeKeys.BG_PANEL_ALT : ThemeKeys.BG_PANEL));
-            if (active) canvas.strokeRect(r, theme.argb(ThemeKeys.FOCUS), theme.metric(ThemeKeys.BORDER_WIDTH));
-            String label = ellipsize(tab.titleKey(), text, layout.fontScale(), Math.max(0, r.w() - 6));
-            canvas.drawText(label, new Rect(r.x() + 3, r.y(), Math.max(0, r.w() - 6), r.h()), TextStyle.of(layout.fontScale(), theme.argb(active ? ThemeKeys.TEXT : ThemeKeys.TEXT_MUTED), false, com.gtnhrts.rts.ui.kit.text.TextAlign.CENTER));
+            boolean selected = tab.page().equals(current), named = r.w() > 64;
+            String key = tab.page().value();
+            boolean over = k.target(tab.pageIndex() < 0 ? null : "tab:" + key, r, tab.titleKey());
+            String icon = switch (key) {
+                case "home" -> "HOME";
+                case "inventory" -> "STORAGE";
+                case "patterns" -> "PATTERN";
+                case "tree" -> "TREE";
+                case "storage" -> "WORKAREA";
+                case "rts.ui.tools" -> "TOOLBOX";
+                case "tasks" -> "TASK";
+                case "build" -> "BLUEPRINTS";
+                case "recipe" -> "SEARCH";
+                case "settings" -> "SETTINGS";
+                default -> "FOLDER";
+            };
+            if (selected || over) k.canvas.fillRoundRect(new Rect(r.x() + 1, r.y() + 2, r.w() - 2, r.h() - 4),
+                    selected ? k.ink(ACCENT) & 0x00ffffff | 0x30000000 : k.ink(BG_PANEL_ALT), 9);
+            if (selected) k.canvas.fillRoundRect(new Rect(r.x(), r.y() + r.h() * .3, 3, r.h() * .4), k.ink(ACCENT), 1);
+            String ink = selected ? ACCENT : over ? TEXT : TEXT_MUTED;
+            k.icon(icon, named ? new Rect(r.x(), r.y(), 30, r.h()) : r, Math.min(21, r.h() - 6), ink);
+            if (named) k.label(tab.titleKey(), new Rect(r.x() + 31, r.y(), r.w() - 33, r.h()), ink, 1, TextAlign.LEFT);
+            else if (tab.pageIndex() < 0) k.icon("LOCK", new Rect(r.x() + r.w() - 10, r.y() + r.h() - 12, 10, 10), 9, TEXT_MUTED);
         }
+    }
+    private static void arrow(CommanderWidgets k, Rect r, boolean down) {
+        String action = down ? "next" : "prev";
+        boolean over = k.target("pager:" + action, r, "rts.ui.commander.nav." + action);
+        k.icon(down ? "CHEVRON_DOWN" : "CHEVRON_UP", r, 16, over ? ACCENT : TEXT_MUTED);
     }
 }

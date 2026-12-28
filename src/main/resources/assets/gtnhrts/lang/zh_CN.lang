@@ -1,0 +1,9 @@
+key.categories.gtnhrts=GTNH RTS 指挥台
+key.gtnhrts.commander=打开指挥台
+key.gtnhrts.build=打开建造页
+key.gtnhrts.pause=暂停 / 继续（Shift 组合急停）
+gtnhrts.control.AUTO=RTS：已继续
+gtnhrts.control.PAUSED=RTS：已暂停
+gtnhrts.control.STOPPED=RTS：已急停
+gtnhrts.control.PLAYER=RTS：玩家控制中
+gtnhrts.control.WAITING_PLAYER=RTS：等待玩家

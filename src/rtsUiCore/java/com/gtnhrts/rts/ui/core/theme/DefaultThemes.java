@@ -40,6 +40,29 @@ public final class DefaultThemes {
         return LIGHT_TOKENS;
     }
 
+    /** 0.2.0.5 palettes, in C07 semantic order. These are local display choices, not config writes. */
+    public static ThemeTokens nextCommander(String id) {
+        return switch (id) {
+            case "classic" -> new ThemeTokens("stoneborn", true, colors(
+                    0xFF211C19, 0xFF30231D, 0xFF422D1B, 0xFF85623D, 0xFFF8E4BE, 0xFFDEBF91, 0xFFF0BD65,
+                    0xFFFFB291, 0xFFA3DEAE, 0xFFFFCA75, 0xFFFFDA90, 0x99130D08, 0x66F0BD65, 0xFFA5DAD6), METRICS, true, true);
+            case "stoneborn" -> new ThemeTokens("cozy", false, colors(
+                    0xFFBBBCBF, 0xFFD4D4D7, 0xFFE5E4EE, 0xFF777679, 0xFF1C1B21, 0xFF2D2B33, 0xFF40357A,
+                    0xFF781D1B, 0xFF002F24, 0xFF5D3900, 0xFF362E65, 0x66171619, 0x6640357A, 0xFF40357A), METRICS, true, true);
+            case "cozy" -> commander(false);
+            default -> commander(true);
+        };
+    }
+
+    public static ThemeTokens commander(boolean dark) {
+        var palette = dark ? colors(
+                0xFF171B22, 0xFF232933, 0xFF2B323E, 0xFF394352, 0xFFE4E9EF, 0xFF98A3AF, 0xFF4AA3F0,
+                0xFFF18C7D, 0xFF3FD08B, 0xFFFFB240, 0xFF63B0F4, 0x990C0F14, 0x664AA3F0, 0xFF79CFE3)
+                : colors(0xFFEEF1F5, 0xFFFAFBFD, 0xFFE3EFFC, 0xFFBFCBDA, 0xFF1B2736, 0xFF516174, 0xFF0863AF,
+                0xFFA02D24, 0xFF066740, 0xFF814300, 0xFF07589F, 0x660C0F14, 0x660863AF, 0xFF006E92);
+        return new ThemeTokens(dark ? "classic" : "clear", dark, palette, METRICS, true, true);
+    }
+
     public static ThemeDefinition defaultDefinition() {
         return DEFAULT_DEFINITION;
     }

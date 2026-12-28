@@ -10,6 +10,11 @@ import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.SessionView;
 import com.gtnhrts.rts.api.ui.ThemeTokens;
 import com.gtnhrts.rts.api.ui.UiCommand;
+import com.gtnhrts.rts.api.ui.UiInputEvent;
+import com.gtnhrts.rts.api.ui.UiInputKind;
+import com.gtnhrts.rts.core.text.ClasspathTextSource;
+import com.gtnhrts.rts.core.text.TextLocale;
+import com.gtnhrts.rts.core.text.TextService;
 import com.gtnhrts.rts.core.command.CommandBus;
 import com.gtnhrts.rts.ui.core.runtime.UiRuntime;
 import com.gtnhrts.rts.ui.core.runtime.UiRuntimeConfig;
@@ -58,7 +63,7 @@ final class CommanderShellTest {
             services = new HostServices(runtime, commands, theme, TEXT, events::add);
             shell.attach(services, runtime.state());
         }
-        DrawList frame(double w, double h) { return shell.buildScene(new HostSceneBuilder.RenderFrame(Viewport.of(w, h, 1, 1), theme, TEXT, runtime.revisionNumber())); }
+        DrawList frame(double w, double h) { return shell.buildScene(new HostSceneBuilder.RenderFrame(Viewport.of(w, h, 1, 1), services.theme(), TEXT, runtime.revisionNumber())); }
     }
     static final class Dummy implements CommanderPage {
         final PageId id; final int order; boolean throwRender; boolean disposed; CommanderPageContext attached; int renders;
@@ -141,6 +146,58 @@ final class CommanderShellTest {
         var prev = fx.shell.lastHits().regions().stream().filter(r -> r.id().equals("pager:prev")).findFirst().orElseThrow();
         click(fx, (int) (prev.bounds().x() + prev.bounds().w() / 2), (int) (prev.bounds().y() + prev.bounds().h() / 2));
         assertEquals(new PageId("home"), fx.shell.navigation().current()); assertEquals(0, fx.shell.view().pagerIndex());
+    }
+    @Test void originalShelfUsesTheRealRouterAndNeverDispatchesLockedActions() {
+        Fx fx = new Fx();
+        for (String id : List.of("tasks", "recipe", "storage", "build", "settings")) fx.shell.register(new Dummy(id, 0));
+        fx.shell.register(new ToolsPage());
+        var strings = new TextService(new ClasspathTextSource(), fx.events::add);
+        strings.reload();
+        strings.selectLocale(TextLocale.ZH_CN);
+        for (int width : new int[]{480, 640, 1280, 1920}) {
+            var frame = fx.frame(width, width * 9d / 16);
+            assertTrue(frame.ops().stream().anyMatch(op -> op.text().equals("rts.ui.commander.quick")));
+            var blocked = frame.ops().stream().filter(op -> op.iconKey().equals("TREE")).findFirst().orElseThrow().rect();
+            int x = (int) (blocked.x() + blocked.w() / 2), y = (int) (blocked.y() + blocked.h() / 2);
+            assertTrue(fx.shell.hitRegionAt(x, y).isEmpty());
+            fx.runtime.onInput(new UiInputEvent(UiInputKind.MOUSE_MOVE, 0, '\0', x, y, -1, 0, 0, false, ""));
+            assertTrue(fx.frame(width, width * 9d / 16).ops().stream().anyMatch(op -> op.text().equals("rts.ui.commander.tree")));
+            assertEquals("合成树（未开放）", strings.resolve("rts.ui.commander.tree"));
+            click(fx, x, y);
+            assertEquals(CommanderNavigation.HOME, fx.shell.navigation().current());
+        }
+        activate(fx, "menu");
+        var expanded = fx.frame(1280, 720);
+        assertTrue(expanded.ops().stream().anyMatch(o -> o.text().equals("rts.ui.commander.patterns")));
+        activate(fx, "commandBar");
+        assertTrue(fx.shell.commandBar().focused());
+        activate(fx, "tab:rts.ui.tools");
+        assertFalse(fx.shell.commandBar().focused());
+        assertEquals(ToolsPage.ID, fx.shell.navigation().current());
+        var tools = fx.frame(1280, 720);
+        assertTrue(tools.ops().stream().anyMatch(op -> op.text().equals("rts.ui.commander.exploration")));
+        assertEquals("世界探索（未开放）", strings.resolve("rts.ui.commander.exploration"));
+        activate(fx, "blueprints");
+        assertEquals(new PageId("build"), fx.shell.navigation().current());
+        activate(fx, "back");
+        assertEquals(ToolsPage.ID, fx.shell.navigation().current());
+        activate(fx, "forward");
+        assertEquals(new PageId("build"), fx.shell.navigation().current());
+        activate(fx, "theme");
+        assertFalse(fx.services.theme().dark());
+        for (String id : List.of("classic", "stoneborn", "cozy", "clear")) {
+            fx.shell.currentContext().cycleTheme();
+            assertEquals(id, fx.services.theme().id());
+        }
+        assertEquals(0, fx.bus.calls);
+    }
+    private static void activate(Fx fx, String id) {
+        fx.frame(1280, 720);
+        var r = fx.shell.lastHits().regions().stream().filter(v -> v.id().equals(id)).findFirst().orElseThrow().bounds();
+        int x = (int) (r.x() + r.w() / 2), y = (int) (r.y() + r.h() / 2);
+        for (var kind : List.of(UiInputKind.MOUSE_DOWN, UiInputKind.MOUSE_UP)) {
+            assertTrue(fx.runtime.onInput(new UiInputEvent(kind, 0, '\0', x, y, 0, 0, 0, false, "")).handled(), id);
+        }
     }
     private static void click(Fx fx, int x, int y) {
         var owner = com.gtnhrts.rts.api.nav.InputOwner.PAGE;

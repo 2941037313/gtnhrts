@@ -64,6 +64,8 @@ try {
         $_ -like 'com/gtnhrts/*' -and
         $_ -notlike 'com/gtnhrts/rts/*' -and
         $_ -notlike 'com/gtnhrts/forge/*' -and
+        # Gradle injectTags generates this version constant for GtnhRtsMod.
+        $_ -cne 'com/gtnhrts/Tags.class' -and
         $_ -ne 'com/gtnhrts/GtnhRtsMod.class'
     })
     if ($legacyClasses.Count -gt 0) {

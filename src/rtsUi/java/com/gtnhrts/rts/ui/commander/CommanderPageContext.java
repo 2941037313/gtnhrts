@@ -21,7 +21,11 @@ public final class CommanderPageContext {
     public PageId page() { return page; }
     public UiSnapshot snapshot() { return services.runtime().snapshot(); }
     public ThemeStyle theme() { return services.theme(); }
+    public void cycleTheme() {
+        services.setTheme(ThemeStyle.of(com.gtnhrts.rts.ui.core.theme.DefaultThemes.nextCommander(theme().id())));
+    }
     public TextMeasurer text() { return services.text(); }
+    public String translate(String label) { return services.label(label); }
     public PageState pageState() { return services.runtime().pageState().state(page); }
     public Optional<DraftStore.DraftRecord> draft(String fieldId) { return services.runtime().drafts().find(page, Objects.requireNonNull(fieldId)); }
     public DraftStore.DraftRecord editDraft(String fieldId, String content, long tick) { return services.runtime().editDraft(page, fieldId, content, tick); }

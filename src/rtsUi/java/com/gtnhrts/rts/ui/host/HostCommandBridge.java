@@ -28,8 +28,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 public final class HostCommandBridge {
     private final UiRuntime runtime; private final CommandBus bus; private final DiagnosticSink diagnostics;
     private final ConcurrentLinkedQueue<UiResult> incoming = new ConcurrentLinkedQueue<>();
+    private final java.util.Set<String> synchronous;
+    private final UUID session = UUID.randomUUID();
     private long currentTick;
     public HostCommandBridge(UiRuntime runtime, CommandBus bus, DiagnosticSink diagnostics) {
+        this(runtime, bus, diagnostics, java.util.Set.of());
+    }
+    public HostCommandBridge(UiRuntime runtime, CommandBus bus, DiagnosticSink diagnostics, java.util.Set<String> synchronous) {
+        this.synchronous = java.util.Set.copyOf(synchronous);
         this.runtime = Objects.requireNonNull(runtime); this.bus = Objects.requireNonNull(bus); this.diagnostics = Objects.requireNonNull(diagnostics);
     }
     public synchronized long currentTick() { return currentTick; }
@@ -51,15 +57,16 @@ public final class HostCommandBridge {
             CommandResult wire = bus.execute(converted, attributes);
             if (wire == null) throw new IllegalStateException("no command result");
             Map<String, Object> data = new LinkedHashMap<>(); data.putAll(wire.data());
-            // P015 accepted=true is only a pending acknowledgement; asynchronous completion must arrive via acceptResult().
-            result = new UiResult(command.requestId(), wire.accepted(), wire.code(), wire.messageKey(), wire.accepted(), null, data);
+            // Only explicit synchronous commands complete here. Other acknowledgements remain pending.
+            result = new UiResult(command.requestId(), wire.accepted(), wire.code(), wire.messageKey(),
+                    wire.accepted() && !synchronous.contains(command.type()), null, data);
         } catch (RuntimeException failed) {
             result = reject(command.requestId(), "rts.ui.host.inputError");
         }
         runtime.commands().onResult(result, runtime.revisionNumber());
         return result;
     }
-    private static RtsCommand toRts(UiCommand command) {
+    private RtsCommand toRts(UiCommand command) {
         Map<String, String> args = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : command.args().entrySet()) {
             Object value = entry.getValue();
@@ -69,7 +76,7 @@ public final class HostCommandBridge {
         }
         CommandId id;
         try { id = CommandId.parse(command.requestId()); }
-        catch (RuntimeException notUuid) { id = CommandId.of(UUID.nameUUIDFromBytes(("gtnhrts-ui:" + command.requestId()).getBytes(StandardCharsets.UTF_8))); }
+        catch (RuntimeException notUuid) { id = CommandId.of(UUID.nameUUIDFromBytes(("gtnhrts-ui:" + session + ":" + command.requestId()).getBytes(StandardCharsets.UTF_8))); }
         return new RtsCommand(id, command.type(), args, command.origin(), "ui");
     }
     /** Thread-safe handoff of asynchronous results; applied to P104 only on the client tick thread. */

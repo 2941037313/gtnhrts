@@ -9,12 +9,15 @@ import com.gtnhrts.rts.api.ui.OverlayKind;
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
+import com.gtnhrts.rts.api.ui.UiInputKind;
 import com.gtnhrts.rts.api.ui.UiInputReply;
 import com.gtnhrts.rts.api.ui.UiState;
 import com.gtnhrts.rts.ui.core.runtime.PageDescriptor;
 import com.gtnhrts.rts.ui.core.runtime.FocusTarget;
 import com.gtnhrts.rts.ui.core.runtime.UiRuntime;
 import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
+import com.gtnhrts.rts.ui.core.theme.DefaultThemes;
+import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import com.gtnhrts.rts.ui.host.HostSceneBuilder;
 import com.gtnhrts.rts.ui.host.HostServices;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
@@ -28,7 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Function;
+import java.util.function.IntSupplier;
 
 /**
  * Unique P107 HostSceneBuilder provider. It holds only per-instance state and exposes no global
@@ -47,6 +50,17 @@ public final class CommanderShell implements HostSceneBuilder {
     private boolean attached, disposed;
     private HitTester lastHits = new HitTester(); private CommanderLayout.Layout lastLayout; private boolean commandLayerPushed;
     private String hoverRegion = "", pressedRegion = "";
+    private double pointerX = -1, pointerY = -1;
+    private boolean expandedRail;
+    private Runnable focusSearch = () -> {}, showLibrary = () -> {}, showTasks = () -> {};
+    private IntSupplier activeTasks = () -> 0;
+    private int taskCount;
+    public void shortcuts(Runnable search, Runnable library, Runnable allTasks, IntSupplier tasks) {
+        focusSearch = Objects.requireNonNull(search);
+        showLibrary = Objects.requireNonNull(library);
+        showTasks = Objects.requireNonNull(allTasks);
+        activeTasks = Objects.requireNonNull(tasks);
+    }
     public CommanderShell() { }
     public CommanderPageRegistry registry() { return registry; }
     public CommanderViewState view() { return view; }
@@ -68,7 +82,14 @@ public final class CommanderShell implements HostSceneBuilder {
         CommandBar bar = new CommandBar(view, dialogs, diagnostics, specs, command -> currentContext().submit(command), request -> currentContext().confirm(request), this::persistCommandState);
         this.commandBar = bar; this.attached = true; this.disposed = false;
         CommandInputConsumer textConsumer = new CommandInputConsumer(bar, this::releaseCommandLayer);
-        runtime.registerInputConsumer(InputOwner.TEXT_FIELD, textConsumer);
+        runtime.registerInputConsumer(InputOwner.TEXT_FIELD, (owner, event, context) -> {
+            if (event.kind() == UiInputKind.MOUSE_DOWN && !commandBar.composing()
+                    && !hitRegionAt(event.mouseX(), event.mouseY()).orElse("").equals("commandBar")) {
+                rememberCommandDraft();
+                return handlePageInput(InputOwner.PAGE, event, context);
+            }
+            return textConsumer.handle(owner, event, context);
+        });
         runtime.registerInputConsumer(InputOwner.IME_COMPOSING, textConsumer);
         runtime.registerInputConsumer(InputOwner.PAGE, (owner, event, context) -> handlePageInput(owner, event, context));
         runtime.registerInputConsumer(InputOwner.MODAL, (owner, event, context) -> handleConfirmationInput(owner, event));
@@ -124,7 +145,8 @@ public final class CommanderShell implements HostSceneBuilder {
         }
         try {
             if (owner == InputOwner.PAGE) {
-                if (event.kind() == com.gtnhrts.rts.api.ui.UiInputKind.MOUSE_MOVE) {
+                if (event.kind() == UiInputKind.MOUSE_MOVE) {
+                    pointerX = event.mouseX(); pointerY = event.mouseY();
                     hoverRegion = hitRegionAt(event.mouseX(), event.mouseY()).orElse("");
                     return new UiInputReply(!hoverRegion.isEmpty(), owner, false, true, false, false, false);
                 }
@@ -143,7 +165,11 @@ public final class CommanderShell implements HostSceneBuilder {
                 Optional<CommanderPage> current = registry.find(view.current());
                 if (current.isPresent() && current.get().input() != null) {
                     // Page-owned input is invoked only when the common text/IME guard did not consume.
-                    try { UiInputReply reply = current.get().input().handle(owner, event, new com.gtnhrts.rts.ui.core.runtime.InputRouter.Context(runtime.ime(), runtime.layers(), runtime.focus(), true)); if (reply != null) return reply; } catch (RuntimeException failure) { diag("RTS-UI-002", "rts.ui.commander.command.rejected"); }
+                    try {
+                        UiInputReply reply = current.get().input().handle(owner, event,
+                                new com.gtnhrts.rts.ui.core.runtime.InputRouter.Context(runtime.ime(), runtime.layers(), runtime.focus(), true));
+                        if (reply != null && (reply.handled() || reply.stopPropagation())) return reply;
+                    } catch (RuntimeException failure) { diag("RTS-UI-002", "rts.ui.commander.command.rejected"); }
                 }
                 if (event.kind() == com.gtnhrts.rts.api.ui.UiInputKind.KEY_DOWN && event.keyCode() == 1) {
                     if (navigation.back()) return new UiInputReply(true, owner, true, true, false, false, false);
@@ -154,8 +180,32 @@ public final class CommanderShell implements HostSceneBuilder {
         } catch (RuntimeException failure) { diag("RTS-UI-002", "rts.ui.commander.command.rejected"); return new UiInputReply(true, InputOwner.PAGE, true, true, false, false, false); }
     }
     private void activateRegion(String region) {
+        if (!region.equals("commandBar")) rememberCommandDraft();
+        switch (region) {
+            case "menu" -> { expandedRail = !expandedRail; return; }
+            case "back" -> { navigation.back(); return; }
+            case "forward" -> { navigation.forward(); return; }
+            case "theme" -> { services.setTheme(ThemeStyle.of(DefaultThemes.commander(!services.theme().dark()))); return; }
+            case "home:queue", "home:history" -> {
+                registry.find(CommanderNavigation.HOME).map(HomePage.class::cast).ifPresent(p -> p.history(region.equals("home:history")));
+                return;
+            }
+            case "survey" -> {
+                if (CommanderNavigation.HOME.equals(navigation.current()) && commandBar.submitShortcut("survey")) {
+                    showTasks.run();
+                    navigation.open(new PageId("tasks"));
+                }
+                return;
+            }
+            case "allTasks" -> { showTasks.run(); navigation.open(new PageId("tasks")); return; }
+            case "search" -> { focusSearch.run(); navigation.open(new PageId("recipe")); return; }
+            case "blueprints" -> { showLibrary.run(); navigation.open(new PageId("build")); return; }
+        }
         if (region.startsWith("tab:")) {
-            PageId target = new PageId(region.substring(4)); navigation.open(target); view.focusedTab(target.value()); rememberCommandDraft(); return;
+            PageId target = new PageId(region.substring(4));
+            if (!registry.contains(target)) return;
+            if (target.value().equals("recipe")) focusSearch.run();
+            navigation.open(target); view.focusedTab(target.value()); return;
         }
         if (region.equals("commandBar")) {
             commandBar.focus(); if (lastLayout != null && view.current() != null && !commandLayerPushed) {
@@ -184,9 +234,10 @@ public final class CommanderShell implements HostSceneBuilder {
         int next = forward ? (currentIndex + 1) % pages.size() : (currentIndex - 1 + pages.size()) % pages.size();
         CommanderPage target = pages.get(next); view.focusedTab(target.page().value());
         if (view.current() != null) {
-            String layer = "page:" + view.current().value(); double x = lastLayout != null && next < lastLayout.tabs().size() ? lastLayout.tabs().get(next).bounds().x() : 8.0d;
-            double y = lastLayout != null && next < lastLayout.tabs().size() ? lastLayout.tabs().get(next).bounds().y() : 8.0d;
-            runtime.focus().setTargets(layer, java.util.List.of(new FocusTarget("tab:" + target.page().value(), target.page(), true, false, new Rect(x, y, 80, 24))));
+            String layer = "page:" + view.current().value();
+            Rect bounds = lastHits.regions().stream().filter(r -> r.id().equals("tab:" + target.page().value()))
+                    .map(HitRegion::bounds).findFirst().orElse(new Rect(8, 8, 80, 24));
+            runtime.focus().setTargets(layer, java.util.List.of(new FocusTarget("tab:" + target.page().value(), target.page(), true, false, bounds)));
             runtime.focus().focus(layer, "tab:" + target.page().value());
         }
         return true;
@@ -231,7 +282,13 @@ public final class CommanderShell implements HostSceneBuilder {
             PageId current = navigation.current();
             if (current == null) return false;
             Optional<CommanderPage> page = registry.find(current);
-            if (page.isPresent()) return page.get().tick(Math.max(0L, clientTick));
+            boolean changed = page.isPresent() && page.get().tick(Math.max(0L, clientTick));
+            if (clientTick % 10 == 0) {
+                int count = activeTasks.getAsInt();
+                changed |= count != taskCount;
+                taskCount = count;
+            }
+            return changed;
         } catch (RuntimeException failure) {
             diag("RTS-UI-002", "rts.ui.commander.command.rejected");
         }
@@ -247,31 +304,52 @@ public final class CommanderShell implements HostSceneBuilder {
         try {
             Viewport viewport = frame.viewport(); double fontScale = frame.theme().metric(ThemeKeys.FONT_SCALE);
             java.util.List<CommanderPage> pages = registry.visiblePages(); PageId current = navigation.current(); if (current == null) current = CommanderNavigation.HOME;
-            CommanderLayout.Layout layout = CommanderLayout.compute(viewport, pages, current, view.pagerIndex(), fontScale);
-            lastLayout = layout; rebuildHits(layout);
+            CommanderLayout.Layout layout = CommanderLayout.compute(viewport, pages, current, view.pagerIndex(), fontScale, expandedRail);
+            lastLayout = layout;
             view.metrics(viewport.uiWidth(), viewport.uiHeight(), layout.mode()); view.pagerIndex(layout.pagerIndex()); view.current(current); entry.remember(current);
             Canvas2D canvas = new Canvas2D(viewport.uiWidth(), viewport.uiHeight());
-            CommanderHeader.render(canvas, layout.header(), frame.theme(), frame.text(), runtime.snapshot(), fontScale);
-            CommanderTabStrip.render(canvas, layout, frame.theme(), frame.text(), current);
+            var k = new CommanderWidgets(canvas, frame.theme(), services::label, pointerX, pointerY);
+            canvas.clear(k.ink(ThemeKeys.SCRIM));
+            canvas.fillRoundRect(layout.window(), k.ink(ThemeKeys.BG_SCREEN), 12);
+            canvas.strokeRoundRect(layout.window(), k.ink(ThemeKeys.BORDER), 1, 12);
+            CommanderHeader.render(k, layout.header(), navigation.canBack(), navigation.canForward(),
+                    registry.contains(new PageId("recipe")), registry.contains(new PageId("settings")));
+            CommanderTabStrip.render(k, layout, current);
             Optional<CommanderPage> selected = registry.find(current); CommanderPage.PageFrame pf = new CommanderPage.PageFrame(layout.content(), frame.theme(), frame.text(), runtime.revisionNumber());
             if (selected.isPresent()) {
-                try { selected.get().render(canvas, pf); }
+                canvas.pushClip(layout.content());
+                try {
+                    if (selected.get() instanceof ShelfPage shelf) shelf.render(k, pf);
+                    else selected.get().render(canvas, pf);
+                }
                 catch (RuntimeException failure) { diag("RTS-UI-002", "rts.ui.commander.command.rejected"); canvas.fillRect(layout.content(), frame.theme().argb(ThemeKeys.BG_SCREEN)); canvas.drawText("rts.ui.commander.command.rejected", new Rect(layout.content().x() + 4, layout.content().y() + 4, Math.max(0, layout.content().w() - 8), 20), TextStyle.of(fontScale, frame.theme().argb(ThemeKeys.WARN), false, TextAlign.LEFT)); }
+                finally { while (canvas.clipDepth() > 0) canvas.popClip(); }
             }
+            Rect foot = layout.footer();
+            Rect status = new Rect(foot.x() + 9, foot.y() + 3, layout.commandBar().x() - foot.x() - 20, foot.h() - 6);
+            boolean over = k.target(registry.contains(new PageId("tasks")) ? "tab:tasks" : null, status, "rts.ui.commander.hint.control");
+            k.icon("LIST", new Rect(status.x(), status.y(), 24, status.h()), 17, over ? ThemeKeys.ACCENT : ThemeKeys.TEXT_MUTED);
+            String caption = selected.map(p -> services.label(p.titleKey())).orElse("");
+            k.label(caption + "   /   " + services.label("rts.ui.commander.active") + "  " + taskCount,
+                    new Rect(status.x() + 28, status.y(), status.w() - 30, status.h()), over ? ThemeKeys.ACCENT : ThemeKeys.TEXT, 1, TextAlign.LEFT);
+            k.target("commandBar", layout.commandBar(), "rts.ui.commander.hint.survey");
             if (commandBar != null) commandBar.render(canvas, layout.commandBar(), frame.theme(), fontScale);
-            canvas.fillRect(layout.footer(), frame.theme().argb(ThemeKeys.BG_PANEL));
-            if (layout.mode() == Breakpoints.Mode.NARROW) canvas.drawText("rts.ui.commander.nav.page " + (layout.pagerIndex() + 1) + "/" + layout.pagerCount(), new Rect(layout.footer().x(), layout.footer().y(), layout.footer().w(), layout.footer().h()), TextStyle.of(fontScale, frame.theme().argb(ThemeKeys.TEXT_MUTED), false, TextAlign.RIGHT));
+            lastHits = k.hits;
+            if (!topConfirmationDialogId().isEmpty()) {
+                Overlay overlay = runtime.layers().topInteractive().orElseThrow();
+                double w = Math.min(300, viewport.uiWidth() - 8);
+                double x = (viewport.uiWidth() - w) / 2, y = Math.max(0, viewport.uiHeight() / 2 - 30);
+                Rect box = new Rect(x, y, w, 60);
+                canvas.clear(k.ink(ThemeKeys.SCRIM));
+                k.panel(box);
+                canvas.strokeRoundRect(box, frame.theme().argb(ThemeKeys.WARN), 1, 8);
+                canvas.drawText(String.valueOf(overlay.data().get("messageKey")), new Rect(x + 10, y + 10, w - 20, 16),
+                        TextStyle.of(fontScale, frame.theme().argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
+                canvas.drawText("rts.ui.commander.confirm.keys", new Rect(x + 10, y + 34, w - 20, 16),
+                        TextStyle.of(fontScale, frame.theme().argb(ThemeKeys.ACCENT), false, TextAlign.LEFT));
+            } else k.tooltip(layout.window(), frame.text());
             return canvas.finish();
         } catch (RuntimeException failure) { diag("RTS-UI-001", "rts.ui.commander.command.rejected"); return new DrawList(java.util.List.of()); }
-    }
-    private void rebuildHits(CommanderLayout.Layout layout) {
-        HitTester tester = new HitTester(); Rect clip = layout.tabStrip();
-        for (CommanderLayout.Tab tab : layout.tabs()) tester.add(new HitRegion("tab:" + tab.page().value(), tab.bounds(), clip, 10.0d, true));
-        if (layout.mode() == Breakpoints.Mode.NARROW) {
-            if (layout.pagerIndex() > 0) tester.add(new HitRegion("pager:prev", new Rect(clip.x(), clip.y(), 22.0d, clip.h()), clip, 11.0d, true));
-            if (layout.pagerIndex() < layout.pagerCount() - 1) tester.add(new HitRegion("pager:next", new Rect(clip.x() + clip.w() - 22.0d, clip.y(), 22.0d, clip.h()), clip, 11.0d, true));
-        }
-        tester.add(new HitRegion("commandBar", layout.commandBar(), layout.commandBar(), 20.0d, true)); lastHits = tester;
     }
     @Override public synchronized void dispose() {
         if (disposed) return; disposed = true;

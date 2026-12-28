@@ -38,7 +38,7 @@ public final class BuildInputConsumer implements InputConsumer {
             page.scrollBy(event.wheel() > 0 ? -1 : 1);
             return handled();
         }
-        if (event.kind() == UiInputKind.MOUSE_DOWN) {
+        if (event.kind() == UiInputKind.MOUSE_DOWN && event.button() == 0) {
             Optional<HitRegion> hit = hit(event);
             pressedRegion = hit.map(HitRegion::id).orElse("");
             if (hit.isPresent()) { page.activate(pressedRegion); pressedRegion = ""; return handled(); }

@@ -29,7 +29,8 @@ if ($tag) {
     & git -C $root rev-parse -q --verify "refs/tags/$tag^{commit}" *> $null
     if ($LASTEXITCODE -ne 0) { throw "package-r2: Release tag $tag does not exist" }
 }
-$jarPath = Join-Path $root "build/libs/gtnhrts-$Version.jar"
+$classifier = if ($Task -eq 'jar') { '-dev' } else { '' }
+$jarPath = Join-Path $root "build/libs/gtnhrts-$Version$classifier.jar"
 if ($DryRun) {
     Write-Output "DRY-RUN package-r2.ps1 version=$Version task=$Task jar=$jarPath"
     Write-Output "DRY-RUN would run: gradlew.bat -PrtsPackageVersion=$Version $Task --console=plain"
@@ -44,12 +45,8 @@ Push-Location -LiteralPath $root
 try {
     & .\gradlew.bat "-PrtsPackageVersion=$Version" $Task --console=plain
     if ($LASTEXITCODE -ne 0) { throw "package-r2: Gradle $Task failed for $Version (exit $LASTEXITCODE)" }
-    $candidates = @(Get-ChildItem -LiteralPath (Join-Path $root 'build/libs') -Filter 'gtnhrts-*.jar' -File |
-        Where-Object { $_.Name -match '^gtnhrts-\d+\.\d+\.\d+\.\d+\.jar$' })
-    if ($candidates.Count -ne 1 -or $candidates[0].Name -ne "gtnhrts-$Version.jar") {
-        throw "package-r2: expected exactly one candidate build/libs/gtnhrts-$Version.jar; found $($candidates.Name -join ', ')"
-    }
-    $jar = $candidates[0]
+    if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) { throw "package-r2: expected $jarPath" }
+    $jar = Get-Item -LiteralPath $jarPath
     $verify = & (Join-Path $root 'scripts/verify-jar.ps1') -Jar $jar.FullName -Version $Version -Root $root
     if ($null -eq $verify -or $verify.Version -ne $Version -or $verify.Sha256 -notmatch '^[0-9a-f]{64}$') {
         throw "package-r2: verify-jar did not return a valid result for $($jar.Name)"

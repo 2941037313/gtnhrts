@@ -35,7 +35,8 @@ public final class McUiHost implements UiHost {
     public McUiHost(HostServices services, HostSceneBuilder scene, FontRenderer font, DiagnosticSink diagnostics) {
         this.services = services; this.scene = scene; this.font = font; this.diagnostics = Objects.requireNonNull(diagnostics);
         this.available = services != null && scene != null && font != null;
-        this.viewport = new HostViewport(diagnostics); this.input = new HostInputBridge(viewport); this.renderer = new McDrawRenderer(diagnostics);
+        this.viewport = new HostViewport(diagnostics); this.input = new HostInputBridge(viewport);
+        this.renderer = new McDrawRenderer(diagnostics, services == null ? s -> s : services::label);
     }
     public boolean available() { return available; }
     public HostViewport viewport() { return viewport; }

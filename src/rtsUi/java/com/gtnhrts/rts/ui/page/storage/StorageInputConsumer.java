@@ -38,6 +38,7 @@ public final class StorageInputConsumer implements InputConsumer {
 
     public boolean focus(Field field) {
         if (field == null || field == Field.NONE) { blur(); return false; }
+        if (page.catalogOnly() && field != Field.FILTER) return false;
         if (field == focused && model != null) return true;
         if (focused != Field.NONE) blur();
         StorageViewState state = page.state();
@@ -105,6 +106,10 @@ public final class StorageInputConsumer implements InputConsumer {
     public UiInputReply handle(InputOwner owner, UiInputEvent event, InputRouter.Context context) {
         if (owner != InputOwner.PAGE || event == null) return reply(false, false, false);
         UiInputKind kind = event.kind();
+        if (kind == UiInputKind.MOUSE_DOWN && event.button() == 0 && !event.composing() && !composing()) {
+            if (page.clickBrowser(event.mouseX(), event.mouseY())) return reply(true, true, focused());
+            if (page.clickTab(event.mouseX(), event.mouseY())) return reply(true, true, false);
+        }
         if (kind == UiInputKind.FOCUS_LOST) {
             boolean had = blur();
             return reply(had, false, false);
@@ -137,6 +142,7 @@ public final class StorageInputConsumer implements InputConsumer {
                 if (key == Keyboard.KEY_ESCAPE) { blur(); return reply(true, true, false); }
                 if (key == Keyboard.KEY_RETURN) { page.submitFocusedField(); return reply(true, true, true); }
                 if (key == Keyboard.KEY_TAB) {
+                    if (page.catalogOnly()) { blur(); return reply(true, true, false); }
                     int index = CYCLE.indexOf(focused);
                     focus(CYCLE.get((index + 1) % CYCLE.size()));
                     return reply(true, true, true);
@@ -160,6 +166,10 @@ public final class StorageInputConsumer implements InputConsumer {
             }
             if (key == Keyboard.KEY_ESCAPE) return reply(page.popLayer(), true, false);
             if (key == Keyboard.KEY_TAB) {
+                if (page.catalogOnly()) {
+                    if (page.state().detailOpen()) page.popLayer();
+                    return reply(focusFilter(), true, true);
+                }
                 page.selectTab(page.state().activeTab().next(1));
                 return reply(true, true, false);
             }
@@ -185,7 +195,8 @@ public final class StorageInputConsumer implements InputConsumer {
         }
         if (kind == UiInputKind.WHEEL && !focused()) {
             if (event.wheel() == 0) return reply(false, false, false);
-            return reply(page.moveSelection(event.wheel() > 0 ? 1 : -1), true, false);
+            int step = Integer.signum(event.wheel());
+            return reply(page.moveSelection(page.catalogOnly() ? -step : step), true, false);
         }
         return reply(false, false, false);
     }

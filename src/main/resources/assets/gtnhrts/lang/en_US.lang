@@ -1,0 +1,9 @@
+key.categories.gtnhrts=GTNH RTS Commander
+key.gtnhrts.commander=Open commander
+key.gtnhrts.build=Open build page
+key.gtnhrts.pause=Pause / resume (Shift for emergency stop)
+gtnhrts.control.AUTO=RTS: resumed
+gtnhrts.control.PAUSED=RTS: paused
+gtnhrts.control.STOPPED=RTS: emergency stop
+gtnhrts.control.PLAYER=RTS: player control
+gtnhrts.control.WAITING_PLAYER=RTS: waiting for player

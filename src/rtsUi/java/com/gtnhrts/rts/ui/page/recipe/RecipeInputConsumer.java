@@ -1,6 +1,7 @@
 package com.gtnhrts.rts.ui.page.recipe;
 
 import com.gtnhrts.rts.api.nav.InputOwner;
+import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
 import com.gtnhrts.rts.api.ui.UiInputKind;
 import com.gtnhrts.rts.api.ui.UiInputReply;
@@ -20,6 +21,16 @@ public final class RecipeInputConsumer implements InputConsumer {
     private final RecipeSearchView search;
     private final RecipeActions actions;
     private final LongSupplier tick;
+    private RecipeTerminal terminal;
+    private Rect tabs;
+    private java.util.function.Consumer<RecipeTabs> select;
+
+    void terminal(RecipeTerminal terminal) { this.terminal = terminal; }
+
+    void tabs(Rect bounds, java.util.function.Consumer<RecipeTabs> select) {
+        this.tabs = bounds;
+        this.select = select;
+    }
 
     public RecipeInputConsumer(RecipeViewState state, RecipeTreeView tree, RecipeSearchView search,
             RecipeActions actions) {
@@ -45,6 +56,17 @@ public final class RecipeInputConsumer implements InputConsumer {
         if (owner != InputOwner.PAGE || event == null) return reply(false, false, false);
         long now = Math.max(0L, tick.getAsLong());
         UiInputKind kind = event.kind();
+        if (terminal != null && state.activeTab() == RecipeTabs.SEARCH && !event.composing()
+                && !search.input().composing() && terminal.handle(event, search, state, now)) {
+            return reply(true, true, search.input().focused());
+        }
+        if (kind == UiInputKind.MOUSE_DOWN && event.button() == 0 && tabs != null && !event.composing()
+                && !search.input().composing() && event.mouseY() >= tabs.y() && event.mouseY() < tabs.y() + tabs.h()
+                && event.mouseX() >= tabs.x() && event.mouseX() < tabs.x() + tabs.w()) {
+            int index = (int) ((event.mouseX() - tabs.x()) * RecipeTabs.values().length / tabs.w());
+            select.accept(RecipeTabs.values()[index]);
+            return reply(true, true, state.activeTab() == RecipeTabs.SEARCH);
+        }
         if (state.activeTab() == RecipeTabs.SEARCH) state.setQueryDraft(search.input().text(), now);
 
         // Composition is owned by the IME/TEXT_FIELD consumer. These guards are defensive for
@@ -87,6 +109,15 @@ public final class RecipeInputConsumer implements InputConsumer {
             }
             if (key == 0) return reply(true, false, false);
             if (state.activeTab() == RecipeTabs.SEARCH && search.input().focused()) {
+                if (key == Keyboard.KEY_BACK) {
+                    String before = search.input().text();
+                    if (!before.isEmpty()) {
+                        String next = before.substring(0, before.offsetByCodePoints(before.length(), -1));
+                        if (next.isEmpty()) { search.resetForLeave(); search.focus(now); }
+                        search.applyDraft(next, now, state);
+                    }
+                    return reply(true, true, true);
+                }
                 if (key == Keyboard.KEY_RETURN) {
                     search.submitNow(now, state);
                     return reply(true, true, true);

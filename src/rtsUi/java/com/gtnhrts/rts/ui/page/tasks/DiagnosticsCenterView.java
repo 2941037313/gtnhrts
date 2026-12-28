@@ -48,16 +48,13 @@ public final class DiagnosticsCenterView {
                 DiagnosticView v = views.get(i);
                 Rect row = new Rect(area.x(), area.y() + (i - first) * rh, area.w(), rh - 1.0d);
                 boolean selected = v.id().equals(state.selectedDiagnosticId());
-                canvas.fillRect(row, theme.argb(selected ? ThemeKeys.BG_PANEL_ALT : ThemeKeys.BG_PANEL));
+                if (selected) canvas.fillRoundRect(row, theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
                 int color = v.severity() == Severity.ERROR ? theme.argb(ThemeKeys.DANGER)
                         : v.severity() == Severity.WARN ? theme.argb(ThemeKeys.WARN) : theme.argb(ThemeKeys.ACCENT);
                 canvas.fillRect(new Rect(row.x() + 2.0d, row.y() + 4.0d, 3.0d, Math.max(0.0d, row.h() - 8.0d)), color);
-                String line = v.severity().name() + " " + v.titleKey()
-                        + (v.exportRef() == null ? "" : " [export]");
-                TextLayout.Result layout = TextLayout.layout(text, line, scale, Math.max(0.0d, row.w() - 14.0d), 1, TextAlign.LEFT);
-                canvas.pushTranslate(row.x() + 8.0d, row.y() + Math.max(1.0d, (row.h() - layout.height()) / 2.0d));
-                canvas.drawText(layout, TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
-                canvas.pop();
+                String line = v.titleKey() + "  " + v.severity().name();
+                canvas.drawText(line, new Rect(row.x() + 8, row.y(), row.w() - 14, row.h()),
+                        TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
             }
         } finally { canvas.popClip(); }
     }

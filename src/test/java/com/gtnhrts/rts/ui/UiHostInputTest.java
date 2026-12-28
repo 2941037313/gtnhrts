@@ -36,6 +36,22 @@ final class UiHostInputTest {
             {1280, 720, 2, 1.5}, {960, 540, 1, 1.5}, {960, 540, 1, 2}};
 
     @Test
+    void commanderUsesOriginalDesignGridIndependentOfMinecraftGuiScale() {
+        var host = new HostViewport(e -> { });
+        for (int scale : new int[]{1, 2, 3, 4}) {
+            for (int width : new int[]{1280, 1920, 2560}) {
+                int height = width * 9 / 16;
+                var grid = host.update(width, height, scale, HostViewport.commanderDpr(width, height, scale));
+                assertEquals(1280, grid.uiWidth(), .001);
+                assertEquals(720, grid.uiHeight(), .001);
+                var click = new HostInputBridge(host).mouseDown(width / 2, height / 2, 0, 0);
+                assertEquals(640, click.mouseX());
+                assertEquals(360, click.mouseY());
+            }
+        }
+    }
+
+    @Test
     void viewportCoversVirtualSizesDprAndScreenUiRoundTripAtSameGeneration() {
         for (double[] c : CASES) {
             List<DiagnosticEvent> events = new ArrayList<>();

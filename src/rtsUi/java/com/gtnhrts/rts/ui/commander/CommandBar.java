@@ -47,6 +47,17 @@ public final class CommandBar {
     public synchronized void focus() { focused = true; view.commandBarOpen(true); model.setText(view.draft()); feedbackKey = ""; }
     public synchronized boolean registerSpec(String verb, CommandSpec spec) { if (verb == null || verb.isBlank() || spec == null || specs.containsKey(verb)) return false; specs.put(verb, spec); return true; }
     public synchronized void blur() { if (model.composing()) model.cancelPreedit(); view.draft(model.text()); focused = false; view.commandBarOpen(false); onStateChanged.run(); }
+    /** A separate overview button must not replace an unfinished command. */
+    synchronized boolean submitShortcut(String verb) {
+        String draft = view.draft();
+        boolean accepted = submitText(verb);
+        if (accepted && !draft.isEmpty()) {
+            model.setText(draft);
+            view.draft(draft);
+            onStateChanged.run();
+        }
+        return accepted;
+    }
     public synchronized boolean submitText(String text) {
         if (pending) { feedbackKey = "rts.ui.commander.command.pending"; return false; }
         if (text == null || text.isBlank()) return false;
@@ -119,10 +130,13 @@ public final class CommandBar {
         return true;
     }
     public void render(Canvas2D canvas, Rect bounds, ThemeStyle theme, double fontScale) {
-        canvas.fillRect(bounds, theme.argb(ThemeKeys.BG_PANEL_ALT));
-        if (focused) canvas.strokeRect(bounds, theme.argb(ThemeKeys.FOCUS), theme.metric(ThemeKeys.BORDER_WIDTH));
-        String shown = model.text() + model.preedit(); if (shown.isEmpty()) shown = "rts.ui.commander.command.placeholder";
-        canvas.drawText(shown, new Rect(bounds.x() + 6, bounds.y(), Math.max(0, bounds.w() - 12), bounds.h()), TextStyle.of(fontScale, theme.argb(model.text().isEmpty() && model.preedit().isEmpty() ? ThemeKeys.TEXT_MUTED : ThemeKeys.TEXT), false, TextAlign.LEFT));
-        if (!feedbackKey.isEmpty()) canvas.drawText(feedbackKey, new Rect(bounds.x(), bounds.y(), Math.max(0, bounds.w() - 6), bounds.h()), TextStyle.of(fontScale, theme.argb(ThemeKeys.WARN), false, TextAlign.RIGHT));
+        canvas.fillRoundRect(bounds, theme.argb(ThemeKeys.BG_PANEL), 5);
+        canvas.strokeRoundRect(bounds, theme.argb(focused ? ThemeKeys.FOCUS : ThemeKeys.BORDER), 1, 5);
+        String shown = model.text().substring(0, model.caret()) + model.preedit() + (focused ? "|" : "") + model.text().substring(model.caret());
+        boolean placeholder = shown.isEmpty();
+        if (placeholder) shown = "rts.ui.commander.command.placeholder";
+        double room = Math.max(0, bounds.w() - 16), split = feedbackKey.isEmpty() ? room : room * .48;
+        canvas.drawText(shown, new Rect(bounds.x() + 8, bounds.y(), split, bounds.h()), TextStyle.of(fontScale, theme.argb(placeholder ? ThemeKeys.TEXT_MUTED : ThemeKeys.TEXT), false, TextAlign.LEFT));
+        if (!feedbackKey.isEmpty()) canvas.drawText(feedbackKey, new Rect(bounds.x() + 8 + split, bounds.y(), room - split, bounds.h()), TextStyle.of(fontScale, theme.argb(ThemeKeys.WARN), false, TextAlign.RIGHT));
     }
 }

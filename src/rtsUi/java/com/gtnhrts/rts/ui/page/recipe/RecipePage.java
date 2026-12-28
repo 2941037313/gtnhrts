@@ -2,7 +2,6 @@ package com.gtnhrts.rts.ui.page.recipe;
 
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
-import com.gtnhrts.rts.api.ui.UiSnapshot;
 import com.gtnhrts.rts.ui.commander.CommanderDialogs;
 import com.gtnhrts.rts.ui.commander.CommanderPage;
 import com.gtnhrts.rts.ui.commander.CommanderPageContext;
@@ -11,7 +10,6 @@ import com.gtnhrts.rts.ui.core.runtime.PageState;
 import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
 import com.gtnhrts.rts.ui.kit.text.TextStyle;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -37,10 +35,15 @@ public final class RecipePage implements CommanderPage {
     private final RecipeFavoritesView favoritesView;
     private final RecipeSearchView searchView;
     private final RecipeInputConsumer inputConsumer;
+    private RecipeTerminal terminal;
     private final LongSupplier tick;
     private CommanderPageContext context;
 
     public RecipePage() {
+        this((q, s, r) -> null);
+    }
+
+    public RecipePage(RecipeSearchView.SearchPort search) {
         this(new RecipeViewState(), new RecipeActions(command -> null, new RecipeActions.ConfirmSink() {
             @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) {
                 throw new IllegalStateException("no host confirm sink");
@@ -48,8 +51,11 @@ public final class RecipePage implements CommanderPage {
             @Override public java.util.Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String id) {
                 return java.util.Optional.empty();
             }
-        }), new RecipeTreeView(() -> null), new RecipeSearchView((q, s, r) -> null),
+        }), new RecipeTreeView(() -> null), new RecipeSearchView(search),
                 new RecipePreviewView(plan -> null), new RecipeFavoritesView(() -> null));
+        terminal = new RecipeTerminal();
+        inputConsumer.terminal(terminal);
+        selectTab(RecipeTabs.SEARCH);
     }
 
     public RecipePage(RecipeViewState state, RecipeActions actions, RecipeTreeView treeView,
@@ -90,6 +96,7 @@ public final class RecipePage implements CommanderPage {
     public void attach(CommanderPageContext next) {
         this.context = Objects.requireNonNull(next, "context");
         state.attach(new ContextStatePort(next, state));
+        if (terminal != null) state.setTab(RecipeTabs.SEARCH);
         actions.bind(next::submit, new RecipeActions.ConfirmSink() {
             @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) { return next.confirm(request); }
             @Override public java.util.Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String dialogId) {
@@ -153,6 +160,7 @@ public final class RecipePage implements CommanderPage {
     }
 
     public void selectTab(RecipeTabs tab) {
+        if (terminal != null && tab != RecipeTabs.SEARCH) return;
         state.setTab(tab);
         if (state.activeTab() == RecipeTabs.SEARCH) {
             long now = tick.getAsLong();
@@ -173,23 +181,29 @@ public final class RecipePage implements CommanderPage {
     public void render(Canvas2D canvas, PageFrame frame) {
         Objects.requireNonNull(canvas, "canvas");
         Objects.requireNonNull(frame, "frame");
+        if (terminal != null) {
+            terminal.render(canvas, frame, searchView);
+            return;
+        }
         refresh();
         RecipeLayout.Geometry layout = RecipeLayout.compute(frame.bounds());
+        inputConsumer.tabs(layout.tabs(), this::selectTab);
         int panel = frame.theme().argb(ThemeKeys.BG_PANEL);
         int panelAlt = frame.theme().argb(ThemeKeys.BG_PANEL_ALT);
         int text = frame.theme().argb(ThemeKeys.TEXT);
         int muted = frame.theme().argb(ThemeKeys.TEXT_MUTED);
         int accent = frame.theme().argb(ThemeKeys.ACCENT);
         int border = frame.theme().argb(ThemeKeys.BORDER);
-        double radius = Math.max(0.0d, frame.theme().metric(ThemeKeys.RADIUS_SM));
+        double radius = 8;
         double font = frame.theme().metric(ThemeKeys.FONT_SCALE);
         canvas.fillRoundRect(layout.primary(), panel, radius);
         if (layout.mode() == RecipeLayout.Mode.WIDE_DUAL) canvas.fillRoundRect(layout.detail(), panelAlt, radius);
-        canvas.strokeRect(layout.primary(), border, Math.max(1.0d, frame.theme().metric(ThemeKeys.BORDER_WIDTH)));
+        canvas.strokeRoundRect(layout.primary(), border, Math.max(1.0d, frame.theme().metric(ThemeKeys.BORDER_WIDTH)), radius);
         for (int i = 0; i < RecipeTabs.values().length; i++) {
             RecipeTabs tab = RecipeTabs.values()[i];
             Rect rect = RecipeLayout.tabRect(layout.tabs(), i, RecipeTabs.values().length);
-            canvas.fillRect(rect, tab == state.activeTab() ? accent : panelAlt);
+            canvas.fillRoundRect(rect, panelAlt, 5);
+            if (tab == state.activeTab()) canvas.strokeRoundRect(rect, accent, 1, 5);
             drawText(canvas, frame, rect.x() + 4.0d, rect.y() + 2.0d, rect.w() - 8.0d, rect.h() - 4.0d,
                     tab.titleKey(), tab == state.activeTab() ? text : muted, font);
         }
@@ -214,6 +228,10 @@ public final class RecipePage implements CommanderPage {
                 }
             }
         } else if (state.activeTab() == RecipeTabs.SEARCH) {
+            String query = searchView.input().text();
+            drawText(canvas, frame, content.x() + 6, y, content.w() - 12, line,
+                    query.isEmpty() ? RecipeSearchInput.PLACEHOLDER_KEY : query, query.isEmpty() ? muted : text, font);
+            y += line + 3;
             String statusKey = searchView.status() == RecipeSearchView.Status.EMPTY ? "rts.ui.recipe.empty.noMatch"
                     : searchView.status() == RecipeSearchView.Status.FAILED
                     || searchView.status() == RecipeSearchView.Status.UNAVAILABLE
@@ -262,6 +280,7 @@ public final class RecipePage implements CommanderPage {
     @Override
     public void dispose() {
         actions.cancelOrderConfirmation();
+        if (terminal != null) terminal.reset();
         searchView.resetForLeave();
         state.setQueryDraft("", tick.getAsLong());
         state.clearDetail();

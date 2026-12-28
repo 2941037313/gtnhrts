@@ -1,27 +1,22 @@
 package com.gtnhrts.rts.ui.page.build;
 
+import static com.gtnhrts.rts.ui.core.theme.ThemeKeys.*;
+
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.ui.commander.CommanderPage;
 import com.gtnhrts.rts.ui.commander.CommanderPageContext;
 import com.gtnhrts.rts.ui.core.runtime.InputConsumer;
-import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
 import com.gtnhrts.rts.ui.kit.hit.HitRegion;
 import com.gtnhrts.rts.ui.kit.text.TextAlign;
-import com.gtnhrts.rts.ui.kit.text.TextLayout;
-import com.gtnhrts.rts.ui.kit.text.TextMeasurer;
 import com.gtnhrts.rts.ui.kit.text.TextStyle;
 import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-/**
- * P112 build CommanderPage (PageId build only): four in-page tabs over read-only P079/P087/P089/P097
- * projections and a read-only MM guide. It only draws a DrawList and delegates local state to P104
- * drafts and whitelisted commands/confirmations to P108. No world/business implementation imports.
- */
+/** Read-only build projections. Local navigation never issues an operation on a world or asset. */
 public final class BuildPage implements CommanderPage {
     public static final PageId PAGE = new PageId("build");
     public static final String DRAFT_FIELD = "build.view";
@@ -41,6 +36,7 @@ public final class BuildPage implements CommanderPage {
     @FunctionalInterface public interface BuildSource { BuildData read(); }
     public static final BuildSource EMPTY_SOURCE = BuildData::empty;
     private final BuildSource source;
+    private final boolean blueprintCommands;
     private CommanderPageContext context;
     private BuildViewState state = new BuildViewState();
     private BuildActions actions;
@@ -51,7 +47,11 @@ public final class BuildPage implements CommanderPage {
     private boolean stateReadOnly;
 
     public BuildPage() { this(EMPTY_SOURCE); }
-    public BuildPage(BuildSource source) { this.source = source == null ? EMPTY_SOURCE : source; }
+    public BuildPage(BuildSource source) { this(source, true); }
+    public BuildPage(BuildSource source, boolean blueprintCommands) {
+        this.source = source == null ? EMPTY_SOURCE : source;
+        this.blueprintCommands = blueprintCommands;
+    }
     @Override public PageId page() { return PAGE; }
     @Override public String titleKey() { return "rts.ui.build.title"; }
     @Override public int order() { return 0; }
@@ -95,128 +95,123 @@ public final class BuildPage implements CommanderPage {
     }
     @Override public InputConsumer input() { return input; }
     @Override public void render(Canvas2D canvas, PageFrame frame) {
-        Objects.requireNonNull(canvas, "canvas"); Objects.requireNonNull(frame, "frame");
         if (actions != null) actions.refresh();
         BuildData data = currentData();
-        ThemeStyle theme = frame.theme(); TextMeasurer text = frame.text();
-        double scale = Math.max(0.5d, theme.metric(ThemeKeys.FONT_SCALE));
-        layout = BuildLayout.compute(frame.bounds(), scale, Math.max(2.0d, theme.metric(ThemeKeys.SPACING)));
-        regions = regionsFor(layout, data, theme);
-        Rect bounds = frame.bounds();
-        canvas.fillRect(bounds, theme.argb(ThemeKeys.BG_SCREEN));
-        canvas.strokeRect(bounds, theme.argb(ThemeKeys.BORDER), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)));
-        renderHeader(canvas, layout.tabStrip(), theme, text, scale);
-        if (!layout.wide() && state.detailLayer()) {
-            // Medium/narrow single-column layouts drill into the page-local detail layer first; Esc goes back.
-            renderDetail(canvas, inset(layout.primary(), 4.0d), data, theme, text, scale);
-        } else {
-            renderPane(canvas, layout.primary(), data, theme, text, scale);
-            if (layout.wide()) {
-                fillPane(canvas, layout.detail(), theme);
-                fillPane(canvas, layout.materials(), theme);
-                renderDetail(canvas, inset(layout.detail(), 4.0d), data, theme, text, scale);
-                MmGuideView.render(canvas, inset(layout.materials(), 4.0d), data.mmGuide(), state, theme, text);
-            } else if (state.tab() == BuildTabs.BUILD) {
-                double guideY = layout.primary().y() + Math.max(0.0d, layout.primary().h() * 0.58d);
-                Rect guideArea = new Rect(layout.primary().x() + 4.0d, guideY,
-                        Math.max(0.0d, layout.primary().w() - 8.0d), Math.max(0.0d, layout.primary().y()
-                        + layout.primary().h() - guideY - 4.0d));
-                MmGuideView.render(canvas, guideArea, data.mmGuide(), state, theme, text);
-            }
+        ThemeStyle theme = frame.theme();
+        double scale = Math.max(.5, theme.metric(FONT_SCALE));
+        layout = BuildLayout.compute(frame.bounds(), scale, theme.metric(SPACING));
+        regions = List.of();
+        if (frame.bounds().w() < 160 || layout.primary().h() < 64) return;
+        ArrayList<HitRegion> hits = new ArrayList<>();
+        String status = stateReadOnly ? "rts.ui.build.state.outcomeUnknown" : actions != null && actions.failed()
+                ? actions.failureMessageKey() : renderFailureCode;
+        Rect strip = layout.tabStrip();
+        double width = Math.min(900, strip.w() * (status.isEmpty() ? 1 : .72));
+        canvas.fillRoundRect(new Rect(strip.x(), strip.y(), width, strip.h()), theme.argb(BG_PANEL), 8);
+        double step = Math.floor(width / BuildTabs.values().length);
+        for (BuildTabs tab : BuildTabs.values()) {
+            Rect cell = new Rect(strip.x() + step * tab.ordinal() + 2, strip.y() + 2, step - 4, strip.h() - 4);
+            boolean selected = state.tab() == tab;
+            if (selected) canvas.fillRoundRect(cell, theme.argb(BG_PANEL_ALT), 5);
+            canvas.drawText(tab.titleKey, cell, TextStyle.of(scale, theme.argb(selected ? ACCENT : TEXT_MUTED), false, TextAlign.CENTER));
+            hits.add(new HitRegion("build:tab:" + tab.id, cell, strip, 10, true));
         }
-        if (actions != null && actions.failed()) {
-            BlueprintLibraryView.drawKey(canvas, layout.tabStrip(), layout.tabStrip().y() + 2.0d,
-                    actions.failureMessageKey(), theme, text, scale, ThemeKeys.WARN);
-        } else if (stateReadOnly) {
-            BlueprintLibraryView.drawKey(canvas, layout.tabStrip(), layout.tabStrip().y() + 2.0d,
-                    "rts.ui.build.state.outcomeUnknown", theme, text, scale, ThemeKeys.WARN);
-        }
-    }
-    private void renderHeader(Canvas2D canvas, Rect strip, ThemeStyle theme, TextMeasurer text, double scale) {
-        canvas.fillRect(strip, theme.argb(ThemeKeys.BG_PANEL));
-        double w = strip.w() / BuildTabs.values().length;
-        for (int i = 0; i < BuildTabs.values().length; i++) {
-            BuildTabs tab = BuildTabs.values()[i];
-            Rect cell = new Rect(strip.x() + i * w, strip.y(), w, strip.h());
-            if (tab == state.tab()) canvas.fillRect(cell, theme.argb(ThemeKeys.BG_PANEL_ALT));
-            BlueprintLibraryView.drawKey(canvas, cell, cell.y() + 2.0d, tab.titleKey, theme, text, scale,
-                    tab == state.tab() ? ThemeKeys.ACCENT : ThemeKeys.TEXT);
-        }
-    }
-    private void fillPane(Canvas2D canvas, Rect area, ThemeStyle theme) {
-        canvas.fillRect(area, theme.argb(ThemeKeys.BG_PANEL));
-        canvas.strokeRect(area, theme.argb(ThemeKeys.BORDER), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)));
-    }
-    private void renderPane(Canvas2D canvas, Rect area, BuildData data, ThemeStyle theme, TextMeasurer text,
-            double scale) {
-        Rect inner = inset(area, 4.0d);
+        if (!status.isEmpty()) canvas.drawText(status, new Rect(strip.x() + width, strip.y(), strip.w() - width, strip.h()),
+                TextStyle.of(scale, theme.argb(WARN), false, TextAlign.RIGHT));
+        boolean columns = layout.wide() && (state.tab() == BuildTabs.BLUEPRINTS || state.tab() == BuildTabs.BUILD);
+        Rect card = columns ? layout.primary() : new Rect(frame.bounds().x(), layout.primary().y(), frame.bounds().w(), layout.primary().h());
+        Rect primary = surface(canvas, card, theme);
         switch (state.tab()) {
-            case BLUEPRINTS -> BlueprintLibraryView.render(canvas, inner, data.blueprints(), state, theme, text);
-            case PROJECTION -> ProjectionView.render(canvas, inner, data.projections(), state, theme, text);
-            case WIRING -> WiringView.render(canvas, inner, data.routings(), state, theme, text);
-            case BUILD -> BuildPlanView.render(canvas, inner, data.plans(), state, theme, text);
-        }
-    }
-    private void renderDetail(Canvas2D canvas, Rect area, BuildData data, ThemeStyle theme, TextMeasurer text,
-            double scale) {
-        switch (state.tab()) {
-            case BLUEPRINTS -> BlueprintDetailView.render(canvas, area,
-                    BlueprintLibraryView.selected(data.blueprints(), state), state, theme, text);
-            case PROJECTION -> ProjectionView.render(canvas, area, data.projections(), state, theme, text);
-            case WIRING -> WiringView.render(canvas, area, data.routings(), state, theme, text);
-            case BUILD -> DemolishView.render(canvas, area, data.plans(), state, theme, text);
-        }
-    }
-    private List<HitRegion> regionsFor(BuildLayout l, BuildData data, ThemeStyle theme) {
-        ArrayList<HitRegion> out = new ArrayList<>();
-        double tw = l.tabStrip().w() / BuildTabs.values().length;
-        for (int i = 0; i < BuildTabs.values().length; i++) {
-            Rect b = new Rect(l.tabStrip().x() + i * tw, l.tabStrip().y(), tw, l.tabStrip().h());
-            if (b.w() > 0.0d && b.h() > 0.0d)
-                out.add(new HitRegion("build:tab:" + BuildTabs.values()[i].id, b, b, 10.0d, true));
-        }
-        Rect primary = inset(l.primary(), 4.0d);
-        if (state.tab() == BuildTabs.BLUEPRINTS && primary.w() > 0.0d && primary.h() > 0.0d) {
-            boolean detailMode = !l.wide() && state.detailLayer();
-            if (!detailMode) {
-                double rowHeight = rowHeight(theme);
-                List<BlueprintLibraryView.Entry> entries = BlueprintLibraryView.filtered(data.blueprints(), state);
-                int first = Math.min(state.scroll(), Math.max(0, entries.size() - 1)), shown = 0;
-                for (int i = first; i < entries.size() && shown < 96; i++, shown++) {
-                    Rect row = new Rect(primary.x(), primary.y() + (i - first) * rowHeight, primary.w(),
-                            Math.max(1.0d, rowHeight - 2.0d));
-                    if (row.y() + row.h() > primary.y() + primary.h()) break;
-                    out.add(new HitRegion("build:blueprint-row:" + entries.get(i).blueprintId(), row, primary, 1.0d, true));
+            case BLUEPRINTS -> {
+                if (columns || !state.detailLayer()) {
+                    BlueprintLibraryView.render(canvas, primary, data.blueprints(), state, theme, hits, blueprintCommands);
+                }
+                if (columns || state.detailLayer()) {
+                    Rect detail = columns ? surface(canvas, layout.detail(), theme) : primary;
+                    if (!columns) {
+                        Rect back = new Rect(detail.x(), detail.y(), Math.min(108, detail.w()), 20);
+                        canvas.fillRoundRect(back, theme.argb(BG_PANEL_ALT), 5);
+                        canvas.drawText("rts.ui.build.back", back, TextStyle.of(scale, theme.argb(ACCENT), false, TextAlign.CENTER));
+                        hits.add(new HitRegion("build:back", back, detail, 2, true));
+                        detail = below(detail, 24);
+                    }
+                    BlueprintDetailView.render(canvas, detail, BlueprintLibraryView.selected(data.blueprints(), state),
+                            theme, frame.text(), hits, blueprintCommands && !stateReadOnly);
                 }
             }
-            if (l.wide() || detailMode) {
-                Rect actionArea = detailMode ? primary : inset(l.detail(), 4.0d);
-                BlueprintLibraryView.Entry selected = BlueprintLibraryView.selected(data.blueprints(), state);
-                for (BlueprintDetailView.ActionButton button : BlueprintDetailView.buttons(actionArea,
-                        selected, theme)) {
-                    if (button.enabled() && button.bounds().w() > 0.0d)
-                        out.add(new HitRegion("build:blueprint-action:" + button.action() + ":" + selected.blueprintId(),
-                                button.bounds(), actionArea, 2.0d, true));
+            case PROJECTION -> {
+                Rect body = tools(canvas, primary, theme, "start", "ae", "multiblock", "rotate", "clearProjection");
+                if (data.projections().isEmpty()) empty(canvas, body, theme, "PROJECTION", "projection");
+                else ProjectionView.render(canvas, body, data.projections(), state, theme, frame.text());
+            }
+            case DEMOLITION -> {
+                Rect body = tools(canvas, primary, theme, "startDemo", "target", "break", "clearDemo");
+                body = tools(canvas, body, theme, "cornerA", "cornerB", "box");
+                if (data.plans().isEmpty()) empty(canvas, body, theme, "TOOLBOX", "demolition");
+                else DemolishView.render(canvas, body, data.plans(), state, theme, frame.text());
+            }
+            case NAVIGATION -> {
+                Rect body = tools(canvas, primary, theme, "position", "coordinates", "go");
+                body = tools(canvas, body, theme, "pathPlace", "pathBreak", "structure");
+                if (body.h() >= 50) {
+                    double y = body.y() + body.h() - 50;
+                    canvas.drawText("rts.ui.build.tool.wrench", new Rect(body.x(), y, body.w(), 20),
+                            TextStyle.of(scale, theme.argb(TEXT_MUTED), false, TextAlign.LEFT));
+                    tools(canvas, new Rect(body.x(), y + 20, body.w(), 30), theme, "north", "south", "east", "west", "up", "down");
+                    empty(canvas, new Rect(body.x(), body.y(), body.w(), body.h() - 50), theme, "WORLD", "navigation");
                 }
             }
+            case WIRING -> {
+                Rect body = tools(canvas, primary, theme, "previewWire", "applyWire");
+                if (data.routings().isEmpty()) empty(canvas, body, theme, "LINES", "wire");
+                else WiringView.render(canvas, body, data.routings(), state, theme, frame.text());
+            }
+            case BUILD -> {
+                Rect body = tools(canvas, primary, theme, "create", "repair");
+                double plansH = columns ? body.h() : Math.floor(body.h() * .58);
+                Rect plans = new Rect(body.x(), body.y(), body.w(), plansH);
+                if (data.plans().isEmpty()) empty(canvas, plans, theme, "TASK", "build");
+                else BuildPlanView.render(canvas, plans, data.plans(), state, theme, frame.text());
+                if (columns) DemolishView.render(canvas, surface(canvas, layout.detail(), theme), data.plans(), state, theme, frame.text());
+                else MmGuideView.render(canvas, below(body, plansH), data.mmGuide(), state, theme, frame.text());
+            }
         }
-        return List.copyOf(out);
+        if (columns) MmGuideView.render(canvas, surface(canvas, layout.materials(), theme), data.mmGuide(), state, theme, frame.text());
+        regions = List.copyOf(hits);
     }
-    private static double rowHeight(ThemeStyle theme) { return Math.max(20.0d, 14.0d * theme.metric(ThemeKeys.FONT_SCALE) + 8.0d); }
-    private static Rect inset(Rect r, double p) {
-        return new Rect(r.x() + p, r.y() + p, Math.max(0.0d, r.w() - p * 2.0d), Math.max(0.0d, r.h() - p * 2.0d));
+    private static Rect surface(Canvas2D canvas, Rect card, ThemeStyle theme) {
+        canvas.fillRoundRect(card, theme.argb(BG_PANEL), 8);
+        return new Rect(card.x() + 8, card.y() + 8, card.w() - 16, card.h() - 16);
+    }
+    private static Rect below(Rect r, double offset) {
+        return new Rect(r.x(), r.y() + offset, r.w(), Math.max(0, r.h() - offset));
+    }
+    /** The original tool groups remain browsable, but have no command or hit region. */
+    private static Rect tools(Canvas2D c, Rect r, ThemeStyle t, String... keys) {
+        int columns = r.w() < 550 && keys.length > 3 && keys.length < 6 ? (keys.length + 1) / 2 : keys.length;
+        int rows = (keys.length + columns - 1) / columns;
+        double pitch = Math.min(30, r.h() / rows);
+        if (pitch < 16) return r;
+        double width = r.w() / columns;
+        for (int i = 0; i < keys.length; i++) {
+            Rect button = new Rect(r.x() + width * (i % columns), r.y() + pitch * (i / columns), width - 4, pitch - 4);
+            c.fillRoundRect(button, t.argb(BG_PANEL_ALT), 5);
+            c.drawText("rts.ui.build.tool." + keys[i], button, TextStyle.of(t.metric(FONT_SCALE), t.argb(TEXT_MUTED), false, TextAlign.CENTER));
+        }
+        return below(r, rows * pitch);
+    }
+    private static void empty(Canvas2D c, Rect r, ThemeStyle t, String icon, String key) {
+        if (r.h() < 16) return;
+        double mid = r.y() + r.h() / 2;
+        if (r.h() >= 72) c.drawIcon(icon, new Rect(r.x() + r.w() / 2 - 12, mid - 32, 24, 24), t.argb(TEXT_MUTED));
+        c.drawText("rts.ui.build.empty." + key, new Rect(r.x(), mid - 8, r.w(), 16),
+                TextStyle.of(t.metric(FONT_SCALE), t.argb(TEXT_MUTED), false, TextAlign.CENTER));
     }
     public boolean closeDetail() {
-        if (stateReadOnly) return false;
-        if (!state.detailLayer()) return false;
+        if (stateReadOnly || !state.detailLayer()) return false;
         state.setDetailLayer(false); persistState(); return true;
     }
-    /**
-     * P107/P108 host tick: reconcile command tracking, then consume a P108-confirmed page dialog
-     * exactly once (or clear it after cancel). Enter/Esc only resolve the overlay; no command is
-     * submitted until this page-owned action consumes the one-shot confirmation.
-     */
-    public boolean tick(long now) {
+    @Override public boolean tick(long now) {
         if (context == null || actions == null) return false;
         boolean changed = actions.refresh();
         if (lastConfirmationId.isEmpty()) return changed;
@@ -234,11 +229,11 @@ public final class BuildPage implements CommanderPage {
         return changed;
     }
     public void scrollBy(int delta) {
-        if (stateReadOnly) return;
+        if (stateReadOnly || state.tab() != BuildTabs.BLUEPRINTS) return;
         state.scrollBy(delta); persistState();
     }
     public void moveSelection(int delta) {
-        if (stateReadOnly || delta == 0) return;
+        if (stateReadOnly || delta == 0 || state.tab() != BuildTabs.BLUEPRINTS) return;
         BuildData data = currentData();
         List<BlueprintLibraryView.Entry> entries = BlueprintLibraryView.filtered(data.blueprints(), state);
         if (entries.isEmpty()) return;
@@ -248,11 +243,12 @@ public final class BuildPage implements CommanderPage {
         state.selectBlueprint(entries.get(next).blueprintId()); persistState();
     }
     public void openSelected() {
-        if (stateReadOnly || layout == null || layout.wide()) return;
+        if (stateReadOnly || layout == null || layout.wide() || state.tab() != BuildTabs.BLUEPRINTS) return;
         state.setDetailLayer(true); persistState();
     }
     public void activate(String regionId) {
         if (regionId == null || context == null || actions == null || stateReadOnly) return;
+        if (regionId.equals("build:back")) { closeDetail(); return; }
         if (regionId.startsWith("build:tab:")) {
             state.setTab(BuildTabs.parse(regionId.substring("build:tab:".length())));
             state.setDetailLayer(false);
@@ -263,7 +259,7 @@ public final class BuildPage implements CommanderPage {
             if (layout != null && !layout.wide()) state.setDetailLayer(true);
             persistState(); return;
         }
-        if (regionId.startsWith("build:blueprint-action:")) {
+        if (blueprintCommands && regionId.startsWith("build:blueprint-action:")) {
             String rest = regionId.substring("build:blueprint-action:".length());
             int split = rest.indexOf(':');
             if (split <= 0) return;

@@ -44,7 +44,7 @@ jobs:
       - name: Run headless R2 tests
         run: ./gradlew r2Test --console=plain
 
-      - name: Run legacy tests and build the mod JAR
+      - name: Run legacy tests and build the unmapped development JAR
         run: ./gradlew test build --no-daemon --console=plain
 
       - name: Audit pure-test and production runtime dependencies
@@ -221,12 +221,10 @@ jobs:
 
           # Single built JAR: contains production classes/forge, never test fixtures or runtime data.
           all_libs_jars = sorted((root / "build/libs").glob("gtnhrts-*.jar"))
-          # GTNHGradle's build emits auxiliary dev/sources archives alongside the reobfuscated
-          # installable mod JAR. Classifiers are not mod candidates; two unclassified JARs fail.
-          auxiliary_suffixes = ("-sources.jar", "-javadoc.jar", "-dev.jar")
-          jars = [j for j in all_libs_jars if not j.name.endswith(auxiliary_suffixes)]
+          # Ordinary CI checks readable bytecode; Forge remapping is release-only.
+          jars = [j for j in all_libs_jars if j.name.endswith("-dev.jar")]
           if len(jars) != 1:
-              err(f"JAR gate: expected exactly one mod JAR in build/libs/gtnhrts-*.jar, found {[j.name for j in jars]}"
+              err(f"JAR gate: expected exactly one development JAR in build/libs/gtnhrts-*-dev.jar, found {[j.name for j in jars]}"
                   f" (all archives: {[j.name for j in all_libs_jars]})")
           else:
               jar = jars[0]
@@ -320,9 +318,9 @@ jobs:
             build/ci-audit
           if-no-files-found: error
 
-      - name: Upload built mod JAR
+      - name: Upload unmapped development JAR
         uses: actions/upload-artifact@v4
         with:
-          name: gtnhrts-r2-jar
-          path: build/libs/gtnhrts-*.jar
+          name: gtnhrts-r2-dev
+          path: build/libs/gtnhrts-*-dev.jar
           if-no-files-found: error

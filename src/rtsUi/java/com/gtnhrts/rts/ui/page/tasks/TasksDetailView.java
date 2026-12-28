@@ -13,10 +13,10 @@ import java.util.*;
 public final class TasksDetailView {
     public record ActionButton(String action, String labelKey, Rect bounds, boolean enabled) { }
     private TasksDetailView() { }
-    static List<ActionButton> buttons(Rect area, TaskView task, ThemeStyle theme, TasksActions actions) {
+    static List<ActionButton> buttons(Rect area, TaskView task, TasksActions actions, boolean locateAvailable) {
         List<ActionButton> out = new ArrayList<>();
-        if (task == null || area == null || theme == null) return out;
-        double y = area.y() + Math.max(0.0d, area.h() - 30.0d), w = Math.min(84.0d, Math.max(40.0d, (area.w() - 12.0d) / 5.0d));
+        if (task == null || area == null || area.h() < 30 || area.w() < 80) return out;
+        double y = area.y() + area.h() - 26, w = Math.floor((area.w() - 20) / 4);
         double x = area.x() + 4.0d;
         String id = task.id().canonical();
         out.add(new ActionButton("pause", "rts.ui.tasks.action.pause", new Rect(x, y, w, 22.0d),
@@ -28,14 +28,14 @@ public final class TasksDetailView {
         out.add(new ActionButton("cancel", "rts.ui.tasks.action.cancel", new Rect(x, y, w, 22.0d),
                 !task.state().isTerminal() && !busy(actions, "task.cancel:" + id, true)));
         x += w + 4.0d;
-        out.add(new ActionButton("locate", "rts.ui.tasks.action.locate", new Rect(x, y, w, 22.0d),
-                !task.state().isTerminal() && !busy(actions, "task.locate:" + id, true)));
+        out.add(new ActionButton("locate", locateAvailable ? "rts.ui.tasks.action.locate" : "rts.ui.tasks.locateUnavailable",
+                new Rect(x, y, w, 22), locateAvailable && !task.state().isTerminal() && !busy(actions, "task.locate:" + id, true)));
         return out;
     }
     private static boolean busy(TasksActions actions, String key, boolean withConfirmation) {
         return actions != null && (actions.isPending(key) || withConfirmation && actions.hasPendingConfirmation(key));
     }
-    static void render(Canvas2D canvas, Rect area, TasksPage.TasksData data, TasksViewState state, ThemeStyle theme, TextMeasurer text, TasksActions actions) {
+    static void render(Canvas2D canvas, Rect area, TasksPage.TasksData data, TasksViewState state, ThemeStyle theme, TasksActions actions, boolean locateAvailable) {
         TaskView task = null;
         if (data != null) for (TaskView v : data.tasks()) if (v.id().canonical().equals(state.selectedTaskId())) task = v;
         if (task == null) {
@@ -46,30 +46,26 @@ public final class TasksDetailView {
         double scale = theme.metric(ThemeKeys.FONT_SCALE), y = area.y() + 6.0d, width = Math.max(0.0d, area.w() - 12.0d), lineH = 12.0d * scale + 4.0d;
         List<String> lines = new ArrayList<>();
         lines.add(task.spec().titleKey());
-        lines.add(task.id().canonical() + "  " + task.state().name());
+        lines.add("rts.ui.tasks.status." + task.state() + "  " + task.id().canonical());
         Optional<TaskDiagnosticReport> report = TasksListView.report(data, task.id());
-        if (task.progress().total() > 0) lines.add("progress " + task.progress().done() + "/" + task.progress().total() + " " + task.progress().detailKey());
-        else lines.add("progress " + task.progress().detailKey());
-        if (task.failure() != null) lines.add(task.failure().code() + " " + task.failure().messageKey() + " retryable=" + task.failure().retryable());
+        lines.add(task.progress().detailKey() + (task.progress().total() > 0 ? "  " + task.progress().done() + "/" + task.progress().total() : ""));
+        if (task.failure() != null) lines.add(task.failure().messageKey() + "  " + task.failure().code());
         if (report.isPresent() && report.get().blockingReason() != null) {
             TaskBlockReason reason = report.get().blockingReason();
-            lines.add(reason.reasonCode() + " " + reason.messageKey());
+            lines.add(reason.messageKey() + "  " + reason.reasonCode());
             for (var evidence : reason.evidence()) lines.add(evidence.key() + "=" + (evidence.sensitive() ? "***" : evidence.value()));
         }
         String failure = actions == null ? "" : actions.failureMessageKey();
         if (!failure.isEmpty()) lines.add(failure);
         for (String line : lines) {
             if (y + lineH > area.y() + area.h() - 32.0d) break;
-            TextLayout.Result layout = TextLayout.layout(text, line, scale, width, 1, TextAlign.LEFT);
-            canvas.pushTranslate(area.x() + 6.0d, y);
-            canvas.drawText(layout, TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
-            canvas.pop(); y += lineH;
+            canvas.drawText(line, new Rect(area.x() + 6, y, width, lineH), TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
+            y += lineH;
         }
-        for (ActionButton button : buttons(area, task, theme, actions)) {
-            canvas.fillRoundRect(button.bounds(), theme.argb(button.enabled() ? ThemeKeys.BG_PANEL_ALT : ThemeKeys.BG_PANEL), theme.metric(ThemeKeys.RADIUS_SM));
-            canvas.strokeRoundRect(button.bounds(), theme.argb(button.enabled() ? ThemeKeys.BORDER : ThemeKeys.TEXT_MUTED), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)), theme.metric(ThemeKeys.RADIUS_SM));
-            canvas.drawText(button.labelKey(), new Rect(button.bounds().x() + 3.0d, button.bounds().y() + 3.0d, Math.max(0.0d, button.bounds().w() - 6.0d), 16.0d),
-                    TextStyle.of(scale, theme.argb(button.enabled() ? ThemeKeys.TEXT : ThemeKeys.TEXT_MUTED), false, TextAlign.LEFT));
+        for (ActionButton button : buttons(area, task, actions, locateAvailable)) {
+            canvas.fillRoundRect(button.bounds(), theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
+            String color = !button.enabled() ? ThemeKeys.TEXT_MUTED : button.action().equals("cancel") ? ThemeKeys.DANGER : ThemeKeys.ACCENT;
+            canvas.drawText(button.labelKey(), button.bounds(), TextStyle.of(scale, theme.argb(color), false, TextAlign.CENTER));
         }
     }
 }

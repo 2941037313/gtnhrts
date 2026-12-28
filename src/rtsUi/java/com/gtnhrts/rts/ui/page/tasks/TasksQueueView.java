@@ -44,15 +44,13 @@ public final class TasksQueueView {
                     if (shown >= cap) break;
                     Rect row = new Rect(area.x(), area.y() + shown * rh, area.w(), rh - 1.0d);
                     boolean selected = task.id().canonical().equals(state.selectedTaskId());
-                    if (selected) canvas.fillRect(row, theme.argb(ThemeKeys.BG_PANEL_ALT));
+                    if (selected) canvas.fillRoundRect(row, theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
                     String prefix = task.spec().parent() != null ? "  - " : "  ";
                     String blocked = TasksListView.report(data, task.id()).map(r -> r.blockingReason()).orElse(null) == null ? ""
                             : " " + TasksListView.report(data, task.id()).orElseThrow().blockingReason().messageKey();
                     String line = prefix + (queue.position(task.id()) + 1) + ". " + task.spec().titleKey() + " [" + task.state().name() + "]" + blocked;
-                    TextLayout.Result layout = TextLayout.layout(text, line, scale, Math.max(0.0d, row.w() - 12.0d), 1, TextAlign.LEFT);
-                    canvas.pushTranslate(row.x() + 6.0d, row.y() + Math.max(1.0d, (row.h() - layout.height()) / 2.0d));
-                    canvas.drawText(layout, TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
-                    canvas.pop();
+                    canvas.drawText(line, new Rect(row.x() + 6, row.y(), row.w() - 12, row.h()),
+                            TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
                     shown++;
                 }
             }

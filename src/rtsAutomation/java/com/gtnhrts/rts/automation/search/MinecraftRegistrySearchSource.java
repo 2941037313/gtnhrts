@@ -75,9 +75,9 @@ public final class MinecraftRegistrySearchSource implements SearchIndexSource {
                     continue;
                 }
                 String unlocalized = invokeString(item, "getUnlocalizedName", "func_77658_a");
-                String translated = translate(unlocalized);
+                String translated = unlocalized.isBlank() ? "" : translate(unlocalized + ".name");
                 List<String> names = new ArrayList<>();
-                if (!translated.isBlank()) {
+                if (!translated.isBlank() && !translated.equals(unlocalized + ".name") && translated.length() <= 256) {
                     names.add(translated);
                 }
                 if (!unlocalized.isBlank()) {
@@ -128,8 +128,19 @@ public final class MinecraftRegistrySearchSource implements SearchIndexSource {
                 list.add(new Object[] {entry.getKey(), entry.getValue()});
             }
         } else if (registry instanceof Iterable<?> iterable) {
+            Method nameForObject = null;
+            for (String name : List.of("getNameForObject", "func_148750_c")) {
+                try {
+                    nameForObject = registry.getClass().getMethod(name, Object.class);
+                    break;
+                } catch (NoSuchMethodException missing) { /* Try the other mapping. */ }
+            }
+            if (nameForObject == null) return list;
             for (Object item : iterable) {
-                list.add(new Object[] {invokeString(item, "getNameForObject", "func_147770_b"), item});
+                try {
+                    Object key = nameForObject.invoke(registry, item);
+                    if (key != null) list.add(new Object[] {key, item});
+                } catch (ReflectiveOperationException unavailable) { /* Ignore an unreadable entry. */ }
             }
         }
         return list;

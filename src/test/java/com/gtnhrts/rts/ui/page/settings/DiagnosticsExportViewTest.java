@@ -3,8 +3,11 @@ package com.gtnhrts.rts.ui.page.settings;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.gtnhrts.rts.api.core.CommandOrigin;
+import com.gtnhrts.rts.api.nav.InputOwner;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.ThemeTokens;
+import com.gtnhrts.rts.api.ui.UiInputEvent;
+import com.gtnhrts.rts.api.ui.UiInputKind;
 import com.gtnhrts.rts.ui.commander.CommanderPage;
 import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
@@ -56,5 +59,32 @@ final class DiagnosticsExportViewTest {
         Canvas2D canvas = new Canvas2D(480, 270); page.render(canvas, new CommanderPage.PageFrame(new Rect(0, 0, 480, 240), theme, TEXT, 1L));
         assertFalse(canvas.ops().isEmpty()); String drawn = canvas.ops().stream().map(o -> o.text()).reduce("", String::concat);
         assertFalse(drawn.contains(ConfigEditorModelTest.RAW_SECRET)); assertFalse(drawn.contains("synthetic-raw-secret")); assertTrue(drawn.contains("***"));
+    }
+    @Test void originalGroupsSupportSearchAndReadOnlyBrowsingWithoutWrites() {
+        var config = new ConfigEditorModelTest.FakeConfig();
+        var page = new SettingsPage(new ConfigEditorModel(config, java.util.List.of(ConfigEditorModelTest.schema())),
+                new ModuleListView(java.util.List.of(), java.util.List.of(), id -> false, java.util.Set.of()),
+                new DiagnosticsExportView(new Redactor()));
+        var theme = ThemeStyle.of(new ThemeTokens("test", true, Map.of(), Map.of(ThemeKeys.FONT_SCALE, 1.0), false, false));
+        var frame = new CommanderPage.PageFrame(new Rect(16, 23, 408, 198), theme, TEXT, 1);
+        var canvas = new Canvas2D();
+        assertEquals(15, page.state().tabs().size());
+        page.render(canvas, frame);
+        var click = new UiInputEvent(UiInputKind.MOUSE_DOWN, 0, '\0', 35, 105, 0, 0, 0, false, "");
+        assertFalse(page.input().handle(InputOwner.WORLD, click, null).handled());
+        assertTrue(page.input().handle(InputOwner.PAGE, click, null).handled());
+        assertEquals(3, page.activeTab());
+        canvas = new Canvas2D();
+        page.render(canvas, frame);
+        assertTrue(canvas.ops().stream().anyMatch(o -> o.text().equals("rts.ui.settings.original.theme")));
+        assertTrue(canvas.ops().stream().anyMatch(o -> o.text().equals("rts.ui.settings.unavailable")));
+        assertTrue(page.input().handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.MOUSE_DOWN, 0, '\0', 350, 40, 0, 0, 0, false, ""), null).handled());
+        assertTrue(page.input().handle(InputOwner.PAGE, new UiInputEvent(UiInputKind.TEXT, 0, '\0', 0, 0, 0, 0, 0, false, "sprint"), null).handled());
+        canvas = new Canvas2D();
+        page.render(canvas, frame);
+        assertTrue(canvas.ops().stream().anyMatch(o -> o.text().equals("rts.ui.settings.original.sprint")));
+        assertTrue(canvas.ops().stream().noneMatch(o -> o.text().equals("rts.ui.settings.original.theme")));
+        assertTrue(canvas.invalidOps().isEmpty());
+        assertEquals(0, config.writes);
     }
 }

@@ -35,6 +35,7 @@ public final class TasksPage implements CommanderPage {
     @FunctionalInterface public interface TasksReadOnlySource { TasksData read(); }
     public static final TasksReadOnlySource EMPTY_SOURCE = TasksData::empty;
     private final TasksReadOnlySource source;
+    private final boolean locateAvailable;
     private CommanderPageContext context;
     private TasksViewState state = TasksViewState.restore("");
     private TasksActions actions;
@@ -44,7 +45,12 @@ public final class TasksPage implements CommanderPage {
     private String lastConfirmationId = "", renderFailureCode = "";
     private boolean stateReadOnly;
     public TasksPage() { this(EMPTY_SOURCE); }
-    public TasksPage(TasksReadOnlySource source) { this.source = source == null ? EMPTY_SOURCE : source; }
+    public TasksPage(TasksReadOnlySource source) { this(source, true); }
+    public TasksPage(TasksReadOnlySource source, boolean locateAvailable) {
+        this.source = source == null ? EMPTY_SOURCE : source;
+        this.locateAvailable = locateAvailable;
+    }
+    boolean locateAvailable() { return locateAvailable; }
     @Override public PageId page() { return PAGE; }
     @Override public String titleKey() { return "rts.ui.tasks.title"; }
     @Override public int order() { return 0; }
@@ -72,6 +78,22 @@ public final class TasksPage implements CommanderPage {
     public TasksLayout lastLayout() { return layout; }
     public List<HitRegion> hitRegions() { return regions; }
     public String lastConfirmationId() { return lastConfirmationId; }
+    @Override public boolean tick(long now) {
+        if (context != null && !lastConfirmationId.isEmpty()) {
+            String id = lastConfirmationId;
+            if (context.isDialogConfirmed(id)) {
+                lastConfirmationId = "";
+                actions.confirm(id);
+                return true;
+            }
+            if (context.isDialogCancelled(id)) {
+                lastConfirmationId = "";
+                actions.dismiss(id);
+                return true;
+            }
+        }
+        return now % 10 == 0;
+    }
     public String renderFailureCode() { return renderFailureCode; }
     public boolean stateReadOnly() { return stateReadOnly; }
     public void applyFilter(String key, String value) { if (stateReadOnly) return; state.setFilter(key, value); state.setTaskScroll(0); state.setDiagnosticScroll(0); persistState(); }
@@ -90,101 +112,73 @@ public final class TasksPage implements CommanderPage {
         ThemeStyle theme = frame.theme(); TextMeasurer text = frame.text();
         double scale = theme.metric(ThemeKeys.FONT_SCALE);
         layout = TasksLayout.compute(frame.bounds(), state, scale);
-        regions = buildRegions(layout, data, theme);
-        Rect bounds = frame.bounds();
-        canvas.fillRect(bounds, theme.argb(ThemeKeys.BG_SCREEN));
-        canvas.strokeRect(bounds, theme.argb(ThemeKeys.BORDER), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)));
-        renderTabs(canvas, layout.tabStrip(), theme, text, scale);
-        if (layout.narrow() && layout.detailVisible()) renderDetail(canvas, layout.detail(), data, theme, text, scale);
-        else {
-            renderPrimary(canvas, layout.primary(), data, theme, text, scale);
-            if (layout.detailVisible()) {
-                Rect detail = layout.detail();
-                canvas.fillRect(detail, theme.argb(ThemeKeys.BG_PANEL));
-                canvas.strokeRect(detail, theme.argb(ThemeKeys.BORDER), Math.max(1.0d, theme.metric(ThemeKeys.BORDER_WIDTH)));
-                renderDetail(canvas, detail, data, theme, text, scale);
+        List<HitRegion> out = new ArrayList<>();
+        regions = List.of();
+        if (frame.bounds().w() < 120 || frame.bounds().h() < 90) return;
+        String status = stateReadOnly ? "RTS-UI-004" : actions != null && actions.failed() ? actions.failureMessageKey()
+                : actions != null && actions.pendingCount() > 0 ? "rts.ui.tasks.state.pending" : "";
+        renderTabs(canvas, layout.tabStrip(), theme, status, out, !data.queues().isEmpty());
+        if (layout.primary().w() > 0) {
+            canvas.fillRoundRect(layout.primary(), theme.argb(ThemeKeys.BG_PANEL), 8);
+            Rect inner = inset(layout.primary(), 8);
+            switch (state.tab()) {
+                case TASKS -> TasksListView.render(canvas, inner, data, state, theme, out);
+                case QUEUE -> {
+                    TasksQueueView.render(canvas, inner, data, state, theme, text);
+                    addPrimaryRegions(out, inner, data, theme);
+                }
+                case OVERVIEW -> TasksOverviewView.render(canvas, inner, data, state, theme, text);
+                case DIAGNOSTICS -> {
+                    DiagnosticsCenterView.render(canvas, inner, data, state, theme, text);
+                    addPrimaryRegions(out, inner, data, theme);
+                }
             }
         }
-        renderStatus(canvas, layout.tabStrip(), theme, text, scale);
-    }
-    private void renderTabs(Canvas2D canvas, Rect strip, ThemeStyle theme, TextMeasurer text, double scale) {
-        canvas.fillRect(strip, theme.argb(ThemeKeys.BG_PANEL));
-        double w = strip.w() / TasksTabs.values().length;
-        for (int i = 0; i < TasksTabs.values().length; i++) {
-            TasksTabs tab = TasksTabs.values()[i];
-            Rect cell = new Rect(strip.x() + i * w, strip.y(), w, strip.h());
-            if (tab == state.tab()) {
-                canvas.fillRect(cell, theme.argb(ThemeKeys.BG_PANEL_ALT));
-                canvas.fillRect(new Rect(cell.x() + 4.0d, cell.y() + cell.h() - 3.0d, Math.max(0.0d, cell.w() - 8.0d), 2.0d), theme.argb(ThemeKeys.ACCENT));
+        if (layout.detailVisible()) {
+            canvas.fillRoundRect(layout.detail(), theme.argb(ThemeKeys.BG_PANEL), 8);
+            Rect inner = inset(layout.detail(), 8);
+            if (layout.narrow()) {
+                Rect back = new Rect(inner.x(), inner.y(), Math.min(96, inner.w()), 20);
+                TasksListView.button(canvas, theme, back, "rts.ui.tasks.back", true);
+                out.add(new HitRegion("tasks:back", back, inner, 2, true));
+                inner = new Rect(inner.x(), inner.y() + 24, inner.w(), Math.max(0, inner.h() - 24));
             }
-            String label = tab.labelKey;
-            if (tab == TasksTabs.DIAGNOSTICS && actions != null && actions.failureCode() != null && !actions.failureMessageKey().isEmpty())
-                label = tab.labelKey;
-            TextLayout.Result layoutText = TextLayout.layout(text, label, scale, Math.max(0.0d, cell.w() - 8.0d), 1, TextAlign.LEFT);
-            canvas.pushTranslate(cell.x() + 4.0d, cell.y() + Math.max(1.0d, (cell.h() - layoutText.height()) / 2.0d));
-            canvas.drawText(layoutText, TextStyle.of(scale, theme.argb(tab == state.tab() ? ThemeKeys.TEXT : ThemeKeys.TEXT_MUTED), false, TextAlign.LEFT));
-            canvas.pop();
+            if (state.tab() == TasksTabs.DIAGNOSTICS) DiagnosticsDetailView.render(canvas, inner, data, state, theme, text, actions);
+            else if (state.tab() == TasksTabs.TASKS && state.selectedTaskId().isEmpty() && !layout.narrow()) {
+                TasksListView.recent(canvas, inner, data, theme, out);
+            } else TasksDetailView.render(canvas, inner, data, state, theme, actions, locateAvailable);
+            addDetailRegions(out, inner, data, theme);
         }
-    }
-    private void renderStatus(Canvas2D canvas, Rect strip, ThemeStyle theme, TextMeasurer text, double scale) {
-        if (actions == null) return;
-        String line = "";
-        if (stateReadOnly) line = "RTS-UI-004";
-        else if (actions.failed()) line = actions.failureMessageKey();
-        else if (actions.pendingCount() > 0) line = "rts.ui.tasks.state.pending";
-        if (line.isBlank()) return;
-        double w = Math.min(240.0d, strip.w() * 0.42d);
-        TextLayout.Result layoutText = TextLayout.layout(text, line, scale, Math.max(0.0d, w - 8.0d), 1, TextAlign.RIGHT);
-        canvas.pushTranslate(strip.x() + strip.w() - w - 2.0d, strip.y() + Math.max(1.0d, (strip.h() - layoutText.height()) / 2.0d));
-        canvas.drawText(layoutText, TextStyle.of(scale, theme.argb(actions.failed() ? ThemeKeys.WARN : ThemeKeys.TEXT_MUTED), false, TextAlign.RIGHT));
-        canvas.pop();
-    }
-    private void renderPrimary(Canvas2D canvas, Rect area, TasksData data, ThemeStyle theme, TextMeasurer text, double scale) {
-        if (area.w() <= 0.0d || area.h() <= 0.0d) return;
-        Rect inner = inset(area, 4.0d);
-        switch (state.tab()) {
-            case TASKS -> TasksListView.render(canvas, inner, data, state, theme, text);
-            case QUEUE -> TasksQueueView.render(canvas, inner, data, state, theme, text);
-            case OVERVIEW -> TasksOverviewView.render(canvas, inner, data, state, theme, text);
-            case DIAGNOSTICS -> DiagnosticsCenterView.render(canvas, inner, data, state, theme, text);
-        }
-    }
-    private void renderDetail(Canvas2D canvas, Rect area, TasksData data, ThemeStyle theme, TextMeasurer text, double scale) {
-        Rect inner = inset(area, 4.0d);
-        if (state.tab() == TasksTabs.DIAGNOSTICS) DiagnosticsDetailView.render(canvas, inner, data, state, theme, text, actions);
-        else TasksDetailView.render(canvas, inner, data, state, theme, text, actions);
+        regions = List.copyOf(out);
     }
     private static Rect inset(Rect r, double p) { return new Rect(r.x() + p, r.y() + p, Math.max(0.0d, r.w() - p * 2.0d), Math.max(0.0d, r.h() - p * 2.0d)); }
     private static Rect rowRect(Rect area, int index, int first, double rh) { return new Rect(area.x(), area.y() + (index - first) * rh, area.w(), Math.max(1.0d, rh - 2.0d)); }
-    private List<HitRegion> buildRegions(TasksLayout l, TasksData data, ThemeStyle theme) {
-        List<HitRegion> out = new ArrayList<>();
-        double tw = l.tabStrip().w() / TasksTabs.values().length;
-        for (int i = 0; i < TasksTabs.values().length; i++) {
-            Rect b = new Rect(l.tabStrip().x() + i * tw, l.tabStrip().y(), tw, l.tabStrip().h());
-            if (b.w() > 0.0d && b.h() > 0.0d) out.add(new HitRegion("tasks:tab:" + TasksTabs.values()[i].id, b, b, 10.0d, true));
+    private void renderTabs(Canvas2D canvas, Rect strip, ThemeStyle theme, String status, List<HitRegion> out, boolean groups) {
+        boolean history = state.tab() == TasksTabs.TASKS && TasksListView.history(state);
+        double width = Math.min(650, strip.w() * (status.isEmpty() ? 1 : .72));
+        canvas.fillRoundRect(new Rect(strip.x(), strip.y(), width, strip.h()), theme.argb(ThemeKeys.BG_PANEL), 8);
+        double tw = Math.floor(width / 5);
+        for (int i = 0; i < 5; i++) {
+            TasksTabs tab = TasksTabs.values()[Math.max(0, i - 1)];
+            Rect b = new Rect(strip.x() + i * tw + 2, strip.y() + 2, tw - 4, strip.h() - 4);
+            boolean selected = i == 1 ? history : !history && state.tab() == tab;
+            boolean disabled = tab == TasksTabs.QUEUE && !groups;
+            String key = i == 1 ? "rts.ui.tasks.history" : disabled
+                    ? "rts.ui.tasks.groupsUnavailable" : tab.labelKey;
+            TasksListView.button(canvas, theme, b, key, selected);
+            if (disabled) continue;
+            out.add(new HitRegion(i == 1 ? "tasks:filter:HISTORY" : "tasks:tab:" + tab.id, b, b, 10, true));
         }
-        if (l.narrow() && l.detailVisible()) addDetailRegions(out, l.detail(), data, theme);
-        else {
-            addPrimaryRegions(out, inset(l.primary(), 4.0d), data, theme);
-            if (l.detailVisible()) addDetailRegions(out, inset(l.detail(), 4.0d), data, theme);
-        }
-        return List.copyOf(out);
+        if (!status.isEmpty()) canvas.drawText(status, new Rect(strip.x() + width, strip.y(), strip.w() - width, strip.h()),
+                TextStyle.of(theme.metric(ThemeKeys.FONT_SCALE), theme.argb(ThemeKeys.WARN), false, TextAlign.RIGHT));
     }
     private void addPrimaryRegions(List<HitRegion> out, Rect area, TasksData data, ThemeStyle theme) {
         if (area.w() <= 0.0d || area.h() <= 0.0d) return;
         double rh = TasksListView.rowHeight(theme);
-        if (state.tab() == TasksTabs.TASKS) {
-            List<TaskView> tasks = TasksListView.filtered(data, state);
-            int cap = TasksListView.visibleRows(area, theme), first = Math.max(0, Math.min(state.taskScroll(), Math.max(0, tasks.size() - 1)));
-            for (int i = first; i < Math.min(tasks.size(), first + cap); i++) {
-                Rect r = rowRect(area, i, first, rh);
-                out.add(new HitRegion("tasks:row:" + tasks.get(i).id().canonical(), r, area, 1.0d, true));
-            }
-        } else if (state.tab() == TasksTabs.QUEUE) {
+        if (state.tab() == TasksTabs.QUEUE) {
             int cap = TasksListView.visibleRows(area, theme), first = Math.max(0, state.queueScroll()), rowIndex = 0, shown = 0;
             for (QueueSnapshot queue : data.queues()) {
-                if (rowIndex++ < first) continue;
-                if (shown >= cap) break; shown++;
+                if (rowIndex++ >= first) { if (shown >= cap) break; shown++; }
                 for (TaskView task : queue.members()) {
                     if (rowIndex++ < first) continue;
                     if (shown >= cap) break;
@@ -212,15 +206,27 @@ public final class TasksPage implements CommanderPage {
         } else {
             TaskView task = null;
             for (TaskView t : data.tasks()) if (t.id().canonical().equals(state.selectedTaskId())) task = t;
-            if (task != null) for (TasksDetailView.ActionButton b : TasksDetailView.buttons(area, task, theme, actions))
+            if (task != null) for (TasksDetailView.ActionButton b : TasksDetailView.buttons(area, task, actions, locateAvailable))
                 if (b.enabled()) out.add(new HitRegion("tasks:action:" + b.action() + ":" + task.id().canonical(), b.bounds(), area, 2.0d, true));
         }
     }
     /** Input region dispatch used by TasksInputConsumer; all effects are local selection or UiCommand submit. */
     public void activate(String regionId) {
         if (regionId == null || context == null || actions == null || stateReadOnly) return;
+        if (regionId.equals("tasks:back")) { closeDetail(); return; }
+        if (regionId.startsWith("tasks:filter:")) {
+            state.setTab(TasksTabs.TASKS);
+            state.selectTask("");
+            state.clearFilters();
+            applyFilter("status", regionId.substring("tasks:filter:".length()));
+            return;
+        }
         if (regionId.startsWith("tasks:tab:")) {
-            state.setTab(TasksTabs.parse(regionId.substring("tasks:tab:".length())));
+            TasksTabs target = TasksTabs.parse(regionId.substring("tasks:tab:".length()));
+            if (target == TasksTabs.TASKS && TasksListView.history(state)) {
+                state.setFilter("status", ""); state.selectTask(""); state.setTaskScroll(0);
+            }
+            state.setTab(target);
             persistState(); return;
         }
         if (regionId.startsWith("tasks:row:")) {
@@ -248,7 +254,7 @@ public final class TasksPage implements CommanderPage {
             switch (action) {
                 case "pause" -> actions.pause(id); case "resume" -> actions.resume(id);
                 case "cancel" -> { String dialog = actions.requestCancel(id); if (dialog != null) lastConfirmationId = dialog; }
-                case "locate" -> actions.locate(id);
+                case "locate" -> { if (locateAvailable) actions.locate(id); }
                 default -> { }
             }
             return;
