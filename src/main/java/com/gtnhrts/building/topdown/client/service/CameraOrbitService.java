@@ -3,6 +3,7 @@ package com.gtnhrts.building.topdown.client.service;
 import com.gtnhrts.building.topdown.client.network.RtsClientPacketGateway;
 import com.gtnhrts.building.topdown.common.RtsEntities;
 import com.gtnhrts.building.topdown.common.entity.RtsCameraEntity;
+import com.gtnhrts.client.UnattendedMouse;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import com.gtnhrts.building.topdown.platform.math.MathHelper;
@@ -264,7 +265,7 @@ public final class CameraOrbitService {
     }
 
     public void beginRotateCapture(double cursorX, double cursorY) {
-        if (this.rotateCaptured) {
+        if (this.rotateCaptured || UnattendedMouse.active(Minecraft.getMinecraft())) {
             return;
         }
         this.rotateCaptured = true;
@@ -283,7 +284,7 @@ public final class CameraOrbitService {
             return;
         }
         this.rotateCaptured = false;
-        if (Mouse.isCreated()) {
+        if (!UnattendedMouse.active(Minecraft.getMinecraft()) && Mouse.isCreated()) {
             if (Mouse.isGrabbed()) {
                 Mouse.setGrabbed(false);
             }

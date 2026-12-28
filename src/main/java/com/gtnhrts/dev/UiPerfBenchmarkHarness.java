@@ -2,6 +2,7 @@ package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
@@ -84,7 +85,8 @@ public final class UiPerfBenchmarkHarness {
         Minecraft mc = Minecraft.getMinecraft();
         File trigger = mc != null ? new File(mc.mcDataDir, "gtnhrts-ui-perf.trigger") : null;
         boolean enabled = Boolean.getBoolean("gtnhrts.uiPerfBench") || (trigger != null && trigger.exists());
-        if (!enabled) return false;
+        if (!enabled || mc == null) return false;
+        UnattendedMouse.install(mc);
         GtnhRtsMod.LOG.info("[UI-PERF] Live UI Performance Benchmark Harness ENABLED.");
         FMLCommonHandler.instance().bus().register(new UiPerfBenchmarkHarness());
         return true;

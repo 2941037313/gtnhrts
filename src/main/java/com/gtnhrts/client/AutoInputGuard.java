@@ -393,7 +393,7 @@ public final class AutoInputGuard {
     }
 
     private void syncMouseHelper(Minecraft mc) {
-        if (mc == null) return;
+        if (mc == null || UnattendedMouse.active(mc)) return;
         if (lockedMouseHelper == null) {
             lockedMouseHelper = new LockedMouseHelper();
         }

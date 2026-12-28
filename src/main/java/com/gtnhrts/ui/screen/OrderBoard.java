@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.cleanroommc.modularui.widgets.layout.Flow;
 import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi.ActiveJobSnapshot;
 import com.gtnhrts.api.ui.CraftingUiApi.QueueEntrySnapshot;
@@ -34,19 +35,20 @@ final class OrderBoard {
     enum State {
         RUN(Icon.PLAY, "进行中", "Running"), QUEUED(Icon.CLOCK, "排队", "Queued"),
         PAUSED(Icon.PAUSE, "已暂停", "Paused"), WAIT(Icon.CLOCK, "等待", "Waiting"),
-        SUPPLIES(Icon.WARNING, "缺料", "Missing"), STATION(Icon.ERROR, "缺设备", "Station"), BLOCKED(Icon.WARNING, "异常", "Blocked");
+        SUPPLIES(Icon.WARNING, "缺料", "Missing materials"), PATTERN(Icon.PATTERN, "缺少样板", "Missing pattern"),
+        STATION(Icon.ERROR, "缺设备", "Missing station"), BLOCKED(Icon.WARNING, "异常", "Blocked");
 
         final Icon icon;
         private final String zh, en;
         State(Icon icon, String zh, String en) { this.icon = icon; this.zh = zh; this.en = en; }
         String label() { return zhEn(zh, en); }
         boolean issue() { return this != QUEUED && this != RUN; }
-        boolean fault() { return this == BLOCKED || this == STATION || this == SUPPLIES; }
+        boolean fault() { return this == BLOCKED || this == STATION || this == SUPPLIES || this == PATTERN; }
         int ink(RtsTheme.Palette p) {
             return switch (this) {
                 case RUN -> p.accent;
                 case QUEUED -> p.muted;
-                case PAUSED, WAIT, SUPPLIES -> p.trmWarn();
+                case PAUSED, WAIT, SUPPLIES, PATTERN -> p.trmWarn();
                 default -> p.trmDanger();
             };
         }
@@ -63,7 +65,6 @@ final class OrderBoard {
     private TaskReport report;
     private QueueEntrySnapshot active;
     private boolean issuesOnly, showHistory;
-    private final VirtualGrid.Position recentScroll = new VirtualGrid.Position();
     private final VirtualGrid.Position shortcutScroll = new VirtualGrid.Position();
     private static final java.time.format.DateTimeFormatter HISTORY_TIME =
             java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -128,13 +129,20 @@ final class OrderBoard {
         if (executing) {
             if ((job != null && job.isPausedOrSuspended()) || (report != null && report.state() == TaskReport.State.PAUSED))
                 return State.PAUSED;
-            if (report != null && report.alert()) return report.stopped() ? State.BLOCKED : State.WAIT;
+            if (report != null && report.stopped()) return problem(plan);
+            if (report != null && report.alert()) return State.WAIT;
             return State.RUN;
         }
         if (locked) return State.PAUSED;
-        if (plan == null || plan.success) return State.QUEUED;
+        return plan == null || plan.success ? State.QUEUED : problem(plan);
+    }
+
+    private static State problem(ProductionPlan plan) {
+        if (plan == null || plan.success) return State.BLOCKED;
         if (!plan.routeStationShortfalls.isBlank()) return State.STATION;
-        return !plan.missing.isEmpty() ? State.SUPPLIES : State.BLOCKED;
+        if (plan.hasMissingPattern()) return State.PATTERN;
+        if (plan.missing.stream().anyMatch(ProductionPlan.MissingRequirement::unavailablePin)) return State.BLOCKED;
+        return plan.missing.stream().anyMatch(g -> g.item != null && g.missingCount > 0) ? State.SUPPLIES : State.BLOCKED;
     }
 
     private ProductionTimeline time(QueueEntrySnapshot item, ProductionPlan plan) {
@@ -197,24 +205,13 @@ final class OrderBoard {
         int half = h / 2, start = 34;
         String amount = HomeStatus.queueCount(item.target, item.count);
         strong(product(item), start, 0, w - start - 5, half, 13, p.ink);
-        var glyph = state.icon != null ? state.icon : state == State.WAIT ? Icon.CLOCK
-                : state == State.STATION ? Icon.ERROR : Icon.WARNING;
-        RtsIcons.draw(glyph, start + 6, half + (h - half) / 2d, 12, ink);
+        RtsIcons.draw(state.icon, start + 6, half + (h - half) / 2d, 12, ink);
         String description = state.label();
-        var plan = timedPlan(item);
-        if (plan != null) {
-            var first = plan.stages.get(0);
-            description += " · " + OrderTiming.estimate(time(item, plan), active(item))
-                    + " · " + plan.stages.size() + zhEn(" 步", " steps") + " · " + OrderTiming.machine(first);
-            if (!first.recipe.primaryOutput.equals(item.displayTarget))
-                description += " · " + RecipeLabels.name(first.recipe.primaryOutput);
+        if (state == State.QUEUED) {
+            var plan = timedPlan(item);
+            if (plan != null) description += " · " + OrderTiming.estimate(time(item, plan), false)
+                    + " · " + OrderTiming.machine(plan.stages.get(0));
         }
-        if (active(item) && report != null) description += " · " + report.subtitle();
-        else if (state == State.WAIT && ServerUtilitiesClaims.checkingStations())
-            description = ServerUtilitiesClaims.workspaceStatus().isEmpty() ? zhEn("核对设备", "Checking stations")
-                    : ServerUtilitiesClaims.workspaceStatus();
-        else if (item.lastPlan != null && state.issue() && !item.lastPlan.success)
-            description += " · " + OrderMaterials.issue(item.lastPlan);
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);
         if (over) k.tooltip(product(item) + " " + amount + "\n" + description + timingTip(item)
                 + zhEn("\n左键查看合成树 · 右键管理任务", "\nLeft-click for the crafting tree · Right-click to manage"));
@@ -408,25 +405,31 @@ final class OrderBoard {
 
     private void currentMessage(CommanderWidgets k, CommanderBounds bounds) {
         var p = k.colors;
-        k.paint(bounds, (w, h, over) -> {
+        k.hit(bounds, (w, h, over) -> {
             boolean warning = report != null && report.alert();
             int ink = warning ? p.trmWarn() : p.ink;
             if (warning) rect(0, 0, w, h, 4, p.trmWarnSoft());
-            String title = report == null ? "" : report.subtitle();
+            String detail = report == null ? "" : report.subtitle();
+            String title = detail;
+            if (warning) {
+                var issue = active == null ? null : states.get(active.entryId);
+                title = issue != null && issue.fault() && issue != State.BLOCKED
+                        ? issue.label() : report.state().label();
+            }
             if (title.isBlank()) title = job == null || job.currentStepText.isBlank()
-                    ? zhEn("正在检查材料和设备", "Checking materials") : job.currentStepText;
-            String detail = report == null ? "" : report.advice();
+                    ? zhEn("检查中", "Checking") : job.currentStepText;
             boolean locate = canLocate();
-            int room = w - (locate ? 58 : 12);
-            String line = detail.isBlank() ? title : title + " · " + detail;
-            text(line, 6, 0, room, h, 11, ink);
-            if (over) k.tooltip(title + (detail.isBlank() ? "" : "\n" + detail));
+            text(title, 6, 0, w - (locate ? 58 : 12), h, 11, ink);
+            if (locate) {
+                if (over && host.pointerX() >= k.window.x() + bounds.right() - 50)
+                    rect(w - 50, 0, 50, h, 4, p.hover);
+                center(zhEn("定位", "Locate"), w - 50, 0, 50, h, 11, p.accent);
+            }
+            if (over && !detail.isBlank()) k.tooltip(detail);
+        }, mouse -> {
+            if (mouse == 0 && canLocate() && host.pointerX() >= k.window.x() + bounds.right() - 50) locate();
+            else orderClick(k.ui, active, mouse);
         });
-        k.hit(bounds.right(50), (w, h, over) -> {
-            if (!canLocate()) return;
-            if (over) rect(0, 0, w, h, 4, p.hover);
-            center(zhEn("定位", "Locate"), 0, 0, w, h, 11, p.accent);
-        }, mouse -> { if (mouse == 0 && canLocate()) locate(); });
     }
 
     private boolean canLocate() {
@@ -437,13 +440,6 @@ final class OrderBoard {
 
     void overview(CommanderWidgets k, boolean recoverable, String summary, Runnable more) {
         var layout = HomeLayout.fit(k.body, recoverable);
-        var tabs = layout.tabs();
-        k.tabs(tabs.before(38).left(244), new String[]{zhEn("订单总览", "Orders"), zhEn("合成记录", "History")},
-                new Icon[]{Icon.LIST, Icon.CLOCK}, showHistory ? 1 : 0, index -> {
-                    if (index == 0) host.focusQueue();
-                    else openHistory();
-                });
-        k.icon(tabs.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
         if (recoverable) {
             var banner = layout.recovery();
             k.paint(banner.before(146), (w, h, hover) -> {
@@ -455,34 +451,47 @@ final class OrderBoard {
             k.button(banner.before(78).right(64), zhEn("放弃", "Discard"), Style.DANGER, host::discardRecovery);
             k.button(banner.right(74), zhEn("继续", "Resume"), Style.OUTLINE, host::resumeJob);
         }
-        var history = ProductionQueue.get().history();
-        if (showHistory) {
-            history(k, layout.content(), history.rows());
-            return;
-        }
-        var rows = history.completed();
         var shown = visible();
         var pending = shown.stream().filter(row -> !active(row)).toList();
         boolean running = issuesOnly ? active != null && shown.contains(active)
                 : active != null || job != null && job.active;
-        boolean progress = running && job != null && job.active;
-        var patterns = SavedPattern.all().stream()
-                .filter(p -> p.item != null && p.output != null && !p.paused()).toList();
-        int pitch = HomeLayout.quickPitch();
-        int columns = VirtualGrid.columns(layout.content().inset(HomeLayout.PAD), pitch);
-        int shortcutRows = (patterns.size() + columns - 1) / columns;
-        var cards = layout.arrange(pending.size(), running, progress, rows.size(), shortcutRows);
-        home(k, cards.queue(), pending, running, progress);
-        if (cards.history().h() > 0) history(k, cards.history(), rows);
-        if (cards.shortcuts().h() > 0) shortcuts(k, cards.shortcuts(), pitch, patterns);
+        home(k, layout.queue(), pending, running, running && job != null && job.active);
+
+        var history = ProductionQueue.get().history();
+        if (showHistory) {
+            k.surface(layout.side());
+            history(k, layout.side().inset(HomeLayout.PAD).below(HomeLayout.TABS), history.rows());
+        } else {
+            int lineWidth = layout.side().inset(HomeLayout.PAD).w() - VIRTUAL_GUTTER;
+            var recent = history.completed().stream().map(RecentCraft::measure).toList();
+            var lines = HomeLayout.recentLines(recent, lineWidth, RecentCraft::width);
+            var patterns = SavedPattern.all().stream()
+                    .filter(p -> p.item != null && p.output != null && !p.paused()).toList();
+            int pitch = HomeLayout.quickPitch();
+            int columns = VirtualGrid.columns(layout.side().inset(HomeLayout.PAD), pitch);
+            var cards = layout.arrange(lines.size(), (patterns.size() + columns - 1) / columns);
+            k.surface(cards.recent());
+            recentCrafts(k, cards.recent().inset(HomeLayout.PAD).below(HomeLayout.TABS), lines);
+            if (cards.shortcuts().h() > 0) shortcuts(k, cards.shortcuts(), pitch, patterns);
+        }
+        var tabs = layout.tabs();
+        k.tabs(tabs.before(34).left(244), new String[]{zhEn("最近合成", "Recent crafts"),
+                        zhEn("合成记录", "History") + " " + history.rows().size()},
+                new Icon[]{Icon.CLOCK, Icon.LIST}, showHistory ? 1 : 0, index -> {
+                    if (index == 0) back();
+                    else openHistory();
+                });
+        k.icon(tabs.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
     }
 
     private void shortcuts(CommanderWidgets k, CommanderBounds card, int pitch, List<SavedPattern> patterns) {
         k.surface(card);
         var bounds = card.inset(HomeLayout.PAD);
         var bar = bounds.top(HomeLayout.HEADER);
-        k.title(bar.before(110), zhEn("快速下单", "Quick order") + "  " + patterns.size(), Icon.QUEUE_ADD);
-        k.button(bar.right(100).above(2), zhEn("全部样板", "Patterns"), Icon.PATTERN, Style.OUTLINE, null, host::findPattern);
+        int button = bar.w() < 220 ? 30 : 100;
+        String all = zhEn("全部样板", "Patterns");
+        k.title(bar.before(button + 6), zhEn("快速下单", "Quick order") + "  " + patterns.size(), Icon.QUEUE_ADD);
+        k.button(bar.right(button).above(2), button == 30 ? "" : all, Icon.PATTERN, Style.OUTLINE, all, host::findPattern);
         var area = bounds.below(HomeLayout.HEADER);
         k.root.child(VirtualGrid.items(k, area, patterns, shortcutScroll, pitch, pitch, pitch - 6, 3, 3,
                 (icon, saved) -> icon.show(saved.output, key -> saved.icon), (saved, w, h, over) -> {
@@ -504,28 +513,16 @@ final class OrderBoard {
         return machine.isBlank() ? total : machine + " · " + total;
     }
 
-    private void history(CommanderWidgets k, CommanderBounds card, List<ProductionHistory.Row> rows) {
-        k.surface(card);
-        var bounds = card.inset(HomeLayout.PAD);
-        var bar = bounds.top(HomeLayout.HEADER);
+    private void history(CommanderWidgets k, CommanderBounds area, List<ProductionHistory.Row> rows) {
         var p = k.colors;
-        String heading = showHistory ? zhEn("全部记录", "All orders") + "  " + rows.size() : zhEn("最近合成", "Recent crafts");
-        k.title(bar.before(35), heading, Icon.CLOCK);
-        if (!showHistory) k.icon(bar.right(30), Icon.EXPAND, zhEn("查看全部记录", "View history"), this::openHistory);
-        var area = bounds.below(HomeLayout.HEADER);
         if (rows.isEmpty()) {
-            String empty = showHistory ? zhEn("还没有合成记录", "No past orders") : zhEn("还没有完成的合成", "No completed crafts");
-            k.paint(area, (w,h,over) -> center(empty, 0,0,w,h,13,p.muted));
-            return;
-        }
-        if (!showHistory) {
-            recentCrafts(k, area, rows);
+            k.paint(area, (w,h,over) -> center(zhEn("还没有合成记录", "No past orders"), 0,0,w,h,13,p.muted));
             return;
         }
         int rowWidth = area.w() - VIRTUAL_GUTTER;
         int actionWidth = rowWidth < 222 ? 32 : com.gtnhrts.client.RtsI18n.isChinese() ? 76 : 86;
         int actionLeft = rowWidth - actionWidth;
-        int pitch = HomeLayout.historyPitch(card.w());
+        int pitch = HomeLayout.historyPitch(area.w());
         var methods = rows.stream().map(OrderBoard::historyMethod).toList();
         k.virtualList("home_craft_history", area, rows.size(), pitch, 22,
                 i -> rows.get(i).target(), i -> ItemKeyAdapter.toStack(rows.get(i).target()), (i,w,h,over) -> {
@@ -552,7 +549,7 @@ final class OrderBoard {
             int statusW = com.gtnhrts.client.RtsI18n.isChinese() ? 46 : 69;
             String method = methods.get(i);
             int nameEnd = 33 + (int) Math.ceil(RtsTrueTypeFont.bold(12).width(name));
-            if (card.w() >= 400) {
+            if (area.w() >= 400) {
                 int stampX = actionLeft - 82, statusX = stampX - statusW;
                 int amountX = Math.min(nameEnd + 2, statusX - amountW - 4);
                 strong(name, 33, 0, amountX - 33, h, 12, p.ink);
@@ -583,25 +580,42 @@ final class OrderBoard {
         });
     }
 
-    private void recentCrafts(CommanderWidgets k, CommanderBounds area, List<ProductionHistory.Row> rows) {
+    private record RecentCraft(ProductionHistory.Row row, String name, String amount, int amountWidth, int width) {
+        static RecentCraft measure(ProductionHistory.Row row) {
+            String name = RecipeLabels.name(row.target());
+            String amount = HomeStatus.count(row.target(), row.count());
+            var font = RtsTrueTypeFont.bold(12);
+            int amountWidth = (int) Math.ceil(font.width(amount)) + 1;
+            int width = 28 + (int) Math.ceil(font.width(name)) + 1 + 4 + amountWidth + 8;
+            return new RecentCraft(row, name, amount, amountWidth, width);
+        }
+    }
+
+    private void recentCrafts(CommanderWidgets k, CommanderBounds area, List<List<RecentCraft>> lines) {
         int pitch = HomeLayout.recentPitch();
-        k.root.child(VirtualGrid.items(k, area, rows, recentScroll, HomeLayout.recentCellWidth(area),
-                pitch, 22, 4, (pitch - 22) / 2, (icon, row) -> icon.show(row.target(), ItemKeyAdapter::toStack),
-                (row, w, h, over) -> {
-                    if (over) rect(0, 1, w - 2, h - 2, 4, k.colors.hover);
-                    String name = RecipeLabels.name(row.target());
-                    String amount = HomeStatus.count(row.target(), row.count());
-                    var font = RtsTrueTypeFont.bold(12);
-                    int amountWidth = (int) Math.ceil(font.width(amount)) + 2;
-                    int nameWidth = (int) Math.ceil(font.width(name)) + 1;
-                    int visible = Math.min(nameWidth, w - 44 - amountWidth);
-                    strong(name, 32, 0, visible, h, 12, over ? k.colors.accent : k.colors.ink);
-                    strong(amount, 36 + visible, 0, amountWidth, h, 12, k.colors.ink);
-                    if (over && nameWidth > visible) k.tooltip(name + " " + amount);
-                }, (row, mouse) -> {
-                    if (mouse == 0) revisit(row, false);
-                    else if (mouse == 1) historyMenu(k, row);
-                }));
+        int width = area.w() - VIRTUAL_GUTTER;
+        k.list("home_recent", area, lines.size(), index -> {
+            var line = Flow.row().size(width, pitch).childPadding(0);
+            for (var item : lines.get(index)) {
+                var icon = new InventoryGrid.CellIcon(20);
+                icon.show(item.row.target(), ItemKeyAdapter::toStack);
+                var button = k.action(Math.min(width, item.width), pitch, (w, h, over) -> {
+                    if (over) {
+                        rect(0, 0, w - 2, h, 4, k.colors.hover);
+                        icon.hover(k.ui);
+                        if (w < item.width) k.tooltip(item.name + " " + item.amount);
+                    }
+                    int amountX = w - item.amountWidth - 8;
+                    strong(item.name, 28, 0, amountX - 32, h, 12, over ? k.colors.accent : k.colors.ink);
+                    strong(item.amount, amountX, 0, item.amountWidth, h, 12, k.colors.ink);
+                }, mouse -> {
+                    if (mouse == 0) revisit(item.row, false);
+                    else if (mouse == 1) historyMenu(k, item.row);
+                });
+                line.child(button.child(icon.pos(3, (pitch - 20) / 2)));
+            }
+            return line;
+        });
     }
 
     private void historyMenu(CommanderWidgets k, ProductionHistory.Row row) {
@@ -623,7 +637,6 @@ final class OrderBoard {
     }
 
     void openHistory() {
-        issuesOnly = false;
         showHistory = true;
         host.refreshView();
     }

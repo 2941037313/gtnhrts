@@ -6,6 +6,7 @@ import com.gtnhrts.building.topdown.client.rendering.util.RtsPlacementRayFreeze;
 import com.gtnhrts.building.topdown.client.screen.blueprint.*;
 import com.gtnhrts.building.topdown.client.screen.quickbuild.BuildShape;
 import com.gtnhrts.building.topdown.client.service.MiningOperationService;
+import com.gtnhrts.client.UnattendedMouse;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import com.gtnhrts.building.topdown.platform.block.BlockState;
@@ -268,7 +269,7 @@ final class BuilderScreenPointerGestureOwner {
 
     void releasePlacementWheelPointer() {
             RtsPlacementRayFreeze.clear();
-            if (screen.getMinecraft() != null
+            if (screen.getMinecraft() != null && !UnattendedMouse.active(screen.getMinecraft())
                     && Double.isFinite(screen.placementWheelRestoreMouseX)
                     && Double.isFinite(screen.placementWheelRestoreMouseY)) {
                 Mouse.setCursorPosition(

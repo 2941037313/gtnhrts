@@ -122,6 +122,22 @@ class CommanderInteractionTest {
         assertFalse(OrderBoard.state(false, false, null, null, null).issue());
     }
 
+    @Test void queueDistinguishesMissingPatternsFromOrdinaryShortages() {
+        var item = ItemKey.of("test:press");
+        var part = ItemKey.of("test:plate");
+        String reason = com.gtnhrts.client.RtsI18n.zhEn("缺少样板", "Missing pattern");
+        var gap = new ProductionPlan.MissingRequirement(part, 2, reason);
+        var plan = ProductionPlan.fail(item, 1, java.util.Map.of(), List.of(gap), null, "");
+        var state = OrderBoard.state(false, false, null, null, plan);
+        assertEquals(OrderBoard.State.PATTERN, state);
+        assertTrue(state.fault());
+        assertEquals(reason, state.label());
+        var held = new TaskReport(TaskReport.State.HELD, "", "", "", "", "");
+        assertEquals(state, OrderBoard.state(true, false, null, held, plan));
+        assertEquals(OrderBoard.State.BLOCKED, OrderBoard.state(false, false, null, null,
+                ProductionPlan.fail(item, 1, java.util.Map.of(), List.of(), null, "")));
+    }
+
     @Test void settingsConsumeSelectionAndConstructionKeysBeforeReturningToTheWorld() {
         var modal = new LiquidOverlays();
         var ui = new LiquidWidgets();

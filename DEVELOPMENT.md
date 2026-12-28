@@ -10,6 +10,8 @@
 
 [主题索引](src/main/resources/assets/gtnhrts/themes.json) 为经典暗色、STONEBORN 和 CozyUI+ 分别注册独立的 ModularUI2 主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
 
+自动化客户端和界面性能测试使用独立的鼠标处理器，切换世界和界面时不抓取或移动桌面指针。截图时仅忽略界面内的悬停位置，模拟点击直接传给控件。交互式测试 `final_keepopen` 完成后恢复原鼠标处理器。
+
 在独立的开发客户端工作目录写入 **gtnhrts-e2e.trigger**，文件内容选用下面一项。这些检查都需要图形环境，会新建临时存档，结束后将结果写入同目录的 **e2e_report.txt** 并退出客户端。
 
 - **ui_themes_e2e** 在独立单人存档里盘点箱子、保存工作台样板。在设置页依次点击四个主题，检查总览、库存、样板、右侧编辑和外观页的布局及颜色，保存 20 张截图到 `screenshots`。验证库存筛选与复原、全局搜索遮挡和退出、左侧切换样板与右键直接删除，最后恢复原来的主题和库存偏好。

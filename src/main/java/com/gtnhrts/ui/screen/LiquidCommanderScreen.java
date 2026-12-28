@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
@@ -1548,6 +1549,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        // Keep screenshots independent of the real pointer. Test clicks carry their own coordinates.
+        if (UnattendedMouse.active(mc)) mouseX = mouseY = -1;
         long t0 = System.nanoTime();
         interiorRenderedThisFrame = false;
         computeShellBounds();

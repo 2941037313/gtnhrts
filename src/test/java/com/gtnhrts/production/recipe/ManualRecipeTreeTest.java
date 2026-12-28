@@ -63,6 +63,8 @@ class ManualRecipeTreeTest {
         var preview = ProductionPlanner.plan(MACHINE, 1, true, stock, List.of(), RECIPES, after);
         assertFalse(preview.success);
         assertTrue(preview.missing.get(0).missingPattern());
+        assertTrue(preview.hasMissingPattern());
+        assertTrue(ProductionPlanner.waitingForSelection(MACHINE, 1, 1, Map.of()).hasMissingPattern());
         assertEquals(PLATE, preview.missing.get(0).item);
         orders.replanAll(stock, List.of(), RECIPES);
         assertFalse(order.getLastPlan().success);

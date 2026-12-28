@@ -32,7 +32,6 @@ import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.ScreenShotHelper;
 import net.minecraftforge.common.DimensionManager;
 import org.lwjgl.input.Keyboard;
-import org.lwjgl.input.Mouse;
 
 import javax.imageio.ImageIO;
 import java.awt.Rectangle;
@@ -72,7 +71,7 @@ final class CommanderThemesE2E {
     private List<?> unfiltered;
     private Object draft;
     private long savedVersion;
-    private int theme, returnStep, cursorX, cursorY;
+    private int theme, returnStep;
     private boolean scanning, settingsChanged;
     private volatile boolean ready;
     private volatile RuntimeException setupFailure;
@@ -115,7 +114,6 @@ final class CommanderThemesE2E {
                 }
             });
         }
-        if (host != null) Mouse.setCursorPosition(1, 1);
         if (!ready || ticks % 20 != 0) return false;
         if (!scanning) {
             var state = TaskManager.get().checkStorage(false);
@@ -149,8 +147,6 @@ final class CommanderThemesE2E {
                 if (patterns.containsKey(key)) queue.addNewEntryWithPinnedRecipe(key, stack,
                         block == Blocks.furnace ? 6 : 2, patterns.get(key));
             }
-            cursorX = Mouse.getX();
-            cursorY = Mouse.getY();
             settingsChanged = true;
             RtsConfig.uiCombinedTerminal = false;
             RtsConfig.terminalFilter = "ALL";
@@ -507,7 +503,6 @@ final class CommanderThemesE2E {
             RtsConfig.uiUsePaletteOverrides = overrides;
             RtsConfig.uiThemeId = original;
             RtsConfig.save();
-            Mouse.setCursorPosition(cursorX, cursorY);
             settingsChanged = false;
         }
     }

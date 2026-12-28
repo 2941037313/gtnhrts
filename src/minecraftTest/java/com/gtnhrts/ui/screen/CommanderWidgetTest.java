@@ -10,6 +10,10 @@ import com.cleanroommc.modularui.widgets.ListWidget;
 import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionHistory;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -356,6 +360,87 @@ class CommanderWidgetTest {
                     Mockito.verify(events, Mockito.times(ready ? 1 : 0)).submit();
                     click(screen, bounds.right() - bounds.pad() - 14, bounds.y() + 15);
                     Mockito.verify(events).close();
+                } finally { close(screen); }
+            }
+        }
+    }
+
+    @Test void switchingHistoryOnlyReplacesTheRightColumn() {
+        var queue = Mockito.spy(new ProductionQueue());
+        var patterns = java.util.stream.IntStream.range(0, 80)
+                .mapToObj(i -> new ProductionQueue.Pattern(ItemKey.of("test:part" + i).canonicalKey(),
+                        "workbench", false, true, false)).toList();
+        Mockito.doReturn(patterns).when(queue).patternChoices();
+        for (int i = 0; i < 4; i++) {
+            queue.addOrIncrement(ItemKey.of("test:done" + i, 0, "成品" + i), null, 4);
+            queue.finishEntry(queue.getEntries().get(0).entryId, ProductionHistory.Result.COMPLETED);
+        }
+        for (int i = 0; i < 24; i++) queue.addOrIncrement(ItemKey.of("test:order" + i), null, 1);
+        try (var production = Mockito.mockStatic(ProductionQueue.class, Mockito.CALLS_REAL_METHODS);
+             var stacks = Mockito.mockStatic(ItemKeyAdapter.class);
+             var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            production.when(ProductionQueue::get).thenReturn(queue);
+            var fields = new LiquidWidgets();
+            var host = Mockito.mock(LiquidCommanderScreen.class);
+            var board = new OrderBoard(host);
+            var entries = CraftingUiApi.get().getQueueEntries();
+            board.update(entries, null, null);
+            var window = new CommanderBounds(60, 24, 846, 660);
+            var frame = CommanderFrame.fit(window, true);
+            var layout = HomeLayout.fit(frame.body(), false);
+            for (int step = 0; step < 3; step++) {
+                var screen = CommanderWindow.mount(new GuiScreen(), fields, window, 1180, 720, "gtnhrts.light",
+                        k -> board.overview(k.inFrame(frame), false, "", () -> {}));
+                try {
+                    var widgets = screen.getMainPanel().getChildren();
+                    var lists = widgets.stream().filter(CommanderWidgets.VirtualRows.class::isInstance)
+                            .map(CommanderWidgets.VirtualRows.class::cast).toList();
+                    assertEquals(step == 1 ? 2 : 1, lists.size());
+                    var orders = lists.get(0);
+                    var box = orders.getArea();
+                    assertEquals(window.x() + layout.queue().x() + HomeLayout.PAD, box.x);
+                    assertEquals(layout.queue().h() - HomeLayout.FRAME, box.height);
+                    assertTrue(orders.getChildren().size() < entries.size());
+                    if (step == 0) {
+                        orders.getScrollData().scrollTo(orders.getScrollArea(), HomeLayout.pendingPitch() * 3);
+                        orders.onUpdate();
+                    }
+                    assertEquals(3, orders.index(0));
+                    if (step == 1) {
+                        var history = lists.get(1).getArea();
+                        assertTrue(history.x > box.x + box.width);
+                        assertTrue(widgets.stream().noneMatch(VirtualGrid.class::isInstance));
+                        var row = orders.getChildren().get(0);
+                        Mockito.when(host.pointerX()).thenReturn(box.x + 44);
+                        try (var draw = Mockito.mockStatic(CommanderWidgets.class);
+                             var icons = Mockito.mockStatic(com.gtnhrts.ui.glass.RtsIcons.class)) {
+                            row.drawBackground(screen.getContext(), row.getWidgetTheme(screen.getCurrentTheme()));
+                        }
+                        click(screen, box.x + 44, box.y + 12);
+                        Mockito.verify(host).showEntry(entries.get(3));
+                    } else {
+                        var recent = widgets.stream().filter(w -> w instanceof ListWidget && w != orders)
+                                .findFirst().orElseThrow();
+                        var grid = widgets.stream().filter(VirtualGrid.class::isInstance).findFirst().orElseThrow();
+                        assertTrue(recent.getArea().x > box.x + box.width);
+                        assertEquals(4, recent.getChildren().get(0).getChildren().size());
+                        assertTrue(grid.getArea().x > box.x + box.width);
+                        assertTrue(grid.getArea().y > recent.getArea().y + recent.getArea().height);
+                        if (step == 2) {
+                            // A recycled tile only accepts clicks after its visible item has been bound.
+                            var tile = grid.getChildren().get(0);
+                            try (var draw = Mockito.mockStatic(CommanderWidgets.class)) {
+                                tile.drawBackground(screen.getContext(), tile.getWidgetTheme(screen.getCurrentTheme()));
+                            }
+                            click(screen, tile.getArea().x + 15, tile.getArea().y + 15);
+                            Mockito.verify(host).orderPattern(SavedPattern.all().get(0));
+                        }
+                    }
+                    if (step < 2) click(screen, window.x() + layout.tabs().x() + (step == 0 ? 180 : 50),
+                            window.y() + layout.tabs().cy());
                 } finally { close(screen); }
             }
         }

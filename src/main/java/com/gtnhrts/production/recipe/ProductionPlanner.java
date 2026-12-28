@@ -216,9 +216,9 @@ public final class ProductionPlanner {
 
     /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
     static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
-        String prompt = RtsI18n.zhEnf("%s 缺少样板，点「＋」为本单选择做法。", "No pattern for %s. Use + to choose a method for this order.", target.displayName);
+        String reason = PlanDiagnostics.missingPatternReason();
         return ProductionPlan.fail(target, count, stock, List.of(),
-                RecipeTreeNode.missingLeaf(target, needed, 0, false, prompt), prompt);
+                RecipeTreeNode.missingLeaf(target, needed, 0, false, reason), target.displayName + " · " + reason);
     }
 
     /**

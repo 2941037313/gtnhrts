@@ -90,6 +90,12 @@ public final class ProductionPlan {
         return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null;
     }
 
+    /** 未选成品做法时没有材料缺口，中间件的样板则记录在对应缺口上。 */
+    public boolean hasMissingPattern() {
+        return !success && ((hasUnavailableOutputRecipe() && PlanDiagnostics.missingPatternReason().equals(rootTree.statusNote))
+                || missing.stream().anyMatch(MissingRequirement::missingPattern));
+    }
+
     /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
     public boolean hasFailedRoute() {
         return !success && rootTree != null && rootTree.recipe != null;

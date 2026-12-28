@@ -8,6 +8,7 @@ import com.gtnhrts.building.topdown.client.screen.layout.BottomPanelLayoutTypes;
 import com.gtnhrts.building.topdown.client.screen.panel.BottomPanel;
 import com.gtnhrts.building.topdown.client.screen.panel.RtsWindowPanel;
 import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
+import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -124,7 +125,7 @@ public final class RtsScreenOverlayRenderer {
 
     private boolean canSetNativeCursor() {
         Minecraft minecraft = this.screen.getMinecraft();
-        return minecraft != null && Mouse.isCreated();
+        return minecraft != null && !UnattendedMouse.active(minecraft) && Mouse.isCreated();
     }
 
     private void resetCursorState() {

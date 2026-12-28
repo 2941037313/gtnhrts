@@ -1,6 +1,7 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.building.projection.ProjectionMath;
@@ -270,6 +271,7 @@ public final class RtsDevE2EHarness {
         File trigger = new File(Minecraft.getMinecraft().mcDataDir, "gtnhrts-e2e.trigger");
         boolean sentinel = trigger.exists();
         if (!prop && !sentinel) return;
+        UnattendedMouse.install(Minecraft.getMinecraft());
         String resume = null;
         boolean enableCkpts = true;
         boolean keepOpen = false;
@@ -3114,7 +3116,9 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 79 -> {
-                clickControl(homeGrid("recentScroll").getChildren().get(0), 0, 1);
+                var recent = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("Rows")
+                        && "home_recent".equals(commanderField(w, "key"))).findFirst().orElseThrow();
+                clickControl(recent.getChildren().get(0).getChildren().get(0), 0, 1);
                 assertCheck(commanderWidgets().isPopupOpen("order_history_actions"),
                         "Right-click on a recent craft offers reorder without a permanent button");
                 return;
@@ -3867,6 +3871,7 @@ public final class RtsDevE2EHarness {
             GtnhRtsMod.LOG.error("[E2E] Could not write e2e_report.txt", t);
         }
         if (keepOpenAfterFinish && failures == 0) {
+            UnattendedMouse.restore(mc);
             GtnhRtsMod.LOG.info("[E2E] Report written to {} (failures=0). Keeping Minecraft OPEN as requested for interactive UI testing!",
                     report.getAbsolutePath());
             TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.GREEN
