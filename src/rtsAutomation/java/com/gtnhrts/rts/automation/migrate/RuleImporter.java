@@ -1,6 +1,8 @@
 package com.gtnhrts.rts.automation.migrate;
 import com.gtnhrts.rts.api.migrate.*;
+import com.gtnhrts.rts.api.data.*;
 import com.gtnhrts.rts.core.migrate.legacy.LegacyRuleCodec;
+import com.gtnhrts.rts.autocore.policy.*;
 import java.util.*;
 /** Rules are kept scoped; black/white conflicts and unknown dimensions are reported, not guessed. */
 public final class RuleImporter implements Importer {
@@ -33,6 +35,15 @@ public final class RuleImporter implements Importer {
                 chosen.put(cell, list);
                 String line = "cell=" + cell + "|list=" + list + "|rule=" + QueueImporter.safe(rule) + "|scope=" + ctx.targetScope() + "|server=local-only";
                 if (write) QueueImporter.put(ctx, "rule-" + h.index() + "-" + records, "legacy-rule-scoped-v1", h.sha256(), List.of(line));
+                if (write) {
+                    int px = QueueImporter.integer(x, 0), py = QueueImporter.integer(y, 0), pz = QueueImporter.integer(z, 0);
+                    int dimension = dim.equalsIgnoreCase("overworld") ? 0 : QueueImporter.integer(dim, 0);
+                    PolicyRegion region = new PolicyRegion(h.index() + "-" + records, RegionKind.AREA_LIST, dimension,
+                            new PolicyBox(px, py, pz, px, py, pz), TargetMask.BOTH,
+                            "BLACKLIST".equals(list) ? ListMode.BLACKLIST : ListMode.WHITELIST, true);
+                    ctx.put(new com.gtnhrts.rts.api.data.DataKey(ctx.targetScopeId(), com.gtnhrts.rts.api.data.DataKey.NO_DIMENSION,
+                            "migrate-legacy", "rule-record-" + h.index() + "-" + records), new PolicyRulesCodec(), PolicyRules.empty().withRegions(List.of(region)));
+                }
                 accepted++;
             }
         } catch (Exception e) { rejected++; d.add(ImportDiagnostic.error("RTS-DATA-001", "rts.migrate.legacy.unreadable", "rules", "invalid")); }
@@ -40,4 +51,29 @@ public final class RuleImporter implements Importer {
         if (write) ctx.reportCounts(records, accepted, skipped, conflicts.size(), rejected);
         return new ImportSummary(kind(), records, accepted, skipped, rejected, conflicts, d);
     }
+}
+
+/** Persists the real P047 aggregate record in the migration archive namespace; no policy store mutation. */
+final class PolicyRulesCodec implements com.gtnhrts.rts.api.data.Codec<PolicyRules> {
+    public int dataVersion() { return 1; }
+    public Json encode(EncodeContext ctx, PolicyRules value) {
+        LinkedHashMap<String, Json> root = new LinkedHashMap<>();
+        List<Json> regions = new ArrayList<>();
+        for (PolicyRegion r : value.regions()) {
+            LinkedHashMap<String, Json> row = new LinkedHashMap<>();
+            row.put("id", new Json.Str(r.id())); row.put("kind", new Json.Str(r.kind().name()));
+            row.put("dimension", new Json.Num(java.math.BigDecimal.valueOf(r.dimension())));
+            row.put("listMode", new Json.Str(r.listMode().name())); row.put("enabled", new Json.Bool(r.enabled()));
+            row.put("minX", new Json.Num(java.math.BigDecimal.valueOf(r.box().minX())));
+            row.put("minY", new Json.Num(java.math.BigDecimal.valueOf(r.box().minY())));
+            row.put("minZ", new Json.Num(java.math.BigDecimal.valueOf(r.box().minZ())));
+            row.put("maxX", new Json.Num(java.math.BigDecimal.valueOf(r.box().maxX())));
+            row.put("maxY", new Json.Num(java.math.BigDecimal.valueOf(r.box().maxY())));
+            row.put("maxZ", new Json.Num(java.math.BigDecimal.valueOf(r.box().maxZ())));
+            regions.add(new Json.Obj(row));
+        }
+        root.put("schema", new Json.Str("policy-rules-real-record-v1")); root.put("regions", new Json.Arr(regions));
+        return new Json.Obj(root);
+    }
+    public PolicyRules decode(DecodeContext ctx, Json json) { throw new DataCodecException("$", "archive write-only"); }
 }
