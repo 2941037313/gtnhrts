@@ -1,6 +1,7 @@
 package com.gtnhrts.navigation.pathing;
 
 import com.gtnhrts.navigation.FactoryWorld;
+import com.gtnhrts.navigation.FlightSafety;
 import com.gtnhrts.navigation.FlightZone;
 import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.navigation.api.Goals;
@@ -27,7 +28,12 @@ class MixedRouteTest {
 
     private static PathResult route(Floor world, MovementStrategy strategy, boolean airborne, boolean equipped,
                                     BlockPos3 from, BlockPos3 to, FlightZone... zones) {
-        var plan = new FlightPlan(world,from,strategy,airborne,equipped,List.of(zones),null);
+        return route(world, strategy, FlightSafety.SAFE, airborne, equipped, from, to, zones);
+    }
+
+    private static PathResult route(Floor world, MovementStrategy strategy, FlightSafety safety,
+                                    boolean airborne, boolean equipped, BlockPos3 from, BlockPos3 to, FlightZone... zones) {
+        var plan = new FlightPlan(world,from,strategy,safety,airborne,equipped,List.of(zones),null);
         var path = new AStarPathFinder(from,Goals.block(to),world,null,plan)
                 .calculate(1000,1500,Map.of(),true).orElseThrow();
         assertEquals(path.positions.size(),path.moves.size()+1);
@@ -149,15 +155,47 @@ class MixedRouteTest {
         }
     }
 
+    @Test void safeFlightAvoidsTwoAndThreeBlockGapsButUsesFourWithEitherStrategy() {
+        for (var strategy : List.of(SMART,FLIGHT)) {
+            for (int gap : List.of(2,3,4)) {
+                var floor = new ConduitRows(87,gap,true);
+                var start = START.offset(0,1,0);
+                var plan = new FlightPlan(floor,start,strategy,true,true,List.of(),null);
+                assertEquals(0,plan.straightClearance(15,88,0));
+                var path = route(floor,strategy,true,true,start,END);
+                assertTrue(path.reachedGoal);
+                assertNotNull(path.cruise);
+                assertNull(path.cruise.passage());
+                assertTrue(path.positions.stream().allMatch(p -> plan.clear(p.x,p.y,p.z)));
+                var crossing = path.positions.stream().filter(p -> p.x == 15).findFirst().orElseThrow();
+                assertEquals(0,crossing.z);
+                if (gap == 4) assertEquals(floor.lower + 2,crossing.y);
+                else assertTrue(crossing.y >= floor.upper + 2);
+            }
+        }
+    }
+
+    @Test void aggressiveFlightStillObeysNoFlyZonesAndWalkOnly() {
+        var floor = new ConduitRows(87,3,true);
+        var zone = new FlightZone("shop",12,86,-1,19,89,1,true);
+        var path = route(floor,FLIGHT,FlightSafety.AGGRESSIVE,true,true,START.offset(0,1,0),END,zone);
+        assertTrue(path.reachedGoal);
+        assertNull(path.cruise.passage());
+        assertTrue(path.positions.stream().noneMatch(p -> zone.contains(p.x,p.y,p.z)));
+        var walk = route(new Floor(),WALK,FlightSafety.AGGRESSIVE,false,true,START,END);
+        assertEquals(NONE,walk.transition);
+        assertTrue(walk.positions.stream().allMatch(p -> p.y == START.y));
+    }
+
     @Test void narrowConduitGapsNeedAnAlignedStraightSection() {
         for (int gap : List.of(2,3,4)) {
             int lower = 87, upper = lower + gap + 1;
             var floor = new ConduitRows(lower,gap,true);
-            var plan = new FlightPlan(floor,START,FLIGHT,true,true,List.of(),null);
+            var plan = new FlightPlan(floor,START,FLIGHT,FlightSafety.AGGRESSIVE,true,true,List.of(),null);
             assertFalse(plan.clear(15,lower + 1,0));
             assertFalse(plan.clear(15,upper - 2,0));
             assertEquals(gap == 4,plan.clear(15,lower + 2,0));
-            var between = route(floor,FLIGHT,true,true,START.offset(0,1,0),END);
+            var between = route(floor,FLIGHT,FlightSafety.AGGRESSIVE,true,true,START.offset(0,1,0),END);
             assertTrue(between.reachedGoal);
             assertNotNull(between.cruise);
             if (gap == 4) assertNull(between.cruise.passage());
@@ -173,7 +211,7 @@ class MixedRouteTest {
 
     @Test void aPassageOnTheGroundIsNotSkippedToMaintainCruiseAltitude() {
         var floor = new ConduitRows(86,3,false);
-        var path = route(floor,FLIGHT,true,true,START.offset(0,1,0),END);
+        var path = route(floor,FLIGHT,FlightSafety.AGGRESSIVE,true,true,START.offset(0,1,0),END);
         assertEquals(new FlightPassage(87,90), path.cruise.passage());
     }
 
@@ -192,13 +230,13 @@ class MixedRouteTest {
             }
         };
         for (var floor : List.of(bare,tooTall,vent,side)) {
-            var plan = new FlightPlan(floor,START,FLIGHT,true,true,List.of(),null);
+            var plan = new FlightPlan(floor,START,FLIGHT,FlightSafety.AGGRESSIVE,true,true,List.of(),null);
             assertEquals(0,plan.straightClearance(15,88,0));
         }
         var zone = new FlightZone("ceiling",12,90,-1,19,95,1,true);
-        var restricted = new FlightPlan(wide,START,FLIGHT,true,true,List.of(zone),null);
+        var restricted = new FlightPlan(wide,START,FLIGHT,FlightSafety.AGGRESSIVE,true,true,List.of(zone),null);
         assertEquals(0,restricted.straightClearance(15,88,0));
-        var path = route(bare,FLIGHT,true,true,START.offset(0,1,0),END);
+        var path = route(bare,FLIGHT,FlightSafety.AGGRESSIVE,true,true,START.offset(0,1,0),END);
         assertTrue(path.reachedGoal);
         assertNull(path.cruise.passage());
         assertTrue(path.positions.stream().filter(p -> p.x == 15).allMatch(p -> p.y > bare.upper+1));
@@ -207,7 +245,7 @@ class MixedRouteTest {
     @Test void rejectedApproachCannotClipTheUpperCableWhileTurning() {
         var floor = new ConduitRows(87,2,true);
         var start = START.offset(0,2,0);
-        var plan = new FlightPlan(floor,start,FLIGHT,true,true,List.of(),null);
+        var plan = new FlightPlan(floor,start,FLIGHT,FlightSafety.AGGRESSIVE,true,true,List.of(),null);
         var blocked = Map.of(AStarPathFinder.packNodeKey(0,88,0),Map.of(AStarPathFinder.packNodeKey(1,88,0),50.0));
         var path = new AStarPathFinder(start,Goals.block(END),floor,null,plan)
                 .calculate(1000,1500,blocked,true).orElseThrow();

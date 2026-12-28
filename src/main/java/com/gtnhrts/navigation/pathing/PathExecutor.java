@@ -132,6 +132,15 @@ public final class PathExecutor {
         return findScaffoldSlotInInventory(mc) >= 0;
     }
 
+    /** 切回安全飞行时，已进入窄道就先平飞到出口，避免在上下管线之间突然停推或拉升。 */
+    public boolean crossingPassage(EntityPlayerSP player) {
+        if (!passageAligned || worldView == null || path.cruise == null || path.cruise.passage() == null) return false;
+        int y = path.cruise.passage().floor();
+        return FlightPlan.nearHazard(worldView, (int) Math.floor(player.posX), y, (int) Math.floor(player.posZ))
+                || FlightPlan.nearHazard(worldView, (int) Math.floor(player.posX + player.motionX), y,
+                        (int) Math.floor(player.posZ + player.motionZ));
+    }
+
     public PathResult getPath() {
         return path;
     }

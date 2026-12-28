@@ -35,6 +35,7 @@ public enum SettingsId {
     MATERIALS(SettingsSectionId.CRAFT, SettingsRowKind.ACTION, true),
     SPRINT(SettingsSectionId.MOVEMENT, SettingsRowKind.SIMPLE_TOGGLE),
     MOVEMENT_STRATEGY(SettingsSectionId.MOVEMENT, SettingsRowKind.CHOICE, true),
+    FLIGHT_SAFETY(SettingsSectionId.MOVEMENT, SettingsRowKind.CHOICE, true),
     NO_FLY_ZONES(SettingsSectionId.MOVEMENT, SettingsRowKind.ACTION, true),
     AUTO_CAMERA(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),
     PATH_BREAK(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),

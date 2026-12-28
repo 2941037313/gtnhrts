@@ -1,5 +1,6 @@
 package com.gtnhrts;
 
+import com.gtnhrts.navigation.FlightSafety;
 import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.ui.theme.SavedPalettes;
 import net.minecraftforge.common.config.ConfigCategory;
@@ -26,6 +27,7 @@ public final class RtsConfig {
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
     public static MovementStrategy movementStrategy = MovementStrategy.SMART;
+    public static FlightSafety flightSafety = FlightSafety.SAFE;
     public static boolean autoSleepAtNight = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
@@ -143,6 +145,14 @@ public final class RtsConfig {
         if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
     }
 
+    static FlightSafety readFlightSafety(Configuration cfg) {
+        String saved = cfg.getString("flightSafety", NAVIGATION, FlightSafety.SAFE.name(),
+                "SAFE keeps extra clearance around GT conduits. AGGRESSIVE allows narrow gaps and risks damage under lag.");
+        FlightSafety mode = FlightSafety.parse(saved);
+        cfg.get(NAVIGATION, "flightSafety", FlightSafety.SAFE.name()).set(mode.name());
+        return mode;
+    }
+
     static MovementStrategy readMovementStrategy(Configuration cfg) {
         MovementStrategy initial = cfg.hasKey(NAVIGATION, "autoTakeoff")
                 && !cfg.get(NAVIGATION, "autoTakeoff", true).getBoolean() ? MovementStrategy.WALK : MovementStrategy.SMART;
@@ -228,6 +238,7 @@ public final class RtsConfig {
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             movementStrategy = readMovementStrategy(cfg);
+            flightSafety = readFlightSafety(cfg);
             autoSleepAtNight = cfg.getBoolean("autoSleepAtNight", NAVIGATION, false, "Automatically find a nearby bed and sleep at night or during thunderstorms.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
@@ -356,6 +367,7 @@ public final class RtsConfig {
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get(NAVIGATION, "movementStrategy", MovementStrategy.SMART.name()).set(movementStrategy.name());
+            cfg.get(NAVIGATION, "flightSafety", FlightSafety.SAFE.name()).set(flightSafety.name());
             cfg.get(NAVIGATION, "autoSleepAtNight", false).set(autoSleepAtNight);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);

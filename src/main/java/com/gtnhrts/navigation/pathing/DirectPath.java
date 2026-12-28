@@ -115,7 +115,7 @@ final class DirectPath {
             for (int y = min; y <= limit; y++) {
                 if (cancelled.getAsBoolean() || !plan.clear(start.x,y,start.z) || !plan.clear(x,y,z)) break;
                 boolean low = y < cruise && y < limit && plan.clear(start.x,y+1,start.z) && plan.clear(x,y+1,z);
-                if (low && !plan.airborne) continue;
+                if (low && (!plan.airborne || !plan.allowNarrowPassages)) continue;
                 PathResult route = trace(plan, start, dest, y, goal, startTime);
                 // 管线贴地铺设时，不能为了保持普通巡航高度而跳过通道本身。
                 if (route != null && (!low || route.cruise != null && route.cruise.passage() != null)) return route;

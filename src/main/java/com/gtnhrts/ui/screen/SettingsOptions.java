@@ -6,6 +6,8 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.navigation.FlightSafety;
+import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ProductionQueue;
@@ -191,7 +193,9 @@ final class SettingsOptions {
         r.toggle(SPRINT,true,() -> RtsConfig.allowSprint,cfg::setAllowSprint);
         r.choice(MOVEMENT_STRATEGY, new String[]{zhEn("仅步行", "Walk only"), zhEn("智能飞行", "Smart flight"),
                         zhEn("优先飞行", "Prefer flight")}, RtsConfig.movementStrategy.ordinal(), 1,
-                i -> cfg.setMovementStrategy(com.gtnhrts.navigation.MovementStrategy.values()[i]));
+                i -> cfg.setMovementStrategy(MovementStrategy.values()[i]));
+        r.choice(FLIGHT_SAFETY, new String[]{zhEn("安全飞行", "Safe"), zhEn("激进飞行", "Aggressive")},
+                RtsConfig.flightSafety.ordinal(), FlightSafety.SAFE.ordinal(), i -> cfg.setFlightSafety(FlightSafety.values()[i]));
         r.link(NO_FLY_ZONES, NoFlyZonePage.countLabel(), r.owner::openNoFlyZones);
         r.toggle(AUTO_CAMERA,false,() -> RtsConfig.automationCamera,cfg::setAutomationCamera);
         r.toggle(FREE_LOOK,false,() -> RtsConfig.freeLook,cfg::setFreeLook);

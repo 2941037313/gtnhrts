@@ -1,5 +1,6 @@
 package com.gtnhrts.navigation.pathing;
 
+import com.gtnhrts.navigation.FlightSafety;
 import com.gtnhrts.navigation.FlightZone;
 import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.navigation.api.Goal;
@@ -14,6 +15,7 @@ public final class FlightPlan {
     final boolean airborne;
     final boolean canLaunch;
     final boolean preferFlight;
+    final boolean allowNarrowPassages;
     final boolean mustLand;
     private final List<FlightZone> zones;
     private final AStarPathFinder.WalkArea walkArea;
@@ -24,7 +26,13 @@ public final class FlightPlan {
 
     public FlightPlan(IWorldView world, BlockPos3 start, MovementStrategy strategy, boolean airborne,
                       boolean canLaunch, List<FlightZone> zones, AStarPathFinder.WalkArea walkArea) {
+        this(world, start, strategy, FlightSafety.SAFE, airborne, canLaunch, zones, walkArea);
+    }
+
+    public FlightPlan(IWorldView world, BlockPos3 start, MovementStrategy strategy, FlightSafety safety,
+                      boolean airborne, boolean canLaunch, List<FlightZone> zones, AStarPathFinder.WalkArea walkArea) {
         this.world = world;
+        allowNarrowPassages = safety == FlightSafety.AGGRESSIVE;
         this.zones = List.copyOf(zones);
         this.walkArea = walkArea;
         this.airborne = airborne;
@@ -99,6 +107,8 @@ public final class FlightPlan {
     /** 只有上下成对的管线允许在直线航段对准后穿越。侧向、转弯、起降仍保留安全间距。 */
     int straightClearance(int x, int y, int z) {
         if (clear(x,y,z)) return 4;
+        // 安全飞行只走常规净空。上下各留一层的检查与 A*、起降和转弯共用。
+        if (!allowNarrowPassages) return 0;
         if (y < 1 || y > 253 || restricted(x,y,z) || !world.isLoaded(x,z)) return 0;
         int gap = 0;
         // 进入和离开管道前一格就要检查同一个高度窗口，避免在出口提前下降。

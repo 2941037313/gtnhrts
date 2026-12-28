@@ -103,6 +103,7 @@ public final class NavigationEngine {
     private BlockPos3 lastLaunch;
     private boolean takeoffFailed;
     private MovementStrategy routeStrategy;
+    private FlightSafety routeSafety;
     private List<FlightZone> routeZones = List.of();
     private boolean mustLand;
     private int takeoffStartTick;
@@ -219,6 +220,7 @@ public final class NavigationEngine {
         this.requestLanding = requestLanding;
         StorageAccessConfig.get().ensureLoadedCurrent();
         routeStrategy = RtsConfig.movementStrategy;
+        routeSafety = RtsConfig.flightSafety;
         routeZones = StorageAccessConfig.get().flightZones();
         flightRoute = isActuallyFlying(mc);
         this.lastFailureReason = "";
@@ -381,7 +383,10 @@ public final class NavigationEngine {
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
-        if (routeStrategy != RtsConfig.movementStrategy || routeZones != StorageAccessConfig.get().flightZones()
+        PathExecutor exec = currentExecutor;
+        boolean safetyChanged = routeSafety != RtsConfig.flightSafety
+                && !(flying && exec != null && exec.crossingPassage(mc.thePlayer));
+        if (safetyChanged || routeStrategy != RtsConfig.movementStrategy || routeZones != StorageAccessConfig.get().flightZones()
                 || flying && !mustLand && !permitsFlight(feet.x,feet.y,feet.z)) {
             takeoffTicks = settleTicks = 0;
             takeoffFailed = false;
@@ -413,7 +418,6 @@ public final class NavigationEngine {
             return;
         }
         Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
-        PathExecutor exec = currentExecutor;
         if (flightRoute != flying) {
             takeoffTicks = 0;
             flightRoute = flying;
@@ -589,6 +593,7 @@ public final class NavigationEngine {
         }
         searchStart = start;
         routeStrategy = RtsConfig.movementStrategy;
+        routeSafety = RtsConfig.flightSafety;
         routeZones = StorageAccessConfig.get().flightZones();
         settleTicks = 0;
         if (++searches > 1) FailureLog.event("重算路径 #" + searches + " from=" + start + " to=" + goal);
@@ -611,8 +616,8 @@ public final class NavigationEngine {
         boolean mayLaunch = allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
                 && goal.allowsStep(start.y, start.y + 1) && flightEquipment(mc.thePlayer)
                 && mc.thePlayer.ridingEntity == null;
-        FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start, routeStrategy, flightRoute,
-                mayLaunch, routeZones, walkArea) : null;
+        FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start, routeStrategy, routeSafety,
+                flightRoute, mayLaunch, routeZones, walkArea) : null;
         mustLand = flightRoute && !permitsFlight(start.x,start.y,start.z);
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea, flight);
         inProgress = finder;
