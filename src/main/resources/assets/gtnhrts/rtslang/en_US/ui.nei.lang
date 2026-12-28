@@ -1,0 +1,27 @@
+# P116 optional NEI integration strings (paired with zh_CN/ui.nei.lang).
+rts.ui.nei.title=NEI integration
+rts.ui.nei.button.recipe=Open in R2 recipe view
+rts.ui.nei.status.unavailable=NEI is not available; R2 search and favorites still work.
+rts.ui.nei.status.incompatible=This NEI version is not supported; using R2 fallback.
+rts.ui.nei.status.failed=NEI integration is unavailable; using R2 fallback.
+rts.ui.nei.action.invalidSelection=This NEI recipe selection cannot be verified.
+rts.ui.nei.action.unverifiable=R2 could not verify this recipe; nothing was started.
+rts.ui.nei.action.invalidEntry=This NEI entry cannot be opened in R2.
+rts.ui.nei.action.invalidQuantity=The selected quantity is invalid.
+rts.ui.nei.action.pending=The request is still awaiting verification; it was not resubmitted.
+rts.ui.nei.action.rejected=R2 rejected the request.
+rts.ui.nei.action.failed=The R2 request could not be completed; nothing was started.
+rts.ui.nei.favorite.import=Import NEI favorites
+rts.ui.nei.favorite.export=Export to NEI
+rts.ui.nei.favorite.conflict=Conflict kept the R2 favorite unchanged.
+rts.ui.nei.favorite.unavailable=NEI favorites are not available.
+rts.ui.nei.favorite.unreadable=NEI favorites could not be read.
+rts.ui.nei.favorite.nothing=Nothing new to import.
+rts.ui.nei.favorite.rejected=Some favorite requests were rejected.
+rts.ui.nei.favorite.exported=Favorites exported.
+rts.ui.nei.favorite.partial=Some favorites could not be exported.
+rts.ui.nei.favorite.unsupported=NEI exposes no writable favorites API.
+rts.ui.nei.detail.absent=NEI was not detected.
+rts.ui.nei.detail.incompatible=NEI version is outside the supported 2.8 family.
+rts.ui.nei.detail.failed=NEI probing or the optional adapter failed.
+rts.ui.nei.detail.unreadable=NEI data could not be read; the R2 copy is unchanged.
