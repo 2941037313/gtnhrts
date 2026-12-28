@@ -1925,6 +1925,10 @@ public final class LiquidWidgets {
 
     /** 将真实的 Minecraft ItemStack 干净缩放并渲染至 Hi-DPI 虚拟像素空间（24x24）。 */
     public static void drawItemStack(Minecraft mc, FontRenderer fr, ItemStack stack, int x, int y) {
+        drawItemStack(mc, fr, stack, x, y, 24);
+    }
+
+    public static void drawItemStack(Minecraft mc, FontRenderer fr, ItemStack stack, int x, int y, int size) {
         if (mc == null || stack == null || stack.getItem() == null) return;
         if (UiScaleFrame.deferItemStack(mc, fr, stack, x, y)) {
             return;
@@ -1938,7 +1942,7 @@ public final class LiquidWidgets {
         GL11.glPushMatrix();
         try {
             GL11.glTranslatef(x, y, 0.0f);
-            GL11.glScalef(1.5f, 1.5f, 1.0f);
+            GL11.glScalef(size / 16f, size / 16f, 1.0f);
             // UiScaleFrame 的平面控件关闭了深度写入，三维物品需要完整的面遮挡和透明像素裁剪。
             GL11.glEnable(GL11.GL_DEPTH_TEST);
             GL11.glDepthMask(true);

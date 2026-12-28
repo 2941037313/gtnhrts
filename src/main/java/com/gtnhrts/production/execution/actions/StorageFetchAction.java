@@ -1464,7 +1464,8 @@ public final class StorageFetchAction implements IExecutionStep {
                     var beforeRead = UnifiedStorageBridge.readAe2Snapshot(mc, open);
                     if (!beforeRead.available()) {
                         if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
-                        StationRegistry.get().invalidateAe2Snapshot(chestPos);
+                        if (Ae2WindowCache.disconnected(beforeRead.status(), true))
+                            StationRegistry.get().invalidateAe2Snapshot(chestPos);
                         HeadlessContainerHelper.closeServerContainerSafely(mc);
                         return unavailable("AE2 库存未同步或终端不可用 " + beforeRead.status() + " @" + chestPos);
                     }
@@ -1522,7 +1523,7 @@ public final class StorageFetchAction implements IExecutionStep {
                                         chestPos, itemsNeeded, key.displayName, fullStack);
                             }
                             ae2PriorRevision = beforeRead.inventoryRevision();
-                            repository.sent(chestPos, beforeRead);
+                            repository.withdrawing(chestPos, beforeRead, transfer);
                             beginWithdrawal(key, before, beforeRead, transfer);
                             return Status.RUNNING;
                         }
@@ -1955,7 +1956,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (holderSide == null && allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
                             GtnhRtsMod.LOG.info("[StorageFetch] Shift-taking {}x {} (slot {}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, satisfiedAmount);
-                            clicker.enqueueShiftClick(open, s.slotNumber);
+                            clicker.enqueueStorageShift(open, s.slotNumber);
                         } else {
                             GtnhRtsMod.LOG.info("[StorageFetch] Moving {}x {} (slot {} -> {}, dstSpace={}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, dest.slotNumber, dstSpace, satisfiedAmount);
@@ -2618,7 +2619,8 @@ public final class StorageFetchAction implements IExecutionStep {
         if (bulk != null) bulk.restore(mc);
         if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (fluidDrawer != null) fluidDrawer.cancel(mc);
-        if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);
+        if (hasPendingTransfer() && ae2LastKey == null && ae2Fluid == null)
+            StationRegistry.get().invalidateStorageSnapshot(chestPos);
         if (requestTable != null) requestTable.cancel(mc);
         else walkAction.cancel(mc);
         NavigationEngine.get().cancel();

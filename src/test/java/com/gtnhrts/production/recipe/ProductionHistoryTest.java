@@ -51,6 +51,26 @@ class ProductionHistoryTest {
         assertEquals("saw", opened.getEffectivePinnedRecipes(row.draft()).get(wood.canonicalKey()));
     }
 
+    @Test void historyShowsTheRecordedMethodAndStepCountButNeverReusesAPlan() {
+        var queue = new ProductionQueue();
+        var file = folder.resolve("history.json").toFile();
+        queue.useQueueWorld(file);
+        var recipe = new RecipeStep("box", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(wood, 8)), null, true, chest, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1, Map.of(wood, 8), List.of());
+        var root = new RecipeTreeNode(chest, 1, 0, 1, recipe, null, 1, false, false, "", List.of());
+        queue.addOrIncrement(chest, null, 1);
+        var entry = queue.getSelectedEntry();
+        entry.setLastPlan(ProductionPlan.ok(chest, 1, List.of(stage), Map.of(wood, 8), Map.of(wood, 8), root));
+        queue.finishEntry(entry.entryId, Result.COMPLETED);
+        var reopened = new ProductionQueue();
+        reopened.useQueueWorld(file);
+        var row = reopened.history().rows().get(0);
+        assertEquals("vanilla:crafting_table", row.machineId());
+        assertEquals(1, row.plannedSteps());
+        assertNull(row.draft().getLastPlan());
+    }
+
     @Test void repeatedFailuresDoNotCreateCopiesOrDuplicateTheLiveOrder() {
         var queue = new ProductionQueue();
         var world = folder.resolve("retry.json").toFile();

@@ -277,6 +277,9 @@ public final class RtsDynamicIsland {
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
             double minHeight = expanded ? CARD_H : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
+            boolean showInventory = taskCard && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
+                    || TaskManager.get().hasActiveWorkspaceOperation());
+            if (showInventory && style != STYLE_COMPACT) minHeight += TaskInventory.MIN_HEIGHT + 17;
             var slot = IslandObstacles.place(mc, targetW, minHeight);
             if (expanded && slot.availableHeight() < CARD_H) {
                 expanded = false;
@@ -302,7 +305,9 @@ public final class RtsDynamicIsland {
                 drawH = CARD_H;
                 drawR = CARD_R;
             } else if (taskCard) {
-                drawH = taskPanel.prepare(cachedSummary, taskDetails, slot, hasNotice ? inlineNotice : "", noticeTone);
+                String chatKey = com.gtnhrts.client.RtsKeyHandler.keyLabel(mc.gameSettings.keyBindChat, "T");
+                drawH = taskPanel.prepare(cachedSummary, taskDetails, slot, hasNotice ? inlineNotice : "", noticeTone,
+                        showInventory, chatKey);
                 drawR = CARD_R;
             } else {
                 drawH = collapsedHeightForStyle(style);

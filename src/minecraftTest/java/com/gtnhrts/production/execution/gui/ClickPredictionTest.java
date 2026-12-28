@@ -12,6 +12,42 @@ import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClickPredictionTest {
+    @Test void serverOnlyStorageShiftWaitsForTheWholeWindowAndCursorAndCreditsOnlyMatchingDelivery() {
+        for (String change : new String[]{"take", "deposit", "cursor", "unmoved", "tags", "missing", "extra", "renumbered"}) {
+            var player = new InventoryPlayer(null);
+            var window = new net.minecraft.inventory.ContainerChest(player,
+                    new net.minecraft.inventory.InventoryBasic("infinity", false, 243));
+            window.windowId = 87;
+            var link = new Object();
+            var receipts = new ClickReceipts();
+            int source = change.equals("deposit") ? 278 : 4;
+            int destination = source == 4 ? 278 : 4;
+            var lens = new ItemStack(new Item(), 1, 24528);
+            window.getSlot(source).putStack(lens.copy());
+            assertTrue(receipts.arm(link, window, 87, source, 0, 1));
+            var prediction = new ClickPrediction(player, window, source, 1);
+            receipts.sent(link, 87, source, 0, 1, (short) 1);
+            prediction.recordStorageShift(receipts);
+            assertTrue(receipts.finishSend(true));
+            receipts.confirmed(link, 87, (short) 1, false);
+            assertEquals(PENDING, receipts.poll(link, window, 87));
+            if (!change.equals("unmoved")) window.getSlot(source).putStack(null);
+            if (change.equals("tags")) {
+                lens.setTagCompound(new NBTTagCompound());
+                lens.getTagCompound().setString("variant", "other");
+            }
+            if (change.equals("extra")) lens.stackSize++;
+            if (!change.equals("missing")) window.getSlot(destination).putStack(lens.copy());
+            if (change.equals("cursor")) player.setItemStack(lens.copy());
+            receipts.windowApplied(link, window, 87);
+            assertEquals(PENDING, receipts.poll(link, window, 87));
+            receipts.cursorApplied(link, window);
+            var expected = change.equals("take") || change.equals("deposit") ? RESYNCED :
+                    change.equals("renumbered") ? UNKNOWN : REJECTED;
+            assertEquals(expected, receipts.poll(link, window, change.equals("renumbered") ? 88 : 87), change);
+        }
+    }
+
     @Test void shiftPickupCreditsTheFullBatchThatFinishedWhileTheWindowWasSyncing() {
         for (String change : new String[]{"two", "merge", "split", "unrelated", "tooMany", "cursor", "tags",
                 "replaced", "leftInMachine", "ordinary", "movedExisting"}) {

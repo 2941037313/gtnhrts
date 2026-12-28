@@ -5,6 +5,10 @@ import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.MachineToolLoans;
+import com.gtnhrts.production.execution.actions.CraftStationAction;
+import com.gtnhrts.production.execution.actions.OpeningInventory;
 import com.gtnhrts.production.execution.actions.PutItemAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
@@ -50,7 +54,7 @@ final class OrderStorageReturns {
         // Wear may change while crafting. Preserve material, names, enchantments, upgrades and all other tags.
         if (GtCraftTools.ID.equals(key.registryId)) tag.getCompoundTag("GT.ToolStats").removeTag("Damage");
         if (key.registryId.contains("#tic=")) tag.getCompoundTag("InfiTool").removeTag("Damage");
-        return tag;
+        return tag.hasNoTags() ? null : tag;
     }
 
     static final class Counts {
@@ -100,7 +104,7 @@ final class OrderStorageReturns {
 
     /** Replacing a block, changing dimensions or changing the linked terminal must invalidate the loan. */
     private record Source(BlockPos3 pos, BlockPos3 partner, WeakReference<TileEntity> tile,
-                          WeakReference<TileEntity> other, Object link, WeakReference<Object> grid) {
+                          WeakReference<TileEntity> other, Object link, WeakReference<Object> grid, OpeningInventory barrel) {
         private static TileEntity tileAt(Minecraft mc, BlockPos3 pos) {
             return pos == null || WorldStation.isZeroWalkVirtualStorage(pos) ? null
                     : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
@@ -111,8 +115,9 @@ final class OrderStorageReturns {
             Object link = WorldStation.AE2_WIRELESS_POS.equals(pos)
                     ? UnifiedStorageBridge.wirelessLinkIdentity(UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer))
                     : null;
-            return new Source(pos, partner, new WeakReference<>(tileAt(mc, pos)),
-                    new WeakReference<>(tileAt(mc, partner)), link, null);
+            var tile = tileAt(mc, pos);
+            return new Source(pos, partner, new WeakReference<>(tile),
+                    new WeakReference<>(tileAt(mc, partner)), link, null, OpeningInventory.barrel(tile, pos));
         }
 
         Source onReceipt(Minecraft mc) {
@@ -120,13 +125,12 @@ final class OrderStorageReturns {
             if (!UnifiedStorageBridge.isAe2MonitorableContainer(open)
                     || !pos.equals(UnifiedStorageBridge.openedTerminal(mc, open, null))) return this;
             Object id = UnifiedStorageBridge.clientGrid(open);
-            return id == null ? this : new Source(pos, partner, tile, other, link, new WeakReference<>(id));
+            return id == null ? this : new Source(pos, partner, tile, other, link, new WeakReference<>(id), null);
         }
 
         boolean valid(Minecraft mc) {
             if (!permitted(mc, pos)) return false;
-            // The inventory cache is intentionally invalidated during an ME transfer. Compare the live
-            // grid when the original window exposed one, never a cached representative's coordinates.
+            // Compare the live grid when the original window exposed one, never a cached alias.
             if (grid != null) {
                 var open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (UnifiedStorageBridge.isAe2MonitorableContainer(open)
@@ -136,6 +140,7 @@ final class OrderStorageReturns {
             if (WorldStation.AE2_WIRELESS_POS.equals(pos))
                 return link != null && link.equals(UnifiedStorageBridge.wirelessLinkIdentity(
                         UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer)));
+            if (barrel != null) return barrel.sameBarrel(tileAt(mc, pos));
             return tile.get() != null && tile.get() == tileAt(mc, pos) && !tile.get().isInvalid()
                     && Objects.equals(partner, StorageAccessConfig.get().chestPartner(pos))
                     && (partner == null || other.get() != null && other.get() == tileAt(mc, partner)
@@ -177,8 +182,12 @@ final class OrderStorageReturns {
     }
 
     private final ArrayList<Receipt> receipts = new ArrayList<>();
+    private final Set<ItemKey> craftedTools = new HashSet<>();
     private String world;
     private Map<Kind, Counts> before;
+    private Map<Kind, Counts> personal;
+    private ItemKey intermediate;
+    private int priorOutput;
     private Map<ItemKey, Integer> priorExtras;
     private ActiveMachineRun collecting;
     private Receipt pending;
@@ -186,54 +195,97 @@ final class OrderStorageReturns {
     private BlockPos3 destination;
     private int skipped;
 
-    boolean hasReceipts() { return !receipts.isEmpty(); }
+    final MachineToolLoans mounted = new MachineToolLoans();
+
+    boolean hasReceipts() { return !receipts.isEmpty() || mounted.pending(); }
 
     private boolean currentWorld() {
         return Objects.equals(world, StorageAccessConfig.get().worldId());
     }
 
-    void begin(IExecutionStep step, ProductionPlan plan) {
+    void start(Minecraft mc) {
+        if (personal != null) return;
+        world = StorageAccessConfig.get().worldId();
+        personal = inventory(mc);
+    }
+
+    static boolean reusable(ProductionPlan plan, ItemKey key) {
+        return plan.stages.stream().anyMatch(stage -> stage.requiredTools.stream().anyMatch(key::matches)
+                || stage.recipe.inputs.stream().anyMatch(spec -> spec.nonConsumed && !spec.isProgrammedCircuit && spec.accepts(key)));
+    }
+
+    boolean trackOutput(ProductionPlan plan, ItemKey output) {
+        if (output == null || output.isFluid() || output.isSmelteryFluid() || output.matches(plan.target)) return false;
+        if (craftedTools.contains(output)) return false;
+        if (!StorageReturnPolicy.applies("tools", output, false) && !reusable(plan, output)) return true;
+        craftedTools.add(output);
+        return false;
+    }
+
+    void begin(IExecutionStep step, ProductionPlan plan, int stageIndex) {
+        if (step instanceof MachineProcessAction machine) machine.withToolLoans(mounted);
         before = null;
         collecting = null;
         priorExtras = null;
-        if (step instanceof StorageFetchAction fetch && RtsConfig.returnBorrowedTools
-                && !RtsConfig.toolReturnList.isBlank() && !WorldStation.isVirtualBackpackPos(fetch.getChestPos())) {
+        intermediate = null;
+        if (step instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL)
+            return;
+        if (step instanceof StorageFetchAction fetch && (RtsConfig.returnBorrowedTools || RtsConfig.storeByproducts)
+                && !WorldStation.isVirtualBackpackPos(fetch.getChestPos())) {
             var mc = Minecraft.getMinecraft();
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
-            if (world == null) world = StorageAccessConfig.get().worldId();
+            start(mc);
             before = inventory(mc);
             var source = Source.observe(mc, fetch.getChestPos());
             fetch.onSolidReceipt((key, count) -> {
                 if (before == null || !currentWorld() || key.matches(plan.target)) return;
-                boolean reusable = plan.stages.stream().anyMatch(stage -> stage.requiredTools.stream().anyMatch(key::matches)
-                        || stage.recipe.inputs.stream().anyMatch(spec -> spec.nonConsumed && !spec.isProgrammedCircuit && spec.accepts(key)));
-                if (!StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable)) return;
+                boolean reusable = reusable(plan, key);
+                boolean loan = StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable);
                 var now = inventory(mc);
-                credit(key, count, now, source.onReceipt(mc), reusable);
+                if (loan && RtsConfig.returnBorrowedTools) {
+                    credit(key, count, now, source.onReceipt(mc), reusable);
+                } else if (!reusable && !StorageReturnPolicy.applies("tools", key, false) && RtsConfig.storeByproducts) {
+                    credit(key, count, now, null, false);
+                }
                 before = now;
             });
-        } else if (step instanceof IExecutionStep.FluidCollector collector && RtsConfig.storeByproducts
-                && !collector.getRun().stage.recipe.extraOutputs.isEmpty()) {
+        } else if ((step instanceof IExecutionStep.FluidCollector || step instanceof CraftStationAction)
+                && stageIndex >= 0 && stageIndex < plan.stages.size()) {
+            var recipe = plan.stages.get(stageIndex).recipe;
+            ItemKey output = recipe.primaryOutput;
+            // 新做的透镜、模头等留在玩家身上，后续腾槽时也保留。普通中间件只归还已收货而未消耗的部分。
+            boolean returnable = trackOutput(plan, output);
+            for (var extra : recipe.extraOutputs) trackOutput(plan, extra.item);
+            if (!RtsConfig.storeByproducts) return;
             var mc = Minecraft.getMinecraft();
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
-            if (world == null) world = StorageAccessConfig.get().worldId();
-            collecting = collector.getRun();
-            priorExtras = Map.copyOf(collecting.receivedByproducts);
+            start(mc);
+            if (returnable) intermediate = output;
+            if (intermediate == null && recipe.extraOutputs.isEmpty()) return;
+            if (step instanceof IExecutionStep.FluidCollector collector) {
+                collecting = collector.getRun();
+                priorExtras = Map.copyOf(collecting.receivedByproducts);
+                priorOutput = collecting.collectedOutput;
+            } else priorOutput = ((CraftStationAction) step).confirmedOutput();
             before = inventory(mc);
         }
     }
 
     void finish(Minecraft mc, IExecutionStep step, ItemKey target) {
         if (step instanceof StorageFetchAction fetch) fetch.onSolidReceipt(null);
-        if (collecting != null && step instanceof IExecutionStep.FluidCollector collector
-                && collecting == collector.getRun() && currentWorld()) {
+        if (before != null && currentWorld() && (collecting != null || intermediate != null)) {
             var now = inventory(mc);
-            for (var extra : collecting.receivedByproducts.entrySet()) {
+            int delivered = collecting != null ? collecting.collectedOutput : ((CraftStationAction) step).confirmedOutput();
+            if (intermediate != null && delivered > priorOutput)
+                credit(intermediate, delivered - priorOutput, now, null, false);
+            if (collecting != null) for (var extra : collecting.receivedByproducts.entrySet()) {
                 int delta = extra.getValue() - priorExtras.getOrDefault(extra.getKey(), 0);
-                if (delta > 0 && !extra.getKey().matches(target)) credit(extra.getKey(), delta, now, null, false);
+                if (delta > 0 && !extra.getKey().matches(target) && !craftedTools.contains(extra.getKey()))
+                    credit(extra.getKey(), delta, now, null, false);
             }
         }
         collecting = null;
+        intermediate = null;
         before = null;
         priorExtras = null;
     }
@@ -256,10 +308,14 @@ final class OrderStorageReturns {
     }
 
     void protectLoans(Set<ItemKey> protectedItems) {
+        mounted.protect(protectedItems);
+        protectedItems.addAll(craftedTools);
         for (var item : receipts) if (item.borrowedFrom != null) protectedItems.add(item.kind.key);
     }
 
     boolean protects(ItemStack stack) {
+        if (mounted.protects(stack) || personal != null && personal.containsKey(Kind.of(stack))) return true;
+        for (var tool : craftedTools) if (ItemKeyAdapter.stackMatches(stack, tool)) return true;
         for (var item : receipts) {
             if (item.borrowedFrom != null && ItemKeyAdapter.stackMatches(stack, item.kind.key)) return true;
         }
@@ -285,7 +341,8 @@ final class OrderStorageReturns {
                 continue;
             }
             if (amount != stack.stackSize && (WorldStation.AE2_WIRELESS_POS.equals(pos)
-                    || UnifiedStorageBridge.isAe2TerminalOrChest(tile))) continue;
+                    || UnifiedStorageBridge.isAe2TerminalOrChest(tile))
+                    && ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory) == 0) continue;
             int matching = known.getOrDefault(pos, Map.of()).getOrDefault(item.kind.key, 0);
             choices.add(byproductCandidate(pos, registry.getKnownFreeSlots(pos), matching, stack.getMaxStackSize(), amount));
         }
@@ -306,7 +363,9 @@ final class OrderStorageReturns {
             // Newest first: each receipt protects the stock already in the bag at the time it arrived.
             Receipt item = receipts.get(receipts.size() - 1);
             Counts counts = bag.get(item.kind);
-            if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= item.before.total
+            Counts own = personal.getOrDefault(item.kind, item.before);
+            int keep = Math.max(item.before.total, own.total);
+            if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= keep
                     || item.kind.key.matches(target) || !item.enabled()) {
                 receipts.remove(receipts.size() - 1);
                 continue;
@@ -317,9 +376,10 @@ final class OrderStorageReturns {
                 continue;
             }
             for (int slot = 0; slot < counts.slots.length; ++slot) {
-                if (TaskManager.isReservedProductionHotbarSlot(slot)) continue;
-                int amount = StorageReturnPolicy.available(item.remaining, counts.total, item.before.total,
-                        counts.slots[slot], item.before.slots[slot]);
+                // A credited surplus may have merged with a personal stack. Only split the increase.
+                if (TaskManager.isReservedProductionHotbarSlot(slot) && own.slots[slot] == 0) continue;
+                int amount = StorageReturnPolicy.available(item.remaining, counts.total, keep,
+                        counts.slots[slot], Math.max(item.before.slots[slot], own.slots[slot]));
                 if (amount <= 0) continue;
                 var stack = mc.thePlayer.inventory.mainInventory[slot];
                 BlockPos3 selected = selectDestination(mc, item, stack, amount);
@@ -350,6 +410,7 @@ final class OrderStorageReturns {
         int decrease = beforePut - (count == null ? 0 : count.total);
         if (success) {
             if (decrease != requested) throw new ClickReceipts.Hold("归仓回执与背包不符，请核对原容器");
+            com.gtnhrts.FailureLog.event("订单归仓 " + item.kind.key.displayName + " ×" + requested + " @" + destination);
         } else if (!action.attemptedReturn() && item.borrowedFrom == null && decrease == 0) {
             item.refused.add(destination);
             item.remaining += requested;
@@ -360,7 +421,7 @@ final class OrderStorageReturns {
     }
 
     void reportSkipped() {
-        if (skipped > 0) TaskManager.sendChat(zhEn("部分工具或副产物未确认归仓，请检查背包和原容器。涉及 ",
+        if (skipped > 0) TaskManager.sendChat(zhEn("部分工具或余料未确认归仓，请检查背包和原容器。涉及 ",
                 "Some returns were not confirmed. Check your inventory and containers. Entries: ") + skipped);
         skipped = 0;
     }

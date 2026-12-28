@@ -27,10 +27,14 @@ final class TaskIslandPanel {
     private String stages = "";
     private String notice = "";
     private String noticeTone = "info";
-    private double left, top, width, height;
+    private double left, top, width, height, panelHeight;
+    private final TaskInventory inventory = new TaskInventory();
+    private String chatKey = "T";
+    private static final int PAGE_WIDTH = 84;
 
     void reset() {
         visible = false;
+        inventory.reset();
         minimized = false;
         report = null;
         details = TaskHudDetails.EMPTY;
@@ -39,9 +43,16 @@ final class TaskIslandPanel {
     }
 
     void hide() { visible = false; }
+    int pageIndex() { return page; }
 
     double prepare(MuoniumIslandBridge.RtsSummarySnapshot summary, TaskHudDetails currentDetails,
                    IslandLayout.Slot slot, String message, String tone) {
+        return prepare(summary, currentDetails, slot, message, tone, false, "T");
+    }
+
+    double prepare(MuoniumIslandBridge.RtsSummarySnapshot summary, TaskHudDetails currentDetails,
+                   IslandLayout.Slot slot, String message, String tone, boolean showInventory, String chatKey) {
+        this.chatKey = chatKey;
         TaskReport current = summary.report;
         double w = slot.width(), available = slot.availableHeight();
         var font = RtsTrueTypeFont.regular(11.5f);
@@ -63,7 +74,8 @@ final class TaskIslandPanel {
             left = slot.x();
             top = slot.y();
             width = w;
-            height = compact || minimized ? 38 : MIN_HEIGHT;
+            inventory.reset();
+            height = panelHeight = compact || minimized ? 38 : MIN_HEIGHT;
             visible = true;
             return height;
         }
@@ -74,7 +86,6 @@ final class TaskIslandPanel {
         int limit = Math.max(1, Math.min(current.reason().isBlank() ? 1 : 2, (int) ((available - HEADER - 26 - noticeHeight) / 17)));
         if (!current.equals(report) || !currentDetails.equals(details) || lastWidth != w || limit != maxLines
                 || !summary.stages.equals(stages)) {
-            if (report != null && !report.step().equals(current.step())) page = 0;
             var extra = new ArrayList<>(currentDetails.lines());
             String progress = progressLabel(summary);
             double room = titleRoom(current, progress, w);
@@ -93,7 +104,11 @@ final class TaskIslandPanel {
         left = slot.x();
         top = slot.y();
         width = w;
-        height = minimized || compact ? 38 : HEADER + 17 * pages.get(page).size() + noticeHeight + 26;
+        int lines = pages.size() > 1 ? limit : pages.get(page).size();
+        panelHeight = minimized || compact ? 38 : HEADER + 17 * lines + noticeHeight + 26;
+        height = panelHeight;
+        if (showInventory && !minimized && !compact) height += inventory.fit(w, available - panelHeight);
+        else inventory.reset();
         visible = true;
         return height;
     }
@@ -143,14 +158,14 @@ final class TaskIslandPanel {
     }
 
     void draw(MuoniumIslandBridge.RtsSummarySnapshot summary) {
-        double x = left, y = top, w = width, h = height;
+        double x = left, y = top, w = width, h = panelHeight;
         var pal = CommanderSkin.palette();
         boolean folded = minimized || compact;
         boolean inspection = details.inspection() != null;
         int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
         boolean alert = report.alert() || report.stopped() || inspection;
         boolean glass = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_LIQUID_GLASS;
-        CommanderSkin.island(pal, x, y, w, h, folded ? 0 : inspection ? 24 : HEADER,
+        CommanderSkin.island(pal, x, y, w, height, folded ? 0 : inspection ? 24 : HEADER,
                 inspection ? pal.trmWarn() : accent, alert, glass);
         if (inspection) {
             drawInspection(pal, folded);
@@ -188,11 +203,26 @@ final class TaskIslandPanel {
             body.draw(body.trim(notice, (float) (w - 24)), x + 12, cy - body.height() / 2,
                     RtsDynamicIsland.toneColor(noticeTone, pal));
 
-        String next = pages.size() > 1 ? (page + 1) + "/" + pages.size() + zhEn("  翻页", "  More") : "";
-        float actionWidth = (float) (w - small.width(next) - 32);
-        double ty = y + h - 13 - small.height() / 2;
-        small.draw(small.trim(details.action(), actionWidth), x + 12, ty, pal.muted);
-        small.draw(next, x + w - 12 - small.width(next), ty, pal.trmAccentText());
+        double ty = y + h - 12 - small.height() / 2;
+        double actionEnd = x + w - 12;
+        if (pages.size() > 1) {
+            double start = x + w - PAGE_WIDTH;
+            double middle = y + h - 12;
+            String label = (page + 1) + "/" + pages.size();
+            for (int i = 0; i < 2; i++) {
+                double cx = start + (i == 0 ? 9 : 66);
+                CommanderSkin.tile(pal, cx - 9, middle - 9, 18, 18, false, false);
+                RtsIcons.draw(i == 0 ? RtsIcons.Icon.CHEVRON_LEFT : RtsIcons.Icon.CHEVRON_RIGHT,
+                        cx, middle, 13, pal.trmAccentText());
+            }
+            small.drawCentered(label, start + 37.5, ty, pal.trmAccentText());
+            String help = zhEn("按 " + chatKey + " 后点箭头", "Press " + chatKey + ", click arrows");
+            if (w < 330) help = "[" + chatKey + "] " + zhEn("翻页", "Pages");
+            actionEnd = start - small.width(help) - 7;
+            small.draw(help, actionEnd, ty, pal.muted);
+        }
+        small.draw(small.trim(details.action(), (float) Math.max(0, actionEnd - x - 18)), x + 12, ty, pal.muted);
+        if (height > panelHeight) inventory.draw(pal, left, top + panelHeight, width);
         if (!progress.isEmpty()) {
             CommanderSkin.progressBar(pal, x + 10, y + h - 25, w - 20, 4, summary.progress, accent,
                     report.state() == TaskReport.State.WORKING);
@@ -240,8 +270,11 @@ final class TaskIslandPanel {
             minimized = !minimized;
             return true;
         }
-        if (!compact && pages.size() > 1 && y >= top + HEADER) {
-            page = (page + 1) % pages.size();
+        if (!compact && y >= top + panelHeight) return true; // read-only inventory
+        if (!compact && button == 0 && pages.size() > 1 && y >= top + HEADER) {
+            boolean previous = y >= top + panelHeight - 23 && x >= left + width - PAGE_WIDTH - 2
+                    && x < left + width - PAGE_WIDTH + 21;
+            page = Math.floorMod(page + (previous ? -1 : 1), pages.size());
             return true;
         }
         return false;

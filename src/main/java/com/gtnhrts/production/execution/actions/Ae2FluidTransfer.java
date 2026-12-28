@@ -215,6 +215,8 @@ final class Ae2FluidTransfer {
                 if (prior.available() && prior.fluidChannel()) {
                     repository.sent(pos, prior);
                     if (UnifiedStorageBridge.sendAe2FluidExchange(mc, window, prior, exchange)) {
+                        if (!exchange.deposit())
+                            StationRegistry.get().reserveAe2Fluid(pos, fluid(), amount());
                         phase = Phase.WAIT;
                         return false;
                     }

@@ -33,6 +33,7 @@ import net.minecraft.util.Vec3;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.util.ForgeDirection;
 
+import java.util.Map;
 import java.util.Queue;
 import java.util.function.BiConsumer;
 
@@ -142,6 +143,13 @@ final class Ae2WorkbenchE2E {
     private boolean filteredTerminal(Minecraft mc, int tick, Queue<Runnable> tasks, BiConsumer<Boolean, String> check) {
         var registry = StationRegistry.get();
         var manager = TaskManager.get();
+        // Also sample between the two final assertions. Clearing a whole grid for one frame makes
+        // an open order sheet oscillate between missing and available even if the final counts match.
+        if (searchStep > 0 && registry.getStorageContentsSnapshot().getOrDefault(terminal, Map.of())
+                .getOrDefault(glass, 0) != 17) {
+            check.accept(false, "Unrelated glass disappeared during ME operation at tick " + tick + ", step " + searchStep);
+            return true;
+        }
         switch (searchStep) {
             case 0 -> {
                 if (manager.terminalBusy() || network < 0) return false;

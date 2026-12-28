@@ -25,7 +25,9 @@ public final class StorageReturnPolicy {
         if (item == null || item.isFluid() || item.isSmelteryFluid() || list == null) return false;
         for (var token : list.split("[,，;；\\s]+")) {
             if ("tools".equals(token)) {
-                if (reusable || GtCraftTools.role(item) != null || item.oreTags.stream().anyMatch(tag ->
+                if (reusable || GtCraftTools.role(item) != null
+                        || com.gtnhrts.production.execution.actions.MachineToolLoans.lens(item)
+                        || item.oreTags.stream().anyMatch(tag ->
                         tag.startsWith("craftingTool") || tag.startsWith("craftingMold")
                         || tag.startsWith("craftingShape") || tag.startsWith("craftingDie"))) return true;
             } else if (token.equals(item.registryId) || token.equals(item.canonicalKey())

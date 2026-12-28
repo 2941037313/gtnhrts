@@ -648,7 +648,7 @@ public final class TaskManager {
                 || heldOrders.values().stream().anyMatch(JobRecoveryManager.RecoverySnapshot::needsHarvest);
     }
 
-    private boolean hasActiveWorkspaceOperation() {
+    public boolean hasActiveWorkspaceOperation() {
         return activeJob != null || pendingPlan != null || activeCleanupOrRecovery != null || activeChestIndex != null
                 || activeDirectFetch != null || activeDirectDeposit != null || activeDirectPut != null
                 || pendingResumeSnapshot != null;
@@ -2587,6 +2587,7 @@ public final class TaskManager {
                         : activeJob.completionText(activeOrder.originalCount);
                 FailureLog.event("合成完成 " + doneMsg);
                 if (!activeJobIsForProjection) {
+                    ProductionHotbar.orderCompleted();
                     Map<String, String> route = activeJob.getSuccessfulRoute();
                     if (!route.isEmpty() && activeJob.getPlan().stages.stream()
                             .noneMatch(s -> ToolReplacement.isReplacement(s.recipe.recipeId))) {

@@ -68,7 +68,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         FULL,
         LOAD_ONLY,
         COLLECT_OR_TOPUP,
-        RECLAIM_REMAINDER
+        RECLAIM_REMAINDER,
+        RESTORE_TOOL
     }
 
     /**
@@ -696,9 +697,56 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 + input.loaded + "/" + input.required + " @" + station.pos;
     }
 
+    private MachineToolLoans toolLoans;
+    private boolean reinstalled;
+
+    public MachineProcessAction withToolLoans(MachineToolLoans tools) {
+        toolLoans = tools;
+        return this;
+    }
+
+    private boolean interchangeable(Minecraft mc, ContainerSlotAdapter slots, Slot slot) {
+        if (toolLoans == null || toolLoans.has(run) || station.type != StationType.GT_SINGLEBLOCK
+                || !initialVisit() || mayHaveInputsInMachine() || stage.requiredTools.size() != 1
+                || slot == null || slot == slots.circuitSlot || slot == slots.fuelSlot || !slot.getHasStack()
+                || !slot.canTakeStack(mc.thePlayer) || stage.recipe.resident(slot.getStack())
+                || matchingInput(slot.getStack()) != null || isInstalledTool(slot.getStack())) return false;
+        var needed = stage.requiredTools.get(0);
+        var replacement = findMatchingPlayerSlot(slots, needed);
+        if (replacement == null || !replacement.canTakeStack(mc.thePlayer)) return false;
+        String machine = stage.recipe.machineId;
+        var sample = replacement.getStack().copy();
+        sample.stackSize = 1;
+        return MachineToolLoans.toolFor(machine, needed, sample)
+                && MachineToolLoans.toolFor(machine, ItemKeyAdapter.fromStack(slot.getStack()), slot.getStack());
+    }
+
+    private Status removeInstalledTool(Minecraft mc, Container open, ContainerSlotAdapter slots) {
+        if (toolLoans == null || station.type != StationType.GT_SINGLEBLOCK || !initialVisit()
+                || mayHaveInputsInMachine() || stage.requiredTools.size() != 1) return Status.DONE;
+        Slot old = null;
+        for (var slot : slots.machineInputSlots) {
+            if (interchangeable(mc, slots, slot)) {
+                old = slot;
+                break;
+            }
+        }
+        if (old == null && interchangeable(mc, slots, slots.specialSlot)) old = slots.specialSlot;
+        if (old == null) return Status.DONE;
+        if (!sameMachine(mc) || isStationWorking(machineTile) || run.isDirectSolidifier() && !emptyMoldTank(open)) {
+            occupiedBeforeLoad = true;
+            failureReason = RtsI18n.zhEn("原工具还在使用 · ", "Installed tool in use · ") + station.pos;
+            return Status.FAILED;
+        }
+        if (!MachineCleanupHelper.canPlayerReceive(slots, old.getStack())) return closeForOffload();
+        beginTake(mc, open, old, Kind.UNMOUNT, ItemKeyAdapter.fromStack(old.getStack()));
+        return Status.RUNNING;
+    }
+
     private boolean isInstalledTool(ItemStack stack) {
         if (stack == null || stack.stackSize != 1) return false;
-        if (!isExtruder() && !(run.isDirectSolidifier() && stage.requiredTools.size() == 1
+        if (!isExtruder() && !("gt.recipe.laserengraver".equals(stage.recipe.machineId)
+                && MachineToolLoans.lens(ItemKeyAdapter.fromStack(stack))) && !(run.isDirectSolidifier() && stage.requiredTools.size() == 1
                 && stage.consumedInputs.size() == 1 && stage.consumedInputs.keySet().iterator().next().isFluid()))
             return false;
         for (ItemKey input : stage.consumedInputs.keySet()) {
@@ -760,7 +808,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         var other = station.type == StationType.GT_SINGLEBLOCK ? unrelatedInputTank(open) : null;
         boolean fluidConflict = other != null && !MachineTransfer.leftByUs(te, open, other);
         Slot conflict = slots.machineInputSlots.stream().filter(s -> s != slots.circuitSlot && s != slots.fuelSlot
-                && s.getHasStack() && !stage.recipe.resident(s.getStack()) && !isInstalledTool(s.getStack()) && matchingInput(s.getStack()) == null)
+                && s.getHasStack() && !stage.recipe.resident(s.getStack()) && !isInstalledTool(s.getStack())
+                && matchingInput(s.getStack()) == null && !interchangeable(mc, slots, s))
                 .findFirst().orElse(null);
         occupiedBeforeLoad = working || fluidConflict || conflict != null;
         if (occupiedBeforeLoad) {
@@ -1015,7 +1064,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!openedMachine && run.interruptedTransfer == null && run.outputDrainReceipt != null) {
             return pollOutputDrain();
         }
-        if (mode != Mode.RECLAIM_REMAINDER && !run.outputBoxesChecked) {
+        if (mode != Mode.RECLAIM_REMAINDER && mode != Mode.RESTORE_TOOL && !run.outputBoxesChecked) {
             Status status = adjacentOutput.prepare(mc, run);
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
             if (status != Status.DONE) return status;
@@ -1123,7 +1172,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.RUNNING;
                     }
                     phase = switch (mode) {
-                        case RECLAIM_REMAINDER -> Phase.RETRIEVE_AND_CLEANUP;
+                        case RECLAIM_REMAINDER, RESTORE_TOOL -> Phase.RETRIEVE_AND_CLEANUP;
                         case COLLECT_OR_TOPUP -> Phase.WAIT_AND_COLLECT;
                         default -> Phase.CONFIGURE_CIRCUIT;
                     };
@@ -1273,6 +1322,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     phase = Phase.WAIT_AND_COLLECT;
                     return retrieveCatalyst(mc, open, slots);
                 }
+
+                Status exchange = removeInstalledTool(mc, open, slots);
+                if (exchange != Status.DONE) return exchange;
 
                 // 首次投料前清理旧输入，单独核对，不能记作本工序产物。
                 if (initialVisit() && !loadedAnythingThisVisit) {
@@ -2238,6 +2290,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
+                if (mode == Mode.RESTORE_TOOL) return reinstallTool(mc, open, slots);
                 if (mode == Mode.RECLAIM_REMAINDER) {
                     // 回访只认本单留在原槽的余液，不碰电路、模具、产物和其他物品。
                     if (sameMachine(mc) && tryReclaimInput(mc, te, open, slots)) return Status.RUNNING;
@@ -2530,6 +2583,36 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         var tanks = FluidGuiHelper.findFluidHandlers(open).stream().filter(t -> t.canFillSlot()).toList();
         return tanks.size() == 1 && tanks.get(0).getFluidTank() != null
                 && tanks.get(0).getFluidTank().getFluidAmount() == 0;
+    }
+
+    private boolean canReinstall(Minecraft mc, Container open, ContainerSlotAdapter slots, Slot dst) {
+        var original = toolLoans.latest();
+        return original.run() == run && original.original(machineTile, dst) && sameMachine(mc)
+                && !isStationWorking(machineTile) && (!run.isDirectSolidifier() || emptyMoldTank(open))
+                && (slots.machineInputSlots.contains(dst) || dst == slots.specialSlot)
+                && !dst.getHasStack() && dst.isItemValid(original.sample())
+                && slots.machineInputSlots.stream().noneMatch(s -> s != slots.circuitSlot && s.getHasStack());
+    }
+
+    private Status reinstallTool(Minecraft mc, Container open, ContainerSlotAdapter slots) {
+        if (reinstalled) {
+            phase = Phase.CLOSING;
+            return Status.RUNNING;
+        }
+        var original = toolLoans.latest();
+        Slot dst = original.number() < open.inventorySlots.size() ? open.getSlot(original.number()) : null;
+        if (canReinstall(mc, open, slots, dst)
+                && MachineTransfer.carried(mc.thePlayer.inventory, original.sample()) > original.carriedBefore()) {
+            for (var src : slots.playerSlots) {
+                if (!ClickPrediction.sameKind(original.sample(), src.getStack()) || !src.canTakeStack(mc.thePlayer)) continue;
+                beginLoad(mc, open, src, dst, Kind.REINSTALL, original.key(), 1, 0);
+                return Status.RUNNING;
+            }
+        }
+        if (++returnSyncWait < FLUID_SYNC_TICKS) return Status.RUNNING;
+        failureReason = RtsI18n.zhEn("原机、输入槽或背包已变化", "Machine, input or inventory changed");
+        phase = Phase.CLOSING;
+        return Status.RUNNING;
     }
 
     private Status restoreMountedMold(Minecraft mc, Container open, ContainerSlotAdapter slots) {
@@ -2922,6 +3005,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (localRefresh != null && pollMachineRefresh(mc, open)) return true;
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
             // Recheck between picking the tool up and placing it. A pipe or another player may have refilled the tank.
+            if (solid.kind == Kind.REINSTALL && !solid.attempted && !canReinstall(mc, open,
+                    ContainerSlotAdapter.inspect(open, station, machineTile), open.getSlot(solid.machineSlot)))
+                throw unresolved("原机状态已变化，停止装回工具");
             if (solid.kind == Kind.RESTORE_MOLD && !solid.attempted) {
                 var mounted = run.mountedMold;
                 Slot target = open.getSlot(solid.machineSlot);
@@ -3029,6 +3115,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         && run.isDirectSolidifier() && !failureReason.isEmpty() && run.hasRemainingInputsToLoad()
                         && !run.catalystsToLoad.contains(move.key)) run.catalystsToLoad.add(move.key);
                 catalystPickupAttempts = 0;
+            }
+            case UNMOUNT -> {
+                if (amount != 1 || move.machineBefore != 1 || toolLoans == null || toolLoans.has(run))
+                    throw unresolved("换下原工具时数量不符");
+                toolLoans.remember(run, machineTile, move);
+            }
+            case REINSTALL -> {
+                if (amount != 1 || !toolLoans.latest().matches(move, machineTile))
+                    throw unresolved("原工具装回回执不符");
+                reinstalled = true;
             }
             case RESTORE_MOLD -> {
                 var origin = run.mountedMold;
@@ -3901,6 +3997,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public String getStatusText() {
         if (adjacentOutput.status() != null) return adjacentOutput.status();
         if (phase == Phase.WALK_AND_OPEN) return walkAction.getStatusText();
+        if (mode == Mode.RESTORE_TOOL)
+            return RtsI18n.zhEn("装回原工具 · ", "Restoring tooling · ") + station.displayName;
         if (mode == Mode.RECLAIM_REMAINDER)
             return RtsI18n.zhEn("回收余液 · ", "Recovering remaining fluid · ") + station.displayName;
         String verb = mode == Mode.LOAD_ONLY

@@ -458,6 +458,11 @@ public final class StationRegistry {
         return 0;
     }
 
+    /** Includes client storage snapshots and local reservations, not just server scans. */
+    public int getStorageRevision() {
+        return storageRevision;
+    }
+
     public boolean hasCachedStorage(BlockPos3 pos) {
         return pos != null && storageContents.containsKey(pos);
     }
@@ -811,6 +816,49 @@ public final class StationRegistry {
 
     public Map<ItemKey, Long> ae2Fluids(BlockPos3 pos) {
         return ae2Fluids.getOrDefault(pos, Map.of());
+    }
+
+    /** 取料在途只扣本次可能转出的物品和随附流体。完整的新清单到达时一次替换。 */
+    public void reserveAe2Withdrawal(BlockPos3 pos, ItemStack stack, int amount) {
+        var debit = new LinkedHashMap<ItemKey, Integer>();
+        addStackAndContainedFluid(debit, stack, amount);
+        reserveAe2(pos, debit, false);
+    }
+
+    public void reserveAe2Withdrawal(BlockPos3 pos, Map<ItemKey, Integer> items) {
+        reserveAe2(pos, items, false);
+    }
+
+    public void reserveAe2Fluid(BlockPos3 pos, ItemKey fluid, int amount) {
+        if (fluid != null && fluid.isFluid() && amount > 0) reserveAe2(pos, Map.of(fluid, amount), true);
+    }
+
+    void reserveAe2(BlockPos3 pos, Map<ItemKey, Integer> debit, boolean nativeFluid) {
+        if (pos == null || debit.isEmpty() || storageFreeSlots.getOrDefault(pos, -1) != 9999) return;
+        var stock = storageContents.get(pos);
+        if (stock == null) return;
+        Object grid = observedAe2Grids.get(pos);
+        var remaining = new LinkedHashMap<>(stock);
+        var fluids = new LinkedHashMap<>(ae2Fluids(pos));
+        var partial = new LinkedHashMap<>(partialCells.getOrDefault(pos, Map.of()));
+        for (var row : debit.entrySet()) {
+            var key = row.getKey();
+            int amount = row.getValue();
+            if (amount <= 0) continue;
+            // 工具耐久与存量同时变化。无法分辨的是哪一把时，等回包再提供该工具。
+            remaining.computeIfPresent(key, (k, n) -> n <= amount || key.remainingCraftUses >= 0 ? null : n - amount);
+            partial.remove(key);
+            if (nativeFluid) fluids.computeIfPresent(key, (k, n) -> n <= amount ? null : n - amount);
+        }
+        for (BlockPos3 peer : storageContents.keySet()) {
+            if (!pos.equals(peer) && (grid == null || observedAe2Grids.get(peer) != grid)) continue;
+            storageContents.put(peer, remaining);
+            ae2Fluids.put(peer, fluids);
+            if (partial.isEmpty()) partialCells.remove(peer);
+            else partialCells.put(peer, partial);
+        }
+        cacheDirty = true;
+        bumpStorageRevision();
     }
 
     /** An uncertain transfer must not bring back an older view through a proven alias. */
@@ -2765,7 +2813,6 @@ public final class StationRegistry {
             // A single peek cannot establish a complete ME listing. Only callers that have
             // settled the current packet stream may publish a network view.
             if (allowEmptyAe2) recordSyncedAe2(pos, container, UnifiedStorageBridge.readAe2Snapshot(mc, container));
-            else invalidateAe2Snapshot(pos);
             return false;
         }
         // 严禁用 GUI 容器槽位覆盖客户端原生同步的 StorageDrawers / 木桶 / GT 数字箱

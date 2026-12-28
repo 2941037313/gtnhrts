@@ -123,6 +123,8 @@ final class RecipeTreeCanvas {
         if (!visible) return false;
         if (shelfVisible && shelf.wheel(mx, my, wheel)) return true;
         if (!inside(mx, my)) return false;
+        focusPath = null;
+        pendingFocus = null;
         view.zoomAt(mx - x, my - y, wheel > 0 ? 1.2 : 1 / 1.2);
         moved = true;
         return true;
@@ -131,6 +133,8 @@ final class RecipeTreeCanvas {
     private boolean inside(int mx, int my) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
     }
+
+    long zoomPercent() { return Math.round(view.scale() * 100); }
 
     void fit() {
         if (tree == null) return;
@@ -174,16 +178,19 @@ final class RecipeTreeCanvas {
     private void update(QueueEntry row, ProductionPlan displayed, Set<String> collapsed,
                         boolean missingOnly, int width, int height) {
         int cellSize = UiDensity.current().station;
-        boolean reset = entry != row || w != width || h != height || filtered != missingOnly || slot != cellSize;
+        // 后台重算会临时隐藏工时栏、改变画布高度，也可能换一份同订单快照。
+        // 这些只要求重排。用户滚轮选过的比例和拖动位置只随真正的订单切换重置。
+        boolean switched = entry != row && (entry == null || row == null || !entry.entryId.equals(row.entryId));
+        boolean reset = switched || filtered != missingOnly || slot != cellSize;
         slot = cellSize;
         boolean changed = plan != displayed;
-        if (!reset && !changed && folded.equals(collapsed)) return;
+        if (!reset && !changed && entry == row && w == width && h == height && folded.equals(collapsed)) return;
         if (reset) {
             release();
             moved = false;
             focusPath = null;
         }
-        if (entry != row) {
+        if (switched) {
             if (search != null) search.value = "";
             focusRecipe = null;
             pendingFocus = null;
@@ -263,7 +270,7 @@ final class RecipeTreeCanvas {
         visible = true;
         int margin = preview ? 0 : 4;
         int toolbar = preview || height < 70 ? 0 : 34;
-        int timingBar = !preview && !checking && hasTimingBar(displayed, height) ? 24 : 0;
+        int timingBar = !preview && hasTimingBar(displayed, height) ? 24 : 0;
         int footer = !sideSummary && height >= toolbar + timingBar + (preview ? 242 : 146)
                 ? UiDensity.current().station + 47 : 0;
         x = left + margin;
@@ -275,7 +282,10 @@ final class RecipeTreeCanvas {
         timing = checking || displayed.stages.isEmpty() ? null : OrderTiming.timeline(displayed);
         running = timing != null && OrderTiming.live(displayed);
         if (toolbar > 0) drawToolbar(top, mx, my, checking, pal, collapsed);
-        if (timingBar > 0) drawTiming(y - timingBar, mx, my, pal, collapsed);
+        if (timingBar > 0) {
+            if (checking) CommanderWidgets.text(zhEn("正在更新工时…", "Updating timing…"), x, y - timingBar, w, timingBar, 11, pal.muted);
+            else drawTiming(y - timingBar, mx, my, pal, collapsed);
+        }
         CommanderSkin.surface(pal, x, y, w, h, false);
         shelfVisible = footer > 0;
         ui.addHit(x, y, w, h, () -> {
@@ -350,7 +360,7 @@ final class RecipeTreeCanvas {
         int controls = x + w - 134;
         ui.icon(controls, top + 3, 26, RtsIcons.Icon.MINUS, "text", zhEn("缩小 · 滚轮向下", "Zoom out · Scroll down"),
                 mx, my, () -> wheel(x + w / 2, y + h / 2, -1));
-        CommanderWidgets.center(Math.round(view.scale() * 100) + "%", controls + 26, top + 3, 44, 26, 11.5f, pal.ink);
+        CommanderWidgets.center(zoomPercent() + "%", controls + 26, top + 3, 44, 26, 11.5f, pal.ink);
         ui.icon(controls + 70, top + 3, 26, RtsIcons.Icon.PLUS, "text", zhEn("放大 · 滚轮向上", "Zoom in · Scroll up"),
                 mx, my, () -> wheel(x + w / 2, y + h / 2, 1));
         ui.icon(controls + 104, top + 3, 26, RtsIcons.Icon.FIT, "text", zhEn("显示全图", "Fit to view"), mx, my, this::fit);

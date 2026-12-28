@@ -490,6 +490,20 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 // ME storage is not a physical slot. Never put items into the matrix or upgrade slots.
                 if (ae) {
+                    // ME shift-click deposits a full stack. Split the credited excess into an empty
+                    // player slot first, leaving all pre-order items in place.
+                    if (returnValid != null && sample.stackSize > remainingCount) {
+                        for (Slot dest : playerSlots) {
+                            int index = dest.getSlotIndex();
+                            if (index < 9 || index >= 36 || dest.getHasStack() || !dest.isItemValid(sample)
+                                    || dest.getSlotStackLimit() < remainingCount) continue;
+                            clicker.enqueueStorageMove(open, src, dest, remainingCount);
+                            terminalSlot = index;
+                            terminalStack = sample.copy();
+                            terminalStack.stackSize = remainingCount;
+                            return Status.RUNNING;
+                        }
+                    }
                     if (sample.stackSize > remainingCount || !UnifiedStorageBridge.canShiftToMeNetwork(open, sample)) {
                         failureReason = RtsI18n.zhEn("无法安全整组存入 ME 网络", "Cannot safely store this stack in the ME network");
                         phase = Phase.CLOSING;

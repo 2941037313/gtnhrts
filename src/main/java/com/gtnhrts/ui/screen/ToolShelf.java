@@ -53,7 +53,7 @@ final class ToolShelf {
         var bar = frame.rail();
         var layout = layout(bar.h(), pins.size());
         int pitch = layout.pitch();
-        int inset = bar.w() >= 50 ? 7 : 3;
+        int inset = frame.expanded() ? 4 : bar.w() >= 50 ? 7 : 3;
         var next = bar.inset(inset, 0);
         boolean toolOpen = TOOLS.contains(active) && !pins.subList(0, layout.visible()).contains(active);
         for (var page : Route.PRIMARY) {
@@ -87,7 +87,11 @@ final class ToolShelf {
             if (selected) rect(0, cy - h / 5, 3, 2 * (h / 5), 1, p.accent);
             int ink = selected ? p.trmAccentText() : over ? p.ink : p.muted;
             RtsIcons.draw(page.icon, named ? 18 : w / 2d, h / 2d, Math.min(21, h - 6), ink);
-            if (named) label(page.label(), 34, 0, w - 38, h, 12, ink, selected, -1);
+            if (named) {
+                String name = page.label();
+                int size = com.gtnhrts.client.RtsI18n.isChinese() && name.length() > 4 ? 10 : 12;
+                label(name, 32, 0, w - 36, h, size, ink, selected, -1);
+            }
             if (over) k.tooltip(page.label() + (unpin == null ? "" : zhEn(" · 右键取消钉选", " · Right-click to unpin")));
         }, mouse -> {
             if (mouse == 0) go.accept(page);

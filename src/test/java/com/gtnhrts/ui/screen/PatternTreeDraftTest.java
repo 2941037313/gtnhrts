@@ -72,10 +72,13 @@ class PatternTreeDraftTest {
         checks.get(0).complete(ready(FRAME, 2));
         for (int i = 0; i < 40; i++) active.tick();
         assertEquals(1, checks.size(), "An unchanged network must not repeatedly restart the planner");
+        var displayed = active.plan();
         inventory.put(PLATE, 512);
         for (int i = 0; i < 40; i++) active.tick();
         assertEquals(2, checks.size(), "Wait for the new preview rather than scheduling duplicates");
         assertTrue(active.pending());
+        assertSame(displayed, active.displayPlan());
+        assertNull(active.plan(), "Old view is never authorized for submission");
         assertSame(draft, active.entry());
         assertEquals(2, active.entry().getCount());
         assertTrue(ProductionQueue.stockOnly(queue.getEffectivePinnedRecipes(draft), PLATE));
@@ -88,6 +91,50 @@ class PatternTreeDraftTest {
         for (int i = 0; i < 20; i++) active.tick();
         assertEquals(3, checks.size(), "Removed stock cannot remain available");
         assertEquals(0, queue.size());
+    }
+
+    @Test void repeatedStationScansKeepTheTreeWithoutAuthorizingTheOldResult() {
+        var env = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(1, 2, 3, false));
+        var active = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, env::get);
+        active.open(draft);
+        var previous = ready(FRAME, 2);
+        checks.get(0).complete(previous);
+        env.set(new PatternTreeDraft.Environment(1, 2, 3, true));
+        for (int i = 0; i < 30; i++) {
+            active.tick();
+            assertSame(previous, active.displayPlan());
+            assertTrue(active.pending());
+            assertEquals(-1, active.confirm(true));
+        }
+        assertEquals(1, checks.size());
+        env.set(new PatternTreeDraft.Environment(1, 2, 3, false));
+        active.tick();
+        assertSame(previous, active.displayPlan());
+        assertNull(active.plan());
+        assertEquals(2, checks.size());
+        var newer = ready(FRAME, 2);
+        checks.get(1).complete(newer);
+        assertSame(newer, active.plan());
+        assertSame(newer, active.displayPlan());
+    }
+
+    @Test void changesOutsideTheBillOfMaterialsDoNotRefreshTheDraft() {
+        var stock = new PreviewStock();
+        var unrelated = ItemKey.of("test:log");
+        var plan = ProductionPlan.ok(FRAME, 2, List.of(), Map.of(PLATE, 4), Map.of(PLATE, 10),
+                RecipeTreeNode.fromStock(FRAME, 2, false));
+        var items = new java.util.HashMap<>(Map.of(PLATE, 10, unrelated, 2));
+        stock.capture(items);
+        items.put(unrelated, 99);
+        assertFalse(stock.changed(plan, items));
+        items.put(PLATE, 4);
+        assertFalse(stock.changed(plan, items));
+        items.put(PLATE, 3);
+        assertTrue(stock.changed(plan, items));
     }
 
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {

@@ -68,6 +68,33 @@ class TaskPanelTextTest {
     }
 
     @Test
+    void inventoryFitsTheFreeAreaAndFollowsTheActualPlayerSlotOrder() {
+        var grid = new TaskInventory();
+        for (int i = 0; i < 36; i++) assertEquals((i + 9) % 36, TaskInventory.inventoryIndex(i));
+        assertEquals(0, grid.fit(374, 42));
+        assertEquals(0, grid.fit(148, 170));
+        for (int room = 0; room <= 200; room++) assertTrue(grid.fit(374, room) <= room);
+        var panel = new TaskIslandPanel();
+        var summary = new MuoniumIslandBridge.RtsSummarySnapshot("Steel", "Smelting", "", "",
+                MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING, true, 0.5);
+        var info = new TaskHudDetails("[P] Pause", List.of(new TaskPanelText.Line(TaskPanelText.Field.RUN, "Furnace"),
+                new TaskPanelText.Line(TaskPanelText.Field.QUEUE, "Press")));
+        var slot = new IslandLayout.Slot(12, 20, 374, 240);
+        double base = panel.prepare(summary, info, slot, "", "info");
+        double expanded = panel.prepare(summary, info, slot, "", "info", true, "Y");
+        assertTrue(expanded >= base + TaskInventory.MIN_HEIGHT);
+        assertTrue(expanded <= slot.availableHeight());
+        assertTrue(panel.click(367, (int) base + 8, 0));
+        assertEquals(1, panel.pageIndex());
+        assertTrue(panel.click(311, (int) base + 8, 0));
+        assertEquals(0, panel.pageIndex());
+        assertTrue(panel.click(200, (int) base + 40, 0));
+        assertEquals(0, panel.pageIndex());
+        assertTrue(panel.click(370, 35, 0));
+        assertEquals(38, panel.prepare(summary, info, slot, "", "info", true, "Y"));
+    }
+
+    @Test
     void taskCardUsesItsActualSlotForFoldingPagingAndInlineNotices() {
         var panel = new TaskIslandPanel();
         var summary = new MuoniumIslandBridge.RtsSummarySnapshot("Steel", "Smelting", "", "",

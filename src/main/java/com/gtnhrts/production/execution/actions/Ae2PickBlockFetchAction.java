@@ -7,6 +7,7 @@ import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
@@ -35,7 +36,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
     private StorageDepositAction subDeposit;
     private int initialCount;
     private int received;
-    private boolean awaitingPick;
+    private boolean awaitingPick, pickReserved;
 
     int receivedCount() { return received; }
 
@@ -133,12 +134,14 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                 int nowCount = countInPlayerInv(mc, targetKey);
                 if (nowCount > initialCount) {
                     received = nowCount - initialCount;
+                    StationRegistry.get().reserveAe2Withdrawal(WorldStation.AE2_WIRELESS_POS, prototype, received);
                     awaitingPick = false;
                     GtnhRtsMod.LOG.info("[AE2PickBlock] Pulled {}x {} directly from AE2 in {} ticks",
                             (nowCount - initialCount), targetKey.displayName, waitTicks);
                     return Status.DONE;
                 }
                 if (++waitTicks >= 12) {
+                    reservePendingPick();
                     HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     failureReason = "AE2 direct pull timed out for " + targetKey.displayName;
@@ -150,13 +153,18 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private void reservePendingPick() {
+        if (!awaitingPick || pickReserved) return;
+        StationRegistry.get().reserveAe2Withdrawal(WorldStation.AE2_WIRELESS_POS, prototype, prototype.getMaxStackSize());
+        pickReserved = true;
+    }
+
     private Status sendPickPacketAndWait() {
         HeadlessContainerHelper.markAutoContainerOpenRequested();
         if (!UnifiedStorageBridge.sendAe2PickBlock(prototype)) {
             failureReason = "Failed to send AE2 PacketPickBlock for " + targetKey.displayName;
             return Status.FAILED;
         }
-        com.gtnhrts.world.StationRegistry.get().invalidateAe2Transfer(WorldStation.AE2_WIRELESS_POS);
         waitTicks = 0;
         awaitingPick = true;
         phase = Phase.WAITING_PICK;
@@ -228,6 +236,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             subDeposit = null;
         }
         if (phase == Phase.WAITING_PICK) {
+            reservePendingPick();
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
         if (mc != null && mc.thePlayer != null && isAe2CraftAmountOpen(mc)) {

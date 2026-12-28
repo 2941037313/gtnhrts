@@ -51,7 +51,7 @@ final class OrderTiming {
         };
     }
 
-    private static String machine(ProductionPlan.PlannedStage stage) {
+    static String machine(ProductionPlan.PlannedStage stage) {
         return stage.station != null && stage.station.displayName != null && !stage.station.displayName.isBlank()
                 ? stage.station.displayName : RtsI18n.machineName(stage.recipe.machineId);
     }

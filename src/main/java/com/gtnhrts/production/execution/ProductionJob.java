@@ -230,6 +230,29 @@ public final class ProductionJob {
     private TaskReport retryReport;
     private long retryUntil, stepStartedAt;
 
+    /** Show the requesting stage while fetching, and the actual assigned machine while processing. */
+    public String currentStageDescription() {
+        int index = activeStepStageIdx;
+        if (activeStep instanceof StorageFetchAction fetch && fetch.getRequestingStage() >= 0)
+            index = fetch.getRequestingStage();
+        if (activeStep instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL)
+            return machine.getStatusText();
+        var run = runningStages.get(index);
+        if (index < 0 && !runningStages.isEmpty()) {
+            run = runningStages.values().iterator().next();
+            index = run.stage.stageIndex;
+        }
+        WorldStation station = activeStep instanceof MachineProcessAction machine ? machine.getStation()
+                : activeStep instanceof MultiblockProcessAction multi ? multi.getStation()
+                : run == null ? null : run.assignedStation;
+        if (index >= 0) return JobReports.stage(plan, index, station);
+        for (int i = 0; i < completedStages.length; i++) {
+            if (!completedStages[i] && areDependenciesComplete(plan.stages.get(i)))
+                return RtsI18n.zhEn("待执行 ", "Next ") + JobReports.stage(plan, i, null);
+        }
+        return "";
+    }
+
     private String currentOperation() {
         return JobReports.action(plan, activeStepStageIdx, activeStep, highlightedTarget, activeStepIsLoad, activeStepIsCollect);
     }
@@ -739,7 +762,8 @@ public final class ProductionJob {
     }
 
     private ActiveMachineRun unregisteredLoad() {
-        if (activeStep instanceof MachineProcessAction machine && machine.mayHaveInputsInMachine()
+        if (activeStep instanceof MachineProcessAction machine && machine.getMode() != MachineProcessAction.Mode.RESTORE_TOOL
+                && machine.mayHaveInputsInMachine()
                 && !runningStages.containsValue(machine.getRun())) return machine.getRun();
         return null;
     }
@@ -917,7 +941,10 @@ public final class ProductionJob {
             return;
         }
         if (supplyOrigin == null) supplyOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (jobTick == 0) initialCellFluids.addAll(filledCellCounts(mc).keySet());
+        if (jobTick == 0) {
+            initialCellFluids.addAll(filledCellCounts(mc).keySet());
+            orderReturns.start(mc);
+        }
         jobTick++;
 
         // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
@@ -956,6 +983,11 @@ public final class ProductionJob {
                         startStep(visit, -1, false, true, inputReturns.destination());
                         return;
                     }
+                }
+                if (orderReturns.mounted.pending()) {
+                    if (!HeadlessContainerHelper.readyForResupply(mc)) return;
+                    startStep(orderReturns.mounted.restore(), -1, false, true, orderReturns.mounted.destination());
+                    return;
                 }
                 PutItemAction returnStep = orderReturns.next(mc, plan.target);
                 if (returnStep != null) {
@@ -1191,6 +1223,18 @@ public final class ProductionJob {
         if (st == IExecutionStep.Status.FAILED && pendingTransfer(activeStep)) {
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
                     "物料转移尚未核对，保留原订单 · " + activeStep.getFailureReason());
+        }
+        if (activeStep instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL
+                && st != IExecutionStep.Status.RUNNING) {
+            if (pendingTransfer(machine) || mc.thePlayer.inventory.getItemStack() != null)
+                throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("原工具还在转移，请核对机器和背包");
+            boolean installed = st == IExecutionStep.Status.DONE;
+            if (!installed) machine.cancel(mc);
+            orderReturns.mounted.finish(installed, machine.getFailureReason());
+            activeStep = null;
+            activeStepIsCollect = false;
+            highlightedTarget = null;
+            return;
         }
         if (inputReturns.handles(activeStep) && st != IExecutionStep.Status.RUNNING) {
             if (pendingTransfer(activeStep) || mc.thePlayer.inventory.getItemStack() != null)
@@ -3818,11 +3862,11 @@ public final class ProductionJob {
                 ? filledCellCounts(Minecraft.getMinecraft()) : null;
         stepStartedAt = jobTick;
         loggedStuckDepositForCurrentStep = false;
-        orderReturns.begin(step, plan);
+        orderReturns.begin(step, plan, stageIdx);
         if (step instanceof StorageFetchAction fetch) meltIngots.watch(fetch);
         if (step instanceof StorageDepositAction deposit) {
             deposit.trackOrderOutput(plan.target);
-            if (orderReturns.hasReceipts()) deposit.protectBorrowedTools(orderReturns::protects);
+            deposit.protectBorrowedTools(orderReturns::protects);
         }
         this.activeStep = step;
         cursorInterruptions = 0;
@@ -4558,18 +4602,6 @@ public final class ProductionJob {
                 || (stepToResume != null && stepToResume.action() instanceof CauldronWashAction));
     }
 
-    private boolean hasReceivedTarget() {
-        if (partialCraftItems() > 0) return true;
-        for (var stage : plan.stages) {
-            if (completedStages[stage.stageIndex] && stage.recipe.primaryOutput.matches(plan.target)) return true;
-        }
-        for (var run : runningStages.values()) {
-            if (!run.checkingOldOutputs && run.collectedOutput > 0 && run.stage.recipe.primaryOutput.matches(plan.target))
-                return true;
-        }
-        return false;
-    }
-
     private StorageDepositAction selectStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                       Map<ItemKey, Integer> keepInputs, int minFreeSlots,
                                                       boolean filling) {
@@ -4596,9 +4628,8 @@ public final class ProductionJob {
             immediateKeep.add(ItemKey.of("minecraft:bucket"));
             immediateKeep.add(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired"));
         }
-        // 背包已满或工序明确要求腾位时，成品也能入箱。当前投料、借用工具、取液容器仍须保留。
-        boolean storingFinishedOutput = !filling && (freeSlots == 0 || hasReceivedTarget() || offloadForFetchStage >= 0
-                && (stepToResume != null || runningStages.containsKey(offloadForFetchStage)));
+        // 给后续步骤预留空间时优先卸掉余料。只有背包确实装满才允许卸成品。
+        boolean storingFinishedOutput = !filling && freeSlots == 0;
         if (!storingFinishedOutput && plan.target != null
                 && (HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
                         || !HotItemSafetyHelper.isHotKey(plan.target))) {

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.BogoSorterBridge;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.InventoryReturnSync;
@@ -15,6 +16,7 @@ final class ProductionHotbar {
     private static final ItemStack[] lastVisible = new ItemStack[9];
     private static boolean watchingInventory;
     private static boolean inStep;
+    private static boolean sortAfterRestore;
     private static int selected, lastSelected, restoreIndex;
     // 工作台关闭后，服务端还可能补发产物和空单元的槽位。先等背包同步，再发换位点击。
     private static final int RESTORE_DELAY_TICKS = 4;
@@ -28,6 +30,7 @@ final class ProductionHotbar {
     static void beginStep(Minecraft mc) {
         if (owner != mc.thePlayer) {
             loan = null;
+            sortAfterRestore = false;
             owner = mc.thePlayer;
             for (int i = 0; i < 9; i++) original[i] = ItemStack.copyItemStack(owner.inventory.mainInventory[i]);
             selected = owner.inventory.currentItem;
@@ -91,7 +94,12 @@ final class ProductionHotbar {
         return true;
     }
 
+    static void orderCompleted() {
+        sortAfterRestore = true;
+    }
+
     static void forget() {
+        sortAfterRestore = false;
         loan = null;
         owner = null;
         inStep = false;
@@ -157,6 +165,11 @@ final class ProductionHotbar {
                         HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, main), slot, 2);
                 return;
             }
+        }
+        // Wait for the last hotbar swap. Consecutive orders share one final main-inventory sort.
+        if (sortAfterRestore) {
+            if (ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(owner)) return;
+            BogoSorterBridge.sortMainInventory(owner);
         }
         forget();
     }

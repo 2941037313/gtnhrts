@@ -191,7 +191,7 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void bothStylesUseTheSameWhiteCountsAndSingleShadow() {
+    @Test void lightCountsKeepTheDarkThemeBaselineAndUseDarkInkOnAFrostedBacking() {
         String previous = RtsConfig.uiThemeId;
         try {
             assertEquals(0xFFFFFFFF, SlotBadge.INK);
@@ -203,7 +203,11 @@ class InventoryLayoutTest {
             checkCountSizes();
             RtsConfig.uiThemeId = "trm-light";
             var light = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
-            assertEquals(first, SlotBadge.measure(light, "287ML", 0, 0, 34, SlotBadge.INK));
+            var second = SlotBadge.measure(light, "287ML", 0, 0, 34, SlotBadge.LIGHT_INK);
+            assertEquals(first.x(), second.x());
+            assertEquals(first.y(), second.y());
+            assertTrue((second.color() & 255) < 80);
+            assertTrue((SlotBadge.LIGHT_PLATE >>> 24) >= 225);
             checkCountSizes();
         } finally {
             RtsConfig.uiThemeId = previous;

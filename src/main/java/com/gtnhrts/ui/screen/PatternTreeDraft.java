@@ -28,6 +28,8 @@ final class PatternTreeDraft {
     private Environment captured;
     private final Supplier<Map<ItemKey, Integer>> stock;
     private int untilCheck;
+    private final PreviewStock stockCheck = new PreviewStock();
+    private ProductionPlan refreshing;
     private final ProductionQueue queue;
     private final Function<QueueEntry, CompletableFuture<ProductionPlan>> preview;
     private QueueEntry entry;
@@ -70,13 +72,19 @@ final class PatternTreeDraft {
         refresh();
     }
 
-    void refresh() {
+    void refresh() { refresh(null); }
+
+    private void refresh(ProductionPlan previous) {
         if (entry == null) return;
         suspend();
+        refreshing = previous;
         untilCheck = 20;
         revision = queue.manualPinsRevision();
         captured = environment.get();
-        if (!captured.scanning()) work = preview.apply(entry);
+        if (!captured.scanning()) {
+            if (stock != null) stockCheck.capture(stock.get());
+            work = preview.apply(entry);
+        }
     }
 
     private boolean stale() {
@@ -85,12 +93,22 @@ final class PatternTreeDraft {
 
     void tick() {
         if (entry == null) return;
-        if (stale() || work == null && !captured.scanning()) refresh();
+        if (stale() || work == null && !captured.scanning()) {
+            // Scanning can span multiple ticks. Retain the tree while the station index catches up.
+            refresh(revision == queue.manualPinsRevision() ? displayPlan() : null);
+        }
         // ME 同步可能晚于首次预览。仅在库存确实变化时重算，保留本单数量、手选和现货限制。
         else if (stock != null && --untilCheck <= 0) {
             untilCheck = 20;
             ProductionPlan shown = plan();
-            if (shown != null && !ItemKey.sameObservedStock(stock.get(), shown.initialStockSnapshot)) refresh();
+            if (shown == null) return;
+            var latest = stock.get();
+            if (stockCheck.changed(shown, latest)) {
+                // Do not tear down the tree, quantity field and timing row for a passive inventory update.
+                refreshing = shown;
+                stockCheck.capture(latest);
+                work = preview.apply(entry);
+            }
         }
     }
 
@@ -98,10 +116,15 @@ final class PatternTreeDraft {
         return entry != null && (work == null || !work.isDone() || stale());
     }
 
-    ProductionPlan plan() {
-        if (entry == null || pending() || work.isCompletedExceptionally()) return null;
-        var plan = work.getNow(null);
+    ProductionPlan displayPlan() {
+        if (entry == null || revision != queue.manualPinsRevision()) return null;
+        if (work != null && work.isCompletedExceptionally()) return null;
+        var plan = work == null || !work.isDone() ? refreshing : work.getNow(null);
         return plan != null && plan.targetCount == entry.getCount() && entry.target.equals(plan.target) ? plan : null;
+    }
+
+    ProductionPlan plan() {
+        return pending() ? null : displayPlan();
     }
 
     int confirm(boolean start) {
@@ -116,6 +139,8 @@ final class PatternTreeDraft {
     void suspend() {
         if (work != null) work.cancel(false);
         work = null;
+        refreshing = null;
+        stockCheck.clear();
     }
 
     void clear() {

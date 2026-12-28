@@ -123,7 +123,8 @@ class MachineInputVisitTest {
     // Enter the same phase that follows walking, opening and circuit configuration.
     private MachineProcessAction visit(ActiveMachineRun run, Mode mode) throws Exception {
         var action = new MachineProcessAction(run, mode, true, Map.of());
-        String phase = mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
+        String phase = mode == Mode.RESTORE_TOOL ? "RETRIEVE_AND_CLEANUP"
+                : mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
         for (var pair : Map.<String, Object>of("phase", phase, "machineWindow", window, "machineWindowId", 5,
                 "machineTile", host, "machineConnection", link, "openedMachine", true).entrySet()) {
             var field = MachineProcessAction.class.getDeclaredField(pair.getKey());
@@ -142,7 +143,54 @@ class MachineInputVisitTest {
         return fail("visit did not finish: " + action.diagnosticDetail());
     }
 
-    @ParameterizedTest @EnumSource(Mode.class)
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void laserUsesTheOrdersLensThenReturnsTheRubyToItsOriginalSlotUnlessOccupied(boolean occupied) throws Exception {
+        gt.when(() -> GtMachineInspector.inspectSlotLayout(host))
+                .thenReturn(new GtMachineInspector.SlotLayout(0, 2, 2, 0, -1, -1));
+        var lens = new Item() {{ setHasSubtypes(true); }};
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(lens)).thenReturn("gregtech:gt.metaitem.01");
+            var ruby = new ItemStack(lens, 1, 24502);
+            var garnet = new ItemStack(lens, 1, 24528);
+            ItemKey required = ItemKeyAdapter.fromStack(garnet);
+            var recipe = new RecipeStep("engrave", RecipeStep.Kind.GT_MACHINE, "gt.recipe.laserengraver", 1, -1, 20,
+                    List.of(IngredientSpec.consumed(key, 1), IngredientSpec.nonConsumedCatalyst(required)),
+                    List.of(), false, ItemKey.of("demo:wafer"), 1, List.of());
+            var stage = new ProductionPlan.PlannedStage(0, recipe, station, 1, 1, Map.of(key, 1), List.of(required));
+            var run = new ActiveMachineRun(stage, station, 0);
+            run.outputBoxesChecked = true;
+            var tools = new MachineToolLoans();
+            allowed = true;
+            ingots.stackSize = 1;
+            machine.setInventorySlotContents(1, ruby.copy());
+            bag.setInventorySlotContents(11, garnet.copy());
+            var load = visit(run, Mode.LOAD_ONLY).withToolLoans(tools);
+            assertEquals(DONE, finish(load), load.getFailureReason());
+            assertTrue(tools.pending());
+            assertEquals(1, MachineTransfer.carried(bag, ruby));
+            assertEquals(0, MachineTransfer.carried(bag, garnet));
+            assertEquals(1, MachineTransfer.count(machine.getStackInSlot(0), garnet)
+                    + MachineTransfer.count(machine.getStackInSlot(1), garnet));
+            assertEquals(List.of(required), run.catalystsLoaded);
+
+            // The job is complete and its own non-consumed lens has been collected.
+            machine.setInventorySlotContents(0, null);
+            machine.setInventorySlotContents(1, occupied ? new ItemStack(ingots.getItem(), 1) : null);
+            bag.setInventorySlotContents(11, garnet.copy());
+            run.catalystsLoaded.clear();
+            run.collectedOutput = 1;
+            player.openContainer = window;
+            var restore = visit(run, Mode.RESTORE_TOOL).withToolLoans(tools);
+            assertEquals(occupied ? FAILED : DONE, finish(restore), restore.getFailureReason());
+            assertEquals(occupied ? 1 : 0, MachineTransfer.carried(bag, ruby));
+            assertEquals(1, MachineTransfer.carried(bag, garnet));
+            assertEquals(1, MachineTransfer.count(machine.getStackInSlot(1), occupied ? ingots : ruby));
+            assertNull(machine.getStackInSlot(0));
+            assertNull(bag.getItemStack());
+        }
+    }
+
+    @ParameterizedTest @EnumSource(value = Mode.class, names = "RESTORE_TOOL", mode = EnumSource.Mode.EXCLUDE)
     void noFictitiousRunOrPowerDiagnosisWhenInputIsRejected(Mode mode) throws Exception {
         var run = run(1);
         var action = visit(run, mode);

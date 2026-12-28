@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.FailureLog;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -27,7 +28,6 @@ public final class Ae2WindowCache {
     private Object wireless;
     private long before, published;
     private boolean invalidated;
-    private Ae2Snapshot verifiedView;
     private ExpectedStock expected;
     private ItemStack depositing;
 
@@ -82,7 +82,6 @@ public final class Ae2WindowCache {
         wireless = null;
         number = ticks = preflightTicks = 0;
         before = published = 0;
-        verifiedView = null;
         expected = null;
         depositing = null;
         invalidated = false;
@@ -111,7 +110,7 @@ public final class Ae2WindowCache {
         Ae2Snapshot prior = UnifiedStorageBridge.readAe2Snapshot(mc, open);
         if (!prior.available()) {
             if (++preflightTicks < Ae2SyncWindow.MAX_TICKS) return false;
-            invalidate(pos, prior.status().name());
+            if (disconnected(prior.status(), true)) invalidate(pos, prior.status().name());
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("ME 终端无电或未同步，已停止存入");
         }
         preflightTicks = 0;
@@ -130,9 +129,11 @@ public final class Ae2WindowCache {
     }
 
     void beforeCraft(Minecraft mc, Container window, BlockPos3 pos) {
-        if (expected != null || !StationRegistry.get().hasCachedStorage(pos)) return;
+        if (!StationRegistry.get().hasCachedStorage(pos)) return;
         var prior = UnifiedStorageBridge.readAe2Snapshot(mc, window);
-        if (StationRegistry.get().matchesObservedAe2(pos, window, prior)) expected = new ExpectedStock(prior);
+        if (!prior.available()) return;
+        if (before == 0 && StationRegistry.get().matchesObservedAe2(pos, window, prior)) expected = new ExpectedStock(prior);
+        before = prior.inventoryRevision();
     }
 
     void requireFullSync() { expected = null; }
@@ -147,7 +148,16 @@ public final class Ae2WindowCache {
         invalidated = false;
         ticks = 0;
         sync.reset();
-        StationRegistry.get().invalidateAe2Transfer(pos);
+        // 存入在结算前不增加库存。取出由调用方按这次请求的上限预扣，不能把整网清零。
+    }
+
+    void withdrawing(BlockPos3 pos, Ae2Snapshot prior, UnifiedStorageBridge.Ae2Transfer transfer) {
+        sent(pos, prior);
+        StationRegistry.get().reserveAe2Withdrawal(pos, transfer.sample(), transfer.maxItems());
+    }
+
+    void reserveRefills(Map<ItemKey, Integer> inputs) {
+        if (target != null && !inputs.isEmpty()) StationRegistry.get().reserveAe2Withdrawal(target, inputs);
     }
 
     static boolean canPublish(long before, long revision) {
@@ -156,14 +166,14 @@ public final class Ae2WindowCache {
 
     /** Return true when the caller may close the window. A timeout never implies an empty network. */
     public boolean observe(Minecraft mc, Container window, BlockPos3 pos) {
-        return observe(mc, window, pos, false);
+        return observeWindow(mc, window, pos);
     }
 
     public void observeManual(Minecraft mc, Container window, BlockPos3 pos) {
-        observe(mc, window, pos, true);
+        observeWindow(mc, window, pos);
     }
 
-    private boolean observe(Minecraft mc, Container window, BlockPos3 pos, boolean manual) {
+    private boolean observeWindow(Minecraft mc, Container window, BlockPos3 pos) {
         if (!matches(mc, window, pos)) {
             invalidate(pos, "WINDOW_CHANGED");
             return true;
@@ -179,23 +189,20 @@ public final class Ae2WindowCache {
                 return true;
             }
         }
-        // 玩家可能只搜索一眼就关闭终端。底层物品和流体与上次盘点完全一致时，保留原记录，
-        // 但仍等分包稳定才允许发布。取放回执、失电或任何数量变化均不能走这条路径。
-        if (manual && before == 0 && published == 0 && !invalidated && sample.available()
-                && (sample == verifiedView || StationRegistry.get().matchesObservedAe2(pos, window, sample))) {
-            verifiedView = sample;
-            return false;
-        }
-        if (!invalidated && ((published != 0 && sample.inventoryRevision() != published)
-                || (published == 0 && (verifiedView != null || sample.available() || ticks >= 10)))) {
-            // First packet of a new type list, power lost or the view was detached.
-            StationRegistry.get().invalidateAe2Snapshot(pos);
-            invalidated = true;
-            ticks = 1;
+        // 首包、搜索、短暂打开后关窗、等待下一批分包都不能证明整个网络已经变空。
+        // 只在确实失电、窗口失联或收到稳定的新清单（包括空清单）时替换上一次有效库存。
+        if (disconnected(sample.status(), before > 0 || published > 0 || ticks >= Ae2SyncWindow.MAX_TICKS)) {
+            invalidate(pos, sample.status().name());
         }
         if (ticks < Ae2SyncWindow.MAX_TICKS) return false;
-        invalidate(pos, sample.status().name());
+        if (!invalidated && ticks == Ae2SyncWindow.MAX_TICKS)
+            FailureLog.event("AE2_SYNC_WAIT " + pos + " " + sample.status());
         return true;
+    }
+
+    static boolean disconnected(UnifiedStorageBridge.Ae2Status status, boolean powerEstablishedOrTimedOut) {
+        // 供电标志可能晚于库存包。UNAVAILABLE 也可能只是本次数据无法解码，窗口更换由 matches 判定。
+        return status == UnifiedStorageBridge.Ae2Status.UNPOWERED && powerEstablishedOrTimedOut;
     }
 
     private void invalidate(BlockPos3 pos, String reason) {

@@ -43,7 +43,7 @@ class CommanderWidgetTest {
         screen.getPanelManager().dispose();
     }
 
-    @Test void escapeProtectsEditedOrdersAndCancelRestoresTheDraftForItemsAndFluids() {
+    @Test void escapeDiscardsAnEditedItemOrFluidQuantityImmediately() {
         for (var key : List.of(ItemKey.of("minecraft:paper"), ItemKey.fluid("water"))) {
             var ui = new LiquidWidgets();
             var picker = new LiquidOverlays();
@@ -52,18 +52,11 @@ class CommanderWidgetTest {
             picker.handleKeyTyped(ui, '3', Keyboard.KEY_3, false, false, null);
             assertEquals("73", picker.getQuantityInputValue());
             picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isOpen());
+            assertFalse(picker.isOpen());
             assertFalse(picker.isQuantityPickerOpen());
-            picker.scroll(1, false, false);
-            picker.handleKeyTyped(ui, '\r', Keyboard.KEY_RETURN, false, false, null);
-            assertTrue(picker.isOpen());
-            assertFalse(picker.isQuantityPickerOpen());
-            picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isQuantityPickerOpen());
-            assertEquals("73", picker.getQuantityInputValue());
-            assertEquals(OrderSheet.INPUT, ui.getFocusedInputId());
-            picker.close(ui);
+            assertNull(ui.getFocusedInputId());
             picker.openQuantityPickerHeadless(ui, key, null);
+            assertNotEquals("73", picker.getQuantityInputValue());
             picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
             assertFalse(picker.isOpen());
         }

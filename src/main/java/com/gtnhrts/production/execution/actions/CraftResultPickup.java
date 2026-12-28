@@ -4,10 +4,13 @@ import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.StationRegistry;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /** 工作台取成品的落点选择。只读取相邻容器，不从中拿取旧库存。 */
@@ -236,7 +239,7 @@ final class CraftResultPickup {
     /** Count a refill only for a plain ingredient in the same cell. Tools and containers
      * need a complete network readback because their post-craft stack can change. */
     boolean recordReplenishment(int batches, Ae2WindowCache cache) {
-        boolean changed = false;
+        var debit = new HashMap<ItemKey, Integer>();
         boolean known = ae && batches > 0 && tools.isEmpty();
         for (int i = 0; i < inputs.length; i++) {
             var input = inputs[i];
@@ -247,14 +250,23 @@ final class CraftResultPickup {
             }
             int refill = batches - input.stackSize + (now == null ? 0 : now.stackSize);
             if (input.getItem().hasContainerItem(input) || now != null && !same(input, now)
-                    || refill < 0 || refill > batches) known = false;
-            else if (refill > 0) {
+                    || refill < 0 || refill > batches) {
+                known = false;
+                StationRegistry.addStackAndContainedFluid(debit, input, batches);
+            } else if (refill > 0) {
                 cache.withdrew(input, refill);
-                changed = true;
+                StationRegistry.addStackAndContainedFluid(debit, input, refill);
             }
         }
         if (!known) cache.requireFullSync();
-        return changed || !known;
+        cache.reserveRefills(debit);
+        return !debit.isEmpty() || !known;
+    }
+
+    void reserveUnconfirmedInputs(Ae2WindowCache cache) {
+        var debit = new HashMap<ItemKey, Integer>();
+        for (var input : inputs) if (input != null) StationRegistry.addStackAndContainedFluid(debit, input, limit);
+        cache.reserveRefills(debit);
     }
 
     private static boolean same(ItemStack stack, ItemStack sample) {

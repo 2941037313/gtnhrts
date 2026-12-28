@@ -944,7 +944,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         meBeforeRevision = snapshot.inventoryRevision();
                         meMaxGain = meTransfer.maxItems();
                         meCursorCount = 0;
-                        meCache.sent(activePortPos, snapshot);
+                        meCache.withdrawing(activePortPos, snapshot, meTransfer);
                         ae2StallTicks = 0;
                         ae2CooldownTicks = meTransfer.cursor() && !target.isFluid() ? 0 : 4;
                         ae2RepoWaitTicks = 0;

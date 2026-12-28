@@ -378,7 +378,11 @@ public final class CommanderSkin {
     }
 
     public static void inventoryGrid(Palette p, int columns, int pitch, int count, int insetY) {
-        drawSlotGrid(columns, pitch, count, insetY);
+        drawSlotGrid(columns, pitch, count, insetY, slotTint(p));
+    }
+
+    private static int slotTint(Palette p) {
+        return p.dark ? 0xFFFFFFFF : 0xFFE1E9F1;
     }
 
     public static void inventoryHover(double x, double y, double w, double h) {
@@ -389,11 +393,12 @@ public final class CommanderSkin {
                                      boolean over, boolean selected, boolean dropTarget) {
         if (w <= 0 || h <= 0) return;
         if (p.clearStyle()) {
-            drawRoundedRect(x, y, w, h, 4, over || selected ? p.hover : p.well());
+            int well = p.dark ? p.well() : RtsTheme.blendColor(p.well(), p.ink, .075f);
+            drawRoundedRect(x, y, w, h, 4, over || selected ? p.hover : well);
             drawRoundedOutline(x, y, w, h, 4, 1, dropTarget ? p.trmOk() : selected ? p.accent : p.trmHairline());
             return;
         }
-        SkinSprite.SLOT.draw(x, y, w, h);
+        SkinSprite.SLOT.draw(x, y, w, h, slotTint(p));
         if (over) highlightFace(p, x, y, w, h, false);
         if (selected) SkinSprite.SELECTOR.draw(x, y, w, h);
         if (dropTarget) drawRoundedOutline(x, y, w, h, 0, 1, p.trmOk());

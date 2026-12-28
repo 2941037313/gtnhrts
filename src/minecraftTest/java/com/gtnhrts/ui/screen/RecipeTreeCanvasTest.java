@@ -134,8 +134,16 @@ class RecipeTreeCanvasTest {
             assertSame(plate, station.get());
             assertNull(chosen.get());
             assertFalse(canvas.wheel(box.cx(), box.y() - 12, 120));
+            long initialZoom = canvas.zoomPercent();
             assertTrue(canvas.wheel(box.cx(), box.cy(), 120));
+            long manualZoom = canvas.zoomPercent();
+            assertTrue(manualZoom > initialZoom);
+            // While the plan is being refreshed the details panel can change height twice.
+            canvas.beginFrame();
+            canvas.draw(null, row, plan, folds, false, 0, 0, 284, 386, -1, -1, true, chosen::set, station::set);
+            assertEquals(manualZoom, canvas.zoomPercent());
             draw.run();
+            assertEquals(manualZoom, canvas.zoomPercent());
             assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 0));
             assertSame(plate, chosen.get());
 

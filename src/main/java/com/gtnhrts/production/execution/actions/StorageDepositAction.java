@@ -793,7 +793,8 @@ public final class StorageDepositAction implements IExecutionStep {
                                 st.stackSize, st.getDisplayName(), bestScore, chestPos);
                         depositBalance = new StorageTransferBalance(open, te, st, st.stackSize,
                                 slots.playerSlots, isAe2Term ? null : slots.storageSlots);
-                        clicker.enqueueShiftClick(open, bestSlot.slotNumber);
+                        if (isAe2Term) clicker.enqueueShiftClick(open, bestSlot.slotNumber);
+                        else clicker.enqueueStorageShift(open, bestSlot.slotNumber);
                     }
                     if (depositBalance != null) depositBalance.dispatch(mc, clicker, true);
                     return Status.RUNNING;

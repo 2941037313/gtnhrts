@@ -121,7 +121,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private Route route = Route.HOME;
     private final List<Route> history = new ArrayList<>();
     private int histIdx = 0;
-    private boolean expandedRail;
     private static String lastLight = "trm-clear";
     private static String lastDark = RtsConfig.DEFAULT_UI_THEME_ID;
     private int stageScroll = 0;
@@ -1197,7 +1196,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         pointerX = mx;
         pointerY = my;
         var bounds = new CommanderBounds(shellX, shellY, shellW, shellH);
-        var frame = CommanderFrame.fit(bounds, expandedRail);
+        var frame = CommanderFrame.fit(bounds, RtsConfig.uiExpandedRail);
         var body = frame.body();
         boolean combined = RtsConfig.uiCombinedTerminal && !(route == Route.CRAFTING && terminal.patterns().inline());
         var layout = craftingDesk() ? CraftingLayout.page(body, combined,
@@ -1308,7 +1307,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         Runnable start = null;
-        if (row != patternTree.entry() && !view.pending() && !TaskManager.get().isExecutingEntry(row)) {
+        if (row != patternTree.entry() && !view.pending() && !view.snapshot() && !view.stalePlan()
+                && !TaskManager.get().isExecutingEntry(row)) {
             if (view.diagnostic()) start = () -> {
                 if (ProductionQueue.get().getLastDiagnosticEntry() != row) return;
                 int index = ProductionQueue.get().restoreDiagnosticEntry(row);
@@ -1329,7 +1329,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             savePatternAction = () -> savePattern(rootChoice, null);
         }
         recipes.build(k, recipeCanvas, (x, y, width, height, mx, my) -> {
-            recipeCanvas.options(view.showSteps(), view.locked() || view.pending() ? null
+            recipeCanvas.options(view.showSteps(), view.locked() || view.pending() || view.stalePlan() ? null
                     : node -> cycleRecipe(new RecipeChoiceContext(row, plan, node)));
             Consumer<RecipeTreeNode> pick = view.stalePlan()
                     ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
@@ -1396,7 +1396,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         CommanderBars.control(k, left, Icon.MENU, hint + zhEn(" · 右键布局选项", " · Right-click for layout"),
                 frame.expanded() ? Tone.SELECTED : Tone.PLAIN, mouse -> {
                     if (mouse == 0 && canExpand) {
-                        expandedRail = !expandedRail;
+                        RtsConfig.uiExpandedRail = !RtsConfig.uiExpandedRail;
+                        RtsConfig.save();
                         refreshView();
                     } else if (mouse == 1 || mouse == 0) navigationOptions();
                 });

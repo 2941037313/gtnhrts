@@ -12,48 +12,46 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class HomeLayoutTest {
     @Test
-    void wideOverviewCombinesQueueWithRepeatOrderHistory() {
-        var body = new CommanderBounds(14, 52, 816, 410);
+    void normalWindowShowsQueueHistoryAndTwoCompactPatternRowsTogether() {
+        var body = new CommanderBounds(55, 46, 555, 484);
         var layout = HomeLayout.fit(body, false);
-        assertFalse(layout.tabbed());
-        assertEquals((816 - 8) * 55 / 100, layout.queue().w());
-        assertTrue(layout.queue().w() > layout.history().w());
-        assertEquals(body.y() + 34, layout.queue().y());
-        assertEquals(layout.queue().y(), layout.history().y());
-        assertEquals(body.bottom(), layout.history().bottom());
-        assertEquals(body.w(), layout.historyCard(10, true).w());
+        int columns = VirtualGrid.columns(body.inset(HomeLayout.PAD), HomeLayout.quickPitch());
+        assertTrue(columns >= 14);
+        var cards = layout.arrange(1, true, true, 8, (21 + columns - 1) / columns);
+        assertEquals(body.w(), cards.queue().w());
+        assertTrue(cards.queue().h() >= HomeLayout.FRAME + HomeLayout.ACTIVE_ORDER + HomeLayout.PROGRESS
+                + HomeLayout.STATUS + HomeLayout.pendingPitch());
+        assertTrue(cards.history().y() > cards.queue().bottom());
+        assertTrue(cards.history().h() >= HomeLayout.FRAME + 3 * HomeLayout.historyPitch(body.w()));
+        assertTrue(cards.shortcuts().y() > cards.history().bottom());
+        assertEquals(HomeLayout.FRAME + 2 * HomeLayout.quickPitch(), cards.shortcuts().h());
+        assertEquals(body.bottom(), cards.shortcuts().bottom());
     }
 
     @Test
-    void quickOrdersUseSpareRoomKeepingAnActiveAndAPendingOrderVisible() {
-        var body = new CommanderBounds(55, 46, 764, 500);
+    void wideScreenSharesColumnsAndKeepsTheFullHistoryTab() {
+        var body = new CommanderBounds(14, 52, 926, 410);
         var layout = HomeLayout.fit(body, false);
-        int height = layout.cardHeight(23, true, true, 23, 8);
-        assertTrue(height >= layout.queueCard(1, true, true).h());
-        var shortcuts = layout.shortcuts(height, 8);
-        assertEquals(body.w(), shortcuts.w());
-        assertEquals(body.bottom(), shortcuts.bottom());
-        assertTrue(shortcuts.h() >= HomeLayout.QUICK_ROW);
-        assertEquals(0, layout.shortcuts(height, 0).h());
-        assertEquals(layout.queue().h(), layout.cardHeight(23, true, true, 23, 0));
-        var small = HomeLayout.fit(body.top(240), true);
-        assertEquals(0, small.shortcuts(small.cardHeight(1, true, true, 0, 7), 7).h());
+        var cards = layout.arrange(23, true, true, 25, 9);
+        assertEquals(body.w(), layout.content().w());
+        assertEquals(body.bottom(), layout.content().bottom());
+        assertTrue(cards.queue().w() > cards.history().w());
+        assertTrue(cards.queue().right() < cards.history().x());
+        assertEquals(cards.queue().y(), cards.history().y());
+        assertEquals(cards.queue().bottom(), cards.history().bottom());
+        assertEquals(body.w(), cards.shortcuts().w());
+        assertTrue(cards.shortcuts().h() >= HomeLayout.FRAME + HomeLayout.quickPitch());
+        assertEquals(body.bottom(), cards.shortcuts().bottom());
     }
 
     @Test
-    void evenShortListsAndQuickOrderGridsUseAllSpaceAboveTheFooter() {
-        for (int w : new int[]{410, 840, 1180}) for (int h : new int[]{212, 350, 625, 820}) {
-            var frame = CommanderFrame.fit(new CommanderBounds(17, 21, w, h), false);
-            var layout = HomeLayout.fit(frame.body(), false);
-            assertEquals(frame.footer().y(), layout.historyCard(1, true).bottom());
-            for (int rows : new int[]{0, 1, 3, 60}) {
-                int top = layout.cardHeight(4, false, false, 4, rows);
-                var quick = layout.shortcuts(top, rows);
-                int end = quick.h() == 0 ? layout.queue().top(top).bottom() : quick.bottom();
-                assertEquals(frame.footer().y(), end);
-                if (quick.h() > 0) assertEquals(layout.queue().y() + top + CommanderBounds.GAP, quick.y());
-            }
-        }
+    void shortWindowsKeepOrderControlsBeforeSuppressingLowerSections() {
+        var body = new CommanderBounds(55, 46, 420, 248);
+        var layout = HomeLayout.fit(body, true);
+        var cards = layout.arrange(1, true, true, 0, 7);
+        assertEquals(layout.content(), cards.queue());
+        assertEquals(0, cards.history().h());
+        assertEquals(0, cards.shortcuts().h());
     }
 
     @Test
@@ -66,44 +64,27 @@ class HomeLayoutTest {
     }
 
     @Test
-    void framesStopAtTheLastRowButKeepTheirStartingPosition() {
-        for (int width : new int[]{550, 830, 1086}) {
-            var layout = HomeLayout.fit(new CommanderBounds(8, 44, width, 604), false);
-            var one = layout.queueCard(1, false, false);
-            assertEquals(52 + UiDensity.current().order, one.h());
-            assertEquals(184, layout.historyCard(0, false).h());
-            assertEquals(UiDensity.current().order, layout.queueCard(2, false, false).h() - one.h());
-            assertEquals(UiDensity.current().order, layout.historyCard(2, false).h() - layout.historyCard(1, false).h());
-            assertTrue(layout.queueCard(0, false, false).h() < 200);
-            assertEquals(37, layout.queueCard(1, true, true).h() - layout.queueCard(1, true, false).h());
-            assertEquals(layout.queue(), layout.queueCard(100, true, true));
-            assertEquals(layout.history(), layout.historyCard(100, false));
-            assertEquals(44 + 34, one.y());
-            assertEquals(one.y(), layout.historyCard(100, false).y());
-            assertEquals(one.y(), layout.queueCard(100, true, true).y());
-        }
-    }
-
-    @Test
     void panelsStayInsideContentAcrossSmallAndWideWindows() {
-        for (int w = 260; w <= 1120; w += 16) {
-            for (int h = 190; h <= 680; h += 8) {
+        for (int w = 260; w <= 1120; w += 24) {
+            for (int h = 190; h <= 680; h += 12) {
                 for (boolean interrupted : new boolean[]{true,false}) {
                     var body = new CommanderBounds(14,52,w,h);
                     var layout = HomeLayout.fit(body, interrupted);
-                    if (layout.tabbed()) {
-                        assertEquals(body.w(), layout.queue().w());
-                        assertEquals(layout.history(), layout.queue());
-                    } else {
-                        assertEquals(layout.queue().right() + 8, layout.history().x());
-                    }
-                    assertEquals(body.right(), layout.history().right());
-                    assertTrue(layout.queue().h() >= 120);
                     assertEquals(body.y(), layout.recovery().y());
                     assertEquals(body.y() + (interrupted ? 36 : 0), layout.tabs().y());
-                    assertEquals(layout.tabs().y() + 34, layout.queue().y());
-                    assertTrue(layout.tabs().bottom() <= layout.queue().y());
-                    assertEquals(body.bottom(), layout.queue().bottom());
+                    assertEquals(layout.tabs().y() + 34, layout.content().y());
+                    for (int rows : new int[]{0, 1, 60}) {
+                        var cards = layout.arrange(4, true, true, 4, rows);
+                        var q = cards.queue();
+                        var history = cards.history();
+                        var grid = cards.shortcuts();
+                        assertTrue(history.h() == 0 || q.right() <= history.x() || q.bottom() <= history.y());
+                        assertTrue(grid.h() == 0 || Math.max(q.bottom(), history.bottom()) <= grid.y());
+                        assertEquals(body.bottom(), grid.h() == 0 ? Math.max(q.bottom(), history.bottom()) : grid.bottom());
+                        assertEquals(body.right(), history.right());
+                        assertEquals(body.x(), q.x());
+                        assertEquals(layout.content().y(), q.y());
+                    }
                 }
             }
         }

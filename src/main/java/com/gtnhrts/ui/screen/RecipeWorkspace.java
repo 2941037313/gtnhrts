@@ -21,7 +21,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** A selected order owns both the graph and the bill of materials, including error previews. */
 final class RecipeWorkspace {
-    record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean locked,
+    record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean snapshot, boolean locked,
                 boolean diagnostic, boolean missingOnly, boolean draft, int count, boolean manual, boolean busy,
                 boolean showSteps, int active, int done, int smaller) {}
     private record BatchChange(QueueEntry entry, int original, int next, long updateAt) {}
@@ -98,12 +98,13 @@ final class RecipeWorkspace {
         boolean draft = row != null && row == host.patternTree.entry();
         boolean pending;
         boolean diagnostic = false;
+        boolean snapshot = false;
         ProductionPlan preview = null;
         ProductionPlan live;
         if (draft) {
             // Drafts opened from patterns or a preview never select or edit a queue row.
-            pending = host.patternTree.pending();
-            live = host.patternTree.plan();
+            live = host.patternTree.displayPlan();
+            pending = live == null && host.patternTree.pending();
         } else {
             var tasks = TaskManager.get();
             var job = tasks.getActiveJob();
@@ -121,12 +122,15 @@ final class RecipeWorkspace {
                         && (row == null || row.entryId.equals(issue.entryId)) && !q.requiresPatterns();
                 if (diagnostic) row = issue;
                 preview = cr.previewTree(row);
+                snapshot = preview != null && cr.showingPreviousSnapshot();
                 live = row == null ? null : row.getLastPlan();
+                // Automatic queue checks are silent when this order already has a published tree.
+                pending = !snapshot && (preview != null || cr.showPreviewLoading(live));
             }
         }
         var plan = resolveDisplayPlan(row, preview, live, pending,
                 current == null ? null : current.order, current == null ? null : current.plan);
-        boolean stalePlan = plan != null && (plan != preview && plan != live || draft && pending);
+        boolean stalePlan = plan != null && (plan != preview && plan != live || draft && host.patternTree.pending());
         if (current != null && current.order != row) {
             blurBatches();
             batch = null;
@@ -137,7 +141,7 @@ final class RecipeWorkspace {
         boolean showSteps = stepsExpanded == null ? liveSteps : stepsExpanded;
         var time = liveSteps && showSteps ? OrderTiming.timeline(plan) : null;
         boolean locked = row == null || !draft && (row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row));
-        current = new View(row, plan, pending || preview != null, stalePlan, locked,
+        current = new View(row, plan, pending, stalePlan, snapshot, locked,
                 diagnostic, missingOnly, draft, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 draft ? TaskManager.get().willAppendOrder() : TaskManager.get().terminalBusy(),
                 showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount(),
@@ -294,7 +298,7 @@ final class RecipeWorkspace {
                 : zhEn("返回总览", "Back to overview"), back);
         k.icon(header.right(30), Icon.MORE, zhEn("显示和刷新选项", "Display and refresh options"), more);
         var space = header.after(34).before(36);
-        boolean hasSteps = !v.pending && !v.stalePlan && !v.plan.stages.isEmpty();
+        boolean hasSteps = !v.pending && !v.plan.stages.isEmpty();
         if (hasSteps) {
             int width = space.w() < 400 ? 30 : 78;
             String label = v.showSteps ? zhEn("收起步骤", "Hide steps") : zhEn("步骤", "Steps");
@@ -325,7 +329,7 @@ final class RecipeWorkspace {
             boolean ready = !v.pending && !v.stalePlan && v.plan.success;
             String startLabel = zhEn("开始合成", "Start");
             int action = space.w() < 222 ? 33 : 92;
-            String startTip = !ready ? (v.pending ? zhEn("正在检查材料和设备", "Checking materials and stations")
+            String startTip = !ready ? (v.pending || v.stalePlan ? zhEn("正在检查材料和设备", "Checking materials and stations")
                     : startLabel + " · " + OrderMaterials.issue(v.plan))
                     : v.busy ? zhEn("队列已有任务，将自动排到队尾", "Queue busy; appends to the end of the queue")
                     : zhEn("立即开始合成", "Start crafting now");
@@ -361,6 +365,7 @@ final class RecipeWorkspace {
         k.paint(title, (w, h, over) -> {
             int count = batch == null ? v.count : batch.next;
             String name = product + "  " + HomeStatus.count(output, count);
+            if (v.snapshot) name += zhEn(" · 库存快照", " · Stock snapshot");
             strong(name, 2, 0, w - 3, h, 15, p.ink);
             if (over) k.tooltip(name);
         });

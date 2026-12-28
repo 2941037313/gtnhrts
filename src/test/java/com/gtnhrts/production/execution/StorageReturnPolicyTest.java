@@ -2,7 +2,10 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.execution.actions.PutItemAction.PutSlotPolicy;
 import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry.StorageSelector;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -49,6 +52,28 @@ class StorageReturnPolicyTest {
                 "tools， ore:myCustomDie; tools gregtech:shape@12"));
         assertNull(StorageReturnPolicy.normalize("gregtech:shape@oops"));
         assertNull(StorageReturnPolicy.normalize("gregtech:shape@77777"));
+    }
+
+    @Test
+    void surplusCircuitsAreReturnedButTheHatchAndNewMachineToolsStayWithThePlayer() {
+        var target = ItemKey.of("test:energy_hatch");
+        var circuit = ItemKey.of("gregtech:gt.metaitem.03", 32065);
+        var lens = ItemKey.of("gregtech:gt.metaitem.01", 24528);
+        var die = ItemKey.of("test:pipe_die");
+        var recipe = new RecipeStep("sample", RecipeStep.Kind.GT_MACHINE, "gt.recipe.extruder", 2, -1, 20,
+                List.of(IngredientSpec.consumed(circuit, 2), IngredientSpec.nonConsumedCatalyst(die)),
+                null, false, target, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1, Map.of(circuit, 2), List.of(die));
+        var plan = ProductionPlan.ok(target, 1, List.of(stage), Map.of(), Map.of(), null);
+        var order = new OrderStorageReturns();
+        assertFalse(order.trackOutput(plan, target));
+        assertFalse(order.trackOutput(plan, lens));
+        assertFalse(order.trackOutput(plan, die));
+        assertTrue(order.trackOutput(plan, circuit));
+        var keep = new java.util.HashSet<ItemKey>();
+        order.protectLoans(keep);
+        assertEquals(Set.of(lens, die), keep);
+        assertEquals(2, StorageReturnPolicy.available(4, 5, 3, 5, 3));
     }
 
     @Test

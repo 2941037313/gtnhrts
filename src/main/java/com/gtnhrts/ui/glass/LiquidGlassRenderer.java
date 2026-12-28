@@ -866,12 +866,30 @@ public final class LiquidGlassRenderer {
     }
 
     /** 密集库存和单格使用相同的 UV，视口内的所有底槽只提交一批。 */
-    static void drawSlotGrid(int columns, int pitch, int count, int insetY) {
+    /** Light inventory badges need a uniform backing even on white fluids. Draw the entire pool at once. */
+    public static void drawLabelBackplates(RtsTrueTypeFont font, RtsTrueTypeFont.Label[] labels, int size, int argb) {
+        if (activeAlpha <= .004f) return;
+        Tessellator t = Tessellator.instance;
+        beginFlatQuadBatch();
+        t.startDrawingQuads();
+        setTessColor(t, modulateAlpha(argb));
+        float h = Math.min(font.height(), size);
+        for (var label : labels) {
+            if (label == null) continue;
+            double top = label.y() + (font.height() - h) * label.scale() / 2;
+            emitRect(t, label.x() - 1, top - 1, Math.ceil(font.width(label.text()) * label.scale()) + 2,
+                    Math.ceil(h * label.scale()) + 2);
+        }
+        t.draw();
+        endFlatQuadBatch();
+    }
+
+    static void drawSlotGrid(int columns, int pitch, int count, int insetY, int tint) {
         if (columns <= 0 || pitch <= 2 || count <= 0 || activeAlpha <= .004f) return;
         var region = SkinSprite.SLOT.local;
         double u0 = region.u(0), v0 = region.v(0), u1 = region.u(region.parts()), v1 = region.v(region.parts());
         Tessellator t = Tessellator.instance;
-        beginSkin(SkinAtlas.active().getGlTextureId(), modulateAlpha(0xFFFFFFFF));
+        beginSkin(SkinAtlas.active().getGlTextureId(), modulateAlpha(tint));
         for (int i = 0; i < count; i++) {
             int x = i % columns * pitch + 1;
             int y = i / columns * pitch + 1 - insetY;

@@ -782,7 +782,7 @@ public final class CraftStationAction implements IExecutionStep {
                 if (beginPickup(slots, grid, out) == null) return Status.RUNNING;
                 if (aeGrid()) {
                     // AE2 may refill the crafting grid from the network. Never plan against its old counts.
-                    if (!refreshAfterCraft) terminal.beforeCraft(mc, open, station.pos);
+                    terminal.beforeCraft(mc, open, station.pos);
                     pendingTerminalResult = true;
                     if (!UnifiedStorageBridge.craftBatch(open, slots.craftResultSlot, pickup.limit, !pickup.direct))
                         throw new ClickReceipts.Hold("AE2 合成请求未确认，请核对合成格和光标");
@@ -833,7 +833,6 @@ public final class CraftStationAction implements IExecutionStep {
                         && StationRegistry.get().hasCachedStorage(station.pos)
                         && !StationRegistry.get().matchesObservedAe2(station.pos, open,
                                 UnifiedStorageBridge.readAe2Snapshot(mc, open))) {
-                    StationRegistry.get().invalidateAe2Transfer(station.pos);
                     refreshAfterCraft = true;
                 }
                 if (refreshAfterCraft && !terminal.observe(mc, open, station.pos)) return Status.RUNNING;
@@ -991,10 +990,7 @@ public final class CraftStationAction implements IExecutionStep {
                     + stage.recipe.primaryOutput.displayName + " ×" + (long) extra * stage.recipe.primaryOutputCount);
         }
         if (pendingTerminalResult && !reclaim) {
-            if (pickup.recordReplenishment(received, terminal) && !refreshAfterCraft) {
-                StationRegistry.get().invalidateAe2Transfer(station.pos);
-                refreshAfterCraft = true;
-            }
+            if (pickup.recordReplenishment(received, terminal)) refreshAfterCraft = true;
             pendingTerminalResult = false;
         }
         pickup = null;
@@ -1190,7 +1186,10 @@ public final class CraftStationAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (pendingTerminalResult) StationRegistry.get().invalidateAe2Transfer(station.pos);
+        if (pendingTerminalResult && pickup != null) {
+            pickup.reserveUnconfirmedInputs(terminal);
+            pendingTerminalResult = false;
+        }
         if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
             walkAction.cancel(mc);
         } else if (station != null && window != null && HeadlessContainerHelper.getOpenServerContainer(mc) == window

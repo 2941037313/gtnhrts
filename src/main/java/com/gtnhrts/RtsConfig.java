@@ -85,6 +85,7 @@ public final class RtsConfig {
     public static boolean uiIslandShowFps = true;
     public static boolean uiIslandShowPing = true;
     public static boolean uiIslandShowClock = true;
+    public static boolean uiExpandedRail;
     public static boolean uiShowNeiSidebars = true;
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
@@ -315,6 +316,7 @@ public final class RtsConfig {
                     "Show Ping chip on Dynamic Island status page.");
             uiIslandShowClock = cfg.getBoolean("uiIslandShowClock", "ui", true,
                     "Show real-time clock chip on Dynamic Island status page.");
+            uiExpandedRail = cfg.getBoolean("uiExpandedRail", "ui", false, "Show page names in the navigation sidebar.");
             uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
                     "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
             uiShowBuilderNeiSidebars = cfg.getBoolean("uiShowBuilderNeiSidebars", "ui", false,
@@ -410,6 +412,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiIslandShowFps", true).set(uiIslandShowFps);
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);
             cfg.get("ui", "uiIslandShowClock", true).set(uiIslandShowClock);
+            cfg.get("ui", "uiExpandedRail", false).set(uiExpandedRail);
             cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));

@@ -201,7 +201,13 @@ final class OrderBoard {
         RtsIcons.draw(glyph, start + 6, half + (h - half) / 2d, 12, ink);
         String description = state.label();
         var plan = timedPlan(item);
-        if (plan != null) description += " · " + OrderTiming.estimate(time(item, plan), active(item));
+        if (plan != null) {
+            var first = plan.stages.get(0);
+            description += " · " + OrderTiming.estimate(time(item, plan), active(item))
+                    + " · " + plan.stages.size() + zhEn(" 步", " steps") + " · " + OrderTiming.machine(first);
+            if (!first.recipe.primaryOutput.equals(item.displayTarget))
+                description += " · " + RecipeLabels.name(first.recipe.primaryOutput);
+        }
         if (active(item) && report != null) description += " · " + report.subtitle();
         else if (state == State.WAIT && ServerUtilitiesClaims.checkingStations())
             description = ServerUtilitiesClaims.workspaceStatus().isEmpty() ? zhEn("核对设备", "Checking stations")
@@ -209,7 +215,7 @@ final class OrderBoard {
         else if (item.lastPlan != null && state.issue() && !item.lastPlan.success)
             description += " · " + OrderMaterials.issue(item.lastPlan);
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);
-        if (over) k.tooltip(product(item) + " " + amount + " · " + state.label() + timingTip(item)
+        if (over) k.tooltip(product(item) + " " + amount + "\n" + description + timingTip(item)
                 + zhEn("\n左键查看合成树 · 右键管理任务", "\nLeft-click for the crafting tree · Right-click to manage"));
     }
 
@@ -224,7 +230,7 @@ final class OrderBoard {
         int arrow = width >= 240 ? 26 : 21;
         int right = width - 2 * arrow;
         int origin = k.window.x() + area.x();
-        int pitch = HomeLayout.rowHeight(area.h(), items.size(), UiDensity.current().order);
+        int pitch = HomeLayout.pendingPitch();
         k.virtualList(id, area, items.size(), pitch, 22, i -> items.get(i).displayTarget,
                 i -> items.get(i).displayIconStack, (i,w,h,over) -> {
             var item = items.get(i);
@@ -356,12 +362,12 @@ final class OrderBoard {
     }
 
     void empty(CommanderWidgets k, CommanderBounds space) {
-        var message = space.top(space.h() / 2).bottom(36);
-        k.illustration(space.top(message.y() - space.y() - 6), com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_QUEUE);
-        k.paint(message, (w, h, over) -> center(zhEn("还没有合成任务", "No orders yet"), 0, 0, w, h, 14, k.colors.muted));
-        var button = space.below(space.h() / 2).top(34);
-        k.button(button.inset(Math.max(0, button.w() - 130) / 2, 0), zhEn("选择样板", "Choose pattern"),
-                Icon.QUEUE_ADD, Style.PRIMARY, null, host::findPattern);
+        int action = Math.min(120, space.w() / 2);
+        var line = space.top(space.h() / 2 + 16).bottom(32);
+        k.paint(line.before(action + 6), (w, h, over) ->
+                text(zhEn("还没有合成任务", "No orders yet"), 4, 0, w - 6, h, 13, k.colors.muted));
+        k.button(line.right(action), zhEn("选择样板", "Choose pattern"), Icon.QUEUE_ADD, Style.OUTLINE,
+                null, host::findPattern);
     }
 
     static int buttonStep(int current, int direction, boolean shift, boolean ctrl, boolean fluid) {
@@ -375,11 +381,15 @@ final class OrderBoard {
             var timing = time(active, job.plan);
             String count = timing.doneCount() + "/" + job.totalStages;
             int width = w >= 206 ? 92 : 45;
-            text(OrderTiming.estimate(timing, true), 0, 0, w - width, h - 9, 11, p.muted);
+            var live = tasks.getActiveJob();
+            String step = live == null ? "" : live.currentStageDescription();
+            if (step.isBlank() && report != null) step = report.step();
+            if (step.isBlank()) step = job.currentStepText;
+            text(step, 0, 0, w - width, h - 7, 11, p.ink);
             right((w >= 206 ? count + " · " : "") + timing.workPercent() + "%", w - width, 0, width, h - 9, 12, p.ink);
-            if (over) k.tooltip(zhEn("已完成的步骤 ", "Steps completed ") + count
+            if (over) k.tooltip(step + "\n" + zhEn("已完成的步骤 ", "Steps completed ") + count
                     + "\n" + OrderTiming.summary(job.plan, timing, true));
-            CommanderSkin.progressBar(p, 0, h - 7, w, 6, timing.workPercent() / 100d, p.accent, !job.isPausedOrSuspended());
+            CommanderSkin.progressBar(p, 0, h - 6, w, 4, timing.workPercent() / 100d, p.accent, !job.isPausedOrSuspended());
         });
     }
 
@@ -405,25 +415,29 @@ final class OrderBoard {
             if (title.isBlank()) title = job == null || job.currentStepText.isBlank()
                     ? zhEn("正在检查材料和设备", "Checking materials") : job.currentStepText;
             String detail = report == null ? "" : report.advice();
-            if (detail.isBlank() && report != null && !title.equals(report.step())) detail = report.step();
-            if (h >= 39 && !detail.isBlank()) {
-                strong(title, 8, h / 2 - 20, w - 86, 21, 12, ink);
-                text(detail, 8, h / 2, w - 86, 20, 11, p.muted);
-            } else strong(title, 8, 0, w - 86, h, 12, ink);
-            if (over) k.tooltip(title + (detail.isEmpty() ? "" : " · " + detail));
+            boolean locate = canLocate();
+            int room = w - (locate ? 58 : 12);
+            String line = detail.isBlank() ? title : title + " · " + detail;
+            text(line, 6, 0, room, h, 11, ink);
+            if (over) k.tooltip(title + (detail.isBlank() ? "" : "\n" + detail));
         });
-        var button = bounds.right(76).inset(3, Math.max(0, (bounds.h() - 30) / 2));
-        k.hit(button, (w, h, over) -> {
-            if (tasks.getActiveJob() == null || tasks.getActiveJob().getHighlightedTarget() == null) return;
+        k.hit(bounds.right(50), (w, h, over) -> {
+            if (!canLocate()) return;
             if (over) rect(0, 0, w, h, 4, p.hover);
-            center(zhEn("定位", "Locate"), 0, 0, w, h, 12, p.accent);
-        }, mouse -> { if (mouse == 0 && tasks.getHighlightedTarget() != null) locate(); });
+            center(zhEn("定位", "Locate"), 0, 0, w, h, 11, p.accent);
+        }, mouse -> { if (mouse == 0 && canLocate()) locate(); });
+    }
+
+    private boolean canLocate() {
+        var current = tasks.getActiveJob();
+        var point = current == null ? null : current.getHighlightedTarget();
+        return point != null && !WorldStation.isZeroWalkVirtualStorage(point);
     }
 
     void overview(CommanderWidgets k, boolean recoverable, String summary, Runnable more) {
         var layout = HomeLayout.fit(k.body, recoverable);
         var tabs = layout.tabs();
-        k.tabs(tabs.before(38).left(288), new String[]{zhEn("合成队列", "Queue"), zhEn("合成记录", "History")},
+        k.tabs(tabs.before(38).left(244), new String[]{zhEn("订单总览", "Orders"), zhEn("合成记录", "History")},
                 new Icon[]{Icon.LIST, Icon.CLOCK}, showHistory ? 1 : 0, index -> {
                     if (index == 0) host.focusQueue();
                     else openHistory();
@@ -442,7 +456,7 @@ final class OrderBoard {
         }
         var rows = ProductionQueue.get().history().rows();
         if (showHistory) {
-            history(k, layout.historyCard(rows.size(), true), rows);
+            history(k, layout.content(), rows);
             return;
         }
         var shown = visible();
@@ -452,48 +466,51 @@ final class OrderBoard {
         boolean progress = running && job != null && job.active;
         var patterns = SavedPattern.all().stream()
                 .filter(p -> p.item != null && p.output != null && !p.paused()).toList();
-        int available = k.body.w() - 2 * CommanderBounds.GAP - InventoryLayout.SCROLLBAR;
-        int columns = Math.max(1, available / 150);
+        int pitch = HomeLayout.quickPitch();
+        int columns = VirtualGrid.columns(layout.content().inset(HomeLayout.PAD), pitch);
         int shortcutRows = (patterns.size() + columns - 1) / columns;
-        int height = layout.cardHeight(pending.size(), running, progress, rows.size(), shortcutRows);
-        home(k, layout.queue().top(height), pending, running, progress);
-        if (!layout.tabbed()) history(k, layout.history().top(height), rows);
-        var card = layout.shortcuts(height, shortcutRows);
-        if (card.h() > 0) shortcuts(k, card, available / columns, shortcutRows, patterns);
+        var cards = layout.arrange(pending.size(), running, progress, rows.size(), shortcutRows);
+        home(k, cards.queue(), pending, running, progress);
+        if (cards.history().h() > 0) history(k, cards.history(), rows);
+        if (cards.shortcuts().h() > 0) shortcuts(k, cards.shortcuts(), pitch, patterns);
     }
 
-    private void shortcuts(CommanderWidgets k, CommanderBounds card, int width, int rows, List<SavedPattern> patterns) {
+    private void shortcuts(CommanderWidgets k, CommanderBounds card, int pitch, List<SavedPattern> patterns) {
         k.surface(card);
-        var bounds = card.inset(CommanderBounds.GAP);
-        var bar = bounds.top(30);
-        k.title(bar.before(112), zhEn("快速下单", "Quick order") + "  " + patterns.size(), Icon.QUEUE_ADD);
-        k.button(bar.right(104), zhEn("全部样板", "Patterns"), Icon.PATTERN, Style.OUTLINE, null, host::findPattern);
-        var area = bounds.below(HomeLayout.QUICK_HEADER);
-        var p = k.colors;
-        int pitch = HomeLayout.rowHeight(area.h(), rows, HomeLayout.QUICK_ROW);
-        k.root.child(VirtualGrid.items(k, area, patterns, shortcutScroll, width, pitch, 27, 9, (pitch - 27) / 2,
+        var bounds = card.inset(HomeLayout.PAD);
+        var bar = bounds.top(HomeLayout.HEADER);
+        k.title(bar.before(110), zhEn("快速下单", "Quick order") + "  " + patterns.size(), Icon.QUEUE_ADD);
+        k.button(bar.right(100).above(2), zhEn("全部样板", "Patterns"), Icon.PATTERN, Style.OUTLINE, null, host::findPattern);
+        var area = bounds.below(HomeLayout.HEADER);
+        k.root.child(VirtualGrid.items(k, area, patterns, shortcutScroll, pitch, pitch, pitch - 6, 3, 3,
                 (icon, saved) -> icon.show(saved.output, key -> saved.icon), (saved, w, h, over) -> {
-                    rect(2, 2, w - 4, h - 4, 7, over ? p.accentSoft() : p.plate());
-                    strong(saved.displayName(), 42, 0, w - 66, h, 12, over ? p.trmAccentText() : p.ink);
-                    if (over) {
-                        RtsIcons.draw(Icon.QUEUE_ADD, w - 15, h / 2d, 15, p.trmAccentText());
-                        k.tooltip(saved.displayName() + "\n" + saved.description()
-                                + zhEn("\n点击选择合成数量", "\nClick to choose quantity"));
-                    }
+                    inventorySlot(k.colors, 1, 1, w - 2, h - 2, over, false);
+                    if (over) k.tooltip(saved.displayName() + "\n" + saved.description()
+                            + zhEn("\n点击选择合成数量", "\nClick to choose quantity"));
                 }, (saved, mouse) -> {
                     if (mouse == 0) host.orderPattern(saved);
                 }));
     }
 
+    private static String historyMethod(ProductionHistory.Row row) {
+        String id = row.machineId();
+        String machine = id.isBlank() ? "" : com.gtnhrts.client.RtsI18n.machineName(id);
+        if (machine.equals(id)) machine = "";
+        int steps = row.plannedSteps();
+        if (steps <= 0) return machine;
+        String total = steps + zhEn(" 步", steps == 1 ? " step" : " steps");
+        return machine.isBlank() ? total : machine + " · " + total;
+    }
+
     private void history(CommanderWidgets k, CommanderBounds card, List<ProductionHistory.Row> rows) {
         k.surface(card);
-        var bounds = card.inset(CommanderBounds.GAP);
-        var bar = bounds.top(32);
+        var bounds = card.inset(HomeLayout.PAD);
+        var bar = bounds.top(HomeLayout.HEADER);
         var p = k.colors;
         String heading = showHistory ? zhEn("全部记录", "All orders") : zhEn("最近合成", "Recent orders");
         k.title(bar.before(35), heading + "  " + rows.size(), Icon.CLOCK);
         if (!showHistory) k.icon(bar.right(30), Icon.EXPAND, zhEn("查看全部记录", "View history"), this::openHistory);
-        var area = bounds.below(HomeLayout.HISTORY_HEADER);
+        var area = bounds.below(HomeLayout.HEADER);
         if (rows.isEmpty()) {
             k.paint(area, (w,h,over) -> center(zhEn("还没有合成记录", "No past orders"), 0,0,w,h,13,p.muted));
             return;
@@ -501,7 +518,8 @@ final class OrderBoard {
         int rowWidth = area.w() - VIRTUAL_GUTTER;
         int actionWidth = rowWidth < 222 ? 32 : com.gtnhrts.client.RtsI18n.isChinese() ? 76 : 86;
         int actionLeft = rowWidth - actionWidth;
-        int pitch = HomeLayout.rowHeight(area.h(), rows.size(), UiDensity.current().order);
+        int pitch = HomeLayout.historyPitch(card.w());
+        var methods = rows.stream().map(OrderBoard::historyMethod).toList();
         k.virtualList(showHistory ? "home_craft_history" : "home_recent", area, rows.size(), pitch, 22,
                 i -> rows.get(i).target(), i -> ItemKeyAdapter.toStack(rows.get(i).target()), (i,w,h,over) -> {
             var row = rows.get(i);
@@ -509,9 +527,7 @@ final class OrderBoard {
             rect(0, h - 1, w, 1, 0, p.trmHairline());
             String name = RecipeLabels.name(row.target());
             String amount = HomeStatus.queueCount(row.target(), row.count());
-            int half = h / 2, rightWidth = Math.min(actionLeft / 2, 5 + (int) Math.ceil(RtsTrueTypeFont.regular(11).width(amount)));
-            strong(name, 34, 0, actionLeft - 40 - rightWidth, half, 13, p.ink);
-            right(amount, actionLeft - rightWidth - 5, 0, rightWidth, half, 11, p.ink);
+            int half = h / 2;
             String status = switch (row.result()) {
                 case COMPLETED -> zhEn("已完成", "Completed");
                 case CANCELLED -> zhEn("已取消", "Cancelled");
@@ -520,14 +536,38 @@ final class OrderBoard {
             String stamp = HISTORY_TIME.format(java.time.Instant.ofEpochMilli(row.time()).atZone(java.time.ZoneId.systemDefault()));
             boolean retained = ProductionQueue.get().findByEntryId(row.entryId()) != null;
             String action = retained ? zhEn("查看原单", "View order") : zhEn("再下一单", "Reorder");
-            text(status + " · " + stamp, 34, half - 1, actionLeft - 38, h - half, 11,
-                    row.result() == ProductionHistory.Result.FAILED ? p.trmDanger() : p.muted);
+            int inkStatus = switch (row.result()) {
+                case COMPLETED -> p.trmOk();
+                case FAILED -> p.trmDanger();
+                case CANCELLED -> p.muted;
+            };
+            int amountW = Math.min(actionLeft / 3, (int) Math.ceil(RtsTrueTypeFont.bold(11).width(amount)) + 8);
+            int statusW = com.gtnhrts.client.RtsI18n.isChinese() ? 46 : 69;
+            String method = methods.get(i);
+            int nameEnd = 33 + (int) Math.ceil(RtsTrueTypeFont.bold(12).width(name));
+            if (card.w() >= 400) {
+                int stampX = actionLeft - 82, statusX = stampX - statusW;
+                int amountX = Math.min(nameEnd + 2, statusX - amountW - 4);
+                strong(name, 33, 0, amountX - 33, h, 12, p.ink);
+                right(amount, amountX, 0, amountW, h, 11, p.ink);
+                int methodX = Math.max(amountX + amountW + 14, (statusX + 33) / 2);
+                if (!method.isEmpty() && statusX - methodX >= 62)
+                    text(method, methodX, 0, statusX - methodX - 4, h, 11, p.muted);
+                center(status, statusX, 0, statusW, h, 11, inkStatus);
+                text(stamp, stampX, 0, 80, h, 11, p.muted);
+            } else {
+                int amountX = Math.min(nameEnd + 2, actionLeft - amountW - 4);
+                strong(name, 33, 0, amountX - 33, half, 12, p.ink);
+                right(amount, amountX, 0, amountW, half, 11, p.ink);
+                text(status + " · " + stamp, 33, half - 1, actionLeft - 36, h - half, 11, inkStatus);
+            }
             boolean onButton = over && host.pointerX() >= k.window.x() + area.x() + actionLeft;
             int ink = onButton ? p.onAccent() : p.trmAccentText();
             rect(actionLeft, half - 13, actionWidth - 2, 26, 6, onButton ? p.accent : p.accentSoft());
             RtsIcons.draw(retained ? Icon.TREE : Icon.QUEUE_ADD, actionLeft + (actionWidth < 40 ? 15 : 12), half, 15, ink);
             if (actionWidth >= 40) center(action, actionLeft + 20, 0, actionWidth - 23, h, 11, ink);
             if (over) k.tooltip(name + " " + amount + " · " + status + " · " + stamp + "\n"
+                    + (method.isEmpty() ? "" : method + "\n")
                     + (onButton ? action : zhEn("查看合成树", "View craft tree")) + zhEn(" · 右键管理记录", " · Right-click to manage"));
         }, (i, mouse) -> {
             var row = rows.get(i);
@@ -584,9 +624,9 @@ final class OrderBoard {
                       boolean running, boolean progress) {
         var shown = visible();
         k.surface(card);
-        var bounds = card.inset(CommanderBounds.GAP);
+        var bounds = card.inset(HomeLayout.PAD);
         var p = k.colors;
-        var bar = bounds.top(32);
+        var bar = bounds.top(HomeLayout.HEADER);
         if (issuesOnly) {
             // 筛选时只操作可见订单，回到全部任务后再提供整队操作。
             int width = bar.w() >= 218 ? 96 : 30;
@@ -610,7 +650,7 @@ final class OrderBoard {
                         Icon.PLAY, Style.OUTLINE, zhEn("全部开始", "Start all"), host::startAllOrders);
                 bar = bar.before(startW + 4);
             }
-            if (bar.w() >= 190) {
+            if (bar.w() >= 190 && (!running || !pending.isEmpty())) {
                 int timeWidth = Math.min(122, bar.w() - 118);
                 k.paint(bar.right(timeWidth), (w,h,over) -> drawQueueTime(k, w, h, over));
                 bar = bar.before(timeWidth + 4);
@@ -624,25 +664,28 @@ final class OrderBoard {
             if (over && !orders.isEmpty()) k.tooltip(zhEn("点数量修改总量 · 箭头调整顺序 · 右键置顶、置底或删除",
                     "Click a quantity to edit · Arrows to reorder · Right-click for top, bottom or remove"));
         });
-        var b = bounds.below(HomeLayout.QUEUE_HEADER);
+        var b = bounds.below(HomeLayout.HEADER);
         if (pending.isEmpty() && !running) {
             empty(k, b);
             return;
         }
         if (running) {
             var item = active;
-            var name = b.top(44);
+            var name = b.top(HomeLayout.ACTIVE_ORDER);
             var live = item == null ? null : ProductionQueue.get().findByEntryId(item.entryId);
             boolean editable = live != null && !live.isToolUpgrade();
             int editWidth = item == null ? 82 : quantityWidth(item, name.w());
-            if (item != null) k.root.child(display(item.displayTarget, item.displayIconStack, 35).pos(name.x(), name.y() + 4));
+            if (item != null) k.root.child(display(item.displayTarget, item.displayIconStack, 26).pos(name.x(), name.y() + 4));
             k.hit(name, (w, h, over) -> {
                 if (over && item != null) k.ui.hoverItem(item.displayTarget, item.displayIconStack);
                 String label = item == null ? job.targetName : product(item);
                 String count = item == null ? String.valueOf(job.targetCount) : HomeStatus.count(item.target, item.count);
-                int start = item == null ? 0 : 42;
+                int start = item == null ? 0 : 33;
                 boolean onCount = over && host.pointerX() >= k.window.x() + name.right() - editWidth;
-                strong(label, start, 0, w - start - editWidth - 5, h, 15, over && !onCount ? p.accent : p.ink);
+                int clock = progress && w >= 265 && job != null && job.plan != null ? Math.min(112, w / 3) : 0;
+                strong(label, start, 0, w - start - editWidth - clock - 5, h, 14, over && !onCount ? p.accent : p.ink);
+                if (clock > 0) right(OrderTiming.estimate(time(item, job.plan), true),
+                        w - editWidth - clock, 0, clock - 7, h, 11, p.muted);
                 if (item == null) right(count, w - editWidth, 0, editWidth, h, 13, p.muted);
                 else quantity(k, item, w - editWidth, editWidth, h, editable, onCount);
                 if (over && !onCount && item != null) k.tooltip(label + " " + count + timingTip(item)
@@ -653,14 +696,14 @@ final class OrderBoard {
                 else orderClick(k.ui, item, button);
             });
             b = b.below(HomeLayout.ACTIVE_ORDER);
-            if (progress && b.h() >= 86) {
-                progress(k, b.top(HomeLayout.PROGRESS - CommanderBounds.TOOL_GAP));
+            if (progress && b.h() >= HomeLayout.PROGRESS) {
+                progress(k, b.top(HomeLayout.PROGRESS));
                 b = b.below(HomeLayout.PROGRESS);
             }
             int messageHeight = Math.min(HomeLayout.STATUS, b.h());
-            currentMessage(k, b.top(messageHeight));
-            b = b.below(messageHeight + CommanderBounds.TOOL_GAP);
+            if (messageHeight >= 16) currentMessage(k, b.top(messageHeight));
+            b = b.below(messageHeight + 3);
         }
-        if (b.h() >= UiDensity.current().order) orderRows(k, issuesOnly ? "home_issues" : "home_orders", b, pending);
+        if (b.h() > 0 && !pending.isEmpty()) orderRows(k, issuesOnly ? "home_issues" : "home_orders", b, pending);
     }
 }

@@ -34,6 +34,43 @@ public final class ClickPrediction {
         record(receipts, null);
     }
 
+    /**
+     * 无尽箱等容器只在服务端执行 Shift。客户端连源槽都没动时，S32(false) 仍可能已经交付。
+     * 只认同一窗口的整窗和光标回包，整组离开原格且在另一侧等量到账。绝不重放这次点击。
+     */
+    void recordStorageShift(ClickReceipts receipts) {
+        if (shiftSource >= 0 && cursor == null && player.getItemStack() == null) {
+            Slot source = window.getSlot(shiftSource);
+            ItemStack sample = before.get(shiftSource);
+            if (sample != null && sample.stackSize > 0 && same(sample, source.getStack())) {
+                receipts.expect(-1, () -> player.getItemStack() == null, false);
+                receipts.expect(shiftSource, () -> window.getSlot(shiftSource) == source && !source.getHasStack()
+                        && receivedStack(source, sample), true);
+                return;
+            }
+        }
+        record(receipts);
+    }
+
+    private boolean receivedStack(Slot source, ItemStack sample) {
+        if (window.inventorySlots.size() != before.size()) return false;
+        boolean depositing = ContainerSlotAdapter.isPlayerInventorySlot(source);
+        int received = 0;
+        for (int i = 0; i < before.size(); i++) {
+            if (i == shiftSource) continue;
+            Slot slot = window.getSlot(i);
+            ItemStack old = before.get(i), now = slot.getStack();
+            if (same(old, now)) continue;
+            if (ContainerSlotAdapter.isPlayerInventorySlot(slot) == depositing || !sameKind(sample, now)
+                    || old != null && !sameKind(sample, old)) return false;
+            int gain = now.stackSize - (old == null ? 0 : old.stackSize);
+            if (gain <= 0 || gain > sample.stackSize - received
+                    || now.stackSize > Math.min(slot.getSlotStackLimit(), now.getMaxStackSize())) return false;
+            received += gain;
+        }
+        return received == sample.stackSize;
+    }
+
     /** 仅供取本工序主产物的单次 Shift 使用。数量来自完整重同步，普通确认仍走原来的两端核账。 */
     public static final class MachineOutput {
         private final int limit;

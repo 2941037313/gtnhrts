@@ -61,7 +61,7 @@ public final class GuiClickDriver {
         ClickPrediction.MachineOutput output;
         ExactMove move;
         StackTransferPlan.Step step;
-        boolean withdraw;
+        boolean withdraw, storageShift;
         boolean checkSlot;
 
         ClickOp(Container container, int slotNumber, int mouseButton, int mode) {
@@ -181,6 +181,13 @@ public final class GuiClickDriver {
 
     public void enqueueShiftClick(Container container, int slotNumber) {
         enqueue(new ClickOp(container, slotNumber, 0, MODE_SHIFT_CLICK));
+    }
+
+    /** 只供有两端实收核对的实体仓储使用。 */
+    public void enqueueStorageShift(Container container, int slotNumber) {
+        var op = new ClickOp(container, slotNumber, 0, MODE_SHIFT_CLICK);
+        op.storageShift = true;
+        enqueue(op);
     }
 
     public void enqueueOutputPickup(Container container, int slotNumber, ClickPrediction.MachineOutput output) {
@@ -601,7 +608,8 @@ public final class GuiClickDriver {
         try {
             var prediction = new ClickPrediction(mc.thePlayer.inventory, op.owner, op.slotNumber, op.mode);
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
-            prediction.record(receipt, op.output);
+            if (op.storageShift) prediction.recordStorageShift(receipt);
+            else prediction.record(receipt, op.output);
             returned = true;
         } catch (RuntimeException | LinkageError failure) {
             FailureLog.record(mc, "点击异常", receipt.detail(), "无法排除点击已生效", failure);

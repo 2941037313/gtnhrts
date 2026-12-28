@@ -9,7 +9,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 
 /** Client block updates can rebuild a storage tile while its server window still holds the old object. */
-final class OpeningInventory {
+public final class OpeningInventory {
     private static final String BARREL = "ganymedes01.etfuturum.tileentities.TileEntityBarrel";
     private static final String WINDOW = "ganymedes01.etfuturum.inventory.ContainerChestGeneric";
     private final TileEntity original;
@@ -32,6 +32,19 @@ final class OpeningInventory {
 
     static boolean isBarrel(TileEntity tile) {
         return tile != null && BARREL.equals(tile.getClass().getName());
+    }
+
+    /** 木桶开盖与闭合都可能让客户端重建方块实体。只忽略盖子这一位，不放宽普通箱子的身份。 */
+    public boolean sameBarrel(TileEntity live) {
+        return !compartment && isBarrel(live) && !live.isInvalid() && live.getWorldObj() == world
+                && live.xCoord == pos.x && live.yCoord == pos.y && live.zCoord == pos.z
+                && world.getBlock(pos.x, pos.y, pos.z) == block
+                && (meta & ~8) == (world.getBlockMetadata(pos.x, pos.y, pos.z) & ~8)
+                && size > 0 && ((IInventory) live).getSizeInventory() == size;
+    }
+
+    public static OpeningInventory barrel(TileEntity tile, BlockPos3 pos) {
+        return isBarrel(tile) ? capture(tile, pos) : null;
     }
 
     static OpeningInventory capture(TileEntity tile, BlockPos3 pos) {
