@@ -7,12 +7,31 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
 
 /** The card has already been resolved. Dispatch the user's action without reopening NEI. */
 final class RecipeButtonOrder {
     private RecipeButtonOrder() {}
+
+    static void showTree(ItemKey key, ItemStack stack, String pin) {
+        var draft = new ProductionQueue.QueueEntry(key, stack, key.isFluid() || key.isSmelteryFluid() ? 1000 : 1, pin);
+        RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft()).openPatternTree(draft);
+    }
+
+    private static void showQueue() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null) return;
+        var current = mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?> gui
+                ? gui.getFirstScreen() : mc.currentScreen;
+        var screen = current instanceof LiquidCommanderScreen existing ? existing
+                : new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
+        if (mc.currentScreen != screen) mc.displayGuiScreen(screen);
+        screen.openCraftingSubTab("queue");
+        screen.onQueueMutatedFromNei();
+    }
 
     static void submitCard(ItemKey key, ItemStack stack, String pin, boolean fromHotkey, boolean shift, boolean ctrl) {
         int count = quickCount(key, stack, shift, ctrl);
@@ -22,6 +41,7 @@ final class RecipeButtonOrder {
             // 与预览中的「加入队列」一致。每次点击保留这张配方，空队列和暂停队列都不自动开始。
             var draft = new ProductionQueue.QueueEntry(key, stack, count, pin);
             boolean added = RtsUiApi.crafting().enqueueOnly(draft, false);
+            if (added) showQueue();
             String amount = key.isFluid() || key.isSmelteryFluid() ? " " + count + " L" : " ×" + count;
             MuoniumIslandBridge.publishNotice(added ? RtsI18n.zhEn("已加入队列", "Queued")
                     : RtsI18n.zhEn("加入队列失败", "Could not queue"), key.displayName + amount, added ? "ok" : "warn");

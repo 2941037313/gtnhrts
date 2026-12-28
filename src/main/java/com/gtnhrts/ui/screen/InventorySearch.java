@@ -15,13 +15,18 @@ final class InventorySearch {
     private LiquidWidgets.TextInput field;
 
     static final class Sync {
-        private String original, lastLocal, lastRemote;
+        private String lastLocal, lastRemote, pendingEdit;
         record Change(String local, String remote) {}
 
         Change update(String local, String remote, boolean editingHere) {
             if (remote == null) return new Change(local, null);
-            boolean first = original == null;
-            if (first) original = remote;
+            boolean first = lastLocal == null;
+            if (pendingEdit != null) {
+                local = pendingEdit;
+                if (local.equals(remote)) pendingEdit = null;
+                lastLocal = lastRemote = local;
+                return new Change(local, pendingEdit);
+            }
             if (!local.equals(remote)) {
                 boolean useRemote = first ? local.isEmpty()
                         : !remote.equals(lastRemote) && (!editingHere || local.equals(lastLocal));
@@ -31,15 +36,20 @@ final class InventorySearch {
             return new Change(local, local.equals(remote) ? null : local);
         }
 
-        String close() {
-            String value = original;
-            original = lastLocal = lastRemote = null;
-            return value;
+        void edited(String value) {
+            pendingEdit = value;
+        }
+
+        void close() {
+            lastLocal = lastRemote = pendingEdit = null;
         }
     }
 
     void enter(LiquidWidgets ui, LiquidWidgets.TextInput input) {
-        field = input;
+        if (field != input) {
+            field = input;
+            field.onChange = this::edited;
+        }
         if (!visible) {
             visible = true;
             if (!initialized && field.value.isEmpty() && mode.remember()) {
@@ -51,10 +61,7 @@ final class InventorySearch {
         }
         if (mode != SearchMode.NEI) return;
         String remote = NeiBridge.inventoryQuery();
-        if (remote == null) {
-            NeiBridge.inventoryQuery(sync.close());
-            return;
-        }
+        if (remote == null) return;
         var change = sync.update(field.value, remote, field.id.equals(ui.getFocusedInputId()));
         if (!field.value.equals(change.local())) {
             field.value = change.local();
@@ -63,10 +70,18 @@ final class InventorySearch {
         if (change.remote() != null) NeiBridge.inventoryQuery(change.remote());
     }
 
+    private void edited() {
+        if (mode == SearchMode.NEI) {
+            sync.edited(field.value);
+            NeiBridge.inventoryQuery(field.value);
+        }
+        if (mode.remember()) save();
+    }
+
     void leave() {
         if (!visible) return;
         visible = false;
-        NeiBridge.inventoryQuery(sync.close());
+        sync.close();
         save();
         if (!mode.remember() && field != null) {
             field.value = "";
@@ -75,7 +90,7 @@ final class InventorySearch {
     }
 
     void cycle(int direction, LiquidWidgets ui) {
-        if (mode == SearchMode.NEI) NeiBridge.inventoryQuery(sync.close());
+        if (mode == SearchMode.NEI) sync.close();
         mode = mode.next(direction);
         if (!NeiBridge.isCommanderNeiActive() && mode == SearchMode.NEI) mode = mode.next(direction);
         save();

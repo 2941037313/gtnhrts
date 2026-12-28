@@ -293,6 +293,7 @@ public final class ActiveMachineRun {
         return true;
     }
     /** 投料前的双箱关系决定库存基线的范围，拆分或合并后不可沿用旧数量。 */
+    public final Map<BlockPos3, net.minecraft.tileentity.TileEntity> baselineOutputHosts = new LinkedHashMap<>();
     public final Map<BlockPos3, BlockPos3> baselineChestPartners = new LinkedHashMap<>();
 
     // 机器装料与收货可能是多次访问，基线只在首次装料前记录。

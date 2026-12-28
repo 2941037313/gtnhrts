@@ -82,6 +82,21 @@ class RecoveryContinuityTest {
         assertTrue(order.intermediates.available(item -> 10000).isEmpty());
     }
 
+    @Test void confirmedLineIntermediatesCanBeReusedOnceWithoutCreditingTheFinalProduct(@TempDir Path dir) {
+        var pins = Map.of("gtnhrts.stock-only/" + INPUT.canonicalKey(), "make-new");
+        var pending = order().withIntermediates(OrderIntermediates.begin(TARGET, pins, item -> 15))
+                .withDeliveries(List.of(new JobRecoveryManager.Delivery(INPUT, 23, 8, "line")));
+        var received = pending.deliveriesReceived().deliveriesReceived();
+        assertEquals(10, received.computeRemaining(5));
+        assertFalse(received.awaitsDelivery());
+        var file = dir.resolve("received.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, received);
+        var items = JobRecoveryManager.readSnapshot(file).intermediates;
+        assertEquals(Map.of(INPUT, 8), items.available(item -> 15));
+        assertEquals(Map.of(INPUT, 8), items.available(item -> 23));
+        assertTrue(items.received(Map.of(), item -> 15).available(item -> 23).isEmpty());
+    }
+
     @Test void confirmedReceiptsSurviveOffloadAndRepeatedReplansWithoutDoubleCredit(@TempDir Path dir) {
         var first = stage(0, TARGET, 3);
         var second = stage(1, TARGET, 7);
@@ -147,6 +162,33 @@ class RecoveryContinuityTest {
         assertEquals(4, saved.forEntry(10, Map.of()).computeRemaining(11));
         var offloaded = order().withProgress(plan, i -> false, List.of(run), item -> 0);
         assertEquals(4, offloaded.afterHarvest(4).computeRemaining(0));
+    }
+
+    @Test void liveCollectionRequiresTheOriginalOutputBaselineAndOnlyFullyFedBatches() {
+        var run = new ActiveMachineRun(stage(0, TARGET, 10), 0);
+        var port = ProductionLine.PortBinding.generic(POS.offset(1, 0, 0), ProductionLine.PortRole.OUTPUT_PORT);
+        run.boundLine = ProductionLine.singleMachineProxy("line", "press", POS, List.of(), List.of(port), null);
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.put(INPUT, 2);
+        var delivery = new JobRecoveryManager.Delivery(TARGET, 15, 8, "press");
+        assertFalse(RecoverySnapshot.canCollect(run, delivery));
+        run.baselineOutputSnapshot.put(port.pos, 12);
+        assertTrue(RecoverySnapshot.canCollect(run, delivery));
+        run.collectedOutput++;
+        assertFalse(RecoverySnapshot.canCollect(run, delivery));
+    }
+
+    @Test void confirmedLineDeliveryIgnoresObsoleteBagBaselineButNeverRepeatsACompletedBatch() {
+        var delivery = new JobRecoveryManager.Delivery(TARGET, 15, 8, "press");
+        var interrupted = order().withDeliveries(List.of(delivery));
+        assertEquals(0, delivery.missing(15, pos -> false));
+        assertEquals(15, delivery.missing(0, pos -> false));
+        var done = interrupted.deliveriesReceived();
+        assertFalse(done.awaitsDelivery());
+        assertEquals(2, done.computeRemaining(0));
+        assertEquals(2, done.computeRemaining(13));
+        assertEquals(0, done.afterHarvest(15).computeRemaining(0));
+        assertSame(done, done.deliveriesReceived());
     }
 
     @Test void largeLineOrdersCanBeDeliveredAcrossChestsAndRestartsWithoutCountingOldStock(@TempDir Path dir) {

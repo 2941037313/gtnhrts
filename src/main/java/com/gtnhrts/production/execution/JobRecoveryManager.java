@@ -183,6 +183,40 @@ public final class JobRecoveryManager {
         /** Live receipts refer to this world's actual containers. Never reconstruct them from a disk snapshot. */
         final transient OrderStorageReturns returns;
 
+        // A disk checkpoint has no authority to reopen a line. Keep only the live dispatch
+        // and its original baseline, and allow a single collection pass before rechecking the bag.
+        private transient Object lineWorld;
+        private transient List<ActiveMachineRun> lineRuns = List.of();
+
+        public boolean awaitsDelivery() { return !pendingDeliveries.isEmpty(); }
+
+        public String deliverySummary() {
+            return pendingDeliveries.stream().map(d -> d.line + " · " + d.item.displayName + " ×" + d.quantity)
+                    .collect(java.util.stream.Collectors.joining(" / "));
+        }
+
+        ActiveMachineRun nextPickup(Minecraft mc, Delivery delivery, int missing) {
+            if (mc.theWorld == null || mc.theWorld != lineWorld || missing != delivery.quantity
+                    || !delivery.stored.isEmpty()) return null;
+            for (var run : lineRuns) {
+                if (!canCollect(run, delivery)
+                        || com.gtnhrts.production.lines.ProductionLineStore.get().getLine(run.boundLine.id) != run.boundLine)
+                    continue;
+                lineRuns = lineRuns.stream().filter(other -> other != run).toList();
+                return run;
+            }
+            return null;
+        }
+
+        static boolean canCollect(ActiveMachineRun run, Delivery delivery) {
+            if (run.boundLine == null || !run.loadedOnce || run.checkingOldOutputs
+                    || run.interruptedTransfer != null || run.outputDrainReceipt != null
+                    || !run.stage.recipe.primaryOutput.equals(delivery.item) || outstandingOutput(run) != delivery.quantity
+                    || !(run.usesExternalOutput() || run.boundLine.mode == ProductionLine.Mode.BLACK_BOX)) return false;
+            var ports = run.boundLine.findOutputPortsFor(delivery.item);
+            return !ports.isEmpty() && ports.stream().allMatch(p -> run.baselineOutputSnapshot.containsKey(p.pos));
+        }
+
         public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount,
                                 boolean queueMode, List<BlockPos3> inFlightMachines, long savedAtMs) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
@@ -317,16 +351,24 @@ public final class JobRecoveryManager {
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins, Map<String, String> committed) {
-            return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            var resized = new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     pins, confirmedRecipes, committed, entryId, confirmedOutput, pendingDeliveries,
                     fluidBalances, returns, sharedInventory, intermediates);
+            resized.lineWorld = lineWorld;
+            resized.lineRuns = lineRuns;
+            return resized;
         }
 
         RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
             var runs = job.recoveryRuns();
-            return checkpoint(runningQueue, collectInFlightPositions(runs), System.currentTimeMillis(),
+            var saved = checkpoint(runningQueue, collectInFlightPositions(runs), System.currentTimeMillis(),
                     job.getConfirmedRecipes()).withProgress(job.getPlan(), job::isStageCompleted, runs,
                     item -> countTargetInInventory(mc, item), job.partialCraftItems());
+            if (mc != null && saved.awaitsDelivery() && job.lineTransfersSettled()) {
+                saved.lineWorld = mc.theWorld;
+                saved.lineRuns = runs.stream().filter(run -> run.boundLine != null).toList();
+            }
+            return saved;
         }
 
         RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
@@ -416,7 +458,7 @@ public final class JobRecoveryManager {
             }
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, delivered, List.of(),
-                    fluidBalances, returns, sharedInventory, intermediates);
+                    fluidBalances, returns, sharedInventory, intermediates.delivered(pendingDeliveries));
         }
 
         RecoverySnapshot receivedTarget(int quantity) {
@@ -545,7 +587,10 @@ public final class JobRecoveryManager {
         String key = resolveWorldDimKey(mc);
         // 等待同一台机器时，每秒检查仍会触发。仅当恢复所需的数据有变化时重写快照。
         if (snapshotSavedToDisk && key != null && key.equals(checkedWorldDimKey)
-                && snap.hasSameProgress(memorySnapshot)) return;
+                && snap.hasSameProgress(memorySnapshot)) {
+            memorySnapshot = snap;
+            return;
+        }
         this.memorySnapshot = snap;
         this.checkedWorldDimKey = key != null ? key : "";
         this.diskCheckedForKey = true;
@@ -578,8 +623,8 @@ public final class JobRecoveryManager {
         var file = orderFile(world, snapshot.entryId);
         if (file == null) return;
         bindParked(world);
-        if (snapshot.hasSameProgress(parked.get(snapshot.entryId))) return;
-        if (tryWriteSnapshot(file, snapshot)) parked.put(snapshot.entryId, snapshot);
+        if (snapshot.hasSameProgress(parked.get(snapshot.entryId)) || tryWriteSnapshot(file, snapshot))
+            parked.put(snapshot.entryId, snapshot);
     }
 
     RecoverySnapshot loadForOrder(Minecraft mc, String id) {

@@ -310,6 +310,9 @@ final class OrderBoard {
         var row = queue.getEntries().get(index);
         var options = new ArrayList<LiquidWidgets.MenuOption>();
         boolean isLocked = tasks.isQuantityLocked(row);
+        var delivery = tasks.pendingDelivery(row.entryId);
+        if (delivery != null) options.add(LiquidWidgets.MenuOption.action(zhEn("已手动收货，按当前库存继续",
+                "Collected manually, resume from stock"), Icon.CHECK, false, () -> host.confirmDelivery(delivery)));
         var currentJob = tasks.getActiveJob();
         if (tasks.isExecutingEntry(row) && currentJob != null) {
             boolean paused = currentJob.isPausedOrSuspended();
@@ -456,7 +459,10 @@ final class OrderBoard {
         var layout = HomeLayout.fit(k.body, recoverable);
         if (recoverable) {
             var banner = layout.recovery();
-            k.paint(banner.before(146), (w, h, hover) -> {
+            var delivery = tasks.pendingDelivery(null);
+            if (delivery != null) k.button(banner.before(146).right(74), zhEn("确认收货", "Collected"),
+                    Style.OUTLINE, () -> host.confirmDelivery(delivery));
+            k.paint(banner.before(delivery == null ? 146 : 224), (w, h, hover) -> {
                 String msg = summary == null || summary.isBlank() ? zhEn("上次合成还没结束", "Unfinished order")
                         : zhEn("上次合成还剩 ", "Remaining · ") + summary;
                 text(msg, 0, 0, w, h, 13, k.colors.trmWarn());

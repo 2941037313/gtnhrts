@@ -132,6 +132,12 @@ public final class PinnedRecipeSpec {
         String cls = handlerClassName != null ? handlerClassName.toLowerCase(java.util.Locale.ROOT) : "";
         String ov = overlayId != null ? overlayId.toLowerCase(java.util.Locale.ROOT) : "";
 
+        if ("gt.recipe.blastfurnace".equals(ov) || "gt.recipe.primitiveblastfurnace".equals(ov)) return ov;
+        if (cls.contains("infernalfurnace") || cls.contains("infernalblastfurnace")
+                || ov.equals("wginfernalblastfurnace")) return "unsupported:infernal_furnace";
+        if (cls.contains("railcraft") && cls.contains("blastfurnace")) return "unsupported:railcraft_blast";
+        if (ov.equals("etfuturum.blastfurnace") || ov.equals("blastfurnace") && cls.startsWith("ic2."))
+            return "unsupported:blast_furnace";
         var enderIo = com.gtnhrts.world.EnderIoMachine.forNei(cls, ov);
         if (enderIo != null) return enderIo.id;
         if (cls.contains("recipehandlerchisel") || cls.contains(".chisel.") || "chisel".equals(ov)) {
@@ -1145,6 +1151,12 @@ public final class PinnedRecipeSpec {
         for (RecipeStep step : pool) {
             int score = scoreCandidate(step, neiCircuit, safeSlots, aggregatedSlots);
             if (score < 0) continue;
+            // Ore expansion may give two furnace entries exactly the same alternatives.
+            // Prefer the registered input shown on the card, after validating the full slot and yield.
+            if ("vanilla:furnace".equals(step.machineId) && safeSlots.size() == 1
+                    && safeSlots.get(0).alternatives.get(0).equals(extractFurnaceInputFromRecipeId(step.recipeId))) {
+                score += 100;
+            }
             if (score > bestScore) {
                 bestScore = score;
                 best = step;

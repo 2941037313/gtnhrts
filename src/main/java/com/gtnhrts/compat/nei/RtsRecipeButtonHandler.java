@@ -58,9 +58,9 @@ public final class RtsRecipeButtonHandler {
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键预览 · Shift＋左键加入队列（1 个） · Ctrl＋左键预填 1 组";
+                "左键合成预览 · 右键合成树 · Shift＋左键加入并查看队列 · Ctrl＋左键预填 1 组 / 16 桶";
         public static final String TOOLTIP_HINT_EN =
-                "Left-click to preview · Shift-click to queue 1 item · Ctrl-click to preview 1 stack";
+                "Left-click for crafting preview · Right-click for crafting tree · Shift + left-click to add and view queue · Ctrl + left-click to prefill 1 stack / 16 buckets";
 
         private ButtonPolicy() {}
 

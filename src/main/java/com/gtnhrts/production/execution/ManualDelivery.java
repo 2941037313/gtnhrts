@@ -13,6 +13,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.IInventory;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 
 import java.util.HashSet;
@@ -29,8 +30,9 @@ public final class ManualDelivery {
 
     private BlockPos3 requested, pos;
     private Object connection;
-    private TileEntityChest tile;
-    private ContainerChest chest;
+    private TileEntity tile;
+    private Container chest;
+    private IInventory storage;
     private RecoverySnapshot order;
     private int number, waited;
     private final Set<Short> pending = new HashSet<>();
@@ -43,6 +45,7 @@ public final class ManualDelivery {
         requested = pos = null;
         connection = tile = null;
         chest = null;
+        storage = null;
         order = null;
         before = after = null;
         pending.clear();
@@ -53,23 +56,43 @@ public final class ManualDelivery {
         BlockPos3 clicked = requested;
         reset();
         if (clicked == null || snapshot == null || snapshot.pendingDeliveries.isEmpty()
-                || window == null || window.getClass() != ContainerChest.class || mc.theWorld == null
-                || !mc.theWorld.blockExists(clicked.x, clicked.y, clicked.z)
-                || !(mc.theWorld.getTileEntity(clicked.x, clicked.y, clicked.z) instanceof TileEntityChest)) return;
+                || window == null || mc.theWorld == null || !mc.theWorld.blockExists(clicked.x, clicked.y, clicked.z)) return;
+        var host = mc.theWorld.getTileEntity(clicked.x, clicked.y, clicked.z);
+        if (!storageTile(host)) return;
         BlockPos3 partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, clicked);
-        var lower = ((ContainerChest) window).getLowerChestInventory();
-        if (lower.getSizeInventory() != (partner == null ? 27 : 54)) return;
+        if (window instanceof ContainerChest box) {
+            storage = box.getLowerChestInventory();
+            int expected = partner == null ? ((IInventory) host).getSizeInventory() : 54;
+            if (storage == null || expected <= 0 || storage.getSizeInventory() != expected) return;
+        } else {
+            // Modded slot GUIs must expose the clicked inventory itself. Virtual ME slots
+            // and drawer icons aren't storage counts and require explicit confirmation.
+            if (!(host instanceof IInventory inventory) || partner != null) return;
+            boolean found = false;
+            for (Object entry : window.inventorySlots) {
+                if (!(entry instanceof net.minecraft.inventory.Slot slot)) return;
+                if (slot.inventory == mc.thePlayer.inventory) continue;
+                if (slot.inventory != inventory) return;
+                found = true;
+            }
+            if (!found) return;
+            storage = inventory;
+        }
         pos = StationRegistry.DoubleChestPolicy.isCanonicalHalf(clicked, partner) ? clicked : partner;
-        tile = (TileEntityChest) mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
         connection = mc.getNetHandler();
-        chest = (ContainerChest) window;
+        chest = window;
         order = snapshot;
+    }
+
+    private static boolean storageTile(TileEntity tile) {
+        return tile instanceof IInventory && !tile.isInvalid() && (tile instanceof TileEntityChest
+                || StationRegistry.StorageTilePolicy.isGenericStorageClassName(tile.getClass().getName()));
     }
 
     static boolean permitted(Minecraft mc, BlockPos3 pos, ItemKey item) {
         if (!mc.theWorld.blockExists(pos.x, pos.y, pos.z)
-                || !(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) instanceof TileEntityChest tile)
-                || tile.isInvalid()) return false;
+                || !storageTile(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) return false;
         var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
         var access = StorageAccessConfig.get();
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
@@ -99,7 +122,7 @@ public final class ManualDelivery {
             ItemKey item = delivery.item();
             if (!item.isSmelteryFluid() && permitted(mc, pos, item))
                 result.put(item, new Counts(JobRecoveryManager.countTargetInInventory(mc, item),
-                        count(chest.getLowerChestInventory(), item)));
+                        count(storage, item)));
         }
         return result;
     }

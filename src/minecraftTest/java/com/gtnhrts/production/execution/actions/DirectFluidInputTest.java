@@ -657,6 +657,70 @@ class DirectFluidInputTest {
         }
     }
 
+    @Test void terminalFetchUsesOneOfFifteenSteelCellsOnlyWhenNoSmallerCellFits() {
+        var rubber = new Fluid("molten.rubber");
+        var tank = fluid(16_000);
+        when(tank.getFluid()).thenReturn(rubber);
+        when(tank.copy()).thenReturn(tank);
+        var steel = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 8000; }
+            @Override public FluidStack getFluid(ItemStack s) {
+                var content = super.getFluid(s);
+                if (content != null) {
+                    when(content.getFluid()).thenReturn(rubber);
+                    when(content.isFluidEqual(tank)).thenReturn(true);
+                }
+                return content;
+            }
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.getFluid() == rubber ? super.fill(s, fluid(f.amount), commit) : 0;
+            }
+        };
+        var cells = new ItemStack(steel, 15, 32405);
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        bag.setInventorySlotContents(9, cells);
+        var slots = ContainerSlotAdapter.inspect(new ContainerChest(bag, new InventoryBasic("tank", false, 9)), null, null);
+        var key = ItemKey.fluid("molten.rubber");
+        var request = new DirectFetchAction(key, 1000);
+        var visit = request.beginVisit(new BlockPos3(1225, 105, -41), null);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(steel)).thenReturn("gregtech:gt.metaitem.01");
+            assertTrue(ItemKeyAdapter.isGtLargeFluidCell(cells));
+            assertEquals(9, visit.findEmptyFluidContainerPlayerInvSlot(mc, tank, 1000, true));
+            assertEquals(-1, visit.findEmptyFluidContainerPlayerInvSlot(mc, tank, 1000, false));
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.unsafeCarrier(
+                    eq(mc.thePlayer), any())).thenReturn(true);
+            assertNull(visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null));
+            safety.reset();
+            for (int i = 0; i < 36; i++) if (i != 9) bag.setInventorySlotContents(i, new ItemStack(new Item()));
+            assertNull(visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null));
+            bag.setInventorySlotContents(10, null);
+            var selected = visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null);
+            assertNotNull(selected);
+            assertSame(cells, selected.getStack());
+            assertEquals(15, cells.stackSize);
+            assertFalse(cells.hasTagCompound());
+            assertEquals(8000, FluidGuiHelper.drainFit(slots, selected, tank).unitMb());
+            assertEquals(1, GtTankClick.cells(15, 15, 8000, 8000, 16_000, true));
+            var small = new ItemStack(new Cell() {
+                @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                    return super.fill(s, fluid(f.amount), commit);
+                }
+            });
+            bag.setInventorySlotContents(10, small);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(small.getItem())).thenReturn("IC2:itemFluidCell");
+            assertSame(small, visit.findEmptyFluidContainerGuiSlot(mc, slots, tank, 1000, null, null).getStack());
+            visit.settleTankFill(key, 8000);
+            assertEquals(0, request.remaining());
+            assertTrue(request.inventoryMatches(300, 8300));
+            assertFalse(request.inventoryMatches(300, 1300));
+            assertTrue(request.progress().contains("8000 mB"));
+        }
+    }
+
     @Test void gtRefillEmptiesCarrierAndCreditsOnlyOriginalStock() {
         exerciseRefill(20_000, 500_000, 20_000, 500_000, false, false);
     }

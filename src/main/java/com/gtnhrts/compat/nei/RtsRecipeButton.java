@@ -1,6 +1,5 @@
 package com.gtnhrts.compat.nei;
 
-import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtOutputBatch;
@@ -97,6 +96,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return super.mousePressed(mc, mouseX, mouseY);
     }
 
+    public boolean rightClick(int x, int y) {
+        if (resolveMode || !visible || !enabled || !RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(
+                x, y, xPosition, yPosition, width, height)) return false;
+        activate(true);
+        return true;
+    }
+
     @Override
     public void mouseReleased(int mouseX, int mouseY) {
         if (resolveMismatch) enabled = false;
@@ -106,6 +112,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             return;
         }
 
+        activate(false);
+    }
+
+    private void activate(boolean tree) {
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
 
@@ -156,17 +166,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
             ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
             ProductionQueue.get().clearPendingResolution();
-            if (original != null && order != null) {
-                mc.displayGuiScreen(original);
-                original.resumeRecipeChoice(order, pending);
-                return;
-            }
-            if (draft != null) {
-                openRtsRecipeTreeScreen(mc).openPatternTree(draft);
-                return;
-            }
-            try { RtsUiApi.crafting().requestQueuePreview(); } catch (Throwable ignored) {}
-            openRtsRecipeTreeScreen(mc);
+            returnToTree(mc, original, order, draft, pending);
             return;
         }
 
@@ -174,7 +174,31 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (outStack == null) {
             outStack = ItemKeyAdapter.toStack(cardOutKey);
         }
-        orderFromCard(handlerRef, machineId, cardOutKey, outStack, false);
+        if (tree) {
+            String pin = selectPin(handlerRef, machineId, cardOutKey, null, true);
+            if (pin != null) RecipeButtonOrder.showTree(cardOutKey, outStack, pin);
+        } else {
+            orderFromCard(handlerRef, machineId, cardOutKey, outStack, false);
+        }
+    }
+
+    static void returnToTree(Minecraft mc, LiquidCommanderScreen original, ProductionQueue.QueueEntry order,
+                             ProductionQueue.QueueEntry draft, ItemKey pending) {
+        if (original != null) {
+            mc.displayGuiScreen(original);
+            original.resumeRecipeChoice(order, pending);
+            return;
+        }
+        var screen = openRtsRecipeTreeScreen(mc);
+        if (draft != null) screen.openPatternTree(draft);
+        else if (order != null) {
+            int index = ProductionQueue.get().indexOfEntryId(order.entryId);
+            if (index >= 0) {
+                ProductionQueue.get().setSelectedIndex(index);
+                screen.openSelectedOrderTree();
+            } else screen.showTreeDiagnosis();
+        }
+        screen.resumeRecipeChoice(order, pending);
     }
 
     private ItemKey queriedProduct(GuiScreen screen) {
@@ -261,18 +285,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         } else {
             ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
             String title = tr("gui.gtnhrts.nei_btn.add_title", "Crafting preview");
-            if (key != null) {
-                title += " · " + key.displayName;
-            } else {
-                ItemStack result = extractPrimaryOutput(handlerRef);
-                if (result != null) key = ItemKeyAdapter.fromRecipeOrNeiStack(result);
-            }
-            boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
+            if (key != null) title += " · " + key.displayName;
             currenttip.add("\u00a7b" + title);
-            currenttip.add("\u00a77" + (fluid
-                    ? RtsI18n.zhEn("左键预览 · Shift＋左键加入队列（1 桶） · Ctrl＋左键预填 16 桶",
-                            "Left-click to preview · Shift-click to queue 1 bucket · Ctrl-click to preview 16 buckets")
-                    : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
+            String hint = tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN);
+            for (String line : hint.split(" · ")) currenttip.add("\u00a77" + line);
+        }
+        if (resolveMachineId(handlerRef.handler).startsWith("unsupported:")) {
+            currenttip.add("§c" + RtsI18n.zhEn("此炉型没有自动化执行器，请选原版熔炉或 GT 高炉。",
+                    "No executor for this furnace. Choose a vanilla furnace or GT blast furnace."));
         }
         return currenttip;
     }
@@ -350,7 +370,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     }
                 }
             }
-            List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+            List<PositionedStack> others = otherOutputs(ref);
             if (others != null) {
                 for (PositionedStack ps : others) {
                     if (ps != null && ps.items != null) {
@@ -410,7 +430,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     if (st != null && !isDummyBlockRendererStack(st)) list.add(st);
                 }
             }
-            List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+            List<PositionedStack> others = otherOutputs(ref);
             if (others != null) {
                 for (PositionedStack ps : others) {
                     if (ps != null && ps.items != null) {
@@ -436,7 +456,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
             appendFluidKeysFromPositionedStack(res, fluids);
             if (!(ref.handler instanceof GTNEIDefaultHandler)) {
-                List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+                List<PositionedStack> others = otherOutputs(ref);
                 if (others != null) {
                     for (PositionedStack ps : others) {
                         appendFluidKeysFromPositionedStack(ps, fluids);
@@ -524,12 +544,18 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return match == null ? null : match.focusedPin();
     }
 
-    private record CardMatch(RecipeStep step, List<PinnedRecipeSpec.SlotInput> inputs) {
+    record CardMatch(RecipeStep step, List<PinnedRecipeSpec.SlotInput> inputs) {
         String focusedPin() { return PinnedRecipeSpec.encodeWithFocusedInputs(step, inputs); }
     }
 
     private static String selectPin(RecipeHandlerRef ref, String machineId, ItemKey target, ItemKey fallback,
                                     boolean lockMaterials) {
+        if (machineId.startsWith("unsupported:")) {
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("此炉型尚不支持自动合成", "Unsupported furnace"),
+                    RtsI18n.zhEn("没有对应的执行器，请选原版熔炉、GT 砖高炉或工业高炉的配方。",
+                            "No executor for this furnace. Choose a vanilla furnace or GT blast furnace card."), "warn");
+            return null;
+        }
         var match = matchCard(ref, machineId, target, fallback);
         if (match == null) {
             MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法使用这张配方", "Recipe unavailable"),
@@ -541,17 +567,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     RtsI18n.zhEn("可在合成树的“已停用的配方”中恢复。", "Restore it under Disabled recipes in the crafting tree."), "warn");
             return null;
         }
-        return lockMaterials ? match.focusedPin() : PinnedRecipeSpec.encodeIndexedChoice(match.step());
+        String pin = lockMaterials ? match.focusedPin() : PinnedRecipeSpec.encodeIndexedChoice(match.step());
+        if (pin == null) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法固定这组选材", "Cannot pin these inputs"),
+                RtsI18n.zhEn("请核对轮播原料和电路后重试。", "Check cycling ingredients and circuit settings."), "warn");
+        return pin;
     }
 
     private static CardMatch matchCard(RecipeHandlerRef ref, String machineId, ItemKey primaryTarget, ItemKey fallbackTarget) {
+        return matchCard(ref, machineId, primaryTarget, fallbackTarget, tryExtractGtRecipe(ref));
+    }
+
+    static CardMatch matchCard(RecipeHandlerRef ref, String machineId, ItemKey primaryTarget, ItemKey fallbackTarget,
+                               GTRecipe gt) {
         if (ref == null || ref.handler == null || primaryTarget == null || machineId == null || machineId.isEmpty()) return null;
         try {
             if (!RtsRecipeButtonHandler.recipeProduces(ref, primaryTarget)) return null;
-            GTRecipe gt = tryExtractGtRecipe(ref);
             if (gt != null && !gt.mEnabled) return null;
             int[] circuitHolder = new int[] { -1 };
-            List<PinnedRecipeSpec.SlotInput> slotInputs = extractCardSlotInputs(ref, machineId, circuitHolder);
+            List<PinnedRecipeSpec.SlotInput> slotInputs = extractCardSlotInputs(ref, machineId, circuitHolder, gt);
             List<RecipeStep> candidates = collectCandidatesForPin(primaryTarget, fallbackTarget, machineId);
             // 对照卡片的实际产量。同一种原料和机器在换包后可能只剩下另一条收率不同的配方。
             java.util.Set<Integer> yields = new java.util.HashSet<>();
@@ -584,19 +617,26 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 if (tank != null && (primaryTarget.isSmelteryFluid() || primaryTarget.isFluid())
                         && ItemKeyAdapter.MatchLogic.matchesKey(ItemKeyAdapter.fromFluid(tank), primaryTarget)) {
                     yields.add(tank.amount);
-                } else if (result != null) addMatchingYield(yields, result.item, primaryTarget);
+                } else if (result != null) {
+                    addMatchingYield(yields, result.item, primaryTarget);
+                    if ("vanilla:furnace".equals(machineId)) {
+                        ItemKey actual = ItemKeyAdapter.fromStack(result.item);
+                        candidates.removeIf(step -> !step.primaryOutput.equals(actual));
+                    }
+                }
             }
             if (!yields.isEmpty()) candidates.removeIf(step -> !yields.contains(step.primaryOutputCount));
             if (gt != null) {
                 // 一张 GT 卡可能在多个槽位给出同名产物。先定位原卡和收取槽，保留该槽的各组可选输入。
                 RecipeStep preferred = null;
                 for (RecipeStep step : candidates) {
-                    if (step.isProductOf(gt) && step.primaryOutput.equals(primaryTarget)
+                    if (step.isProductOf(gt) && (step.primaryOutput.equals(primaryTarget)
+                            || isBlast(machineId) && step.primaryOutput.equals(fallbackTarget))
                             && step.preferredOutputTo(preferred)) preferred = step;
                 }
                 if (preferred != null) {
                     RecipeStep output = preferred;
-                    candidates.removeIf(step -> !step.isProductOf(gt) || !step.primaryOutput.equals(primaryTarget)
+                    candidates.removeIf(step -> !step.isProductOf(gt) || !step.primaryOutput.equals(output.primaryOutput)
                             || step.primaryOutputSlotIndex != output.primaryOutputSlotIndex
                             || step.primaryOutputCount != output.primaryOutputCount || step.outputChance != output.outputChance);
                 }
@@ -605,6 +645,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
                 if (best != null) return new CardMatch(best, slotInputs);
+                // GT sometimes shows an extra heat/special slot. Only the exact underlying recipe
+                // may supply missing material slots. Never guess between different fuels or circuits.
+                if (gt != null && isBlast(machineId) && gt.mInputs != null) {
+                    var actual = new ArrayList<PinnedRecipeSpec.SlotInput>();
+                    for (var input : gt.mInputs) {
+                        if (input == null || isIntegratedCircuitStack(input)) continue;
+                        var key = ItemKeyAdapter.fromStack(input);
+                        if (key == null) return null;
+                        actual.add(PinnedRecipeSpec.SlotInput.single(key, Math.max(1, input.stackSize)));
+                    }
+                    if (gt.mFluidInputs != null) for (var fluid : gt.mFluidInputs) {
+                        if (fluid != null) actual.add(PinnedRecipeSpec.SlotInput.single(ItemKeyAdapter.fromFluid(fluid), fluid.amount));
+                    }
+                    if (actual.size() == slotInputs.size()) return null;
+                    best = PinnedRecipeSpec.findBestMatchingStep(candidates.stream().filter(step -> step.isProductOf(gt)).toList(),
+                            machineId, circuitHolder[0], actual);
+                    if (best != null) return new CardMatch(best, actual);
+                }
             }
         } catch (RuntimeException | LinkageError e) {
             com.gtnhrts.GtnhRtsMod.LOG.debug("Could not resolve NEI recipe card for {}", primaryTarget, e);
@@ -631,7 +689,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                                             String machineId) {
         List<RecipeStep> combined = new ArrayList<>();
         ItemKey[] probes = {primaryTarget,
-                ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget)
+                !primaryTarget.equals(fallbackTarget) && ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget)
                         && fallbackTarget.isSmelteryFluid() == primaryTarget.isSmelteryFluid() ? fallbackTarget : null};
         for (ItemKey probe : probes) {
             if (probe == null) continue;
@@ -642,9 +700,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             for (RecipeStep step : found) {
                 if (step != null && machineId.equals(step.machineId)) combined.add(step);
             }
-            if (!combined.isEmpty()) return combined;
+            if (!combined.isEmpty() && !isBlast(machineId) && !"vanilla:furnace".equals(machineId)) return combined;
         }
         return combined;
+    }
+
+    private static boolean isBlast(String machine) {
+        return "gt.recipe.blastfurnace".equals(machine) || "gt.recipe.primitiveblastfurnace".equals(machine);
     }
 
     private static boolean isIntegratedCircuitStack(ItemStack st) {
@@ -694,9 +756,9 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     private static List<PinnedRecipeSpec.SlotInput> extractCardSlotInputs(RecipeHandlerRef ref,
                                                                           String machineId,
-                                                                          int[] circuitOut) {
+                                                                          int[] circuitOut,
+                                                                          GTRecipe gtRecipe) {
         List<PinnedRecipeSpec.SlotInput> slots = new ArrayList<>();
-        GTRecipe gtRecipe = tryExtractGtRecipe(ref);
         boolean isTinkers = machineId != null && machineId.startsWith("tconstruct:");
         // 工作台配方实际消耗电路。只有机器上的电路才指定模式。
         boolean workbench = "vanilla:crafting_table".equals(machineId);
@@ -720,6 +782,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         }
 
         List<PositionedStack> ingStacks = ref.handler.getIngredientStacks(ref.recipeIndex);
+        if ("vanilla:furnace".equals(machineId)) {
+            // SmeltingPair has one consumed input. Its other stack is rotating fuel.
+            if (ingStacks == null || ingStacks.size() != 1) return List.of();
+            ItemKey input = ItemKeyAdapter.fromStack(ingStacks.get(0).item);
+            return input == null ? List.of() : List.of(PinnedRecipeSpec.SlotInput.single(input, 1));
+        }
         if (ingStacks != null) {
             for (PositionedStack ps : materialSlots(machineId, ingStacks, gtRecipe)) {
                 if (ps == null) continue;
@@ -854,7 +922,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 }
             }
         } else if (!workbench && circuitOut[0] < 0) {
-            List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+            List<PositionedStack> others = otherOutputs(ref);
             if (others != null) {
                 for (PositionedStack ps : others) {
                     if (ps == null || ps.items == null) continue;
@@ -1019,9 +1087,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         return null;
     }
 
+    private static List<PositionedStack> otherOutputs(RecipeHandlerRef ref) {
+        return ref.handler instanceof FurnaceRecipeHandler ? List.of() : ref.handler.getOtherStacks(ref.recipeIndex);
+    }
+
     public static String resolveMachineId(IRecipeHandler handler) {
         if (handler == null || isBlockRendererMultiblockHandler(handler)) return "";
-        if (handler instanceof FurnaceRecipeHandler) {
+        if (handler instanceof FurnaceRecipeHandler && !handler.getClass().getName().contains("BlastFurnace")) {
             return "vanilla:furnace";
         }
         if (handler instanceof ShapedRecipeHandler || handler instanceof ShapelessRecipeHandler) {

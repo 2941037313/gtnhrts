@@ -15,6 +15,43 @@ class LiquidWidgetsFocusTest {
         if (field.id.equals(ui.getFocusedInputId())) ui.compositionAnchor(field, 20, 20, 150, 16);
     }
 
+    @Test void clearButtonUsesHostBoundsAndCommitsExactlyOnce() {
+        show(search);
+        search.value = "donglican";
+        search.lastX = 112;
+        search.lastY = 48;
+        search.lastW = 160;
+        search.lastH = 22;
+        search.clearButtonVisible = true;
+        int[] changes = {0};
+        search.onChange = () -> changes[0]++;
+        assertFalse(search.containsClearButton(247, 59));
+        assertFalse(search.containsClearButton(272, 59));
+        assertTrue(ui.handleMouseClicked(260, 59, 0));
+        assertEquals("", search.value);
+        assertEquals(1, changes[0]);
+        search.value = "wire";
+        assertTrue(ui.handleMouseClicked(120, 59, 1));
+        assertEquals("", search.value);
+        assertEquals(2, changes[0]);
+        ui.releaseImeFocus();
+    }
+
+    @Test void backspaceAndSelectAllDeletionUseTheSameEditCallback() {
+        int[] changes = {0};
+        search.onChange = () -> changes[0]++;
+        for (String value : new String[]{"x", "donglican"}) {
+            search.value = value;
+            var state = new LiquidWidgets.TextEditPolicy.EditState(value, value.length(), false);
+            if (value.length() > 1) state = LiquidWidgets.TextEditPolicy.applyKey(
+                    state, 'a', LiquidWidgets.TextEditPolicy.KEY_A, true, 64);
+            search.commitEdit(LiquidWidgets.TextEditPolicy.applyKey(
+                    state, (char) 8, LiquidWidgets.TextEditPolicy.KEY_BACK, false, 64));
+            assertEquals("", search.value);
+        }
+        assertEquals(2, changes[0]);
+    }
+
     private void finishFrame() {
         ui.renderPopups(640, 480, 0, 0);
     }

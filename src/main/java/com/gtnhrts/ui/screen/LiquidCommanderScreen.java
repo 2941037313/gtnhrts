@@ -662,7 +662,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     /** NEI holds the original screen. Reuse its draft, viewport, selection and return location. */
     public void resumeRecipeChoice(ProductionQueue.QueueEntry order, ItemKey key) {
-        if (order == patternTree.entry()) patternTree.refresh();
+        if (order != null && order == patternTree.entry()) patternTree.refresh();
         else CraftingUiApi.get().requestQueuePreview();
         if (inTree()) recipes.focus(key);
         refreshView();
@@ -1568,6 +1568,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     pause ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, false,
                     () -> showToast(task.togglePauseOrStopFromHotkey())));
         }
+        var delivery = task.pendingDelivery(null);
+        if (delivery != null) entries.add(LiquidWidgets.MenuOption.action(zhEn("已手动收货，按当前库存继续",
+                "Collected manually, resume from stock"), Icon.CHECK, false, () -> confirmDelivery(delivery)));
         if (task.isAutoControlActive() || job != null && job.active)
             entries.add(LiquidWidgets.MenuOption.action(zhEn("停止所有任务", "Stop all tasks"), RtsIcons.Icon.STOP,
                     true, () -> showResult(RtsUiApi.get().stopAll(true))));
@@ -1876,6 +1879,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
             } else if (recovery.clearIfTargetMatches(mc, saved.target)) {
                 showToast(zhEn("已放弃进度，队列保持不变", "Progress discarded. Queue unchanged."));
             }
+            refreshView();
+        }));
+    }
+
+    void confirmDelivery(com.gtnhrts.production.execution.JobRecoveryManager.RecoverySnapshot saved) {
+        ui.closePopup();
+        confirm(new ActionConfirmation(zhEn("确认已手动收完产线产物？", "Confirm all line outputs collected?"),
+                saved.deliverySummary() + zhEn("。仅在全部收完且机器已停时确认。将按当前库存补缺，漏收可能重复投料。",
+                        ". Confirm only after collection and shutdown. Missing inputs may be produced again."),
+                zhEn("已收完，按当前库存继续", "Collected, resume from stock"), true, () -> {
+            if (!TaskManager.get().confirmManualDelivery(saved))
+                showToast(zhEn("状态已变或有操作待核对，请稍后重试", "Order changed or transfer pending. Check and retry."));
             refreshView();
         }));
     }
@@ -2334,9 +2349,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     void clearTerminalSearch() {
-        inCraftSearch.value = "";
-        inCraftSearch.syncCaret();
-        terminal.invalidate();
+        inCraftSearch.commitEdit(LiquidWidgets.TextEditPolicy.clear());
     }
 
     public boolean isPatternEditor() {
@@ -3022,7 +3035,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
 
         if (inventoryVisible && button == 0 && !ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy)
-                && inCraftSearch.contains(vmx, vmy)) terminal.clickSearch();
+                && inCraftSearch.contains(vmx, vmy) && !inCraftSearch.containsClearButton(vmx, vmy)) terminal.clickSearch();
         if (button == 3 || button == 4) {
             travel(button == 3 ? -1 : 1);
             return;

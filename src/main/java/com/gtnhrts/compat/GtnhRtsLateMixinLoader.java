@@ -49,6 +49,7 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
         }
         if (loadedMods.contains("NotEnoughItems")) {
             mixins.add("nei.MixinFavoriteRecipes");
+            mixins.add("nei.MixinRecipeWidget");
         }
         if (loadedMods.contains("IC2")) {
             mixins.add("ic2.MixinKeyboardClient");

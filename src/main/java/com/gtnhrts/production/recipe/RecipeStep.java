@@ -347,7 +347,8 @@ public final class RecipeStep {
     }
 
     RecipeStep withProductsOf(Object source, int variant, List<ItemKey> optional) {
-        if (!extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000)
+        if (!extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000
+                || "gt.recipe.blastfurnace".equals(machineId) || "gt.recipe.primitiveblastfurnace".equals(machineId))
             products = new Products(Objects.requireNonNull(source), variant, List.copyOf(optional));
         return this;
     }

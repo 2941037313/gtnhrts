@@ -60,7 +60,8 @@ public final class ProductionLineAction implements IExecutionStep {
     public enum Mode {
         CHECK_OUTPUTS,
         LOAD_ONLY,
-        COLLECT_OR_TOPUP
+        COLLECT_OR_TOPUP,
+        RECOVER_OUTPUT
     }
 
     private enum Phase {
@@ -125,7 +126,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     /** 每个声明的产物都要在首次投料前独立采样，并按本单完整投料批次收取。 */
     private boolean nextOutput(Minecraft mc) {
-        if (line.mode != ProductionLine.Mode.BLACK_BOX || run.outputBlockedByInventory) return false;
+        if (mode == Mode.RECOVER_OUTPUT || line.mode != ProductionLine.Mode.BLACK_BOX || run.outputBlockedByInventory) return false;
         while (extraIndex + 1 < stage.recipe.extraOutputs.size()) {
             extraIndex++;
             if (!checkingOutputs && remainingToHarvest() == 0) continue;
@@ -193,7 +194,7 @@ public final class ProductionLineAction implements IExecutionStep {
         this.stage = run.stage;
         this.line = line;
         // 首次开箱时暂停会留下已登记、但尚未完成输出核对的运行实例。
-        this.mode = run.needsOutputCheckBeforeDirectLoad() ? Mode.CHECK_OUTPUTS
+        this.mode = mode == Mode.RECOVER_OUTPUT ? mode : run.needsOutputCheckBeforeDirectLoad() ? Mode.CHECK_OUTPUTS
                 : !run.loadedOnce && (run.usesExternalInput() || line.mode == ProductionLine.Mode.BLACK_BOX)
                 ? Mode.LOAD_ONLY : mode;
     }
@@ -243,7 +244,7 @@ public final class ProductionLineAction implements IExecutionStep {
         if (activePortPos != null && !WorldStation.AE2_WIRELESS_POS.equals(activePortPos)) {
             return activePortPos;
         }
-        if (mode == Mode.COLLECT_OR_TOPUP || checkingOutputs || needsOutputBaseline()) {
+        if (mode == Mode.RECOVER_OUTPUT || mode == Mode.COLLECT_OR_TOPUP || checkingOutputs || needsOutputBaseline()) {
             for (ProductionLine.PortBinding pb : line.findOutputPortsFor(harvestItem())) {
                 if (!pb.isAe2()) return pb.pos;
             }
@@ -263,6 +264,11 @@ public final class ProductionLineAction implements IExecutionStep {
     @Override
     public Status tick(Minecraft mc) {
         StorageAccessConfig access = StorageAccessConfig.get();
+        if (mode == Mode.RECOVER_OUTPUT && (ProductionLineStore.get().getLine(line.id) != line
+                || !run.loadedOnce || run.baselineOutputSnapshot.isEmpty() || changedOutputHost(mc))) {
+            failureReason = RtsI18n.zhEn("产线或原始输出记录已变化", "Line or output baseline changed");
+            return Status.FAILED;
+        }
         if (!permittedPort(access)) {
             failureReason = "产线或端口已禁用 " + line.name + " @" + activePortPos;
             return Status.FAILED;
@@ -609,7 +615,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     // 从储物抽屉（Storage Drawer）执行零 GUI 左键直取收获！
                     Map<ItemKey, Integer> liveContents = StorageDrawerBridge.readContents(te);
                     if (checkingOutputs) {
-                        saveBaseline(countMatching(liveContents, harvestItem()));
+                        saveBaseline(mc, countMatching(liveContents, harvestItem()));
                         harvestPortIdx++;
                         return Status.RUNNING;
                     }
@@ -899,7 +905,7 @@ public final class ProductionLineAction implements IExecutionStep {
                             match = entry;
                     }
                     if (checkingOutputs) {
-                        saveBaseline(liveUnits);
+                        saveBaseline(mc, liveUnits);
                         phase = Phase.HARVEST_CLOSE;
                         return Status.RUNNING;
                     }
@@ -970,7 +976,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         failureReason = "产线输出箱尚未同步 @" + activePortPos;
                         return Status.FAILED;
                     }
-                    saveBaseline(countInOutputSlots(srcSlots, harvestItem()));
+                    saveBaseline(mc, countInOutputSlots(srcSlots, harvestItem()));
                     phase = Phase.HARVEST_CLOSE;
                     return Status.RUNNING;
                 }
@@ -1148,7 +1154,9 @@ public final class ProductionLineAction implements IExecutionStep {
         return java.util.Objects.equals(known, live) && (!recorded || java.util.Objects.equals(run.baselineChestPartners.get(pos), live));
     }
 
-    private void saveBaseline(int count) {
+    private void saveBaseline(Minecraft mc, int count) {
+        if (extraIndex < 0 && !WorldStation.isZeroWalkVirtualStorage(activePortPos))
+            run.baselineOutputHosts.put(activePortPos, portTile(mc));
         baseline().put(activePortPos, count);
         run.baselineChestPartners.put(activePortPos, StorageAccessConfig.get().chestPartner(activePortPos));
         com.gtnhrts.FailureLog.event("投料前核对输出口 @" + activePortPos + " 原有=" + count
@@ -1219,7 +1227,7 @@ public final class ProductionLineAction implements IExecutionStep {
         var fluid = reading.contents();
         int live = fluid != null && fluid.getFluid() != null && key.getFluidName().equalsIgnoreCase(fluid.getFluid().getName())
                 ? fluid.amount : 0;
-        if (checkingOutputs) saveBaseline(live);
+        if (checkingOutputs) saveBaseline(mc, live);
         else {
             tankLimit = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
                     line.mode, remainingToHarvest(), live, baseline().getOrDefault(activePortPos,0));
@@ -1416,7 +1424,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Status finishHarvestVisit(Minecraft mc) {
         // 若产线尚未收齐目标产量，且玩家背包里还带着该产线剩余的补料输入，立即顺手补投进去！
-        if ((!run.usesMachineIo() || run.usesExternalInput())
+        if (mode != Mode.RECOVER_OUTPUT && (!run.usesMachineIo() || run.usesExternalInput())
                 && !run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
                 && line.mode != ProductionLine.Mode.PASSIVE) {
             if (!buildFeedQueue(mc)) return Status.FAILED;
@@ -1537,6 +1545,12 @@ public final class ProductionLineAction implements IExecutionStep {
         if (sh != null) {
             sh.recordHarvested(harvestItem(), taken);
         }
+    }
+
+    private boolean changedOutputHost(Minecraft mc) {
+        if (activePortPos == null || WorldStation.isZeroWalkVirtualStorage(activePortPos)) return false;
+        var host = run.baselineOutputHosts.get(activePortPos);
+        return host == null || host.isInvalid() || host != portTile(mc);
     }
 
     private TileEntity portTile(Minecraft mc) {
@@ -1749,6 +1763,7 @@ public final class ProductionLineAction implements IExecutionStep {
             run.lineTankHosts.clear();
             run.baselineOutputSnapshot.clear();
             run.baselineChestPartners.clear();
+            run.baselineOutputHosts.clear();
         }
         if (hasPendingTransfer() && activePortPos != null)
             StationRegistry.get().invalidateStorageSnapshot(activePortPos);

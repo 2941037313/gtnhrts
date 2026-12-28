@@ -862,6 +862,41 @@ public final class TaskManager {
         return false;
     }
 
+    public JobRecoveryManager.RecoverySnapshot pendingDelivery(String id) {
+        var mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || activeJobIsForProjection
+                || pendingPlan != null || pendingResumeSnapshot != null || activeCleanupOrRecovery != null) return null;
+        var saved = id == null ? JobRecoveryManager.get().load(mc) : heldOrders.get(id);
+        if (saved == null && id != null) saved = JobRecoveryManager.get().loadForOrder(mc, id);
+        if (saved == null || !saved.awaitsDelivery()) return null;
+        if (activeJob != null && (!activeJob.isUserPaused() || activeOrder == null
+                || !saved.matchesOrder(activeOrder.entryId, activeOrder.target))) return null;
+        return saved;
+    }
+
+    /** The player certifies only the already-fed batches shown in the dialog. Never discard
+     * unrelated machines, liquid returns or an outstanding transfer to unlock an order. */
+    public boolean confirmManualDelivery(JobRecoveryManager.RecoverySnapshot saved) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (saved == null || saved != pendingDelivery(saved.entryId) || !canResumeOrder()
+                || ManualDelivery.live().awaiting() || mc.thePlayer.inventory.getItemStack() != null
+                || HeadlessContainerHelper.shouldYieldContainerActions(mc) || schedule.hasWorkers()
+                || ServerUtilitiesClaims.checkingStations() || !ServerUtilitiesClaims.blockedReason().isEmpty()) return false;
+        if (activeJob != null) {
+            if (!activeJob.lineTransfersSettled() || !checkpointJob().pendingDeliveries.equals(saved.pendingDeliveries))
+                return false;
+            activeJob.closeRecording(mc, "REPLANNED");
+            activeJob.cancel(mc);
+            activeJob = null;
+            NavigationEngine.get().cancel();
+        } else if (terminalBusy()) return false;
+        var updated = currentTotal(saved).deliveriesReceived();
+        runningQueue = updated.queueMode;
+        resetOrderRetries();
+        rememberOrder(mc, updated);
+        return beginRecovery(mc, updated);
+    }
+
     public boolean resumeInterruptedJob() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
@@ -909,6 +944,10 @@ public final class TaskManager {
     }
 
     private boolean refreshPausedOrder(Minecraft mc) {
+        // The output may have been collected while the live job was paused.
+        var saved = activeOrder == null ? null : pendingDelivery(activeOrder.entryId);
+        if (saved != null && saved.pendingDeliveries.stream().allMatch(d -> missingDelivery(mc, d) == 0)
+                && (confirmManualDelivery(saved) || activeJob == null)) return true;
         if (!activeJob.canRefreshPausedPlan()) return false;
         resetOrderRetries();
         retryFromInventory(mc);
@@ -945,6 +984,11 @@ public final class TaskManager {
                 ? snap.forEntry(owner.getCount(), snap.recipePins) : snap;
     }
 
+    private static int missingDelivery(Minecraft mc, JobRecoveryManager.Delivery delivery) {
+        return delivery.missing(JobRecoveryManager.countTargetInInventory(mc, delivery.item()),
+                pos -> ManualDelivery.permitted(mc, pos, delivery.item()));
+    }
+
     private boolean beginRecovery(Minecraft mc, JobRecoveryManager.RecoverySnapshot snap) {
         snap = currentTotal(snap);
         StorageAccessConfig.get().beginProductionRange(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
@@ -968,11 +1012,17 @@ public final class TaskManager {
             return false;
         }
         for (var delivery : snap.pendingDeliveries) {
-            int missing = delivery.missing(JobRecoveryManager.countTargetInInventory(mc, delivery.item()),
-                    pos -> ManualDelivery.permitted(mc, pos, delivery.item()));
+            int missing = missingDelivery(mc, delivery);
             if (missing <= 0) continue;
-            String msg = RtsI18n.zhEn("产线待收，可分批取入背包或存入可读写的普通箱子后继续 ",
-                    "Collect line output into your inventory or deposit batches in accessible chests before resuming ")
+            var run = ClickReceipts.live().unsettled() ? null : snap.nextPickup(mc, delivery, missing);
+            if (run != null) {
+                pendingResumeSnapshot = snap;
+                activeCleanupOrRecovery = MachineRecoveryHarvestAction.collectLine(run);
+                setNotice(RtsI18n.zhEn("按投料前记录续收 ", "Checking original output port · ") + delivery.line());
+                return true;
+            }
+            String msg = RtsI18n.zhEn("产线待收。取入背包或存入可核对的仓储，已收完可在总览确认收货。 ",
+                    "Collect into inventory or verified storage. If already collected, confirm in Overview. ")
                     + delivery.line() + " · " + delivery.item().displayName + " ×" + missing;
             if (activeJobIsForProjection) releaseCraftProjection(msg);
             else {
@@ -1321,7 +1371,7 @@ public final class TaskManager {
 
     void inspectionWindow(Minecraft mc, net.minecraft.inventory.Container window) {
         if (manualInspection()) activeChestIndex.playerOpened(mc, window);
-        ManualDelivery.live().opened(mc, window, window instanceof net.minecraft.inventory.ContainerChest
+        ManualDelivery.live().opened(mc, window, window != null
                 && !activeJobIsForProjection && (activeJob == null || activeJob.isPausedOrSuspended())
                 && activeCleanupOrRecovery == null && activeChestIndex == null
                 ? deliveryOrder(mc) : null);
@@ -2675,6 +2725,7 @@ public final class TaskManager {
             if (cst == IExecutionStep.Status.DONE || cst == IExecutionStep.Status.FAILED) {
                 JobRecoveryManager.RecoverySnapshot resumeSnap = pendingResumeSnapshot;
                 pendingResumeSnapshot = null;
+                boolean linePickup = activeCleanupOrRecovery.collectingLine();
                 String failure = activeCleanupOrRecovery.getFailureReason();
                 if (cst == IExecutionStep.Status.FAILED) activeCleanupOrRecovery.cancel(mc);
                 activeCleanupOrRecovery = null;
@@ -2690,7 +2741,8 @@ public final class TaskManager {
                     setNotice(msg);
                     sendChat(msg);
                 } else if (resumeSnap != null) {
-                    finishResumeAfterHarvest(mc, resumeSnap);
+                    if (linePickup) beginRecovery(mc, resumeSnap);
+                    else finishResumeAfterHarvest(mc, resumeSnap);
                 } else {
                     setNotice(RtsI18n.tr("gtnhrts.cleanup.done", "Container residual cleanup complete"));
                 }

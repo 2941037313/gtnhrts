@@ -71,6 +71,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private FluidBalance returningFluid;
     private boolean balanceChanged;
 
+    private ProductionLineAction pickup;
+
+    public static MachineRecoveryHarvestAction collectLine(com.gtnhrts.production.execution.ActiveMachineRun run) {
+        var recovery = new MachineRecoveryHarvestAction(List.of(), true);
+        recovery.pickup = new ProductionLineAction(run, run.boundLine, ProductionLineAction.Mode.RECOVER_OUTPUT);
+        return recovery;
+    }
+
+    public boolean collectingLine() { return pickup != null; }
+
     public MachineRecoveryHarvestAction withBalances(List<FluidBalance> values) {
         balances.addAll(values);
         for (var value : values) {
@@ -366,6 +376,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (pickup != null) return pickup.tick(mc);
         if (phase != Phase.NEXT_TARGET && currentPos != null && !canVisit(currentPos)) {
             return blocked("在途机器已受保护，停止回收", "Protected machine", currentPos);
         }
@@ -920,6 +931,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (pickup != null) return pickup.getStatusText();
         if (phase == Phase.RESTOCK) return restock != null ? restock.getStatusText() :
                 RtsI18n.zhEn("正在为回收补取空容器 @", "Fetching empty containers for recovery @") + currentPos;
         if (phase == Phase.OFFLOAD) {
@@ -932,11 +944,15 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public String getFailureReason() {
-        return failureReason;
+        return pickup == null ? failureReason : pickup.getFailureReason();
     }
 
     @Override
     public void cancel(Minecraft mc) {
+        if (pickup != null) {
+            pickup.cancel(mc);
+            return;
+        }
         if (restock != null) restock.cancel(mc);
         else if (deposit != null) deposit.cancel(mc);
         else if (walkAction != null) walkAction.cancel(mc);

@@ -66,14 +66,12 @@ final class FurnaceRecipeReader {
 
     static void collect(List<IndexedFurnace> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        int limit = Math.min(256, list.size());
-        if (list.size() > limit) InGameRecipeSource.reportLimit("furnace recipes", limit, list.size());
         int cookTicks = CutCornersFurnaceTiming.currentTicks();
-        for (IndexedFurnace entry : list.subList(0, limit)) {
+        for (IndexedFurnace entry : list) {
             ItemKey inKey = ItemKeyAdapter.fromStack(entry.input);
             ItemKey outKey = ItemKeyAdapter.fromStack(entry.output);
             if (inKey == null || outKey == null) continue;
-            List<ItemKey> oreAlts = expandFurnaceOreInputKeys(entry.input, entry.output);
+            List<ItemKey> oreAlts = expandFurnaceOreInputKeys(entry, inKey);
             if (oreAlts.isEmpty()) continue;
             IngredientSpec inSpec = IngredientSpec.consumedAny(oreAlts, 1, inKey.displayName);
 
@@ -101,9 +99,11 @@ final class FurnaceRecipeReader {
      * 为原版熔炉烧炼配方展开同材质矿辞等价原料（如 {@code dustIron} 同时兼容 GT 铁粉与 EIO 铁粉），
      * 并将原键与 {@code gregtech:} 官方统一变体排在前列。
      */
-    private static List<ItemKey> expandFurnaceOreInputKeys(ItemStack inStack, ItemStack expectedOutput) {
-        List<ItemKey> alts = new ArrayList<>();
-        addFurnaceInputIfMatching(inStack, expectedOutput, alts);
+    private static List<ItemKey> expandFurnaceOreInputKeys(IndexedFurnace entry, ItemKey input) {
+        ItemStack inStack = entry.input, expectedOutput = entry.output;
+        // index() already verified duplicate/wildcard precedence. Avoid rescanning the full smelting map per row.
+        List<ItemKey> alts = new ArrayList<>(entry.wildcardInputs);
+        if (inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) alts.add(input);
         if (alts.isEmpty()) return alts;
         try {
             int[] ids = OreDictionary.getOreIDs(inStack);

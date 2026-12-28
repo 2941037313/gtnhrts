@@ -183,16 +183,19 @@ class CommanderInteractionTest {
         assertEquals(9996, OrderMaterials.stepBatches(8000, 1, true, true, 4, 9999));
     }
 
-    @Test void neiFollowsTheActiveEditorAndRestoresItsOriginalQuery() {
+    @Test void neiFollowsTheActiveEditorAndKeepsExplicitClears() {
         var sync = new InventorySearch.Sync();
         assertEquals("铁锭", sync.update("", "铁锭", false).local());
         assertEquals("copper", sync.update("copper", "铁锭", true).remote());
         assertNull(sync.update("copper", "copper", false).remote());
         assertEquals("wire", sync.update("copper", "wire", false).local());
-        assertEquals("铁锭", sync.close());
-        assertNull(sync.close());
+        sync.edited("");
+        assertEquals("", sync.update("", "wire", false).remote());
+        assertEquals("", sync.update("", "", false).local());
+        sync.close();
+        assertEquals("", sync.update("", "", false).local());
         assertNull(sync.update("local", null, false).remote());
-        assertNull(sync.close());
+        sync.close();
     }
 
     @Test void networkSlotsStaySquareAndBackpackStaysNineAcross() {

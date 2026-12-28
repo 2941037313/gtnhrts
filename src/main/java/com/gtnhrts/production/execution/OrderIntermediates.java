@@ -11,14 +11,16 @@ import java.util.Properties;
 import java.util.function.IntPredicate;
 import java.util.function.ToIntFunction;
 
-/** “重新做”隔离开工前的库存。重排只放行这单已产出、目前仍在背包中的部分。 */
+/** “重新做”隔离开工前的库存。重排只放行本单已产出的背包增量和已核销的产线交付。 */
 record OrderIntermediates(Map<ItemKey, Balance> items) {
     private static final String PREFIX = "intermediate.";
     static final OrderIntermediates EMPTY = new OrderIntermediates(Map.of());
 
-    record Balance(int opening, int collected) {
+    record Balance(int opening, int collected, int delivered) {
+        Balance(int opening, int collected) { this(opening, collected, 0); }
+
         int available(int held) {
-            return Math.min(collected, Math.max(0, held - opening));
+            return add(Math.min(collected, Math.max(0, held - opening)), delivered);
         }
     }
 
@@ -57,9 +59,21 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
         var next = new LinkedHashMap<ItemKey, Balance>();
         items.forEach((item, old) -> {
             int held = inBag.applyAsInt(item);
-            int quantity = add(old.collected, produced.getOrDefault(item, 0));
+            int quantity = add(add(old.collected, old.delivered), produced.getOrDefault(item, 0));
             next.put(item, new Balance(old.opening, Math.min(quantity, Math.max(0, held - old.opening))));
         });
+        return items.equals(next) ? this : new OrderIntermediates(next);
+    }
+
+    // Only the next plan may use a confirmed line receipt outside the bag. The planner
+    // still caps this allowance by real accessible stock, and a checkpoint retires it.
+    OrderIntermediates delivered(List<JobRecoveryManager.Delivery> deliveries) {
+        if (items.isEmpty()) return this;
+        var next = new LinkedHashMap<>(items);
+        for (var delivery : deliveries) {
+            next.computeIfPresent(delivery.item(), (item, old) ->
+                    new Balance(old.opening, old.collected, add(old.delivered, delivery.quantity())));
+        }
         return items.equals(next) ? this : new OrderIntermediates(next);
     }
 
@@ -78,7 +92,10 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
     }
 
     void write(Properties p) {
-        items.forEach((key, value) -> p.setProperty(PREFIX + key.canonicalKey(), value.opening + "," + value.collected));
+        items.forEach((key, value) -> {
+            p.setProperty(PREFIX + key.canonicalKey(), value.opening + "," + value.collected);
+            if (value.delivered > 0) p.setProperty("delivered." + key.canonicalKey(), Integer.toString(value.delivered));
+        });
     }
 
     static OrderIntermediates read(Properties p) {
@@ -90,7 +107,8 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
             if (item == null || pair.length != 2) continue;
             int opening = Integer.parseInt(pair[0]);
             int collected = Integer.parseInt(pair[1]);
-            if (opening >= 0 && collected >= 0) items.put(item, new Balance(opening, collected));
+            int delivered = Integer.parseInt(p.getProperty("delivered." + item.canonicalKey(), "0"));
+            if (opening >= 0 && collected >= 0 && delivered >= 0) items.put(item, new Balance(opening, collected, delivered));
         }
         return items.isEmpty() ? EMPTY : new OrderIntermediates(items);
     }

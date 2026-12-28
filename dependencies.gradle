@@ -7,7 +7,9 @@ dependencies {
     compileOnly("com.github.GTNewHorizons:jabel-javac-plugin:1.0.2-GTNH") { transitive = false }
 
     // 编译和开发客户端共用同一组 GTNH 版本，以便在普通 runClient25 中测试矿脉预测。
-    devOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev") { transitive = false }
+    def nei = "com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev"
+    devOnlyNonPublishable(nei) { transitive = false }
+    testImplementation(nei) { transitive = false }
     devOnlyNonPublishable("com.github.GTNewHorizons:CodeChickenCore:1.4.22:dev") { transitive = false }
     def gt5 = "com.github.GTNewHorizons:GT5-Unofficial:5.09.54.265:dev"
     devOnlyNonPublishable(gt5) { transitive = false }

@@ -50,7 +50,11 @@ public enum TankContainerFill {
 
     /** GT 灌装槽按实际可注入量工作。不能靠需求值截断一次自动灌装。 */
     public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, boolean standaloneTank) {
-        if (standaloneTank || need <= 0 || fluid == null || fluid.amount <= 0
+        return standaloneTank ? 0 : bulkFillAmount(empty, fluid, need, filled -> true);
+    }
+
+    public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, Predicate<ItemStack> canCarry) {
+        if (need <= 0 || fluid == null || fluid.amount <= 0
                 || !ItemKeyAdapter.isBulkFluidCarrier(empty)) return 0;
         ItemStack sample = empty.copy();
         sample.stackSize = 1;
@@ -63,7 +67,7 @@ public enum TankContainerFill {
             int added = carrier.fill(sample, fluid.copy(), true);
             var after = carrier.getFluid(sample);
             if (added <= 0 || added > fluid.amount || after == null || !after.isFluidEqual(fluid)
-                    || after.amount != (long) prior + added) return 0;
+                    || after.amount != (long) prior + added || !canCarry.test(sample)) return 0;
             var drained = carrier.drain(sample, added, true);
             var rest = carrier.getFluid(sample);
             return drained != null && drained.amount == added && drained.isFluidEqual(fluid)

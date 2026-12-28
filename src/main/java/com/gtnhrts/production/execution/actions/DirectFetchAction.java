@@ -62,14 +62,18 @@ public final class DirectFetchAction implements IExecutionStep {
         return visit == null ? requested : visit.remainingUnits(target);
     }
 
+    private long received() {
+        return (long) requested - remaining() + (visit == null ? 0 : visit.directSurplus());
+    }
+
     boolean inventoryMatches(int before, int now) {
-        return (long) now - before == requested - remaining();
+        return (long) now - before == received();
     }
 
     public String progress() {
         int left = remaining();
         String unit = target.isFluid() ? " mB" : "";
-        return target.displayName + zhEn(" · 确认实收 ", " · Received ") + (requested - left) + unit
+        return target.displayName + zhEn(" · 确认实收 ", " · Received ") + received() + unit
                 + zhEn(" · 未取 ", " · Remaining ") + left + unit;
     }
 

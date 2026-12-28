@@ -549,6 +549,13 @@ public final class ProductionJob {
     }
 
     // 已投料的机器和冶炼炉必须继续原来的收料流程，不能再次派料。
+    boolean lineTransfersSettled() {
+        return !reviewBeforeRetry && cursorReturn == null && !pendingTransfer(activeStep)
+                && stepToResume == null && interruptedLoad == null && activeSmelteryMelts.isEmpty()
+                && runningStages.values().stream().noneMatch(run -> run.interruptedTransfer != null
+                        || run.outputDrainReceipt != null || run.drainSupply.pending());
+    }
+
     boolean canRefreshPausedPlan() {
         return userPaused && cursorReturn == null && !furnaceSuspended && activeSmelteryMelts.isEmpty()
                 && (reviewBeforeRetry || interruptedLoad != null || canYieldBeforeDispatch());
