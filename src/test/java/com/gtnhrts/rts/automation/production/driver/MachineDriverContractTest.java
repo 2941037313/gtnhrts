@@ -22,6 +22,7 @@ import com.gtnhrts.rts.autocore.production.dispatch.*;
 import com.gtnhrts.rts.automation.production.actions.*;
 import com.gtnhrts.rts.api.core.CancelToken;
 import com.gtnhrts.rts.api.core.TaskId;
+import com.gtnhrts.rts.api.blueprint.GridPos;
 import com.gtnhrts.rts.api.interact.InteractionPort;
 import com.gtnhrts.rts.api.nav.*;
 import com.gtnhrts.rts.api.recipe.*;
@@ -82,6 +83,8 @@ final class DriverFixture {
     Map<String, String> p066Configuration = Map.of();
     boolean useSiteDispatcher;
     boolean siteNoStations;
+    final Map<PlanStage, Ae2Request> ae2Drafts = new HashMap<>();
+    final Map<PlanStage, LpOrder> lpDrafts = new HashMap<>();
     final List<String> p066ControlCalls = new ArrayList<>();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
@@ -128,6 +131,12 @@ final class DriverFixture {
             DispatchPolicy policy = new DispatchPolicy(true, true, true, 2, true, DispatchBudget.standard(), false, Integer.MAX_VALUE);
             return Optional.of(new DispatchRequest(spec, stations, topology, heldClaims, policy, CancelToken.none(),
                     StageRequirements.none(), null, tick, null));
+        }
+        public Optional<Ae2Request> ae2Draft(PlanStage stage, ProductionOrder order, long tick) {
+            return Optional.ofNullable(ae2Drafts.get(stage));
+        }
+        public Optional<LpOrder> lpDraft(PlanStage stage, ProductionOrder order, long tick) {
+            return Optional.ofNullable(lpDrafts.get(stage));
         }
         public Optional<DriverMachinePort.SharedInputEvidence> sharedInputEvidence(PlanStage spec, String orderId, int stageIndex) {
             return Optional.ofNullable(sharedInputEvidence.get(spec));
@@ -323,6 +332,35 @@ final class P066Harness {
     }
 }
 
+final class RecordingAe2Port implements Ae2Port {
+    int submits, polls; boolean hidden;
+    Ae2Request current, draft;
+    public Ae2Request submit(Ae2Request value) {
+        submits++; if (submits == 1) { draft = value; current = copy(value, Ae2RequestState.SUBMITTED, 0); }
+        return current;
+    }
+    public Ae2Request poll(String requestId) { polls++; return hidden ? null : current; }
+    void set(Ae2RequestState state, int confirmed) { current = copy(current, state, confirmed); }
+    private static Ae2Request copy(Ae2Request value, Ae2RequestState state, int confirmed) {
+        return new Ae2Request(value.requestId(), value.orderId(), value.stageId(), value.continuationOf(), value.kind(),
+                value.gridIdentity(), value.terminalRef(), value.key(), value.requested(), confirmed, state,
+                value.submittedTick(), value.evidence());
+    }
+}
+final class RecordingLpPort implements LpPort {
+    int submits, polls; boolean hidden;
+    LpOrder current, draft;
+    public LpOrder submit(LpOrder value) {
+        submits++; if (submits == 1) { draft = value; current = copy(value, LpOrderState.SUBMITTED, value.remaining(), 1L); }
+        return current;
+    }
+    public LpOrder poll(String orderId) { polls++; return hidden ? null : current; }
+    void set(LpOrderState state, int remaining) { current = copy(current, state, remaining, current.lastConfirmedTick() + 1); }
+    private static LpOrder copy(LpOrder value, LpOrderState state, int remaining, long confirmedTick) {
+        return new LpOrder(value.orderId(), value.worldKey(), value.playerKey(), value.itemKey(), remaining,
+                value.tablePos(), state, value.createdAtTick(), confirmedTick, value.orderFileRef());
+    }
+}
 final class MachineDriverContractTest {
     @Test void planThenStagesAndMachineRunDriveToConfirmedCompletionThroughCallbacks() {
         DriverFixture f = new DriverFixture(); String id = "order-happy";
@@ -790,5 +828,83 @@ final class MachineDriverContractTest {
         assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-second")), f.evidence.toString());
         assertTrue(f.calls.stream().noneMatch("dispatch"::equals), "successful dispatch must come from real P078, not neutral stub");
         assertEquals(1, f.lifecycleCalls.stream().filter("completed:5"::equals).count());
+    }
+    @Test void ae2SubmitOncePollsReadOnlyAndCompletesOnlyAfterConfirmedNeverResubmits() {
+        DriverFixture f = new DriverFixture(); RecordingAe2Port fake = new RecordingAe2Port(); String id = "order-ae2";
+        Ae2Request draft = new Ae2Request("ae2-1", id, "stage-0", null, Ae2RequestKind.WITHDRAW_EXISTING,
+                "grid-a", "terminal-a", DriverFixture.STONE.canonical(), 5, 0, Ae2RequestState.DRAFT, 0L, "host-draft");
+        f.ae2Drafts.put(f.stage, draft);
+        f.wiring.withPorts(null, fake, null, null);
+        for (int i = 0; i < 16; i++) { f.clock++; f.tick(id); }
+        assertEquals(1, fake.submits);
+        assertTrue(fake.polls > 0);
+        assertEquals(Ae2RequestState.DRAFT, fake.draft.state());
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        fake.hidden = true; f.clock++; f.tick(id);
+        assertEquals(1, fake.submits, "unknown poll never resubmits");
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        fake.hidden = false;
+        fake.set(Ae2RequestState.PARTIAL, 2); f.clock++; f.tick(id);
+        assertEquals(1, fake.submits);
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "PARTIAL AE2 is not completion");
+        fake.set(Ae2RequestState.CONFIRMED, 5); f.clock++; f.tick(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        assertEquals(1, fake.submits);
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("ae2_submitted:ae2-1:SUBMITTED")), f.evidence.toString());
+        int polled = fake.polls; f.tick(id);
+        assertEquals(polled, fake.polls, "terminal order no longer polls");
+        assertTrue(f.evidence.stream().noneMatch(s -> s.toLowerCase().contains("cancel")), "only submit/poll API exists and is used");
+    }
+    @Test void lpOrderOncePartialConfirmedUnknownThenFulfilledAndStaleNeverResubmitsOrDeletes() {
+        GridPos table = new GridPos(0, 0, 0);
+        DriverFixture f = new DriverFixture(); RecordingLpPort fake = new RecordingLpPort(); String id = "order-lp";
+        LpOrder draft = new LpOrder("lp-1", "world", "player", DriverFixture.STONE.canonical(), 5, table,
+                LpOrderState.RECORDED, 0L, 0L, "orders/lp-1.order");
+        f.lpDrafts.put(f.stage, draft);
+        f.wiring.withPorts(null, null, fake, null);
+        for (int i = 0; i < 16; i++) { f.clock++; f.tick(id); }
+        assertEquals(1, fake.submits);
+        assertTrue(fake.polls > 0);
+        assertEquals("orders/lp-1.order", fake.draft.orderFileRef());
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        fake.hidden = true; f.clock++; f.tick(id);
+        assertEquals(1, fake.submits, "unknown LP poll never resubmits");
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state());
+        fake.hidden = false;
+        fake.set(LpOrderState.PARTIAL, 2); f.clock++; f.tick(id);
+        assertEquals(1, fake.submits);
+        assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "PARTIAL LP order is not FULFILLED");
+        assertTrue(f.evidence.stream().noneMatch(s -> s.toLowerCase().contains("delete") || s.toLowerCase().contains("cancel")));
+        fake.set(LpOrderState.FULFILLED, 0); f.clock++; f.tick(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        assertEquals(1, fake.submits);
+        f.lpDrafts.clear();
+        DriverFixture failed = new DriverFixture(); RecordingLpPort bad = new RecordingLpPort(); String bid = "order-lp-stale";
+        failed.lpDrafts.put(failed.stage, new LpOrder("lp-2", "world", "player", DriverFixture.STONE.canonical(), 5, table,
+                LpOrderState.RECORDED, 0L, 0L, "orders/lp-2.order"));
+        failed.wiring.withPorts(null, null, bad, null);
+        for (int i = 0; i < 16; i++) { failed.clock++; failed.tick(bid); }
+        bad.set(LpOrderState.STALE, 5); failed.clock++; failed.tick(bid);
+        assertEquals(OrderState.NEEDS_ATTENTION, failed.persisted(bid).state(), failed.evidence.toString());
+        assertEquals(1, bad.submits, "STALE/terminal LP order is never resubmitted or deleted");
+        assertTrue(failed.evidence.stream().anyMatch(s -> s.contains("lp_order_STALE")), failed.evidence.toString());
+        int polls = bad.polls; failed.tick(bid); assertEquals(polls, bad.polls, "attention terminal stops polling");
+    }
+    @Test void externalPortsMissingFailClosedBeforeDispatch() {
+        for (String kind : List.of("ae2", "lp")) {
+            DriverFixture f = new DriverFixture(); String id = "order-missing-" + kind;
+            if (kind.equals("ae2")) f.ae2Drafts.put(f.stage, new Ae2Request("ae2-x", id, "stage-0", null,
+                    Ae2RequestKind.CRAFT_REQUEST, "grid", "terminal", DriverFixture.STONE.canonical(), 1, 0,
+                    Ae2RequestState.DRAFT, 0L, "draft"));
+            else f.lpDrafts.put(f.stage, new LpOrder("lp-x", "world", "player", DriverFixture.STONE.canonical(), 1,
+                    new GridPos(0, 0, 0), LpOrderState.RECORDED, 0L, 0L, "orders/lp-x.order"));
+            driveP067(f, id);
+            assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+            assertTrue(f.evidence.stream().anyMatch(s -> kind.equals("ae2") ? s.contains("ae2_port_missing")
+                    : s.contains("lp_port_missing")), f.evidence.toString());
+            assertTrue(f.seen.isEmpty());
+            assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        }
     }
 }

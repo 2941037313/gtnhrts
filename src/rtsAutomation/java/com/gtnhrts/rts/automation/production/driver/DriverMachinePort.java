@@ -68,6 +68,10 @@ public interface DriverMachinePort extends MachineRunPort {
     /** Host supplies real P078 dispatcher snapshot/request; absent falls back to legacy neutral dispatch. */
     default Optional<DispatchRequest> siteDispatchRequest(PlanStage stage, StageRun slice, Set<String> busy,
             Map<String, Integer> stock, List<PortClaim> heldClaims, long tick) { return Optional.empty(); }
+    /** Host fresh AE2 draft for this stage; absent means no AE2 request is needed. */
+    default Optional<Ae2Request> ae2Draft(PlanStage stage, ProductionOrder order, long tick) { return Optional.empty(); }
+    /** Host fresh LP draft for this stage; absent means no LP order is needed. */
+    default Optional<LpOrder> lpDraft(PlanStage stage, ProductionOrder order, long tick) { return Optional.empty(); }
     /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
     default int batchQuantum(PlanStage stage) { return 1; }
     /** Host machine slot capacity in batch units; default all stage batches in one slice. */

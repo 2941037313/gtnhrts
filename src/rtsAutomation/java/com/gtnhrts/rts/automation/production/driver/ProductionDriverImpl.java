@@ -34,12 +34,16 @@ public final class ProductionDriverImpl implements ProductionDriver {
         final Map<Integer, Map<String, Long>> consumed = new LinkedHashMap<>();
         final Map<Integer, SharedInputMerger.Result> inputMerges = new LinkedHashMap<>();
         final Map<String, MachineActionResult> p066Collects = new LinkedHashMap<>();
+        final Map<Integer, Ae2Request> ae2Requests = new LinkedHashMap<>();
+        final Map<Integer, LpOrder> lpOrders = new LinkedHashMap<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
         Map<Integer, Map<String, Long>> txConsumed = new LinkedHashMap<>();
         Map<Integer, SharedInputMerger.Result> txInputMerges = new LinkedHashMap<>();
         Map<String, MachineActionResult> txP066Collects = new LinkedHashMap<>();
+        Map<Integer, Ae2Request> txAe2Requests = new LinkedHashMap<>();
+        Map<Integer, LpOrder> txLpOrders = new LinkedHashMap<>();
         Run(ProductionOrder order) { this.order = order; }
     }
     private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
@@ -78,6 +82,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.consumed.clear();
         run.inputMerges.clear();
         run.p066Collects.clear();
+        run.ae2Requests.clear();
+        run.lpOrders.clear();
         run.waitingSince = -1L;
     }
     private static Map<Integer, Map<String, Long>> copyConsumed(Map<Integer, Map<String, Long>> source) {
@@ -120,6 +126,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.txClaims = new LinkedHashMap<>(run.claims); run.txConsumed = copyConsumed(run.consumed);
         run.txInputMerges = new LinkedHashMap<>(run.inputMerges);
         run.txP066Collects = new LinkedHashMap<>(run.p066Collects);
+        run.txAe2Requests = new LinkedHashMap<>(run.ae2Requests);
+        run.txLpOrders = new LinkedHashMap<>(run.lpOrders);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -137,6 +145,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 run.consumed.clear(); run.consumed.putAll(copyConsumed(run.txConsumed));
                 run.inputMerges.clear(); run.inputMerges.putAll(run.txInputMerges);
                 run.p066Collects.clear(); run.p066Collects.putAll(run.txP066Collects);
+                run.ae2Requests.clear(); run.ae2Requests.putAll(run.txAe2Requests);
+                run.lpOrders.clear(); run.lpOrders.putAll(run.txLpOrders);
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -169,6 +179,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 false, run.plan.worldRevision() >= 0L);
         if (!gate.executable()) { attention(run, gate.code(), "plan_gate_" + gate.kind().name().toLowerCase(Locale.ROOT), true); return; }
         boolean changed = false;
+        if (!processExternalRequests(run, tick)) return;
         // Advance every active machine slice; slices of one stage run independently and aggregate once.
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
@@ -179,6 +190,14 @@ public final class ProductionDriverImpl implements ProductionDriver {
                     if (releaseClaimIfReady(run, i, stage, spec, tick)) { changed = true; continue; }
                     if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
                     continue;
+                }
+            }
+            if (stage.state() == StageState.RELEASING && !run.claims.containsKey(i)) {
+                SliceSet releasingSet = run.sliceSets.get(i);
+                if (releasingSet != null && releasingSet.allCompleted() && externalRequestsSatisfied(run, i)) {
+                    replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
+                            stage.assignedStation(), stage.deviation(), stage.machineRun(), stage.receipts(), stage.retryCount()));
+                    changed = true; continue;
                 }
             }
             if (stage.state() == StageState.PENDING) {
@@ -441,6 +460,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
     }
     private boolean releaseClaimIfReady(Run run, int index, StageRun stage, PlanStage spec, long tick) {
         StageClaim stageClaim = run.claims.get(index);
+        if (!externalRequestsSatisfied(run, index)) return false;
         if (stageClaim == null) return true;
         if (wiring.portScheduler == null) { attention(run, "RTS-EXEC-007", "shared_scheduler_missing", true); return false; }
         try {
@@ -543,6 +563,80 @@ public final class ProductionDriverImpl implements ProductionDriver {
         if (run.replans == 0 && priorState == OrderState.PLANNING && !wiring.lifecycle.opened(run.order.scope(), run.order.entryId(), run.order.orderId()))
             { attention(run, "RTS-EXEC-030", "order_binding_rejected", true); return false; }
         persist(run); return false;
+    }
+    private boolean externalRequestsSatisfied(Run run, int stageIndex) {
+        Ae2Request ae2 = run.ae2Requests.get(stageIndex);
+        if (ae2 != null && ae2.state() != Ae2RequestState.CONFIRMED) return false;
+        LpOrder lp = run.lpOrders.get(stageIndex);
+        return lp == null || lp.state() == LpOrderState.FULFILLED;
+    }
+    private boolean processExternalRequests(Run run, long tick) {
+        String orderId = run.order.orderId();
+        for (int i = 0; i < run.stages.size(); i++) {
+            StageRun stage = run.stages.get(i);
+            PlanStage spec = run.plan.stages().get(i);
+            if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED || stage.state() == StageState.DONE) continue;
+            if (!run.ae2Requests.containsKey(i)) {
+                Optional<Ae2Request> draft = wiring.machines.ae2Draft(spec, run.order, tick);
+                if (draft != null && draft.isPresent()) {
+                    if (wiring.ae2 == null) { attention(run, "RTS-EXEC-017", "ae2_port_missing", true); return false; }
+                    Ae2Request submitted;
+                    try { submitted = wiring.ae2.submit(draft.get()); }
+                    catch (RuntimeException failure) { attention(run, "RTS-EXEC-008", "ae2_submit_failed", true); return false; }
+                    if (submitted == null) { attention(run, "RTS-EXEC-008", "ae2_submit_no_result", true); return false; }
+                    run.ae2Requests.put(i, submitted);
+                    wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-017", "ae2_submitted:" + submitted.requestId() + ":" + submitted.state());
+                }
+            } else {
+                Ae2Request current = run.ae2Requests.get(i);
+                if (current.state() != Ae2RequestState.CONFIRMED && terminalAe2(current.state()) == false) {
+                    if (wiring.ae2 == null) { attention(run, "RTS-EXEC-017", "ae2_port_missing", true); return false; }
+                    Ae2Request polled;
+                    try { polled = wiring.ae2.poll(current.requestId()); }
+                    catch (RuntimeException failure) { attention(run, "RTS-EXEC-008", "ae2_poll_failed", true); return false; }
+                    if (polled != null) { run.ae2Requests.put(i, polled); current = polled; }
+                }
+                if (terminalAe2(current.state()) && current.state() != Ae2RequestState.CONFIRMED) {
+                    String code = switch (current.state()) {
+                        case PERMISSION_DENIED -> "RTS-EXEC-018";
+                        case STORAGE_UNAVAILABLE -> "RTS-EXEC-019";
+                        case WINDOW_INTERRUPTED -> "RTS-EXEC-020";
+                        case TIMEOUT -> "RTS-EXEC-021";
+                        default -> "RTS-EXEC-017";
+                    };
+                    attention(run, code, "ae2_request_" + current.state(), true); return false;
+                }
+            }
+            if (!run.lpOrders.containsKey(i)) {
+                Optional<LpOrder> draft = wiring.machines.lpDraft(spec, run.order, tick);
+                if (draft != null && draft.isPresent()) {
+                    if (wiring.lp == null) { attention(run, "RTS-EXEC-021", "lp_port_missing", true); return false; }
+                    LpOrder submitted;
+                    try { submitted = wiring.lp.submit(draft.get()); }
+                    catch (RuntimeException failure) { attention(run, "RTS-EXEC-008", "lp_submit_failed", true); return false; }
+                    if (submitted == null) { attention(run, "RTS-EXEC-008", "lp_submit_no_result", true); return false; }
+                    run.lpOrders.put(i, submitted);
+                    wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-021", "lp_submitted:" + submitted.orderId() + ":" + submitted.state() + ":remaining=" + submitted.remaining());
+                }
+            } else {
+                LpOrder current = run.lpOrders.get(i);
+                if (current.state() != LpOrderState.FULFILLED && current.state() != LpOrderState.TIMEOUT && current.state() != LpOrderState.STALE) {
+                    if (wiring.lp == null) { attention(run, "RTS-EXEC-021", "lp_port_missing", true); return false; }
+                    LpOrder polled;
+                    try { polled = wiring.lp.poll(current.orderId()); }
+                    catch (RuntimeException failure) { attention(run, "RTS-EXEC-008", "lp_poll_failed", true); return false; }
+                    if (polled != null) { run.lpOrders.put(i, polled); current = polled; }
+                }
+                if (current.state() == LpOrderState.TIMEOUT) { attention(run, "RTS-EXEC-022", "lp_order_TIMEOUT", true); return false; }
+                if (current.state() == LpOrderState.STALE) { attention(run, "RTS-EXEC-021", "lp_order_STALE", true); return false; }
+            }
+        }
+        return true;
+    }
+    private static boolean terminalAe2(Ae2RequestState state) {
+        return state == Ae2RequestState.CONFIRMED || state == Ae2RequestState.TIMEOUT
+                || state == Ae2RequestState.STORAGE_UNAVAILABLE || state == Ae2RequestState.PERMISSION_DENIED
+                || state == Ae2RequestState.WINDOW_INTERRUPTED || state == Ae2RequestState.FAILED;
     }
     private MachineRun advanceWithP066(Run run, int index, StageRun stage, PlanStage spec, MachineRun before, long tick) {
         MachineActionExecutor executor = wiring.machines.actionExecutor();
@@ -655,6 +749,10 @@ public final class ProductionDriverImpl implements ProductionDriver {
             StageRun updated;
             if (set.allCompleted()) {
                 if (stageClaim != null) {
+                    updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.RELEASING,
+                            stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
+                    replace(run, updated);
+                } else if (!externalRequestsSatisfied(run, stageIndex)) {
                     updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.RELEASING,
                             stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
                     replace(run, updated);
