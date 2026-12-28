@@ -1,0 +1,24 @@
+# P090 build task driver (UTF-8, no BOM).
+rts.architect.build.driver.title=Build task driver
+rts.architect.build.driver.progress.waiting_material=Waiting for build material
+rts.architect.build.driver.progress.dispatching=Dispatching the next build step
+rts.architect.build.driver.progress.awaiting_result=Waiting for the build instruction result
+rts.architect.build.driver.progress.step_done=Build step read-back accepted
+rts.architect.build.driver.progress.accepted=Build acceptance passed
+rts.architect.build.driver.progress.partial_replanned=Partial progress recorded; remaining work replanned
+rts.architect.build.driver.progress.retry_backoff=Waiting before retrying the build step
+rts.architect.build.driver.progress.resumed=Build driver resumed after re-reading the world
+rts.architect.build.driver.progress.waiting_world=Waiting for the world target to become readable
+rts.architect.build.driver.waiting.material=Waiting for material claims or production
+rts.architect.build.driver.waiting.retry=Waiting for the retry backoff
+rts.architect.build.driver.waiting.uncertain=Waiting for reconciliation of an uncertain instruction
+rts.architect.build.driver.waiting.chunk-unloaded=Waiting for the target chunk to load
+rts.architect.build.driver.failure.rts_bld_015=The build target dimension does not match
+rts.architect.build.driver.failure.rts_bld_016=The build target chunk is not loaded
+rts.architect.build.driver.failure.rts_bld_017=Protection denied the build target
+rts.architect.build.driver.failure.rts_bld_018=Protection status is unknown for the build target
+rts.architect.build.driver.failure.rts_bld_019=The build target is stale or its configuration differs
+rts.architect.build.driver.failure.rts_bld_032=The build target is blocked or read-back failed
+rts.architect.build.driver.failure.rts_bld_033=Build material is missing or production is blocked
+rts.architect.build.driver.failure.rts_bld_034=Build step retries are exhausted
+rts.architect.build.driver.failure.rts_bld_035=The build order or plan is stale or missing
