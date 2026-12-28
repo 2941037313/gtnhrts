@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib"
 import { DatabaseSync } from "node:sqlite"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
@@ -82,4 +83,77 @@ test("D1 errors do not echo the submitted content or database internals", async 
   const response = await submit(sample)
   assert.equal(response.status, 503)
   assert.deepEqual(await response.json(), {})
+})
+
+const gzip = gzipSync('{"actions":[]}')
+const archived = { ...sample, schema: 2, archive: gzip.toString("base64") }
+
+test("migration keeps old rows, accepts both formats and links only nonempty archives", async t => {
+  const { db, env, submit } = service(t)
+  db.exec("DROP VIEW recent_reports; DROP TABLE report_archives; CREATE VIEW recent_reports AS SELECT id FROM reports")
+  assert.equal((await submit(sample)).status, 201)
+  for (let i = 0; i < 2; i++) db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"))
+  for (const report of [{ ...sample, schema: 2 }, { ...archived, archive: "" }, archived]) {
+    assert.equal((await submit(report)).status, 201)
+  }
+  assert.deepEqual(db.prepare("SELECT 编号, 含生产记录 FROM recent_reports").all()
+    .map(r => [r.编号, r.含生产记录]), [[4, 1], [3, 0], [2, 0], [1, 0]])
+  const row = db.prepare("SELECT *, typeof(archive_gz) AS storage FROM report_archives").get()
+  assert.equal(row.storage, "blob")
+  assert.equal(row.byte_size, gzip.length)
+  assert.deepEqual(Buffer.from(row.archive_gz), gzip)
+  const health = await worker.fetch(new Request("https://test.invalid/health"), env)
+  assert.deepEqual(await health.json(), { schema: 2 })
+})
+
+test("enforce exact schema, canonical base64, GZIP magic and decoded byte limit", async t => {
+  const { db, submit } = service(t)
+  const boundary = Buffer.alloc(512 * 1024 + 1)
+  gzip.copy(boundary)
+  for (const archive of [true, 1, null, {}, [], "AQ==", "H4A=", "/4s=", "!!!!", "H4v=", " H4s=   ",
+    boundary.toString("base64")]) {
+    assert.equal((await submit({ ...archived, archive })).status, 400)
+  }
+  for (const bad of [{ ...archived, schema: 1 }, { ...archived, schema: 3 }, { ...archived, extra: 1 },
+    { ...sample, schema: 2, name: "x" }, { ...archived, events: "甲".repeat(11000), details: "乙".repeat(9000) }])
+    assert.equal((await submit(bad)).status, 400)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM reports").get().n, 0)
+  const response = await submit({ ...archived, archive: boundary.subarray(0, -1).toString("base64") })
+  assert.deepEqual(await response.json(), { id: 1 })
+  assert.equal(db.prepare("SELECT byte_size FROM report_archives").get().byte_size, 524288)
+})
+
+test("legacy 48 KiB and streamed body limits hold with or without declared lengths", async t => {
+  const { env } = service(t)
+  const send = (length, declared) => {
+    const json = JSON.stringify(sample)
+    const body = json + " ".repeat(length - Buffer.byteLength(json))
+    const headers = { "Content-Type": "application/json" }
+    if (declared) headers["Content-Length"] = String(length)
+    return worker.fetch(new Request("https://test.invalid/v1/reports", { method: "POST", body, headers }), env)
+  }
+  for (const declared of [true, false]) {
+    assert.equal((await send(49152, declared)).status, 201)
+    assert.equal((await send(49153, declared)).status, declared ? 413 : 400)
+    assert.equal((await send(750000, declared)).status, declared ? 413 : 400)
+  }
+})
+
+test("keep the last 500 archives across sparse report IDs and expire both tables independently", async t => {
+  const { db, env, submit } = service(t)
+  for (let i = 0; i < 501; i++) {
+    assert.equal((await submit(archived)).status, 201)
+    assert.equal((await submit(sample)).status, 201)
+  }
+  const count = table => db.prepare("SELECT count(*) AS n FROM " + table).get().n
+  assert.equal(count("reports"), 1002)
+  assert.equal(count("report_archives"), 500)
+  assert.equal(db.prepare("SELECT min(report_id) AS id FROM report_archives").get().id, 3)
+  db.exec("UPDATE report_archives SET received_utc=datetime('now','-31 days') WHERE report_id=3")
+  db.exec("UPDATE reports SET received_utc=datetime('now','-31 days') WHERE id=5")
+  await worker.scheduled({}, env)
+  assert.equal(count("reports"), 1001)
+  assert.equal(count("report_archives"), 498)
+  assert.equal(db.prepare("SELECT 含生产记录 FROM recent_reports WHERE 编号=3").get().含生产记录, 0)
+  assert.equal(db.prepare("SELECT 含生产记录 FROM recent_reports WHERE 编号=1001").get().含生产记录, 1)
 })

@@ -69,8 +69,8 @@ public final class RtsConfig {
     }
 
     public static String schedulingStrategy = SCHEDULER_HEURISTIC;
-    /** 是否启用生产记录器（默认关闭，减少对非开发用户的磁盘读写）。 */
-    public static boolean productionRecorderEnabled = false;
+    /** 是否记录生产计划和执行过程，默认开启。 */
+    public static boolean productionRecorderEnabled = true;
     /** 本地 OR-Tools HTTP 求解服务地址。 */
     public static String orToolsServerUrl = DEFAULT_ORTOOLS_SERVER_URL;
     public static boolean useAe2DirectPickBlock = true;
@@ -224,8 +224,8 @@ public final class RtsConfig {
         schedulingStrategy = normalizeSchedulingStrategy(cfg.getString("schedulingStrategy", "execution",
                 SCHEDULER_HEURISTIC,
                 "Active production scheduling strategy: HEURISTIC (default), CONSTRAINT (pure-Java planner), or ORTOOLS (local solver)."));
-        productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", false,
-                "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Default false.");
+        productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", true,
+                "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Keeps the last 20 runs. Default true.");
         String url = cfg.getString("orToolsServerUrl", "execution", DEFAULT_ORTOOLS_SERVER_URL,
                 "Localhost HTTP endpoint for the optional OR-Tools CP-SAT scheduling server.");
         orToolsServerUrl = (url == null || url.trim().isEmpty()) ? DEFAULT_ORTOOLS_SERVER_URL : url.trim();
@@ -235,7 +235,7 @@ public final class RtsConfig {
         cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
         cfg.get("execution", "schedulingStrategy", SCHEDULER_HEURISTIC)
                 .set(normalizeSchedulingStrategy(schedulingStrategy));
-        cfg.get("execution", "productionRecorderEnabled", false).set(productionRecorderEnabled);
+        cfg.get("execution", "productionRecorderEnabled", true).set(productionRecorderEnabled);
         cfg.get("execution", "orToolsServerUrl", DEFAULT_ORTOOLS_SERVER_URL)
                 .set(orToolsServerUrl != null && !orToolsServerUrl.trim().isEmpty()
                         ? orToolsServerUrl.trim() : DEFAULT_ORTOOLS_SERVER_URL);
@@ -375,7 +375,7 @@ public final class RtsConfig {
                     "Show real-time clock chip on Dynamic Island status page.");
             uiExpandedRail = cfg.getBoolean("uiExpandedRail", "ui", false, "Show page names in the navigation sidebar.");
             autoReportFailures = cfg.getBoolean("autoReportFailures", "diagnostics", true,
-                    "On automation failure, send task actions, in-game coordinates, inventory and machine slots to the mod maintainer. Toggle with the footer paper plane.");
+                    "On automation failure, send task actions, in-game coordinates, inventory and machine slots to the mod maintainer. Production failures may include the redacted plan and scheduling history. Toggle with the footer paper plane.");
             uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
                     "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
             uiShowBuilderNeiSidebars = cfg.getBoolean("uiShowBuilderNeiSidebars", "ui", false,

@@ -3,6 +3,7 @@ package com.gtnhrts;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParser;
+import com.gtnhrts.production.execution.ProductionRecorder.Archive;
 
 import javax.net.ssl.HttpsURLConnection;
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** Sends bounded, current-task diagnostics. Never opens a log file or reads game objects off-thread. */
@@ -27,13 +29,13 @@ final class FaultReports {
             "存仓卡顿", "存仓重复空转", "等待排液容器", "物品操作待核对", "无法确认光标来源", "点击异常",
             "寻路", "回收", "检查库存", "取物", "存仓", "装填", "管道连接", "拆除", "使用物品",
             "多方块建造", "投影建造", "区域拆除", "挖矿", "挖矿异常", "养蜂", "作物杂交");
-    private static final Pattern EXCLUDED = Pattern.compile(
+    static final Pattern EXCLUDED = Pattern.compile(
             "(?i)https?://|[/\\\\]{2}|[a-z]:\\\\|/(?:home|users|var|tmp|mnt|opt)/|"
             + "token|password|api[_ -]?key|secret|authorization|cookie|bearer\\s|sessionid|"
             + "server(?:ip|address)?\\s*[=:]|chat\\s*[=:]|\\bNBT\\b|\\{(?:[^}]*:)|"
             + "\\S{1,64}@\\S{1,150}\\.[a-z]{2,}\\b|(?:\\d{1,3}\\.){3}\\d{1,3}\\b|\\b[0-9a-f]{0,4}::[0-9a-f]+\\b|"
             + "(?:[0-9a-f]{1,4}:){3,}|\\.(?:net|com|org|cn|io|cc|gg|xyz|me|dev|top|local)\\b");
-    private static final Pattern IDENTIFIER = Pattern.compile(
+    static final Pattern IDENTIFIER = Pattern.compile(
             "(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}");
     private static final Pattern FRAME = Pattern.compile("\\s*at com\\.gtnhrts\\.[\\w$<>.]+\\([\\w$.]+(?::\\d+)?\\)");
     private static final Pattern SLOT = Pattern.compile(
@@ -83,7 +85,11 @@ final class FaultReports {
 
     long lastReport() { return lastReport; }
 
-    synchronized void fault(BlackBox.Fault fault, String player, String gtVersion) {
+    void fault(BlackBox.Fault fault, String player, String gtVersion) {
+        fault(fault, player, gtVersion, () -> null);
+    }
+
+    synchronized void fault(BlackBox.Fault fault, String player, String gtVersion, Supplier<Archive> source) {
         if (!enabled || !TYPES.contains(fault.type())) return;
         long now = clock.getAsLong();
         while (!recent.isEmpty() && now - recent.peekFirst() >= 60_000) recent.removeFirst();
@@ -93,12 +99,14 @@ final class FaultReports {
         if (seen.putIfAbsent(key, now) != null) return;
         recent.addLast(now);
         String events = String.join("\n", actions);
+        // Resolve the job now. Only detached values cross the executor boundary.
+        Archive archive = capture(source);
         long active = generation;
         worker.execute(() -> {
             if (active != generation) return;
             long result;
             try {
-                byte[] body = encode(fault, player, gtVersion, events);
+                byte[] body = encode(fault, player, gtVersion, events, archive);
                 if (active != generation) return;
                 result = sender.send(body);
             } catch (RuntimeException | IOException | LinkageError ignored) {
@@ -109,6 +117,14 @@ final class FaultReports {
                 if (active == generation) lastReport = result;
             }
         });
+    }
+
+    private static Archive capture(Supplier<Archive> source) {
+        try {
+            return source.get();
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
     }
 
     private static String head(String text, int limit) {
@@ -132,6 +148,10 @@ final class FaultReports {
     }
 
     static byte[] encode(BlackBox.Fault f, String player, String gtVersion, String events) {
+        return encode(f, player, gtVersion, events, null);
+    }
+
+    static byte[] encode(BlackBox.Fault f, String player, String gtVersion, String events, Archive archive) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("schema", 1);
         data.put("version", head(Tags.VERSION, 64));
@@ -165,6 +185,18 @@ final class FaultReports {
             body = JSON.toJson(data).getBytes(StandardCharsets.UTF_8);
         }
         if (body.length > MAX_BYTES) throw new IllegalArgumentException("Report too large");
+        if (archive != null) {
+            try {
+                String encoded = ReportArchive.encode(archive, player);
+                if (encoded != null) {
+                    data.put("schema", 2);
+                    data.put("archive", encoded);
+                    return JSON.toJson(data).getBytes(StandardCharsets.UTF_8);
+                }
+            } catch (IOException | RuntimeException | LinkageError ignored) {
+                // The already encoded schema 1 report remains deliverable.
+            }
+        }
         return body;
     }
 

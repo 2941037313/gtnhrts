@@ -41,7 +41,11 @@ public final class FailureLog {
     }
 
     public static boolean productionEnabled() {
-        return sink != null && RtsConfig.productionRecorderEnabled
+        return sink != null && recorderConfigured();
+    }
+
+    static boolean recorderConfigured() {
+        return RtsConfig.productionRecorderEnabled
                 && !Boolean.getBoolean("gtnhrts.disableProductionRecorder");
     }
 
@@ -83,8 +87,8 @@ public final class FailureLog {
         if (gt != null) gregtech = gt.getVersion();
         if (!RtsConfig.autoReportFailures) return;
         mc.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText(RtsI18n.zhEn(
-                "[GTNH RTS] 自动报错已开启。故障时向模组维护者发送本单操作、游戏坐标、背包和机器槽位。点主面板底栏纸飞机可关闭。",
-                "[GTNH RTS] Automatic error reports are on. Failures send task actions, game coordinates, inventory and machine slots to the maintainer. Click the paper plane in the footer to turn this off.")));
+                "[GTNH RTS] 自动报错已开启。故障时向模组维护者发送本单操作、游戏坐标、背包和机器槽位。生产故障还会附上脱敏后的本次生产计划与调度记录。点主面板底栏纸飞机可关闭。",
+                "[GTNH RTS] Automatic error reports are on. Failures send task actions, game coordinates, inventory and machine slots to the maintainer. Production failures also include the current plan and scheduling history with identifiers redacted. Click the paper plane in the footer to turn this off.")));
         reports.enable(true);
     }
 
@@ -174,7 +178,8 @@ public final class FailureLog {
                     describe(details), describe(() -> snapshot(mc)));
             sink.fault(fault);
             if (player != null && RtsConfig.autoReportFailures)
-                reports.fault(fault, player.getCommandSenderName(), gregtech);
+                reports.fault(fault, player.getCommandSenderName(), gregtech,
+                        () -> productionEnabled() ? TaskManager.get().productionArchive(type) : null);
         } catch (RuntimeException | LinkageError failure) {
             if (!warned) {
                 warned = true;

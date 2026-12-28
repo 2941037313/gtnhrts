@@ -107,6 +107,95 @@ class BlackBoxTest {
         assertEquals(2, new JsonParser().parse(lines.get(1)).getAsJsonObject().get("sequence").getAsLong());
     }
 
+    private static ProductionRecorder.Event open(UUID order, UUID run) {
+        return new ProductionRecorder.Event(order, run, 1, 10, 20, 30, 40, 0, 1, 0,
+                ProductionRecorder.File.METADATA, "OPEN", Map.of("target", "stone"), 0);
+    }
+
+    @Test void productionRotationKeepsTwentyRunsAcrossOrdersAndLeavesUnrelatedFilesAlone() throws Exception {
+        var warnings = new ArrayList<String>();
+        Path root = dir.resolve("production");
+        var first = open(UUID.randomUUID(), UUID.randomUUID());
+        var second = open(UUID.randomUUID(), UUID.randomUUID());
+        var third = open(UUID.randomUUID(), UUID.randomUUID());
+        Path oldest = root.resolve(first.order().toString()).resolve(first.run().toString());
+        Path next = root.resolve(second.order().toString()).resolve(second.run().toString());
+        Path linked = root.resolve(third.order().toString()).resolve(third.run().toString());
+        try (var box = new BlackBox(dir, 32, warnings::add)) {
+            for (var event : List.of(first, second, third)) assertTrue(box.production(event));
+        }
+        for (var file : ProductionRecorder.File.values()) {
+            if (file == ProductionRecorder.File.METADATA) continue;
+            Path path = oldest.resolve(file.path(5));
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, "generated");
+        }
+        Path other = Files.createDirectories(root.resolve(UUID.randomUUID().toString()).resolve(UUID.randomUUID().toString()));
+        Files.writeString(other.resolve("metadata.json"), "user metadata");
+        Files.writeString(other.resolve("actions.jsonl"), "user actions");
+        Files.writeString(oldest.resolve("notes.txt"), "notes");
+        Files.writeString(oldest.resolve("checkpoints/mine.json.gz"), "mine");
+        Files.createDirectory(oldest.resolve("extra"));
+        Files.createDirectory(linked.resolve("summary.json"));
+        for (Path run : List.of(oldest, next, linked, other))
+            Files.setLastModifiedTime(run.resolve("metadata.json"), java.nio.file.attribute.FileTime.fromMillis(1000));
+
+        Path outside = Files.createDirectory(dir.resolve("outside"));
+        Files.writeString(outside.resolve("7.json.gz"), "untouched");
+        Path link = linked.resolve("checkpoints");
+        try {
+            Files.createSymbolicLink(link, outside);
+        } catch (java.nio.file.FileSystemException denied) {
+            // Windows without the symlink privilege still supports directory junctions.
+            if (!System.getProperty("os.name").startsWith("Windows")) throw denied;
+            assertEquals(0, new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    link.toString(), outside.toString()).start().waitFor());
+        }
+        try {
+            UUID sharedOrder = UUID.randomUUID();
+            try (var box = new BlackBox(dir, 32, warnings::add)) {
+                for (int i = 0; i < 20; i++) assertTrue(box.production(open(sharedOrder, UUID.randomUUID())));
+            }
+            assertTrue(warnings.isEmpty(), warnings.toString());
+            try (var runs = Files.list(root.resolve(sharedOrder.toString()))) {
+                assertEquals(20, runs.count());
+            }
+            assertFalse(Files.exists(next.getParent()));
+            for (var file : ProductionRecorder.File.values()) assertFalse(Files.exists(oldest.resolve(file.path(5))));
+            assertTrue(Files.isDirectory(oldest.resolve("extra")));
+            assertTrue(Files.isDirectory(linked.resolve("summary.json")));
+            assertFalse(Files.exists(linked.resolve("metadata.json")));
+            assertEquals("notes", Files.readString(oldest.resolve("notes.txt")));
+            assertEquals("mine", Files.readString(oldest.resolve("checkpoints/mine.json.gz")));
+            assertEquals("user actions", Files.readString(other.resolve("actions.jsonl")));
+            assertEquals("untouched", Files.readString(outside.resolve("7.json.gz")));
+            assertTrue(Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        } finally {
+            Files.deleteIfExists(link);
+        }
+    }
+
+    @Test void recorderOptOutAndStartupOverrideAreIndependent() {
+        String property = "gtnhrts.disableProductionRecorder";
+        String old = System.getProperty(property);
+        boolean saved = RtsConfig.productionRecorderEnabled;
+        try {
+            System.clearProperty(property);
+            RtsConfig.productionRecorderEnabled = true;
+            assertTrue(FailureLog.recorderConfigured());
+            System.setProperty(property, "true");
+            assertFalse(FailureLog.recorderConfigured());
+            System.setProperty(property, "false");
+            assertTrue(FailureLog.recorderConfigured());
+            RtsConfig.productionRecorderEnabled = false;
+            assertFalse(FailureLog.recorderConfigured());
+        } finally {
+            if (old == null) System.clearProperty(property);
+            else System.setProperty(property, old);
+            RtsConfig.productionRecorderEnabled = saved;
+        }
+    }
+
     @Test void storageFailureWarnsWithoutThrowingOnGameThread() throws Exception {
         var warnings = new ArrayList<String>();
         try (var box = new BlackBox(Files.createFile(dir.resolve("blocked")), 8, warnings::add)) {

@@ -5,18 +5,25 @@ import com.google.gson.GsonBuilder;
 import com.gtnhrts.production.execution.ProductionRecorder;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Flow-style local world and task timelines. Only values cross the writer boundary. */
 final class BlackBox implements AutoCloseable {
@@ -118,17 +125,110 @@ final class BlackBox implements AutoCloseable {
     }
 
     private void writeProduction(ProductionRecorder.Event event) throws IOException {
-        Path dir = root.resolve("production").resolve(event.order().toString()).resolve(event.run().toString());
-        Path path = dir.resolve(event.file().path(event.sequence()));
-        if (path.toString().endsWith(".jsonl")) {
-            append(path, JSON.toJson(event));
+        Files.createDirectories(root);
+        if (!plainDirectory(root)) throw new IOException("Unsafe diagnostics directory");
+        Path production = directory(root, "production");
+        Path order = production.resolve(event.order().toString());
+        Path dir = order.resolve(event.run().toString());
+        if (event.file() == ProductionRecorder.File.METADATA) {
+            directory(production, event.order().toString());
+            directory(order, event.run().toString());
+        } else if (!plainDirectory(order) || !plainDirectory(dir)
+                || !Files.isRegularFile(dir.resolve("metadata.json"), NOFOLLOW_LINKS)) {
+            // A parked order may resume after its run has rotated out. Never recreate an orphan.
             return;
         }
-        Files.createDirectories(path.getParent());
-        try (var stream = Files.newOutputStream(path);
+        if (event.file() == ProductionRecorder.File.CHECKPOINT) directory(dir, "checkpoints");
+        Path path = dir.resolve(event.file().path(event.sequence()));
+        if (path.toString().endsWith(".jsonl")) {
+            Files.writeString(path, JSON.toJson(event) + "\n", StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND, NOFOLLOW_LINKS);
+            return;
+        }
+        try (var stream = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW, NOFOLLOW_LINKS);
              var writer = new java.io.OutputStreamWriter(path.toString().endsWith(".gz")
                      ? new GZIPOutputStream(stream) : stream, StandardCharsets.UTF_8)) {
             JSON.toJson(event, writer);
+        }
+        if (event.file() == ProductionRecorder.File.METADATA) pruneProduction(production, dir);
+    }
+
+    private static Path directory(Path parent, String name) throws IOException {
+        Path path = parent.resolve(name);
+        if (Files.notExists(path, NOFOLLOW_LINKS)) Files.createDirectory(path);
+        if (!plainDirectory(path)) throw new IOException("Unsafe production directory");
+        return path;
+    }
+
+    private static boolean plainDirectory(Path path) throws IOException {
+        if (!Files.isDirectory(path, NOFOLLOW_LINKS)) return false;
+        // Windows junctions may be reported as both directories and reparse points.
+        return !Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS).isOther();
+    }
+
+    private static final Pattern UUID_NAME = Pattern.compile("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}");
+    private record Run(Path dir, FileTime opened) {}
+
+    private static boolean generatedDirectory(Path path) throws IOException {
+        return UUID_NAME.matcher(path.getFileName().toString()).matches() && plainDirectory(path);
+    }
+
+    private static void pruneProduction(Path production, Path current) throws IOException {
+        var previous = new ArrayList<Run>();
+        try (var orders = Files.list(production)) {
+            for (Path order : orders.toList()) {
+                if (!generatedDirectory(order)) continue;
+                try (var runs = Files.list(order)) {
+                    for (Path run : runs.toList()) {
+                        if (run.equals(current) || !generatedDirectory(run)) continue;
+                        Path marker = run.resolve("metadata.json");
+                        if (isProductionMarker(marker, order, run))
+                            previous.add(new Run(run, Files.getLastModifiedTime(marker, NOFOLLOW_LINKS)));
+                    }
+                }
+            }
+        }
+        previous.sort(Comparator.comparing(Run::opened).reversed());
+        for (int i = 19; i < previous.size(); i++) {
+            Path run = previous.get(i).dir();
+            if (!plainDirectory(run.getParent()) || !plainDirectory(run)) continue;
+            Path checkpoints = run.resolve("checkpoints");
+            if (plainDirectory(checkpoints)) {
+                try (var files = Files.list(checkpoints)) {
+                    for (Path file : files.toList()) {
+                        if (file.getFileName().toString().matches("[0-9]+[.]json[.]gz")) removeFile(file);
+                    }
+                }
+                removeEmpty(checkpoints);
+            }
+            for (var file : ProductionRecorder.File.values()) {
+                if (file != ProductionRecorder.File.CHECKPOINT && file != ProductionRecorder.File.METADATA)
+                    removeFile(run.resolve(file.path(0)));
+            }
+            removeFile(run.resolve("metadata.json"));
+            removeEmpty(run);
+            removeEmpty(run.getParent());
+        }
+    }
+
+    private static boolean isProductionMarker(Path marker, Path order, Path run) throws IOException {
+        if (!Files.isRegularFile(marker, NOFOLLOW_LINKS)) return false;
+        // The writer starts every metadata event with its two UUIDs. Ignore unrelated UUID folders.
+        String prefix = "{\"order\":\"" + order.getFileName() + "\",\"run\":\"" + run.getFileName() + "\"";
+        try (var input = Files.newInputStream(marker, NOFOLLOW_LINKS)) {
+            return prefix.equals(new String(input.readNBytes(prefix.length()), StandardCharsets.US_ASCII));
+        }
+    }
+
+    private static void removeFile(Path path) throws IOException {
+        if (Files.isRegularFile(path, NOFOLLOW_LINKS)) Files.deleteIfExists(path);
+    }
+
+    private static void removeEmpty(Path path) throws IOException {
+        try {
+            if (plainDirectory(path)) Files.deleteIfExists(path);
+        } catch (DirectoryNotEmptyException keepUserFiles) {
+            // A foreign file, link or another run still belongs here.
         }
     }
 

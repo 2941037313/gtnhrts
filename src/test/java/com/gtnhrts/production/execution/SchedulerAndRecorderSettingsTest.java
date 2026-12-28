@@ -27,7 +27,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 验证“调度策略三档切换（启发式/约束规划/OR-Tools）”、“生产记录器默认关闭与持久化”
+ * 验证“调度策略三档切换（启发式/约束规划/OR-Tools）”、“生产记录器默认开启与持久化”
  * 以及 {@link OrToolsJobScheduler} 的本地 HTTP 联调与断联自动回退。
  */
 class SchedulerAndRecorderSettingsTest {
@@ -47,7 +47,7 @@ class SchedulerAndRecorderSettingsTest {
     }
 
     @Test
-    void defaultsAreHeuristicAndRecorderOffAndPersistAcrossReload() {
+    void defaultsAreHeuristicAndRecorderOnAndPersistAcrossReload() {
         String prevCarrier = RtsConfig.preferredFluidContainer;
         String prevStrategy = RtsConfig.schedulingStrategy;
         boolean prevRecorder = RtsConfig.productionRecorderEnabled;
@@ -61,21 +61,21 @@ class SchedulerAndRecorderSettingsTest {
             assertEquals(SettingsSectionId.CRAFT, SettingsId.PREFERRED_FLUID_CONTAINER.section);
             RtsConfig.preferredFluidContainer = "gregtech:gt.blockmachines@120";
             assertEquals(RtsConfig.SCHEDULER_HEURISTIC, RtsConfig.schedulingStrategy, "默认调度策略应保持原版启发式");
-            assertFalse(RtsConfig.productionRecorderEnabled, "默认应关闭生产记录器以减少非开发场景磁盘读写");
+            assertTrue(RtsConfig.productionRecorderEnabled);
             assertInstanceOf(HeuristicJobScheduler.class, ProductionJob.createConfiguredScheduler());
 
-            // 切换到约束规划并开启生产记录器，验证写入与重读持久化
+            // 切换到约束规划并关闭生产记录器，验证写入与重读持久化
             RtsConfig.schedulingStrategy = RtsConfig.SCHEDULER_CONSTRAINT;
-            RtsConfig.productionRecorderEnabled = true;
+            RtsConfig.productionRecorderEnabled = false;
             RtsConfig.writeSchedulingAndRecorderConfig(cfg);
 
             RtsConfig.schedulingStrategy = RtsConfig.SCHEDULER_HEURISTIC;
             RtsConfig.preferredFluidContainer = "AUTO";
-            RtsConfig.productionRecorderEnabled = false;
+            RtsConfig.productionRecorderEnabled = true;
             RtsConfig.readSchedulingAndRecorderConfig(cfg);
             assertEquals("gregtech:gt.blockmachines@120", RtsConfig.preferredFluidContainer);
             assertEquals(RtsConfig.SCHEDULER_CONSTRAINT, RtsConfig.schedulingStrategy);
-            assertTrue(RtsConfig.productionRecorderEnabled);
+            assertFalse(RtsConfig.productionRecorderEnabled);
             assertInstanceOf(ConstraintSpacePlanner.class, ProductionJob.createConfiguredScheduler());
 
             // 切换到 OR-Tools 并自定义本机端口

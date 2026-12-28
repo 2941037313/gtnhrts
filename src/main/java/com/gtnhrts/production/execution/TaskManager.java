@@ -601,6 +601,18 @@ public final class TaskManager {
         return INSTANCE;
     }
 
+    /** Called on the client thread, including after tick() has closed a failed recording. */
+    public ProductionRecorder.Archive productionArchive(String type) {
+        var scoped = ProductionRecorder.currentArchive();
+        if (scoped != null) return scoped;
+        if (activeJob == null) return null;
+        return switch (type) {
+            case "合成执行", "合成异常", "合成连续重试", "合成暂停", "存仓卡顿", "存仓重复空转",
+                    "等待排液容器", "物品操作待核对", "无法确认光标来源", "点击异常" -> activeJob.productionArchive();
+            default -> null;
+        };
+    }
+
     public ProductionJob getActiveJob() {
         return activeJob;
     }

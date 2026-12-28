@@ -10,6 +10,7 @@ import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +44,21 @@ public final class ProductionRecorder {
 
     // Helpers shared with manual operations must never log unrelated clicks or a different job.
     private static final ThreadLocal<ProductionRecorder> ACTIVE = new ThreadLocal<>();
+    // All retained payloads are immutable ProductionSnapshot values. No global "last job":
+    // several orders can alternate on the same client thread.
+    public record Archive(Event metadata, Event plan, Event initialState, Event state, Event summary,
+                          Map<String, Event> reservations, List<Event> decisions, List<Event> actions,
+                          List<Event> transfers, List<Event> machines) {}
+
+    private final History history = new History();
+
+    static Archive currentArchive() {
+        var recorder = ACTIVE.get();
+        return recorder == null ? null : recorder.archive();
+    }
+
+    Archive archive() { return history.snapshot(); }
+
     private final UUID order, run = UUID.randomUUID();
     private final long start = System.nanoTime();
     private final Predicate<Event> sink;
@@ -97,6 +113,7 @@ public final class ProductionRecorder {
     private void send(File file, String kind, Object data) {
         Event event = new Event(order, run, ++sequence, System.currentTimeMillis(), System.nanoTime() - start,
                 clientTick, jobTick, revision, action, stage, file, kind, data, dropped);
+        guard(() -> history.add(event));
         try {
             if (!sink.test(event)) dropped++;
         } catch (RuntimeException | LinkageError ignored) {
@@ -158,7 +175,7 @@ public final class ProductionRecorder {
         lastSlots = slots(mc);
         var finished = new ArrayList<Integer>();
         for (int i = 0; i < done.length; i++) if (done[i]) finished.add(i);
-        send(File.CHECKPOINT, "STATE", fields("player", position(mc), "slots", lastSlots, "completed", finished,
+        send(File.CHECKPOINT, "STATE", fields("player", position(mc), "slots", lastSlots, "completed", List.copyOf(finished),
                 "state", state, "running", running.values().stream().map(ProductionSnapshot::machine).toList(),
                 "reservations", Map.copyOf(lastReservations)));
     }
@@ -171,7 +188,7 @@ public final class ProductionRecorder {
             if (lastSlots == null || !Objects.equals(current.get(i), lastSlots.get(i)))
                 changes.add(fields("slot", i, "stack", current.get(i), "empty", !current.containsKey(i)));
         }
-        send(File.TRANSFERS, "SLOTS", changes);
+        send(File.TRANSFERS, "SLOTS", List.copyOf(changes));
         lastSlots = current;
     }
 
@@ -275,5 +292,87 @@ public final class ProductionRecorder {
         }
         send(File.DECISIONS, started ? "DISPATCH" : "WAIT_BEGIN",
                 fields("result", reason, "selectedRule", selected, "choices", considered));
+    }
+
+    // Limit retained data by both count and estimated payload size. Large storage snapshots and
+    // candidate lists must not turn a fixed number of events into an unbounded history.
+    private static final int MIB = 1024 * 1024;
+
+    private static long weight(Object value) {
+        if (value instanceof String s) return 40L + 2L * s.length();
+        if (value instanceof Stack stack) return 48 + weight(stack.key());
+        if (value instanceof Hold hold) return 32 + weight(hold.item());
+        long size = 48;
+        if (value instanceof Map<?, ?> map) {
+            for (var entry : map.entrySet()) {
+                size += 48 + weight(entry.getKey()) + weight(entry.getValue());
+                if (size > 8 * MIB) break;
+            }
+        } else if (value instanceof List<?> list) {
+            for (Object item : list) {
+                size += 8 + weight(item);
+                if (size > 8 * MIB) break;
+            }
+        }
+        return size;
+    }
+
+    private static final class Ring {
+        private record Entry(Event event, int size) {}
+        private final ArrayDeque<Entry> entries = new ArrayDeque<>();
+        private int bytes;
+
+        void add(Event event, long size) {
+            if (size > MIB) return;
+            while (entries.size() >= 256 || bytes + size > MIB) bytes -= entries.removeFirst().size();
+            entries.addLast(new Entry(event, (int) size));
+            bytes += (int) size;
+        }
+
+        List<Event> copy() { return entries.stream().map(Entry::event).toList(); }
+    }
+
+    private static final class History {
+        private Event metadata, plan, initial, state, summary;
+        private final Map<String, Event> reservations = new HashMap<>();
+        private final Ring decisions = new Ring(), actions = new Ring(), transfers = new Ring(), machines = new Ring();
+
+        synchronized void add(Event e) {
+            long size = 160 + weight(e.kind()) + weight(e.data());
+            switch (e.file()) {
+                case METADATA -> metadata = size <= MIB ? e : null;
+                case PLAN -> plan = size <= 8 * MIB ? e : null;
+                case INITIAL -> initial = size <= 2 * MIB ? e : withoutStorage(e);
+                case CHECKPOINT -> {
+                    if ("PLAN_CHANGED".equals(e.kind())) plan = size <= 8 * MIB ? e : null;
+                    else state = size <= 2 * MIB ? e : null;
+                }
+                case SUMMARY -> summary = size <= MIB ? e : null;
+                case DECISIONS -> decisions.add(e, size);
+                case ACTIONS -> actions.add(e, size);
+                case MACHINES -> machines.add(e, size);
+                case TRANSFERS -> {
+                    if ("SOLID_RESERVE".equals(e.kind()) || "CARRIED_RESERVE".equals(e.kind())) {
+                        if (size <= MIB) reservations.put(e.kind(), e);
+                        else reservations.remove(e.kind());
+                    }
+                    transfers.add(e, size);
+                }
+            }
+        }
+
+        private static Event withoutStorage(Event e) {
+            var data = new HashMap<>((Map<?, ?>) e.data());
+            data.remove("cachedStorage");
+            if (weight(data) > 2 * MIB) return null;
+            return new Event(e.order(), e.run(), e.sequence(), e.wallMs(), e.elapsedNanos(), e.clientTick(),
+                    e.jobTick(), e.revision(), e.action(), e.stage(), e.file(), e.kind(), Map.copyOf(data), e.dropped());
+        }
+
+        synchronized Archive snapshot() {
+            if (metadata == null || plan == null) return null;
+            return new Archive(metadata, plan, initial, state, summary, Map.copyOf(reservations),
+                    decisions.copy(), actions.copy(), transfers.copy(), machines.copy());
+        }
     }
 }

@@ -271,7 +271,7 @@ final class SettingsOptions {
                     };
                     RtsConfig.save();
                 });
-        r.toggle(PRODUCTION_RECORDER, false,
+        r.toggle(PRODUCTION_RECORDER, true,
                 () -> RtsConfig.productionRecorderEnabled,
                 v -> {
                     RtsConfig.productionRecorderEnabled = v;

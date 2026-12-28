@@ -62,6 +62,65 @@ class ProductionRecorderTest {
         assertFalse(json.toString().contains("order/../1"));
     }
 
+    @Test void archiveIsScopedToTheJobAndFrozenAtCaptureEvenAfterPauseAndFinish() {
+        assertNull(recorder.archive());
+        recorder.begin(null, plan(), List.of(furnace), 2, false, false);
+        recorder.enter(null, 12);
+        ProductionRecorder.Archive paused;
+        try {
+            recorder.revised(plan());
+            recorder.reservations("SOLID_RESERVE", 1, Map.of(sand, 1), List.of());
+            recorder.beginDecision();
+            recorder.selected(0, "LAUNCH");
+            recorder.endDecision("smelt", true);
+            recorder.lifecycle("PAUSED", "hold");
+            recorder.checkpoint(null, new boolean[1], Map.of(), true);
+            paused = ProductionRecorder.currentArchive();
+        } finally {
+            recorder.leave();
+        }
+        assertNotNull(paused.initialState());
+        assertEquals("STATE", paused.state().kind());
+        assertEquals("PLAN_CHANGED", paused.plan().kind());
+        assertEquals("DISPATCH", paused.decisions().get(0).kind());
+        assertTrue(paused.reservations().containsKey("SOLID_RESERVE"));
+        assertNull(ProductionRecorder.currentArchive());
+        recorder.finish("FAILED", "cause");
+        var closed = recorder.archive();
+        assertEquals("FAILED", closed.summary().kind());
+        assertNull(paused.summary());
+        assertThrows(UnsupportedOperationException.class, paused.actions()::clear);
+        var other = new ProductionRecorder("other", events::add);
+        other.begin(null, plan(), List.of(furnace), 2, false, false);
+        assertNotEquals(closed.metadata().run(), other.archive().metadata().run());
+        assertTrue(other.archive().actions().isEmpty());
+    }
+
+    @Test void boundedRingsKeepRecentEventsAndLatestReservationsWhenTheSinkIsFull() {
+        var local = new ProductionRecorder("x", event -> false);
+        local.begin(null, plan(), List.of(furnace), 2, false, false);
+        local.reservations("CARRIED_RESERVE", -1, Map.of(glass, 2), null);
+        for (int i = 1; i <= 400; i++) {
+            local.clock(i);
+            local.received(0, i);
+            local.transfer("FETCH", pos, sand, i);
+            local.beginDecision();
+            local.selected(0, "LAUNCH");
+            local.endDecision("smelt", true);
+            local.fuel(0, i, 0, 0, 0, 0);
+        }
+        var snapshot = local.archive();
+        for (var ring : List.of(snapshot.actions(), snapshot.decisions(), snapshot.transfers(), snapshot.machines())) {
+            assertEquals(256, ring.size());
+            assertEquals(145, ring.get(0).jobTick());
+            assertEquals(400, ring.get(255).jobTick());
+        }
+        assertEquals(1, snapshot.reservations().size());
+        local.lifecycle("PAUSED", "x".repeat(600_000));
+        assertEquals(256, local.archive().actions().size());
+        assertEquals("OUTPUT_CONFIRMED", local.archive().actions().get(255).kind());
+    }
+
     @Test void identicalWaitRecordedOnceUntilReasonOrActionChanges() {
         for (int i = 0; i < 200; i++) {
             recorder.clock(i);

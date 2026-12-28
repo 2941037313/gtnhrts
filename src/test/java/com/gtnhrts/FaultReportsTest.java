@@ -1,9 +1,20 @@
 package com.gtnhrts;
 
 import com.google.gson.JsonParser;
+import com.google.gson.JsonObject;
+import com.gtnhrts.production.execution.ProductionRecorder;
+import com.gtnhrts.production.execution.ProductionRecorder.Archive;
+import com.gtnhrts.production.execution.ProductionRecorder.Event;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.UUID;
+import java.util.zip.GZIPInputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -92,6 +103,99 @@ class FaultReportsTest {
         String next = sent.poll(3, TimeUnit.SECONDS);
         assertNotNull(next);
         assertTrue(next.contains("next"));
+    }
+
+    private static Event event(ProductionRecorder.File file, Object data) {
+        return new Event(new UUID(0, 1), new UUID(0, 2), 7, 1, 2, 3, 4, 0, 1, 2, file, "TEST", data, 0);
+    }
+
+    private static Archive archive(Object plan, Object storage, List<Event> actions) {
+        return new Archive(event(ProductionRecorder.File.METADATA, Map.of("target", "stone")),
+                event(ProductionRecorder.File.PLAN, plan),
+                event(ProductionRecorder.File.INITIAL, Map.of("cachedStorage", storage, "slots", "kept")),
+                null, null, Map.of(), List.of(event(ProductionRecorder.File.DECISIONS, "DISPATCH")),
+                actions, List.of(event(ProductionRecorder.File.TRANSFERS, "FETCH")),
+                List.of(event(ProductionRecorder.File.MACHINES, "OBSERVED")));
+    }
+
+    private static JsonObject unpack(byte[] bytes) throws Exception {
+        var data = new JsonParser().parse(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
+        assertEquals(2, data.get("schema").getAsInt());
+        assertEquals(12, data.entrySet().size());
+        byte[] gz = Base64.getDecoder().decode(data.get("archive").getAsString());
+        assertTrue(gz.length <= 512 * 1024);
+        assertEquals(0x1f, gz[0] & 255);
+        assertEquals(0x8b, gz[1] & 255);
+        try (var input = new GZIPInputStream(new ByteArrayInputStream(gz))) {
+            return new JsonParser().parse(new String(input.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+        }
+    }
+
+    @Test void archiveRedactsValuesAndMapKeysWithoutChangingLocalEvents() throws Exception {
+        var details = Map.of("actor", "alex", "items", Map.of("Alex:stone@0", 1, "email@private.net", 2),
+                "token", "hidden-value", "serverAddress", "hidden-value", "notes", List.of("D:/private/save", "/home/private/instance",
+                        "C:\\private\\game", "client@private.invalid", "192.168.1.8", "2001:db8::1",
+                        "password=private", "decafbad".repeat(2), "aabbccdd".repeat(5), "https://private.example", "NBT={owner:private}"));
+        var copy = archive(details, "cache", List.of(event(ProductionRecorder.File.ACTIONS, "Alex moved")));
+        var root = unpack(FaultReports.encode(tube("failure"), "Alex", "test", "", copy));
+        String json = root.toString();
+        for (String bad : List.of("Alex", "alex", "private", "00000000-", "aabbccdd", "decafbad", "192.168", "2001:db8",
+                "hidden-value", "password", "token")) assertFalse(json.contains(bad), bad);
+        for (String expected : List.of("[id]", "[player]:stone@0", "[player] moved", "DISPATCH", "FETCH", "OBSERVED"))
+            assertTrue(json.contains(expected), expected);
+        assertEquals(details, copy.plan().data());
+    }
+
+    private static List<String> noise() {
+        Random random = new Random(42);
+        return java.util.stream.IntStream.range(0, 800).mapToObj(i -> {
+            byte[] bytes = new byte[900];
+            random.nextBytes(bytes);
+            return Base64.getUrlEncoder().encodeToString(bytes);
+        }).toList();
+    }
+
+    @Test void trimCacheAndOldEventsBeforeGivingUpOnAReport() throws Exception {
+        var noise = noise();
+        var actions = new java.util.ArrayList<Event>();
+        for (int i = 0; i < 100; i++)
+            actions.add(event(ProductionRecorder.File.ACTIONS, noise.subList(i * 8, i * 8 + 8)));
+        actions.add(event(ProductionRecorder.File.ACTIONS, "latest"));
+        var snapshot = archive("important plan", noise, actions);
+        var root = unpack(FaultReports.encode(tube("fault"), "", "test", "", snapshot));
+        assertTrue(root.get("trimmed").getAsBoolean());
+        assertFalse(root.toString().contains("cachedStorage"));
+        assertTrue(root.getAsJsonArray("actions").size() < actions.size());
+        for (String expected : List.of("metadata", "important plan", "latest", "kept", "DISPATCH", "FETCH", "OBSERVED"))
+            assertTrue(root.toString().contains(expected));
+    }
+
+    @Test void oversizedPlanAndEncodingErrorsFallBackToIdenticalLegacyBytes() {
+        byte[] expected = FaultReports.encode(tube("failure"), "", "test", "recent");
+        for (Object plan : List.of(noise(), Double.NaN)) {
+            assertArrayEquals(expected, FaultReports.encode(tube("failure"), "", "test", "recent",
+                    archive(plan, "empty", List.of())));
+        }
+    }
+
+    @Test void captureRunsOnlyForAcceptedFaultsAndNeverOnTheSenderThread() throws Exception {
+        var sent = new LinkedBlockingQueue<byte[]>();
+        Thread caller = Thread.currentThread();
+        var instance = new FaultReports(body -> {
+            assertNotSame(caller, Thread.currentThread());
+            sent.add(body);
+            return 1;
+        }, () -> 0);
+        instance.fault(tube("disabled"), "", "", () -> fail("disabled"));
+        instance.enable(true);
+        instance.fault(tube("first"), "", "", () -> {
+            assertSame(caller, Thread.currentThread());
+            return archive("first", "empty", List.of());
+        });
+        instance.fault(tube("first"), "", "", () -> fail("duplicate"));
+        assertTrue(unpack(sent.poll(5, TimeUnit.SECONDS)).toString().contains("first"));
+        instance.fault(tube("second"), "", "", () -> { throw new IllegalStateException(); });
+        assertArrayEquals(FaultReports.encode(tube("second"), "", "", ""), sent.poll(5, TimeUnit.SECONDS));
     }
 
     @Test void utf8LimitPreservesTheCursorAndTheRecentClick() {

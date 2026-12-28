@@ -189,6 +189,10 @@ public final class ProductionJob {
     private long jobTick;
     private ProductionRecorder recorder;
 
+    ProductionRecorder.Archive productionArchive() {
+        return recorder == null ? null : recorder.archive();
+    }
+
     void recordProduction(Minecraft mc, String entry, int requested, List<WorldStation> stations,
                           boolean recovery, boolean projection) {
         recorder = ProductionRecorder.open(entry);
