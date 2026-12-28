@@ -29,3 +29,6 @@
 - `RuleImporter` 对已接受规则除Manifest外，构造真实P047 `autocore.policy.PolicyRules`（含真实`PolicyRegion(AREA_LIST, dimension, 单格PolicyBox, TargetMask.BOTH, BLACKLIST/WHITELIST, enabled=true)`）经真实 `ImportContext.put` + nested `PolicyRulesCodec` 写入 `migrate-legacy/rule-record-*`；未知维度仍先拒绝、不构造真实记录。该codec写入归档namespace，尚未写正式P047 PolicyStore/未声明回读。
 - 验证：`r2Test --tests LegacyRuleImportTest` → **BUILD SUCCESSFUL in46s，1/1 PASSED**；fake断言context.put值中存在真实`PolicyRules`实例，writes=2（Manifest+真实记录），原规则内容断言仍绿。
 - 仍缺：P047正式store写入/adapter未接；其余Favorite/Line/Crop/Blueprint真实类型仍neutral；整树fresh r2Check未跑；未merge/push。
+
+## 最终强制整树验证（按7567359d）
+- ASCII镜像上 `r2Check --rerun-tasks --no-daemon --console=plain`：BUILD SUCCESSFUL in4m18s；rtsPureTest 324类/1380 tests/0fail,error,skip；r2Test 308类/1407 tests/0fail,error,skip；合计2787/2787 PASSED，含P143既有core.migrate纯测21与P144定向。真实目标映射余缺仍见上文：Queue/PolicyRules真实类型已写archive namespace但未接正式Store；Favorite受稳定RecipeId/RecipeSelectionSnapshot解析缺口阻塞未造真实记录；Line/Crop/Blueprint尚未真实绑定；KEEP_BOTH等边界未完成；非最终完整候选。
