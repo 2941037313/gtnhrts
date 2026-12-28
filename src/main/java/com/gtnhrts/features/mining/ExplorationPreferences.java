@@ -6,6 +6,7 @@ import com.gtnhrts.features.mining.seedcracker.LootGame;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
@@ -13,12 +14,14 @@ import java.util.TreeSet;
 /** Client display preferences only. Never persist coordinates, seeds, navigation or unconfirmed edits. */
 public record ExplorationPreferences(String tab, String veins, String oil, int chunks, String structures,
                                      String biomes, int radius, Filter structureFilter, Filter biomeFilter) {
+    public static final String COORDINATES = "coordinates";
+    public static final List<String> TABS = List.of("veins", "oil", COORDINATES, "structures", "biomes", "cracker", "esp");
     public static final ExplorationPreferences DEFAULT = new ExplorationPreferences(
             "veins", "", "", 24, "", "", 2048, Filter.ALL, Filter.ALL);
 
     static ExplorationPreferences read(Properties p) {
         String tab = p.getProperty("search.tab", DEFAULT.tab);
-        if (!Set.of("veins", "oil", "structures", "biomes", "cracker", "esp").contains(tab)) tab = DEFAULT.tab;
+        if (!TABS.contains(tab)) tab = DEFAULT.tab;
         int chunks = number(p, "search.chunks", DEFAULT.chunks);
         int radius = number(p, "search.radius", DEFAULT.radius);
         Set<String> valid = new HashSet<>(Set.of(ExplorationIndex.SPAWNER, ExplorationIndex.ENCHANT, "scattered"));

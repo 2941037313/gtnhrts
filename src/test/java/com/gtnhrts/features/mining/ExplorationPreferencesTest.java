@@ -13,6 +13,14 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExplorationPreferencesTest {
+    @Test void coordinateTabReopensWithoutChangingTheVeinOrOilSearch() {
+        Properties properties = new Properties();
+        var saved = new ExplorationPreferences("coordinates", "铁", "石油", 24, "", "", 2048, Filter.ALL, Filter.ALL);
+        saved.store(properties);
+        assertEquals(saved, ExplorationPreferences.read(properties));
+        assertEquals(java.util.List.of("veins", "oil", "coordinates"), ExplorationPreferences.TABS.subList(0, 3));
+    }
+
     @Test void restoresIndependentSearchesMultiSelectAndRadiusAfterPropertiesReload() throws Exception {
         var saved = new ExplorationPreferences("structures", "铁", "oil", 48, "LootGames", "#12", 8192,
                 new Filter(Set.of(LootGame.SUDOKU.filterKey(), ExplorationIndex.SPAWNER), Source.OBSERVED),

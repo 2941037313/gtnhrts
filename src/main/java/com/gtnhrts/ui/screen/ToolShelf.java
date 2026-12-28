@@ -147,9 +147,9 @@ final class ToolShelf {
 
     private static String hint(Route tool) {
         return switch (tool) {
-            case WORLD -> zhEn("投影建造、拆除、寻路", "Build, dismantle or navigate");
+            case WORLD -> zhEn("投影建造、逐格拆除、扳手连接", "Projections, demolition and wrench");
             case BLUEPRINTS -> zhEn("保存、预览、放置建筑", "Capture, preview and place blueprints");
-            case ORESIM -> zhEn("矿脉、油田、结构", "Veins, oil and structures");
+            case ORESIM -> zhEn("坐标寻路、矿脉、油田、结构", "Coordinates, veins, oil and structures");
             case SPECIAL -> zhEn("作物、养蜂、神秘时代、血魔法", "Crops, bees, Thaumcraft, Blood Magic");
             case TINKERS -> zhEn("造工具、换部件", "Assemble tools or replace parts");
             case AI -> zhEn("用对话下指令", "Give instructions in chat");

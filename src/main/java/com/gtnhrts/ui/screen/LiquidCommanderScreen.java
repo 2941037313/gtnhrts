@@ -3,6 +3,7 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.features.mining.ExplorationPreferences;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
@@ -91,7 +92,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业与魔法", "Farming & Magic", true),
         ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
         TINKERS(RtsIcons.Icon.TINKERS, "匠魂工坊", "Tinkers' Workshop", true),
-        WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true),
+        WORLD(RtsIcons.Icon.WORLD, "建造与拆除", "Build & Demolish", true),
         TOOLS(RtsIcons.Icon.TOOLBOX, "工具", "Tools", false);
 
         static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, QUEUE, STORAGE, TOOLS);
@@ -1735,16 +1736,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private List<OmniHit> buildOmniSearchHits(final String rawQuery) {
         List<OmniHit> out = new ArrayList<>(8);
-        String ql = rawQuery.toLowerCase(Locale.ROOT);
+        String ql = rawQuery.trim().toLowerCase(Locale.ROOT);
 
         // 1. 匹配功能路由
         for (Route r : NAVIGATION) {
             if (out.size() >= 2) break;
             if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, ql)) {
-                out.add(new OmniHit(RtsI18n.zhEn("页面", "Page"), "accent", r.label(),
-                        RtsI18n.zhEn("打开页面", "Open page"), new Runnable() {
-                    @Override public void run() { openPage(r); }
-                }));
+                String detail = r == Route.ORESIM && GlobalSearchPolicy.coordinates(ql)
+                        ? zhEn("坐标寻路", "Navigate to coordinates") : zhEn("打开页面", "Open page");
+                out.add(new OmniHit(zhEn("页面", "Page"), "accent", r.label(), detail, () -> openSearchPage(r, ql)));
             }
         }
 
@@ -1822,6 +1822,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
         else navigate(page);
     }
 
+    private void openSearchPage(Route page, String query) {
+        openPage(page);
+        if (page == Route.ORESIM && GlobalSearchPolicy.coordinates(query)) {
+            openOreSimSubTab(ExplorationPreferences.COORDINATES);
+            ui.setFocusedInputId(extraPages.inWalkCoords.id);
+        } else if (page == Route.WORLD && (query.contains("扳手") || query.contains("wrench"))) {
+            extraPages.worldSubTab = "wrench";
+        }
+    }
+
     private static final Route[] NAVIGATION = {
             Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.QUEUE, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
             Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
@@ -1836,10 +1846,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             String query = inGlobalSearch.value.trim();
             if (query.isEmpty()) return;
             clearGlobalSearch();
+            String ql = query.toLowerCase(Locale.ROOT);
             for (Route page : NAVIGATION) {
-                if (GlobalSearchPolicy.matchesRoute(page.name(), page.label + " " + page.labelEn, query.toLowerCase(Locale.ROOT))) {
-                    openPage(page);
-                    ui.setFocusedInputId(null);
+                if (GlobalSearchPolicy.matchesRoute(page.name(), page.label + " " + page.labelEn, ql)) {
+                    openSearchPage(page, ql);
                     return;
                 }
             }
@@ -2852,12 +2862,22 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         private GlobalSearchPolicy() {}
 
+        static boolean coordinates(String q) {
+            return switch (q) {
+                case "坐标", "座标", "座標", "坐標", "目标坐标", "前往坐标", "坐标寻路", "坐标导航", "寻路", "导航",
+                        "坐標尋路", "座標尋路", "尋路", "導航",
+                        "coordinate", "coordinates", "coords", "navigation", "navigate", "pathing", "pathfinding" -> true;
+                default -> false;
+            };
+        }
+
         public static boolean matchesRoute(String routeName, String routeLabel, String queryLower) {
             if (queryLower == null) return false;
             String q = queryLower.trim().toLowerCase(Locale.ROOT);
             if (q.isEmpty()) return false;
             // QUEUE is the historical enum name of the tree. Only Overview owns the queue now.
             if ("合成".equals(q)) return "CRAFTING".equals(routeName);
+            if (coordinates(q)) return "ORESIM".equals(routeName);
             if ("crafting queue".equals(q)) return "HOME".equals(routeName);
             if (routeName != null && !"QUEUE".equals(routeName) && routeName.toLowerCase(Locale.ROOT).contains(q)) return true;
             if (routeLabel != null && (routeLabel.toLowerCase(Locale.ROOT).contains(q)
@@ -2892,7 +2912,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "TINKERS":
                     return "匠魂 工具 冶炼 部件 tic tinker tinkers smeltery workshop".contains(q);
                 case "WORLD":
-                    return "世界 投影 拆除 寻路 扳手 导航 world navigation projection demolish".contains(q);
+                    return "投影 投影建造 逐格拆除 扳手连接 projection demolition demolish wrench".contains(q);
                 default:
                     return false;
             }

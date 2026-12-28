@@ -1236,13 +1236,15 @@ public final class LiquidWidgets {
      */
     public void drawTabs(String id, int x, int y, int w, int h,
                          String[] labels, int selectedIdx, int mx, int my, final IntConsumer onSelect) {
+        drawTabs(id, x, y, w, h, labels, selectedIdx, mx, my, onSelect, false);
+    }
+
+    void drawTabs(String id, int x, int y, int w, int h, String[] labels, int selectedIdx,
+                  int mx, int my, IntConsumer onSelect, boolean dropdownIfClipped) {
         if (labels == null || labels.length == 0) return;
         RtsTheme.Palette pal = CommanderSkin.palette();
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
-
-        // 贯穿全宽的凹槽分隔线
-        CommanderSkin.divider(pal, x, y + h - 1.0, w, true);
 
         RtsTrueTypeFont fActive = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fIdle = RtsTrueTypeFont.regular(13.0f);
@@ -1262,12 +1264,18 @@ public final class LiquidWidgets {
             double scale = w / totalNeeded;
             cursor = x;
             for (int i = 0; i < n; i++) {
+                // 标签预留 20 像素，绘制文字时至少要保留 8 像素内边距。
+                if (dropdownIfClipped && tabW[i] * scale < tabW[i] - 12) {
+                    drawDropdown(id, x, y, w, h, labels[safeIdx], labels, safeIdx, mx, my, onSelect);
+                    return;
+                }
                 tabX[i] = cursor;
                 tabW[i] = tabW[i] * scale;
                 cursor += tabW[i] + 4.0 * scale;
             }
         }
 
+        CommanderSkin.divider(pal, x, y + h - 1.0, w, true);
         for (int i = 0; i < n; i++) {
             final int idx = i;
             double tx = tabX[i];
