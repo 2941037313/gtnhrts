@@ -1,0 +1,47 @@
+# P103 · 施工诊断、进度与验收报告（build-diagnostics）交接
+
+- **结论**：`DONE_WITH_CAVEAT`（只读可验 core/adapter 切片；未实机，真实 P090/P048/P110/P147 host 适配与诊断记录器绑定未接）。worktree `.agents/worktrees/P103-build-diagnostics`，分支 `pkg/P103-build-diagnostics`，从 `rewrite-v2@6ab3ff76`（130/144、2671/0）新建；未自行 merge/push。
+- **实际落盘**：**15 生产 + 4 测试**，无其它新增/修改。生产均在 `src/rtsArchitect/java/com/gtnhrts/rts/architect/build/diag/`：`package-info`、`BuildFindingKind`、`BuildFinding`、`BuildEvidence`、`BuildProgress`、`BuildDiagLocation`、`BuildWorldProbe`、`BuildProgressTracker`、`BuildDiagnostics`、`BuildDiagnosticSnapshot`、`BuildAcceptanceReport`、`BuildRepairSuggestion`、`BuildAcceptanceVerifier`、`BuildDiagCodeMap`、`BuildReportEvidence`；测试在 `src/test/java/com/gtnhrts/rts/architect/build/diag/` 的 `BuildDiagnosticsTest`(5)、`BuildProgressTest`(3)、`BuildAcceptanceReportTest`(4)、`BuildRepairSuggestionTest`(4)，共 **16 @Test**。未改 API/C05/P010/P048/P057/P063/P085/P087/P089/P090/P091/P092/P096-098/build/CI/旧码/他包/语言/资源；无§3外测试桥。
+
+## 功能与边界
+
+- **只读输入/输出**：`BuildDiagnostics.diagnose`（及接收 neutral P090/instruction `Confirmation` 的 `diagnoseWithConfirmations`）读取 `BuildPlan/BuildSite/ProjectionState`、注入 `BuildWorldProbe`（可由真实 `BuildWorldView` 适配，仅 `chunkLoaded/blockAt/isReplaceable`，可选朝向源）、既有 `FormationVerifier`、真实 `PlacementReceipt`；输出不可变 `BuildDiagnosticSnapshot`、`BuildAcceptanceReport`、`BuildFinding`、`BuildDiagLocation`、`BuildRepairSuggestion`。不调用任何放置/拆除/修复/驱动/任务/账本/库存接口；不写世界、不自动回滚、不重放、不造 plan。
+- **错误码**：`BuildDiagCodeMap`只映射 C06既有码后缀→完整`RTS-BLD-xxx`、kind/severity/可修复性：012 MISSING BLOCKER可建议、013 ORIENTATION BLOCKER可建议、014 UNVERIFIED WARNING、015 DIMENSION_MISMATCH BLOCKER、016 UNLOADED WARNING、017/018 PROTECTION BLOCKER、019 TARGET_STALE BLOCKER可建议、020 INTERRUPTED BLOCKER不可回滚、021 BLOCKED BLOCKER工具不安全、032 BLOCKED BLOCKER、033 MATERIAL_SHORTAGE BLOCKER、034 RETRY_EXHAUSTED BLOCKER、035 PLAN_STALE BLOCKER；未知码/错kind/错severity拒绝，未新增`RTS-BLD-*`或027–031。
+- **探测**：`BuildWorldProbe.from(BuildWorldView[,OrientationSource])`只在chunkLoaded时读identity/isReplaceable；空/异常→UNSUPPORTED(014)；`chunkLoaded=false`→UNLOADED(016)绝不当空/缺失；实际空block用真实BlockIdentity air识别→MISSING012，非空身份/meta错误或同型不同`machineId`→目标失效019；身份匹配但朝向实际不匹配→013；朝向/配置不可读→014未证实，不猜；未加载/不支持不生成修复建议、不计matched。模型`BuildWorldProbe.Observation`非READABLE不得携带半伪事实。
+- **定位/确定性**：`BuildFinding`含code/kind/severity/step/pos/expected/actual/detail/evidence；同输入稳定排序（step、坐标在有位置优先、code、expected、actual、detail），非READABLE/未知坐标不猜。`BuildDiagLocation`把缺项、朝向、阻塞/保护/材料/重试、未加载/未证实分列供只读展示。`BuildDiagLocation`列表每finding一条；仅结构化码/数据，不写UI文案/i18n。
+- **进度**：`BuildProgressTracker`只收`ConfirmationSource{P090,PLACEMENT,INSTRUCTION}`的确认回执且必须`confirmed && readbackMatched && revision==plan.worldRevision`且目标/step属于plan；同格重复/旧修订/已发送未确认/未回读/乐观结果均不计；matched/completed只在两者兼有后增长，remaining=totalCells−matched，blocked/failed单列且不与matched重复。`BuildDiagnostics`将真实`PlacementReceipt`的APPLIED/ALREADY_MATCHED/KEPT映射为确认输入，但还要本轮真实world readback匹配；FAILED计failed、BLOCKED计blocked；MISSING_MATERIAL/投影阻挡不伪匹配。`revision`变更或planId/activePlanHash/site维度/修订/projection stale→progress stale matched0 remaining总格、035（跨维另015）、旧报告不accepted。取消/失败/部分仅保留已确认的matched，不推断未确认。
+- **材料/重试**：读取`ProjectionState.missing`非零项按ItemKey排序各一033 finding，只显示缺额与身份不做库存推算；`materialKnown`未知通过调用方只提供真实known且无missing时不会伪造need（P087 `ProjectionState`本身无materialKnown字段，未知材料需上层不要传确定missing或注入观察finding033；见Caveat）。注入真实回执失败的034/工具021/保护017/018等只作为已观察证据原样归并，不去重写或自动重试。
+- **验收**：`BuildAcceptanceVerifier`组合world/progress findings与注入`FormationVerifier.verify(spec,site,0,world)`；`FormationState.FORMED`只在verifier真实返回时保留；没有结构→formation Optional.empty不伪造FORMED；INCOMPLETE/UNKNOWN或verifier null/异常→不accepted并分别012/014，异常文本不进入报告；放置回读匹配/投影DONE永远不够。accepted条件=当前planHash+当前revision一致、remaining0、blocked0、failed0、无任何非INFO findings、适用成型全FORMED；否则STALE/UNKNOWN/BLOCKED/INCOMPLETE。报告带planId/hash、worldRevision、observedAtTick、checkedAtTick、FormationState、findings、progress、safe evidence；UNKNOWN不缓存成功，本包无静态可变缓存。
+- **修复建议**：只从最终 repairable findings（MISSING/MISMATCH/ORIENTATION/TARGET_STALE，且映射repairable）+当前实际可读identity生成`RepairCell(expectedNow=当前世界，desiredAfter=计划预期)`；按坐标排序、每格至多一条、codes/comma溯源并带sourceOrderId=调用者/planId、`executable=false`。STALE/UNLOADED/UNSUPPORTED/blocked/protection/material/retry/020均不建议直接拆改；020只报不可回滚不生成修复；本包从不调用P092、不自动重放/回退/执行。
+- **证据/隐私**：`BuildEvidence`只允许source/ref/status/revision/tick有界token；`BuildReportEvidence`只允许planId/hash、revision/tick及有界refs；`BuildFinding`expected/actual/detail限长且detail token，不可打印值替换`<redacted>`。报告不读取或包含库存数量/能量/私人网络/AE存储/玩家数据；测试含TOPSECRET配置不可读时只报config key名，不泄值、异常文本不进报告；同输入两次snapshot equals。
+
+## 真实测试（4类16用例，全部 r2Test实际生产）
+
+- `BuildDiagnosticsTest`5：缺格012非accepted/进度未matched、修建议actual air→expected plan；朝向north vs east013且writes0/建议executable=false；投影blocked032/注入保护017/未加载016不误报012→UNKNOWN无建议/跨维015+035→STALE；目标变identity019 actualNow保留并期望计划identity；同block不同machineId019不误认成功。
+- `BuildProgressTest`3：仅确认+回读+当前rev计一次，重复/未回读/未确认/旧rev不计，blocked分列；worldRevision变化035重算remaining0并清旧matched；缺料033 shortfall3、耗尽034计failed不计matched且不无限重试。
+- `BuildAcceptanceReportTest`4：仅world回读无receipt未完成INCOMPLETE；确认receipt+matching readback+无结构才ACCEPTED且不伪造FORMED；FORMED唯一来自注入verifier，放完但INCOMPLETE/UNKNOWN均不accepted；verifier异常/世界不可读→UNKNOWN014且无异常泄露；TOPSECRET证据脱敏、确定性equals、code map边界。
+- `BuildRepairSuggestionTest`4：部分完成matched1 remaining1只建议损坏格且expectedNow actual/desiredAfter plan；朝向修复建议带013同identity不执行；观察020不可回滚且repairable=false无建议；3缺格建议去重按x/y/z排序为单`BuildRepairSuggestion.cells`（不是自动执行三项）。
+
+## 实跑验证
+
+- ASCII镜像 `%TEMP%\gtnhrts-r2-p103`（`6ab3ff76` archive+15生产+4测试，无其它改动），`compileRtsArchitectJava --no-daemon --console=plain`：**BUILD SUCCESSFUL in2m5s**。
+- 定向 `r2Test --tests "com.gtnhrts.rts.architect.build.diag.*" --no-daemon --console=plain` → **BUILD SUCCESSFUL in51s，16/16 PASSED，0 failed/0 error/0 skipped**（4类：Diagnostics5/Progress3/Acceptance4/Repair4）。
+- 最终强制整树 `compileRtsArchitectJava r2Check --rerun-tasks --no-daemon --console=plain` → **BUILD SUCCESSFUL in6m43s**；全compileRts*/compileJava/compileTestJava/rtsPureTest/r2Test重跑；`rtsPureTest` **324类/1380 tests/0 fail,error,skip**，`r2Test` **279类/1307 tests/0 fail,error,skip**，合计 **2687/2687 PASSED**（基6ab3ff76总2671+r2Test16）；P016/语言/源规则全绿，旧P085/P090/P091/P092/P096-098/P099等回归绿。源/测试hash与镜像一致；使用现有搬迁的临时Gradle cache未再复制大缓存，验证后C盘free46.07GB。
+
+## 缺口/Caveat/未实机（必须交后继）
+
+1. **真实host/UI/导出未接**：仅neutral `BuildWorldView`/`OrientationSource` probe+fake真实接口契约测试；实际P029读取、真实方块朝向/config/machineId源、控制器可读性、WorldEdit/实际世界多块成型P085实现、P090实际order/tick/回执流、P110/P112只读展示/导出、P147实机验收均为外部未接/未实机。无MC/Forge/GT/存档操作；不声称实机通过。
+2. **P048交互诊断跨模块不可见**：P048在`rtsAutomation.interact.diag`，`rtsArchitect` Gradle仅依赖api/core/autoCore/archCore，不可import。本包通过调用方传入已脱敏`BuildFinding`观察证据（017/018/021/020/034等）整合；没有读取/重造P048 recorder。真实P048证据桥/DiagnosticSink装配是host后继，`NEED_SHARED_CHANGE(P048/P085/P090/P110/P112/P147 host)`；不伪接。
+3. **P010**：只交付稳定证据/码映射模型，未写`DiagnosticView`/`DiagnosticRecord`UI文案/未绑定P010 sink/recorder（§3禁资源/语言/他包，且本模块无实际diagnostic service）。可由后继只读适配将BuildFinding映射P010；未见真实证据不足时按未验证/不生成finding，不猜；现无P010 emitter不是实机完成。
+4. **P090细粒度回执缺口**：真实`BuildRecoveryReport`仅confirmedCells/remainingCells/uncertainSteps计数，无逐格身份/位置；`PlacementReceipt`含逐格target/step/outcome/observedRevision可直接映射。P090/instruction确认由`diagnoseWithConfirmations(... Confirmation)`neutral注入，host须从真实已确认回执供target/step/receiptId；不能仅用报告计数伪造逐格matched。P090过程中真实 BuildAcceptanceResult/RecoveryReport适配、KEEP/部分失败/取消回放、真实delivered claim等未实机。P085成型委托真实`FormationVerifier`但测试fake。
+5. **简化/偏离**：①`FormationVerifier.verify`每`StructureSpec`按copyIndex0调用一次，数组/多副本结构真实展开及P085 verifier可能需要逐copyIndex/控制器位置，当前未覆盖；失败归因按报告state/issues。②`ProjectionState`无planHash/materialKnown/manager revision：`diagnose`显式收activePlanHash/currentRevision，未知materialKnown须上层只给已知投影或在observed中提供真实缺口；本包不重新计算库存或P087投影。③orientation仅从可选OrientationSource或config key`orientation`/`facing`读；其他配置仅实际config map提供时才比对，不读NBT/不猜朝向。④`BuildProgress`仅cells，不把stage完成当cell完成；未按步原子性/阶段回滚；真实receipt outcome KEPT/ALREADY_MATCHED需回读且planId/hash match。⑤020仅诊断不可回滚；修复建议生成不等于创建任务，P092未调用；`RepairCell`不含config，只给identity建议并附code。⑥没有跨调用缓存；same-input determinism已验证；无实机/打包/独立reviewer仅总控复核。
+
+## 回执
+
+```text
+P103 build-diagnostics 回执（桃酥）：DONE_WITH_CAVEAT（只读诊断/进度/验收核心+neutral端口，已编译/16测试/整树强制绿；未实机）
+- worktree .agents/worktrees/P103-build-diagnostics / pkg/P103-build-diagnostics，基 rewrite-v2@6ab3ff76；15生产+4测试共19新文件，精确§3，无其它源/资源/build/API/旧码/他包写。
+- 实现：BuildFindingKind全部13、BuildFinding/Evidence/ReportEvidence脱敏稳定排序、BuildDiagCodeMap既有码14映射、BuildWorldProbe UNLOADED!=air/UNSUPPORTED不猜、BuildProgressTracker confirmed+readback+revision only/去重/blocked failed分列/stale035、BuildDiagnostics缺格012/朝向013/身份或machine019/受阻保护032017018/未加载016/跨维015/材料033/重试034等定位、BuildAcceptanceVerifier真实FormationVerifier FORMED唯一+accepted当前planhash/revision/remaining0/无blocker/成型全FORMED、BuildRepairSuggestion只建议不可执行按坐标去重。
+- 自验：compileRtsArchitectJava SUCCESS2m5s；定向diag.* SUCCESS51s 16/16（Diagnostics5 Progress3 Acceptance4 Repair4）；最终强制整树 compileRtsArchitectJava r2Check --rerun-tasks --no-daemon SUCCESS6m43s，pure324类/1380 tests、r2Test279类/1307 tests全0fail/error/skip合计2687/2687 PASSED；P016/语言/源规则/旧测试绿；源/测试hash=镜像；未改语言/资源。
+- Caveat：真实MC/世界读取/朝向/机器config/P085成型/P090回执/P048诊断记录/P010 sink/P110/P112展示导出/P147未接未实机；BuildRecoveryReport仅计数，逐格P090/指令确认经neutral Confirmation注入不伪计数；P048跨模块不可见仅注入已脱敏finding；ProjectionState无planHash/materialKnown由显式currentRev/activeHash/上层known投影承担；Formation copyIndex0假设；修复仅RepairCell identity建议不调用P092不自动回滚/重放；未打包/未merge/push，待总控终审。
+```
