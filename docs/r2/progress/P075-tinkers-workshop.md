@@ -59,3 +59,7 @@
 ## 总控复核合入（2026-12-28）
 
 - 最终clean候选 pkg/P075-tinkers-workshop @ abbb0ae1（基6997358d），总控复核合入本地 ewrite-v2 @ 86a8429a（第137包）。fresh镜像 compileRtsAutomationJava r2Check --offline --no-daemon BUILD SUCCESSFUL3m17s：**2863 PASSED/0 FAILED=纯1398+r2Test1465**（328纯/307 r2套件bad0；P075五类28全绿：OptionalModSmoke1/Planner8/ToolState5/Boundary5/Driver9；P016全绿）。25路径=16生产+5 src/test（4测试类27+fixture支撑）+1 minecraftTest smoke+双语automation.tinkers.lang+handoff；无§3外/API/build/CI/P053/P066/P073/P054/P074/旧码/他包/新RTS码。接受DONE_WITH_CAVEAT·BLOCKED_MC_TEST_HARNESS·NEED_SHARED_CHANGE：真实Tinkers宿主/反射读取/真实配方/UI槽/C02/P009/P073自动驱动均未接；neutral+fake（详见上方Caveats）；未实机/未打包/无独立reviewer仅总控复核。
+
+## 总控复核语言ownership修复（2026-12-28）
+
+- 总控独立复跑抓出LanguageFragmentTest: automation.tinkers.lang键ts.tinkers.*违反P016 ownership（应为ts.automation.tinkers.*）；青团在pkg/P075-tinkers-workshop上commit 57fd3e14 fix(r2-tinkers): align language key ownership and verify optional-mod regex：双语键+生产/测试引用同步改前缀并修optional-mod正则；总控合入5635a03，合并后fresh整树compileRtsAutoCoreJava compileRtsAutomationJava r2Check --offline --no-daemon BUILD SUCCESSFUL1m47s：**2879 PASSED/0 FAILED=纯1407+r2Test1472**（331纯/309 r2套件bad0；P075五类28全绿；P016/语言/源规则全绿，含P074）。原先前P075合入86a8429a/初始读数2863已被此修复+后续P074覆盖；最终以2879/0为准。
