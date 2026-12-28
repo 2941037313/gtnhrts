@@ -98,6 +98,32 @@ public final class ActiveMachineRun {
                 * Math.max(0, perBatch));
     }
     public boolean outputBlockedByInventory;
+    public boolean awaitingBusSupply;
+    public final Map<BlockPos3, String> lastInputBusContents = new LinkedHashMap<>();
+    public final Map<BlockPos3, String> lastOutputBusContents = new LinkedHashMap<>();
+
+    public boolean hasDirectSolidsToLoad() {
+        return remainingItemsToLoad.entrySet().stream().anyMatch(e -> e.getValue() > 0 && directInput(e.getKey()));
+    }
+
+    public boolean requestBusSupply(boolean active, boolean carried) {
+        awaitingBusSupply = !active && !carried && !isComplete() && hasDirectSolidsToLoad();
+        if (awaitingBusSupply) emptyCollectVisits = 0;
+        return awaitingBusSupply;
+    }
+
+    public void recordSolidByproduct(ItemKey key, int received) {
+        if (received <= 0) return;
+        receivedByproducts.merge(key, received, Math::addExact);
+        emptyCollectVisits = 0;
+        everSawActivity = true;
+    }
+
+    public String busDiagnostic() {
+        return " remainingItemsToLoad=" + remainingItemsToLoad
+                + " inputBuses=" + lastInputBusContents + " outputBuses=" + lastOutputBusContents;
+    }
+
     public final DrainResupply drainSupply = new DrainResupply();
 
     /** 开窗发现只能整只倾倒时，先为其余工序带足同种流体。取物后仍要重读原机。 */
@@ -1148,6 +1174,7 @@ public final class ActiveMachineRun {
 
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
         if (lineOutputsComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
+        if (awaitingBusSupply && hasDirectSolidsToLoad()) return true;
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }

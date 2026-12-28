@@ -300,6 +300,17 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private long controllerSince;
     private boolean maintenanceAttempted;
     private boolean finalByproductCheck;
+    private boolean collectedSolidByproduct;
+
+    static String busSummary(List<Slot> slots) {
+        var occupied = new java.util.StringJoiner(", ", "[", "]");
+        for (Slot slot : slots) {
+            var item = slot.getStack();
+            if (item != null && item.stackSize > 0)
+                occupied.add(slot.getSlotIndex() + "=" + ItemKeyAdapter.fromStack(item) + "×" + item.stackSize);
+        }
+        return occupied.toString();
+    }
     private BlockPos3 repairController;
     private Phase afterWalkPhase;
     private Phase afterClosePhase;
@@ -969,6 +980,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (++busSyncWait < 8 && !com.gtnhrts.interaction.window.ChestWindowSync.received(open))
                     return Status.RUNNING;
                 if (slots.machineInputSlots.isEmpty()) return invalidPort("输入总线槽位已变化");
+                if (pendingBus == null) run.lastInputBusContents.put(activeHatchPos, busSummary(slots.machineInputSlots));
                 if (pendingBus != null || catalystMove != null) {
                     if (!stage.recipe.isTreeFarm() && circuitState(open, te, slots) != MultiblockTransfers.Circuit.READY)
                         throw hold("投料过程中编程电路已改变");
@@ -1100,7 +1112,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     beginBusTransfer(mc, slots, key, src, dst, move, true);
-                    clicker.enqueueDeposit(open, src, dst, move);
+                    clicker.enqueueMachineInput(open, src, dst, move);
                     pendingBus.receipt().dispatch(mc, open, clicker);
                     return Status.RUNNING;
                 }
@@ -1401,7 +1413,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             return Status.FAILED;
                         }
                     }
-                    if (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit) {
+                    if (!sawOutputFluidWaitingForCells && !loadedAnythingThisVisit
+                            && run.requestBusSupply(active, hasCarriedRemainingItemsInPlayerInv(mc))) {
+                        com.gtnhrts.FailureLog.event("输出已核对，返回补取总线原料 " + run.busDiagnostic());
+                        return Status.DONE;
+                    }
+                    if (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit || collectedSolidByproduct) {
                         if (!run.isComplete()
                                 && ActiveMachineRun.ChancedRunPolicy.shouldResetPollSawActive(
                                         run.hasRemainingInputsToLoad(), false, active)) {
@@ -1440,7 +1457,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         return Status.FAILED;
                     }
                         failureReason = station.displayName + " stalled (" + run.collectedOutput + "/"
-                                + stage.expectedOutputCount + ", check energy/maintenance/coils/hatches)";
+                                + stage.expectedOutputCount + ", check energy/maintenance/coils/hatches)" + run.busDiagnostic();
                         return Status.FAILED;
                     }
                     return Status.DONE;
@@ -1476,7 +1493,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
                 if (ticksSinceProgress > run.waitLimit(true)) {
                     failureReason = run.inaccessibleOutputBox != null ? AdjacentOutput.denied(run.inaccessibleOutputBox)
-                            : station.displayName + " stalled (check energy/maintenance/coils/hatches)";
+                            : station.displayName + " stalled (check energy/maintenance/coils/hatches)" + run.busDiagnostic();
                     return Status.FAILED;
                 }
                 return Status.RUNNING;
@@ -1514,9 +1531,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             activeHatchPos, slots.machineOutputSlots.size(), nonEmptyOut, slots.playerSlots.size());
                 }
                 if (pendingBus != null) return confirmBusTransfer(mc, slots);
+                run.lastOutputBusContents.put(activeHatchPos, busSummary(slots.machineOutputSlots));
                 if (!run.expectedSolidByproducts().isEmpty()) {
+                    long beforeExtra = run.receivedByproducts.values().stream().mapToLong(Integer::longValue).sum();
                     Status extra = adjacentOutput.handleByproducts(mc, run, activeHatchPos, open, slots,
                             slots.machineOutputSlots, clicker, false, true);
+                    if (run.receivedByproducts.values().stream().mapToLong(Integer::longValue).sum() > beforeExtra) {
+                        collectedSolidByproduct = true;
+                        run.emptyCollectVisits = ticksSinceProgress = 0;
+                    }
                     if (extra == Status.FAILED) failureReason = adjacentOutput.failure;
                     if (extra != Status.DONE) return extra;
                     if (run.outputBlockedByInventory) {
@@ -2208,6 +2231,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             var current = inputContents(slots);
             if (!MultiblockTransfers.accountedFor(allowed, current)) throw hold("投料时总线出现其他物品");
             run.loadedBusItems.put(activeHatchPos, current);
+            run.awaitingBusSupply = false;
             busLoads.record(run.remainingItemsToLoad, move.key(), move.requested(), move.playerBefore(), playerNow);
             if (run.parallel != null) run.parallel.accepted(activeHatchPos, move.key(), transferred);
             loadedAnythingThisVisit = true;
@@ -2686,7 +2710,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 + " mode=" + mode + " phase=" + phase + " " + run.shortLabel() + " 当前端口=" + activeHatchPos
                 + " 输入总线=" + activeInputBuses + " 输入仓=" + activeInputHatches
                 + " 输出总线=" + activeOutputBuses + " 输出仓=" + activeOutputHatches + " 完工待清=" + run.pendingOutputBuses()
-                + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
+                + run.busDiagnostic() + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
                 + " fluid=" + pendingFluid + " bus=" + pendingBus + " catalyst=" + catalystMove
                 + " circuitSent=" + circuitSent
                 + " drained=" + drainedMb + " startedCollection=" + outputCollectionStartedThisVisit

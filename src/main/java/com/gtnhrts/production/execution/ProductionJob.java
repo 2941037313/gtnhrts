@@ -1802,6 +1802,7 @@ public final class ProductionJob {
                 }
             }
             if (fetchDone.getTotalFetchedCount() > 0) {
+                reservations.staged(fetchDone.getRequestingStage());
                 fullDepositChests.remove(fetchedPos);
                 consecutiveZeroFetchTicks = 0;
             } else {
@@ -2458,12 +2459,15 @@ public final class ProductionJob {
         }
         // 若玩家随身已携带可立即装填的流式补料波次且无需再取物，跳过前置卸货直接前往机器倾倒补料
         Map<ItemKey, Integer> collectLiveInv = reservations.playerStockForStage(mc, readyToCollect.stage);
-        int collectFreeSlots = ProductionInventory.freeSlots(mc);
-        boolean carryingReadyTopUpWave = collectFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
-                && readyToCollect.waitingForCellsVisits <= 0
+        boolean carryingReadyTopUpWave = readyToCollect.waitingForCellsVisits <= 0
                 && hasTopUpPayload(collectLiveInv, readyToCollect);
         StorageFetchAction topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
-        if (!(carryingReadyTopUpWave && topUpFetch == null)) {
+        if (carryingReadyTopUpWave && readyToCollect.isMultiblock() && !readyToCollect.isWorkingInWorld(mc)
+                && hasSolidPayload(collectLiveInv, readyToCollect) && !readyToCollect.drainSupply.pending()) {
+            // Load the carried wave first. Its slots become available to harvest the bus on the same visit.
+            topUpFetch = null;
+        }
+        if (!carryingReadyTopUpWave && topUpFetch == null) {
             StorageDepositAction deposit = createStorageDepositIfNeeded(
                     mc, s, readyToCollect.getRemainingTopUpDeficits(), minFreeForCollect);
             if (deposit != null) {
@@ -2480,6 +2484,20 @@ public final class ProductionJob {
                 topUpFetch.withNextTargetHint(collectPos);
             }
             startStep(topUpFetch, -1, false, false, topUpFetch.getChestPos());
+            return;
+        }
+        if (readyToCollect.awaitingBusSupply && readyToCollect.hasDirectSolidsToLoad()
+                && !hasSolidPayload(collectLiveInv, readyToCollect)) {
+            if (capacityBlockedStage == s.stageIndex) {
+                offloadForFetchStage = s.stageIndex;
+                continueOffloadForFetch(mc);
+            } else {
+                stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
+                        TaskReport.stage(s, plan.stages.size(), readyToCollect.assignedStation),
+                        RtsI18n.zhEn("输入总线等待补料 ", "Input bus needs ") + readyToCollect.remainingItemsToLoad,
+                        RtsI18n.zhEn("请补充可读库存后继续", "Restock an accessible storage and resume"));
+                pauseByUser(mc);
+            }
             return;
         }
         boolean hasOtherWork = queueHasOtherWork || hasOtherWorkAvailable(mc, readyToCollect.stage.stageIndex);
@@ -2710,18 +2728,26 @@ public final class ProductionJob {
                         || fetchIntent.itemsToTake().isEmpty()) {
                     return false;
                 }
-                int neededSlots = estimateInputSlotsNeeded(mc, fetchIntent.itemsToTake(), false);
-                if (!fetchIntent.prepareAhead() && freeSlots <= Math.max(1, neededSlots)) {
-                    ProductionPlan.PlannedStage refStage = fetchIntent.primaryStageIndex() >= 0
-                            && fetchIntent.primaryStageIndex() < plan.stages.size()
-                            ? plan.stages.get(fetchIntent.primaryStageIndex()) : null;
-                    StorageDepositAction deposit = createStorageDepositIfNeeded(
-                            mc, refStage, fetchIntent.itemsToTake(), Math.max(4, neededSlots + 2));
-                    if (deposit != null) {
-                        startStep(deposit, -1, false, false, deposit.getChestPos());
-                        return true;
-                    }
+                // Revalidate the solver's proposed quantities against this tick's real stacks, including
+                // delayed OR-Tools results. The standard fetch path handles an empty or stale proposal.
+                var available = snapshot.storageSnapshots().get(fetchIntent.storagePos());
+                if (available == null || fetchIntent.prepareAhead() && !snapshot.allowPrepareAhead()) return false;
+                int slots = ProductionInventory.freeSlots(mc) - (fetchIntent.prepareAhead()
+                        ? SupplyBatchPlanner.MIN_SPARE_SLOTS_AFTER_PREPARE_AHEAD
+                        : FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH);
+                Map<ItemKey, Integer> safe = new LinkedHashMap<>();
+                for (var entry : fetchIntent.itemsToTake().entrySet()) {
+                    var key = entry.getKey();
+                    var fit = snapshot.bagSpace().get(key);
+                    if (fit == null || slots < 0 || StorageCapacity.countMatching(queuePriority, key) > 0) continue;
+                    int take = fit.fit(Math.min(entry.getValue(), StorageCapacity.countMatching(available, key)), slots);
+                    if (take <= 0) continue;
+                    safe.put(key, take);
+                    slots -= fit.slots(take);
                 }
+                if (safe.isEmpty()) return false;
+                fetchIntent = new DispatchIntent.FetchSupplies(fetchIntent.storagePos(), safe, fetchIntent.primaryStageIndex(),
+                        fetchIntent.prepareAhead(), fetchIntent.nextTargetHint(), fetchIntent.trace());
                 Map<ItemKey, Integer> localChestReserve = FluidContainerReservationPolicy
                         .computeLocalChestSolidReservations(
                                 snapCtx.rawChestSnap, fetchIntent.storagePos(), snapCtx.globalSolidReserve);
@@ -2741,9 +2767,8 @@ public final class ProductionJob {
                     startStep(snapCtx.previewDeposit, -1, false, false, snapCtx.previewDeposit.getChestPos());
                     return;
                 }
-                if (deposit != null) {
-                    startStep(deposit, -1, false, false, deposit.getChestPos());
-                }
+                // A stale solver decision must never bypass the live deposit protections.
+                yieldedDispatch = true;
             }
 
             @Override
@@ -3333,14 +3358,13 @@ public final class ProductionJob {
         // 若玩家随身已集齐首波可流式启动的机器输入且本轮无需再取物，跳过多余卸货直接前往机器装填
         Map<ItemKey, Integer> pendingLiveInv = reservations.playerStockForStage(mc, readyToStart);
         int pendingFreeSlots = ProductionInventory.freeSlots(mc);
-        boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
-                && canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
+        boolean carryingReadyInitialWave = canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
         StorageFetchAction fetch = createStorageFetchIfNeeded(mc, readyToStart);
         boolean readyToCraft = fetch == null && readyToStart.recipe.isCraftingRecipe()
                 && readyToStart.recipe.extraOutputs.isEmpty() && ProductionPlanner.bucketSlotsPerBatch(readyToStart.recipe) == 0
                 && hasAllRequiredInputsInInventory(pendingLiveInv, readyToStart)
                 && hasSpaceForCraftOutput(mc, readyToStart, pendingFreeSlots);
-        if (!(readyToCraft || (carryingReadyInitialWave && fetch == null)) || bucketSlotGrowth(readyToStart) > 0) {
+        if ((!readyToCraft && !carryingReadyInitialWave && fetch == null) || bucketSlotGrowth(readyToStart) > 0) {
             StorageDepositAction deposit = createStorageDepositIfNeeded(mc, readyToStart, readyToStart.consumedInputs, minFree);
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
@@ -4008,6 +4032,7 @@ public final class ProductionJob {
         if (step instanceof StorageDepositAction deposit) {
             deposit.trackOrderOutput(plan.target);
             deposit.protectBorrowedTools(orderReturns::protects);
+            deposit.protectLoadingInputs(reservations.loadingInputs(stickyFetchStageIdx, offloadForFetchStage));
         }
         this.activeStep = step;
         cursorInterruptions = 0;
@@ -4899,7 +4924,8 @@ public final class ProductionJob {
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
 
         // 允许存放已收货的成品，保留借用物品、当前工序的材料和工具，以及并行机器需要的空容器。
-        Set<ItemKey> immediateKeep = new HashSet<>();
+        var loading = reservations.loadingInputs(stickyFetchStageIdx, offloadForFetchStage);
+        Set<ItemKey> immediateKeep = new HashSet<>(loading);
         orderReturns.protectLoans(immediateKeep);
         if (keepInputs != null) immediateKeep.addAll(keepInputs.keySet());
         if (stage != null) immediateKeep.addAll(stage.requiredTools);
@@ -5063,6 +5089,7 @@ public final class ProductionJob {
         if (immediateEvictableSlots <= 0) {
             if (stage != null && stage.recipe.isCraftingRecipe() && keepInputs == stage.consumedInputs) {
                 Set<ItemKey> protectedItems = new HashSet<>(stage.requiredTools);
+                protectedItems.addAll(loading);
                 orderReturns.protectLoans(protectedItems);
                 protectedItems.addAll(reservations.protectedDrainContainers(stage, false));
                 if (!storingFinishedOutput && plan.target != null) protectedItems.add(plan.target);
@@ -5198,7 +5225,8 @@ public final class ProductionJob {
             var empty = FluidContainers.prefetchForNativeFluid(mc, chestSnap, rawChestSnap, globalSolidReserve,
                     reservations.playerReservationsForStage(primaryStage), feet, chosenChest, mandatoryDeficits,
                     () -> groupForFetch(primaryStageIdx, feet));
-            if (empty != null) return empty.forStage(primaryStageIdx);
+            if (empty != null && ProductionInventory.freeSlots(mc) > FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH)
+                return empty.forStage(primaryStageIdx);
         }
 
         // 若选定的取液目标为 GT 超级缸或独立世界储罐（ExtraUtilities 铁桶 / BuildCraft 流体储罐），
@@ -5231,7 +5259,7 @@ public final class ProductionJob {
                     StorageFetchAction emptyPreFetch = FluidContainers.tryBuildEmptyContainerPreFetchForTank(
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
                             tankFluidNeedMb, tankFluid, isStandaloneTank, carrying);
-                    if (emptyPreFetch != null) {
+                    if (emptyPreFetch != null && ProductionInventory.freeSlots(mc) > FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH) {
                         return emptyPreFetch.forStage(primaryStageIdx);
                     }
                     // 只有一组单元时，先把手上的液体倒进机器，再用腾出来的空单元续取。
@@ -5297,7 +5325,7 @@ public final class ProductionJob {
             }
             int items = 1 + (take - 1) / unit;
             int nonMergedItems = Math.max(0, items - mergeSpace);
-            int newSlots = nonMergedItems > 0 ? Math.max(1, (nonMergedItems + maxStack - 1) / maxStack) : 0;
+            int newSlots = nonMergedItems > 0 ? 1 + (nonMergedItems - 1) / maxStack : 0;
             estimatedUsedSlots += newSlots;
         }
         if (batchList.isEmpty()) {
@@ -5327,7 +5355,7 @@ public final class ProductionJob {
                 computeMinFreeSlotsForPendingStage(primaryStage, 0));
         int extraSlotBudget = Math.max(0, freeSlots - minFreeAfterFetch - estimatedUsedSlots);
         // 传入当前选定容器坐标 chosenChest，以便顺路预取精确识别储物抽屉或箱内真实流体容器堆叠上限
-        if (primaryStage == null || !primaryStage.recipe.isCraftingRecipe() || coversCurrentDeficits(batchList, mandatoryDeficits)) {
+        if (extraSlotBudget > 0 && coversCurrentDeficits(batchList, mandatoryDeficits)) {
             populatePiggybackPreFetch(mc, chosenChest, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
         }
 
@@ -5375,6 +5403,11 @@ public final class ProductionJob {
     }
 
     /** 检查指定库存中能否找到运行中机器尚未投入的材料。 */
+    static boolean hasSolidPayload(Map<ItemKey, Integer> inv, ActiveMachineRun run) {
+        return run.remainingItemsToLoad.entrySet().stream().anyMatch(e -> e.getValue() > 0
+                && run.directInput(e.getKey()) && StorageCapacity.countMatching(inv, e.getKey()) > 0);
+    }
+
     static boolean hasTopUpPayload(Map<ItemKey, Integer> inv, ActiveMachineRun run) {
         if (inv == null || run == null) return false;
         for (Map.Entry<ItemKey, Integer> req : run.getRemainingTopUpDeficits().entrySet()) {
@@ -5445,7 +5478,7 @@ public final class ProductionJob {
                                           int primaryStageIdx,
                                           Map<ItemKey, Integer> batchList,
                                           int extraSlotBudget) {
-        if (chestStock == null || chestStock.isEmpty()) return extraSlotBudget;
+        if (extraSlotBudget <= 0 || chestStock == null || chestStock.isEmpty()) return extraSlotBudget;
         Map<ItemKey, Integer> nearReadyNeed = new LinkedHashMap<>();
         accumulateUpcomingDemand(nearReadyNeed, chestStock, primaryStageIdx, true);
 
@@ -5479,25 +5512,21 @@ public final class ProductionJob {
             int unit = key.isFluid() ? Math.max(1, spec[1]) : 1;
             int cappedTotal = ShoppingSweepPolicy.computePreFetchQuantity(
                     alreadyHave, alreadyPlanned, up.getValue(), availInChest, maxStack, key.isFluid(), unit, extraSlotBudget);
-            if (cappedTotal > alreadyPlanned) {
-                int slotsBefore = Math.max(1, ((alreadyPlanned + unit - 1) / unit + maxStack - 1) / maxStack);
-                int slotsAfter = Math.max(1, ((cappedTotal + unit - 1) / unit + maxStack - 1) / maxStack);
+            if (extraSlotBudget > 0 && cappedTotal > alreadyPlanned) {
+                var prototype = StorageCapacity.resolveStoredContainerPrototype(mc, storagePos, chestStock, key);
+                var space = new SchedulingSnapshot.BagSpace(maxStack,
+                        StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, key, prototype, maxStack));
+                int slotsBefore = space.slots(alreadyPlanned <= 0 ? 0 : 1 + (alreadyPlanned - 1) / unit);
+                int slotsAfter = space.slots(1 + (cappedTotal - 1) / unit);
                 int extraSlots = Math.max(0, slotsAfter - slotsBefore);
+                if (extraSlots > extraSlotBudget) continue;
                 batchList.put(key, cappedTotal);
-                extraSlotBudget = Math.max(0, extraSlotBudget - extraSlots);
+                extraSlotBudget -= extraSlots;
             }
         }
 
-        // 阶段 B1 + B2：顺带预取同一存储容器内的其他后续工序输入原料、工具以及空通用流体单元（UFC）
+        // 空容器由实际取液需求按容量单独规划，顺路只补工序本身的材料。
         if (extraSlotBudget > 0) {
-            ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
-            if (StorageCapacity.countMatching(chestStock, ufc) > 0 && anyUpcomingFluidStages()) {
-                int haveUfc = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
-                int target = cellTarget();
-                if (haveUfc < target) {
-                    nearReadyNeed.merge(ufc, target - haveUfc, Math::max);
-                }
-            }
             List<Map<ItemKey, Integer>> demandPasses = Arrays.asList(nearReadyNeed, futureNeed);
             for (Map<ItemKey, Integer> passMap : demandPasses) {
                 for (Map.Entry<ItemKey, Integer> up : passMap.entrySet()) {
@@ -5521,13 +5550,15 @@ public final class ProductionJob {
                             alreadyHave, alreadyPlanned, up.getValue(), availInChest, maxStack, key.isFluid(), unit, extraSlotBudget);
                     if (cappedTotal <= alreadyPlanned) continue;
 
-                    int itemsBefore = alreadyPlanned > 0 ? (alreadyPlanned + unit - 1) / unit : 0;
-                    int itemsAfter = (cappedTotal + unit - 1) / unit;
-                    int slotsBefore = itemsBefore > 0 ? Math.max(1, (itemsBefore + maxStack - 1) / maxStack) : 0;
-                    int slotsAfter = Math.max(1, (itemsAfter + maxStack - 1) / maxStack);
+                    var prototype = StorageCapacity.resolveStoredContainerPrototype(mc, storagePos, chestStock, key);
+                    var space = new SchedulingSnapshot.BagSpace(maxStack,
+                            StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, key, prototype, maxStack));
+                    int slotsBefore = space.slots(alreadyPlanned <= 0 ? 0 : 1 + (alreadyPlanned - 1) / unit);
+                    int slotsAfter = space.slots(1 + (cappedTotal - 1) / unit);
                     int extraSlotsNeeded = Math.max(0, slotsAfter - slotsBefore);
+                    if (extraSlotsNeeded > extraSlotBudget) continue;
                     batchList.put(key, cappedTotal);
-                    extraSlotBudget = Math.max(0, extraSlotBudget - extraSlotsNeeded);
+                    extraSlotBudget -= extraSlotsNeeded;
                 }
             }
         }
@@ -5662,10 +5693,13 @@ public final class ProductionJob {
                 int unit = reqKey.isFluid() ? Math.max(1, spec[1]) : 1;
                 int availSweepSlots = Math.max(0, freeSlots - estimatedUsedSlots - MIN_FREE_SLOTS_AFTER_PREFETCH);
                 if (availSweepSlots <= 0) continue;
-                int take = (int) Math.min(rawTake, (long) availSweepSlots * maxStack * unit);
+                var prototype = StorageCapacity.resolveStoredContainerPrototype(mc, nextChest, chestStock, reqKey);
+                var space = new SchedulingSnapshot.BagSpace(maxStack,
+                        StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, reqKey, prototype, maxStack));
+                int take = (int) Math.min(rawTake, (long) space.fit(Integer.MAX_VALUE, availSweepSlots) * unit);
                 if (take <= 0) continue;
                 int items = 1 + (take - 1) / unit;
-                int slotsNeeded = Math.max(1, (items + maxStack - 1) / maxStack);
+                int slotsNeeded = space.slots(items);
                 if (freeSlots - (estimatedUsedSlots + slotsNeeded) < MIN_FREE_SLOTS_AFTER_PREFETCH) continue;
                 batchList.put(reqKey, take);
                 estimatedUsedSlots += slotsNeeded;
@@ -6145,7 +6179,7 @@ public final class ProductionJob {
                     pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                     openCraftingStationPos, stickyFetchStageIdx, -1, null, false,
                     Map.of(), Map.of(), Map.of(), runningResult.views, List.of(),
-                    null, 0, completedSet, queue);
+                    null, 0, completedSet, queue, Map.of());
             return new SnapshotContext(snap, Map.of(), Map.of(), null);
         }
 
@@ -6252,8 +6286,23 @@ public final class ProductionJob {
                 pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                 openCraftingStationPos, stickyFetchStageIdx, readySmelteryIdx, readySmelteryPos,
                 allowPrepareAhead, playerInv, stock.available(mc), chestSnap, runningResult.views, pendingViews,
-                depositChestPos, depositableBagSlots, completedSet, queue);
+                depositChestPos, depositableBagSlots, completedSet, queue, bagSpace(mc, chestSnap));
         return new SnapshotContext(snap, rawChestSnap, globalSolidReserve, previewDeposit);
+    }
+
+    private static Map<ItemKey, SchedulingSnapshot.BagSpace> bagSpace(Minecraft mc,
+            Map<BlockPos3, Map<ItemKey, Integer>> stocks) {
+        Map<ItemKey, SchedulingSnapshot.BagSpace> result = new LinkedHashMap<>();
+        stocks.forEach((pos, stock) -> stock.keySet().forEach(key -> {
+            if (key.isFluid() || key.isSmelteryFluid()) return;
+            var sample = StorageCapacity.resolveStoredContainerPrototype(mc, pos, stock, key);
+            int cap = sample == null ? ProductionPlanner.estimateMaxStackSize(key) : sample.getMaxStackSize();
+            int merge = StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, key, sample, cap);
+            result.merge(key, new SchedulingSnapshot.BagSpace(cap, merge), (a, b) ->
+                    new SchedulingSnapshot.BagSpace(Math.min(a.stackLimit(), b.stackLimit()),
+                            Math.min(a.mergeSpace(), b.mergeSpace())));
+        }));
+        return result;
     }
 
     /** 汇总当前订单真实已完成的工序索引集合，避免规划器靠活跃/待执行补集反推导致同机占用工序被误判为已完成。 */

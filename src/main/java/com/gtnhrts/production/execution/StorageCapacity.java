@@ -155,7 +155,10 @@ final class StorageCapacity {
             return 0;
         }
         int mergeSpace = 0;
-        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; slot < ProductionInventory.limit(inventory); slot++) {
+            if (ProductionHotbar.isReserved(slot)) continue;
+            ItemStack st = inventory[slot];
             if (st == null || st.stackSize <= 0 || st.getMaxStackSize() <= st.stackSize) continue;
             if (exactPrototype != null) {
                 if (st.isItemEqual(exactPrototype) && ItemStack.areItemStackTagsEqual(st, exactPrototype)) {

@@ -215,6 +215,14 @@ public final class StorageDepositAction implements IExecutionStep {
     public void protectBorrowedTools(java.util.function.Predicate<ItemStack> predicate) {
         protectedLoan = predicate;
     }
+    /** Even duplicate-tool eviction must respect pending inputs. Explicit emergency heat removal wins. */
+    public void protectLoadingInputs(Set<ItemKey> inputs) {
+        if (hotOffload || inputs.isEmpty()) return;
+        java.util.function.Predicate<ItemStack> held = stack ->
+                inputs.stream().anyMatch(key -> ItemKeyAdapter.stackMatches(stack, key));
+        protectedLoan = protectedLoan == null ? held : protectedLoan.or(held);
+    }
+
     private final int targetFreeSlots;
     private boolean waterFill;
     private boolean recovery;

@@ -480,7 +480,7 @@ final class AdjacentOutput {
             int delta = pendingExtra.received(open, box, outputs, slots.playerSlots);
             if (delta == 0 && extraWait < 40) return Status.RUNNING;
             if (delta <= 0) throw new ClickReceipts.Hold("无法核实固体副产物收货 @" + box);
-            run.receivedByproducts.merge(pendingExtra.key, delta, Math::addExact);
+            run.recordSolidByproduct(pendingExtra.key, delta);
             pendingExtra = null;
         }
         var baseline = run.priorByproducts.computeIfAbsent(box, ignored -> new LinkedHashMap<>());

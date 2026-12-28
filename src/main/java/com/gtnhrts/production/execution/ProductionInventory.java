@@ -63,7 +63,7 @@ public final class ProductionInventory {
     static int countFree(ItemStack[] inventory, int first) {
         int free = 0;
         for (int i = first, end = limit(inventory); i < end; i++) {
-            if (inventory[i] == null || inventory[i].stackSize <= 0) free++;
+            if (!ProductionHotbar.isReserved(i) && (inventory[i] == null || inventory[i].stackSize <= 0)) free++;
         }
         return free;
     }

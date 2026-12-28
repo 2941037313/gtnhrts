@@ -330,7 +330,15 @@ public final class OrToolsJobScheduler implements IJobScheduler {
                         DecisionTrace.simple(-1, "ORTOOLS_DEPOSIT"));
             }
             case "FETCH" -> {
-                if (snapshot.pauseNewDispatches()) return null;
+                if (snapshot.pauseNewDispatches() || op.prepareAhead() && !snapshot.allowPrepareAhead()) return null;
+                if (!op.prepareAhead()) {
+                    var pending = pendingById.get(sid);
+                    if (pending == null || !pending.dependenciesComplete() || pending.blockedByPowerOrTool()
+                            || !pending.inputsPhysicallyAvailable()
+                            || pending.stage().station != null && pending.freeStation() == null
+                            || !pending.stage().recipe.isCraftingRecipe()
+                            && snapshot.runningMachineCount() >= snapshot.maxConcurrentMachines()) return null;
+                }
                 if (op.chestPos() != null && !op.items().isEmpty()
                         && snapshot.storageSnapshots().containsKey(op.chestPos())) {
                     BlockPos3 hint = op.prepareAhead()

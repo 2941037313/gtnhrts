@@ -107,21 +107,13 @@ public final class SupplyBatchPlanner {
         Map<ItemKey, Integer> takeList = new LinkedHashMap<>();
         int usedSlots = 0;
         for (Map.Entry<ItemKey, Integer> want : wantedStatic.entrySet()) {
-            if (usedSlots >= slotBudget) break;
             ItemKey key = want.getKey();
             int avail = countMatching(chestStock, key);
             if (avail <= 0) continue;
             int take = Math.min(want.getValue(), avail);
-            // 保守按 64 堆叠（工具按 1 格）估算新增槽位，绝不超占预留空槽
-            boolean likelySingleTool = want.getValue() == 1 && isToolInPlan(snapshot.plan(), key);
-            int stackCap = likelySingleTool ? 1 : 64;
-            int slotsNeeded = Math.max(1, (take + stackCap - 1) / stackCap);
-            if (usedSlots + slotsNeeded > slotBudget) {
-                int remainSlots = slotBudget - usedSlots;
-                if (remainSlots <= 0) break;
-                take = Math.min(take, remainSlots * stackCap);
-                slotsNeeded = remainSlots;
-            }
+            var space = snapshot.spaceFor(key, isToolInPlan(snapshot.plan(), key) ? 1 : 64);
+            take = space.fit(take, slotBudget - usedSlots);
+            int slotsNeeded = space.slots(take);
             if (take > 0) {
                 takeList.put(key, take);
                 usedSlots += slotsNeeded;

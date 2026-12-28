@@ -78,6 +78,28 @@ class JobReservationsTest {
     }
 
     @Test
+    void stagingSurvivesAChangeOfDispatchAndRunningBatchesReleaseOnlySpentInputs() {
+        var ore = ItemKey.of("test:ore");
+        var plate = ItemKey.of("test:plate");
+        var peer = ItemKey.of("test:peer");
+        var batch = stage(0, ore, 96, plate);
+        var plan = ProductionPlan.ok(plate, 1, Collections.singletonList(batch), Map.of(), Map.of(), null);
+        var runs = new java.util.HashMap<Integer, ActiveMachineRun>();
+        var bookings = new JobReservations(plan, new boolean[1], runs);
+        bookings.queueStock(Map.of(), Map.of(peer, 4));
+        assertTrue(bookings.loadingInputs(0).contains(ore));
+        bookings.staged(0);
+        assertTrue(bookings.loadingInputs(-1).contains(ore));
+        var run = new ActiveMachineRun(batch, 0);
+        runs.put(0, run);
+        run.remainingItemsToLoad.put(ore, 32);
+        assertTrue(bookings.loadingInputs(-1).contains(ore));
+        run.remainingItemsToLoad.put(ore, 0);
+        assertFalse(bookings.loadingInputs(0).contains(ore));
+        assertTrue(bookings.loadingInputs().contains(peer));
+    }
+
+    @Test
     void partialCollectionReservesOnlyCollectedOutputsAndInputsStillToLoad() {
         ItemKey ore = ItemKey.of("test:ore");
         ItemKey ingot = ItemKey.of("test:ingot");

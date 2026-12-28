@@ -2,6 +2,8 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.scheduling.SchedulingSnapshot;
+import com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -18,6 +20,70 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputTest {
+    private static ActiveMachineRun oreProcessor(ItemKey ore) {
+        var station = furnace(-38, List.of(new BlockPos3(-38, 65, 29)), new BlockPos3(-38, 65, 30));
+        var recipe = new RecipeStep("ore", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 20,
+                List.of(), List.of(), false, ItemKey.of("test:rutile"), 2, List.of(
+                new RecipeStep.ItemAmount(ItemKey.of("test:ilmenite"), 4),
+                new RecipeStep.ItemAmount(ItemKey.of("test:iron"), 2)));
+        return new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station,
+                96, 192, Map.of(ore, 96), List.of()), 0);
+    }
+
+    @Test void twoReservedSlotsStillAllowMergesAndOneWaveAtATime() {
+        assertEquals(0, FetchCapacityPolicy.computeMaxFetchAmountForTrip(96, 2, 64, 1, 0, 0, 1));
+        assertEquals(12, FetchCapacityPolicy.computeMaxFetchAmountForTrip(96, 2, 64, 1, 12, 0, 1));
+        var slot = new SchedulingSnapshot.BagSpace(16, 3);
+        assertEquals(19, slot.fit(96, 1));
+        assertEquals(1, slot.slots(19));
+        assertEquals(2, slot.slots(20));
+        assertEquals(1, new SchedulingSnapshot.BagSpace(1, 0).fit(32, 1));
+    }
+
+    @Test void stoppedProcessorRequestsTheLast32BeforeAnEmptyOutputRetry() {
+        var ore = ItemKey.of("test:ore");
+        var run = oreProcessor(ore);
+        var loads = new MultiblockProcessAction.BusLoadProgress();
+        int first = FetchCapacityPolicy.computeMaxFetchAmountForTrip(96, 3, 64, 1, 0, 0, 1);
+        assertEquals(64, loads.record(run.remainingItemsToLoad, ore, first, first, 0));
+        run.collectedOutput = 128;
+        run.emptyCollectVisits = 4;
+        assertFalse(run.requestBusSupply(true, false));
+        assertTrue(run.requestBusSupply(false, false));
+        assertEquals(0, run.emptyCollectVisits);
+        assertEquals(32, run.getRemainingTopUpDeficits().get(ore));
+        assertTrue(run.busDiagnostic().contains("32"));
+        assertFalse(run.requestBusSupply(false, true));
+        int second = FetchCapacityPolicy.computeMaxFetchAmountForTrip(32, 3, 64, 1, 0, 0, 1);
+        run.collectedOutput += 2 * loads.record(run.remainingItemsToLoad, ore, second, second, 0);
+        assertEquals(192, run.collectedOutput);
+        assertTrue(run.isComplete());
+        assertFalse(run.requestBusSupply(false, false));
+        assertTrue(run.getRemainingTopUpDeficits().isEmpty());
+    }
+
+    @Test void nineStacksOfByproductsCanClearTheBusWithoutCountingAsRutile() {
+        var run = oreProcessor(ItemKey.of("test:ore"));
+        run.collectedOutput = 128;
+        run.emptyCollectVisits = 4;
+        int slots = 0;
+        for (var extra : run.expectedSolidByproducts().entrySet()) {
+            int count = extra.getValue();
+            while (count > 0) {
+                int received = run.receivedByproducts.getOrDefault(extra.getKey(), 0);
+                int take = Math.min(64, AdjacentOutput.available(count, 0, extra.getValue(), received));
+                assertEquals(64, take);
+                run.recordSolidByproduct(extra.getKey(), take);
+                count -= take;
+                slots++;
+            }
+        }
+        assertEquals(9, slots);
+        assertEquals(128, run.collectedOutput);
+        assertEquals(0, run.emptyCollectVisits);
+        assertEquals(run.expectedSolidByproducts(), run.receivedByproducts);
+    }
+
     @Test void inputOnlyMachineTakesABaselineBeforeLoadingButAnExplicitOutputWins() {
         var box = new BlockPos3(20, 74, 30);
         var station = WorldStation.gtMachine(box.up(), "gt.recipe.assembler", "Assembler", 1, 1, -1);

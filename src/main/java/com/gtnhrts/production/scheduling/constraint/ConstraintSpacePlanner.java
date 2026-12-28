@@ -521,24 +521,28 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 ? StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS
                 : StandardConstraints.REGULAR_FETCH_MIN_SPARE_SLOTS;
         int slotBudget = state.freeBagSlots - minSpare;
-        if (slotBudget <= 0) return null;
+        if (slotBudget < 0) return null;
 
         Map<ItemKey, Integer> take = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> req : primaryDeficits.entrySet()) {
             int avail = PlanningState.countMatching(stock, req.getKey());
             if (avail <= 0) continue;
             int want = Math.min(req.getValue(), avail);
+            int spare = slotBudget - PlanningState.estimateAddedSlots(snapshot, state.bagStock, take);
+            var space = snapshot.spaceFor(req.getKey(), 64);
+            want = space.fit(want, spare);
             if (want <= 0) continue;
             Map<ItemKey, Integer> probe = new LinkedHashMap<>(take);
             probe.merge(req.getKey(), want, Integer::sum);
-            if (PlanningState.estimateAddedSlots(snapshot.plan(), state.bagStock, probe) <= slotBudget) {
-                take = probe;
+            if (PlanningState.estimateAddedSlots(snapshot, state.bagStock, probe) <= slotBudget) {
+                take.putAll(probe);
             }
         }
         if (take.isEmpty()) return null;
 
         // 同箱跨工序顺手拼单：在剩余空槽预算内，自动打包同箱内其余工序所需的静态非在途原料
-        if (!prepareAhead) {
+        if (!prepareAhead && state.freeBagSlots > StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS
+                && primaryDeficits.entrySet().stream().allMatch(e -> take.getOrDefault(e.getKey(), 0) >= e.getValue())) {
             Set<ItemKey> inFlight = snapshot.inFlightOrFutureStageOutputs(state.completedStages);
             for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
                 if (s.stageIndex == primaryStageIdx
@@ -555,8 +559,9 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                     int addQty = Math.min(req.getValue(), extraAvail);
                     Map<ItemKey, Integer> probe = new LinkedHashMap<>(take);
                     probe.merge(key, addQty, Integer::sum);
-                    if (PlanningState.estimateAddedSlots(snapshot.plan(), state.bagStock, probe) <= slotBudget) {
-                        take = probe;
+                    if (PlanningState.estimateAddedSlots(snapshot, state.bagStock, probe)
+                            <= state.freeBagSlots - StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS) {
+                        take.putAll(probe);
                     }
                 }
             }

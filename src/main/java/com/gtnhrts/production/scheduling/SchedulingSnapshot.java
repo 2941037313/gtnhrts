@@ -42,8 +42,29 @@ public record SchedulingSnapshot(
         BlockPos3 depositChestPos,
         int depositableBagSlots,
         Set<Integer> completedStageIndices,
-        QueueContext queue
+        QueueContext queue,
+        Map<ItemKey, BagSpace> bagSpace
 ) {
+    /** Counts are in items, never in stacks. Merge space is measured against the actual stack and tags. */
+    public record BagSpace(int stackLimit, int mergeSpace) {
+        public BagSpace {
+            stackLimit = Math.max(1, stackLimit);
+            mergeSpace = Math.max(0, mergeSpace);
+        }
+
+        public int fit(int requested, int slots) {
+            return (int) Math.min(Math.max(0, requested), (long) Math.max(0, slots) * stackLimit + mergeSpace);
+        }
+
+        public int slots(int items) {
+            return items <= mergeSpace ? 0 : 1 + (items - mergeSpace - 1) / stackLimit;
+        }
+    }
+
+    public BagSpace spaceFor(ItemKey key, int fallback) {
+        return bagSpace.getOrDefault(key, new BagSpace(fallback, 0));
+    }
+
     /** 全局机器数含其他订单。库存和候选由执行层按高优先级保留、实时机器状态和热防护筛选。 */
     public record QueueContext(Map<ItemKey, Integer> priority, Map<ItemKey, Integer> demand,
                                boolean hasOtherWork, int otherMachineCount, Set<ItemKey> incoming) {
@@ -86,7 +107,7 @@ public record SchedulingSnapshot(
                 openCraftingStationPos, stickyFetchStageIndex, readySmelteryTopUpStageIndex,
                 readySmelteryTopUpPos, allowPrepareAhead, playerStock, totalAvailableStock,
                 storageSnapshots, runningMachines, pendingStages, depositChestPos, depositableBagSlots,
-                completedStageIndices, QueueContext.EMPTY);
+                completedStageIndices, QueueContext.EMPTY, Map.of());
     }
 
     /** 兼容旧版 20 参构造（无主动卸货预览箱与显式已完成集时使用）。 */
@@ -229,6 +250,7 @@ public record SchedulingSnapshot(
     public SchedulingSnapshot {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(queue, "queue");
+        bagSpace = Map.copyOf(bagSpace);
         runningMachineCount += queue.otherMachineCount();
         allowPrepareAhead &= !queue.hasOtherWork();
         playerStock = copyMap(playerStock);

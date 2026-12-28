@@ -22,7 +22,7 @@ public final class StandardConstraints {
     /** 闲时提前备料后必须保留的最低安全收货空槽数。 */
     public static final int PREPARE_AHEAD_MIN_SPARE_SLOTS = 6;
     /** 常规取货后至少保留的空槽底线。 */
-    public static final int REGULAR_FETCH_MIN_SPARE_SLOTS = 1;
+    public static final int REGULAR_FETCH_MIN_SPARE_SLOTS = 2;
 
     private StandardConstraints() {}
 
@@ -172,7 +172,7 @@ public final class StandardConstraints {
                 int minSpare = fetch.prepareAhead()
                         ? PREPARE_AHEAD_MIN_SPARE_SLOTS
                         : REGULAR_FETCH_MIN_SPARE_SLOTS;
-                int addedSlots = PlanningState.estimateAddedSlots(snapshot.plan(), state.bagStock, fetch.itemsToTake());
+                int addedSlots = PlanningState.estimateAddedSlots(snapshot, state.bagStock, fetch.itemsToTake());
                 return state.freeBagSlots - addedSlots >= minSpare;
             }
             if (action instanceof PlannedAction.DepositToChest deposit) {

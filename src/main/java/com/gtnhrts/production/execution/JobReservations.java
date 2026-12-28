@@ -101,6 +101,33 @@ final class JobReservations {
         return null;
     }
 
+    /** A staging visit and all in-flight machines share the same bag. Keep their unspent inputs even
+     * when the deposit picker relaxes its protection of distant future stages. */
+    private final Set<Integer> staged = new java.util.HashSet<>();
+
+    void staged(int index) {
+        if (index >= 0 && index < plan.stages.size()) staged.add(index);
+    }
+
+    Set<ItemKey> loadingInputs(int... preparing) {
+        Set<ItemKey> keep = new java.util.LinkedHashSet<>();
+        otherOrders.forEach((key, n) -> { if (n > 0) keep.add(key); });
+        for (var run : runningStages.values()) {
+            keep.addAll(run.getRemainingTopUpDeficits().keySet());
+            keep.addAll(run.catalystsToLoad);
+        }
+        staged.removeIf(i -> completedStages[i] || runningStages.containsKey(i));
+        Set<Integer> pending = new java.util.HashSet<>(staged);
+        for (int i : preparing) pending.add(i);
+        for (int i : pending) {
+            if (i < 0 || i >= plan.stages.size() || completedStages[i] || runningStages.containsKey(i)) continue;
+            var stage = plan.stages.get(i);
+            keep.addAll(stage.consumedInputs.keySet());
+            keep.addAll(stage.requiredTools);
+        }
+        return keep;
+    }
+
     /**
      * 汇总未完成工序及最终目标仍需保留的原料与工具。
      * 对已启动的运行中机器仅计入尚未装入机器的剩余待投固体/流体/催化剂，对最终固体目标扣除未完工阶段即将产出的份额。

@@ -166,18 +166,13 @@ public final class PlanningState {
             Map<ItemKey, Integer> nextBag = new LinkedHashMap<>(bagStock);
             Map<BlockPos3, Map<ItemKey, Integer>> nextChests = deepCopyNestedMap(chestStocks);
             Map<ItemKey, Integer> chest = nextChests.get(fetch.chestPos());
-            int addedSlots = 0;
+            int addedSlots = estimateAddedSlots(snapshot, bagStock, fetch.itemsToTake());
             for (Map.Entry<ItemKey, Integer> e : fetch.itemsToTake().entrySet()) {
                 ItemKey key = e.getKey();
                 int qty = e.getValue() == null ? 0 : e.getValue();
                 if (key == null || qty <= 0) continue;
-                int beforeBag = countMatching(nextBag, key);
                 nextBag.merge(key, qty, Integer::sum);
                 if (chest != null) deductMatching(chest, key, qty);
-                int stackCap = estimateStackCap(snapshot.plan(), key, qty);
-                int slotsBefore = beforeBag <= 0 ? 0 : (beforeBag + stackCap - 1) / stackCap;
-                int slotsAfter = (beforeBag + qty + stackCap - 1) / stackCap;
-                addedSlots += Math.max(0, slotsAfter - slotsBefore);
             }
             return new PlanningState(
                     arriveTick, fetch.chestPos(), Math.max(0, freeBagSlots - addedSlots),
@@ -318,6 +313,18 @@ public final class PlanningState {
             }
         }
         return (int) Math.min(Integer.MAX_VALUE, sum);
+    }
+
+    public static int estimateAddedSlots(SchedulingSnapshot snapshot, Map<ItemKey, Integer> currentBag,
+                                         Map<ItemKey, Integer> itemsToAdd) {
+        if (snapshot.bagSpace().isEmpty() || !currentBag.equals(snapshot.playerStock()))
+            return estimateAddedSlots(snapshot.plan(), currentBag, itemsToAdd);
+        int slots = 0;
+        for (var item : itemsToAdd.entrySet()) {
+            var space = snapshot.spaceFor(item.getKey(), estimateStackCap(snapshot.plan(), item.getKey(), item.getValue()));
+            slots += space.slots(item.getValue());
+        }
+        return slots;
     }
 
     public static int estimateAddedSlots(ProductionPlan plan,

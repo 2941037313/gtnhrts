@@ -231,7 +231,7 @@ class JobSchedulerAndOptimizationTest {
                 plan, 10L, tablePos, 20, 0, 8, false, false, 0, 0, null, -1, -1, null, true,
                 Map.of(WROUGHT_INGOT, 12), Map.of(), Map.of(), List.of(), List.of(longMachine),
                 null, 0, java.util.Set.of(), new SchedulingSnapshot.QueueContext(
-                        Map.of(WROUGHT_INGOT, 12), Map.of(WROUGHT_INGOT, 12), true, 8, java.util.Set.of(WROUGHT_INGOT)));
+                        Map.of(WROUGHT_INGOT, 12), Map.of(WROUGHT_INGOT, 12), true, 8, java.util.Set.of(WROUGHT_INGOT)), Map.of());
         assertEquals(8, busy.runningMachineCount());
         assertFalse(busy.allowPrepareAhead());
         assertTrue(busy.inFlightOrFutureStageOutputs(java.util.Set.of()).contains(WROUGHT_INGOT));
