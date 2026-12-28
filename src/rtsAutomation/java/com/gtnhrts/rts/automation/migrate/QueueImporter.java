@@ -1,7 +1,10 @@
 package com.gtnhrts.rts.automation.migrate;
 
 import com.gtnhrts.rts.api.data.DataKey;
+import com.gtnhrts.rts.api.data.*;
 import com.gtnhrts.rts.api.migrate.*;
+import com.gtnhrts.rts.api.plan.*;
+import com.gtnhrts.rts.api.blueprint.GridPos;
 import com.gtnhrts.rts.core.migrate.ImportCodec;
 import com.gtnhrts.rts.core.migrate.legacy.LegacyQueueCodec;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +55,17 @@ public final class QueueImporter implements Importer {
                             + "|manualTree=" + Boolean.parseBoolean(old.getOrDefault("manualTree", "false"))
                             + "|running=false|autoStart=false";
                     put(ctx, "queue-" + hit.index() + "-" + total, "legacy-queue-waiting-manual-v1", hit.sha256(), List.of(line));
+                    QueueEntryState stateValue = QueueEntryState.valueOf(mapped);
+                    QueueEntry entry = new QueueEntry(old.getOrDefault("entryId", old.getOrDefault("id", "legacy-" + total)),
+                            target, old.getOrDefault("title", old.getOrDefault("displayKey", target)),
+                            integer(old.get("count"), 0), List.of(), Boolean.parseBoolean(old.getOrDefault("manualTree", "false")),
+                            Map.of(), integer(old.get("confirmedDone"), integer(old.get("done"), 0)), stateValue,
+                            integer(old.get("orderIndex"), total - 1));
+                    ProductionQueue migrated = new ProductionQueue("legacy-queue-" + hit.index() + "-" + total,
+                            ctx.targetScopeId(), entry.entryId(), List.of(entry), false, false, total);
+                    ctx.put(new DataKey(ctx.targetScopeId(), DataKey.NO_DIMENSION, "migrate-legacy",
+                                    "queue-record-" + hit.index() + "-" + total),
+                            new ProductionQueueCodec(), migrated);
                     accepted++;
                 }
             }
@@ -94,6 +108,36 @@ public final class QueueImporter implements Importer {
     static int integer(String raw, int fallback) {
         try { return Math.max(0, Integer.parseInt(raw == null ? "" : raw.trim())); }
         catch (RuntimeException invalid) { return fallback; }
+    }
+}
+
+/** Encodes the real P065 ProductionQueue/QueueEntry records; result never enables running. */
+final class ProductionQueueCodec implements Codec<ProductionQueue> {
+    @Override public int dataVersion() { return 1; }
+    @Override public Json encode(EncodeContext ctx, ProductionQueue value) {
+        LinkedHashMap<String, Json> root = new LinkedHashMap<>();
+        root.put("queueId", new Json.Str(value.queueId()));
+        root.put("scope", new Json.Str(ScopeKey.of(value.scope()).value()));
+        root.put("selectedEntryId", value.selectedEntryId() == null ? new Json.Nil() : new Json.Str(value.selectedEntryId()));
+        root.put("running", new Json.Bool(value.running()));
+        root.put("paused", new Json.Bool(value.paused()));
+        root.put("revision", new Json.Num(java.math.BigDecimal.valueOf(value.revision())));
+        List<Json> rows = new ArrayList<>();
+        for (QueueEntry e : value.entries()) {
+            LinkedHashMap<String, Json> row = new LinkedHashMap<>();
+            row.put("entryId", new Json.Str(e.entryId())); row.put("targetKey", new Json.Str(e.targetKey()));
+            row.put("displayKey", new Json.Str(e.displayKey()));
+            row.put("count", new Json.Num(java.math.BigDecimal.valueOf(e.count())));
+            row.put("confirmedDone", new Json.Num(java.math.BigDecimal.valueOf(e.confirmedDone())));
+            row.put("state", new Json.Str(e.state().name())); row.put("manualTree", new Json.Bool(e.manualTree()));
+            row.put("orderIndex", new Json.Num(java.math.BigDecimal.valueOf(e.orderIndex())));
+            rows.add(new Json.Obj(row));
+        }
+        root.put("entries", new Json.Arr(rows));
+        return new Json.Obj(root);
+    }
+    @Override public ProductionQueue decode(DecodeContext ctx, Json json) {
+        throw new DataCodecException("$", "migration archive is write-only on this host adapter");
     }
 }
 

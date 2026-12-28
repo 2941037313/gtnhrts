@@ -81,7 +81,7 @@ final class LegacyQueueImportTest {
         assertTrue(dry.stream().anyMatch(d -> d.messageKey().contains("queueTargetUnresolved")));
         ImportSummary s = importer.apply(ctx, LegacyImportTestSupport.decision(ImportMode.APPLY));
         assertEquals(2, s.records()); assertEquals(1, s.accepted()); assertEquals(1, s.rejected());
-        assertEquals(1, ctx.writes);
+        assertEquals(2, ctx.writes, "one readable manifest plus one real ProductionQueue record");
         assertArrayEquals(before, Files.readAllBytes(source));
         LegacyQueueCodec.Manifest m = (LegacyQueueCodec.Manifest) ctx.puts.values().iterator().next();
         assertTrue(m.lines().get(0).contains("state=WAITING_MANUAL"));

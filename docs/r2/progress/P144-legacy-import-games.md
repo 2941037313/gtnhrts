@@ -12,3 +12,9 @@
 - 实跑：`r2Test --tests LegacyQueueImportTest` → **BUILD SUCCESSFUL in29s，2/2 PASSED**（原fake单测1+真实集成1）。
 - 定向合集：`rtsPureTest --tests "com.gtnhrts.rts.test.core.migrate.*"` 与 `r2Test --tests "com.gtnhrts.rts.migrate.*"` → **BUILD SUCCESSFUL in1m20s**；P143既有core.migrate纯测 **9类/21 tests全绿**，r2 migrate包（P144 8个ImportTest各1+集成1=9，加既有两个旧读取测试）**10类/12 tests全绿**，0 fail/error/skip。P143框架真实执行已被调用，不再只是fake ImportContext。
 - **仍未完成，非最终候选**：①真实目标类型/store绑定尚未完成：Queue仍写neutral manifest而不是ProductionQueue对象到P065实际store，其余Favorite/Rule/Line/Crop/Blueprint亦同；不能宣称真实P065等已消费。②重复apply冲突策略（已有key时SKIP/KEEP_BOTH）未专项真实测试，仅回滚后重放成功。③§3每类仍只1个基础测试（Queue额外集成1），边界覆盖不足。④整树强制fresh `r2Check`本批仍未跑未取得三读数；⑤未新增/改§3外文件，未改P143。工作区保持同一分支，待继续真实目标绑定/更多测试/整树强验。
+
+## 第三批：Queue 真实 ProductionQueue 记录落盘
+
+- `QueueImporter` 对每个已接受旧条目除可读 Manifest 外，构造真实既有 `api.plan.ProductionQueue(queueId,scope,selectedEntryId,List<QueueEntry>,running=false,paused=false,revision)` / `QueueEntry(entryId,targetKey,displayKey,count,tags,manualTree,pins,confirmedDone,state,orderIndex)`，其中旧 RUNNING/EXECUTING/PLANNING→`QueueEntryState.WAITING_MANUAL`、queue `running=false`、保留 confirmedDone/count/orderIndex；用同文件 nested `ProductionQueueCodec` 经真实 `ImportContext.put` 写 `migrate-legacy` scoped `queue-record-*` key。确认真实类型结果/真实store落盘，不再只有neutral manifest。该codec只作写入归档，decode不声称P065正式读回。
+- 验证：`r2Test --tests LegacyQueueImportTest` **BUILD SUCCESSFUL1m7s，2/2 PASSED**（fake ctx断言新增真实ProductionQueue put，writes由1升2；真实P143 end-to-end仍通过）。
+- 仍缺：未写入P065正式queue store/key（现有`ProductionQueue`无公开持久化codec，P065 store内部key属他包未改；当前真实类型经neutral `migrate-legacy`归档，正式消费需P065 adapter=NEED_SHARED_CHANGE）；FavoriteStore/PolicyRules/Line/Crop/Blueprint真实类型仍neutral manifests；冲突SKIP/KEEP_BOTH专项/更多边界/整树强制r2Check仍未完成。未merge/push。
