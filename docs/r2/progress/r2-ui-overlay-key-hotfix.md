@@ -1,6 +1,6 @@
 # r2-ui-overlay-key-hotfix · Overlay Esc 与 Commander 入口键码修正
 
-- 状态：**DONE_WITH_CAVEAT（只修残余键码，未实机）**；分支 `pkg/r2-ui-overlay-key-hotfix` @ `.agents/worktrees/r2-ui-overlay-key-hotfix`；基线 `rewrite-v2 @ e414911c`（代码 `ca03cc0a`，含 UI 键码与 confirmation/tick hotfix 后的最新主线）。未自行 merge/push。
+- 状态：**DONE_WITH_CAVEAT（只修残余键码，未实机）· 已合入本地 rewrite-v2 @3a5467e6（非编号hotfix）**；最终clean `pkg/r2-ui-overlay-key-hotfix @ 1cf6ec45`（基e414911c/代码ca03cc0a；d9c9ffe0 fix/8b882768 test/1cf6ec45 docs）；总控2026-12-28 fresh `compileRtsUiJava r2Check --offline --no-daemon` BUILD SUCCESSFUL1m30s：**2945 PASSED/0 FAILED=纯1419+r2Test1526**（334纯/326 r2套件bad0；OverlayInputTest5+CommanderEntryTest等全绿；P016全绿）；5路径=2生产（OverlayInputConsumer Esc256→Keyboard.KEY_ESCAPE；CommanderEntry ENTRY_KEY66→48 Keyboard.KEY_B）+2既有tests更新/增真实键回归+hotfix报告；未改P107/P108/P110–112/P109/API/build/VERSION。**修复/验证**：overlay Esc逐层关闭真实KEY_ESCAPE、旧256 inert；CommanderEntry B入口真实LWJGL48而非AWT66/F8，保留所有门禁；全局扫描rtsUi无其它残余数值键码错误；未实机/未打包/无独立reviewer仅总控复核。
 - 背景：前序审计及 hotfix #1 后的全局扫描，发现 rtsUi 消费侧仍有两处与真实宿主 LWJGL 键码不一致：
   1. `src/rtsUi/java/com/gtnhrts/rts/ui/overlay/OverlayInputConsumer.java` 用 `event.keyCode() == 256` 判 Esc（256 不是 LWJGL 键码；真实 `Keyboard.KEY_ESCAPE = 1`），overlay 的 Esc 逐层关闭失效；
   2. `src/rtsUi/java/com/gtnhrts/rts/ui/commander/CommanderEntry.java` 注释称“LWJGL B”却把 `ENTRY_KEY` 设为 `66`（AWT VK_B；真实 LWJGL `Keyboard.KEY_B = 48`，66 是 F8），真实客户端按 B 无法从世界进入 commander，而 F8 会误触发；与 `src/main/java/com/gtnhrts/forge/ui/UiKeyBindings.java` 的 `ENTRY_KEY = Keyboard.KEY_B` 也矛盾。
