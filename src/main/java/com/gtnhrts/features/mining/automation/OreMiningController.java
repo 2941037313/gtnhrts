@@ -744,6 +744,25 @@ public final class OreMiningController {
             surveyOrePockets(mc, world, feet);
             return;
         }
+        // 预测矿点可能还在视距外。赶路阶段不挖不垫，看到真实地形以后才选干燥入口。
+        if (!surveyed && approach.target == null && !approach.digging()) {
+            int x = activeVein.centerBlockX(), z = activeVein.centerBlockZ();
+            if (!world.blockExists(x,64,z)) {
+                if (approachIssued && engine.getState() == NavigationEngine.State.FAILED) {
+                    stop(false);
+                    statusText = RtsI18n.zhEn("未能到达矿区附近。", "Could not approach the vein.");
+                    TaskManager.sendChat(statusText);
+                    return;
+                }
+                if (!approachIssued || !engine.isBusy()) {
+                    engine.setGoalAndPath(new Goals.GroundNear(x,z,8), false, false, true, true);
+                    approachIssued = true;
+                }
+                statusText = RtsI18n.zhEnf("正在赶往矿区 (%d, %d)", "Travelling to vein (%d, %d)", x, z);
+                return;
+            }
+            approachIssued = false;
+        }
         if (approach.target == null && !selectApproach(world, feet)) return;
         if (approach.ready) {
             engine.cancel();

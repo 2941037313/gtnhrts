@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.automation;
 
 import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.world.BlockPos3;
 /** 水平边界左闭右开，高度包含上下两层。区域在后台寻路期间保持不变。 */
 public record MiningArea(int west, int east, int north, int south, int bottom, int top) {
@@ -29,6 +30,8 @@ public record MiningArea(int west, int east, int north, int south, int bottom, i
     }
 
     private record LayerGoal(Goal goal, int floor) implements Goal {
+        public BlockPos3 approachFrom(BlockPos3 start) { return Goals.approach(goal, start); }
+
         public boolean allowsStep(int fromY, int toY) {
             return (toY >= floor || toY >= fromY) && goal.allowsStep(fromY, toY);
         }

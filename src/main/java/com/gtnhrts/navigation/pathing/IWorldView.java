@@ -17,6 +17,9 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
 
     boolean isLoaded(int x, int z);
 
+    /** 已加载区块的高度图只用来选巡航高度，实际能否通过仍由碰撞与禁飞区决定。 */
+    default int surfaceHeight(int x, int z) { return 0; }
+
     @Override
     default boolean isSafeGround(int x, int y, int z) {
         return y >= 1 && y <= 253 && isLoaded(x,z) && canWalkOn(x,y-1,z)

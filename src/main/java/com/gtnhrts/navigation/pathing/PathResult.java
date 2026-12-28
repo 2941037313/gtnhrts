@@ -61,4 +61,33 @@ public final class PathResult {
     public BlockPos3 dest() {
         return positions.get(positions.size() - 1);
     }
+
+    /** 等玩家带来新地形再预取，给异步搜索预留约两秒。起降必须先按本段计划完成。 */
+    public boolean needsContinuation(int index, double speed) {
+        if (reachedGoal || transition != Transition.NONE || moves.size() < 6 || goal.requiresCompletePath()) return false;
+        int first = cruise == null ? 0 : cruise.first();
+        int lead = Math.min((moves.size() - first) / 2, Math.max(24, (int) Math.ceil(speed * 42)));
+        return index >= moves.size() - lead;
+    }
+
+    /** 两边都验证过的同向平直段才能跨接缝看向远处。转弯、窄缝、台阶和起降仍在原点交接。 */
+    BlockPos3 forwardAim(PathResult next) {
+        if (next == null || goal != next.goal || reachedGoal || transition != Transition.NONE
+                || !dest().equals(next.start()) || cruise == null || next.cruise == null
+                || cruise.last() != moves.size() || next.cruise.first() != 0
+                || cruise.passage() != null || next.cruise.passage() != null) return null;
+        BlockPos3 a = positions.get(cruise.first()), b = dest(), c = next.positions.get(next.cruise.last());
+        double x = b.x - a.x, z = b.z - a.z, u = c.x - b.x, v = c.z - b.z;
+        if (a.y != b.y || c.y != b.y || x * u + z * v <= .999 * Math.hypot(x,z) * Math.hypot(u,v)) return null;
+        return c;
+    }
+
+    boolean atJoin(BlockPos3 feet, boolean continuous) {
+        BlockPos3 b = dest();
+        if (b.equals(feet)) return true;
+        if (!continuous || feet.y != b.y || cruise == null) return false;
+        BlockPos3 a = positions.get(cruise.first());
+        double x = b.x - a.x, z = b.z - a.z, dx = feet.x - b.x, dz = feet.z - b.z;
+        return dx * dx + dz * dz <= 16 && dx * x + dz * z > 0 && Math.abs(dx * z - dz * x) <= .8 * Math.hypot(x,z);
+    }
 }

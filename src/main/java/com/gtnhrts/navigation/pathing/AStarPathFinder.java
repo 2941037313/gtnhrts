@@ -1,6 +1,7 @@
 package com.gtnhrts.navigation.pathing;
 
 import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.world.BlockPos3;
 
 import java.util.ArrayList;
@@ -113,16 +114,35 @@ public final class AStarPathFinder {
             ));
         }
 
-        if (blockedStepCosts.isEmpty()) {
-            var start = new BlockPos3(startX,startY,startZ);
+        var start = new BlockPos3(startX,startY,startZ);
+        var target = Goals.approach(goal,start);
+        var line = TravelLine.scan(world, start, target, requireComplete);
+        if (line != null) {
             PathResult direct = flight == null ? null
-                    : DirectPath.fly(world, flight, start, goal, () -> cancelRequested, startTime);
-            if (direct == null && walkArea == null) direct = DirectPath.walk(world,flight,start,goal,startTime);
+                    : DirectPath.fly(world, flight, start, goal, line, () -> cancelRequested, startTime);
+            if (direct == null && walkArea == null) direct = DirectPath.walk(world,flight,start,goal,line,startTime);
             if (cancelRequested) return Optional.empty();
-            if (direct != null) return Optional.of(direct);
+            if (direct != null && !crossesBlockedStep(direct, blockedStepCosts)) return Optional.of(direct);
         }
-        Map<Long, PathNode> map = new HashMap<>(4096);
-        PathNode startNode = getOrCreate(map, startX, startY, startZ, packNodeKey(startX, startY, startZ), flight != null && flight.airborne);
+        long primaryDeadline = startTime + primaryTimeoutMs;
+        long failureDeadline = startTime + failureTimeoutMs;
+        // 地下掘进优先搜索能挖出的楼梯，避免空中节点抢完整个预算。仍保留混合寻路的机会。
+        if (world.allowBreak() && flight != null && !flight.airborne && line != null && !line.partial()
+                && target.y <= startY - 5 && !world.canWalkThrough(target.x,target.y,target.z)) {
+            long budget = Math.min(primaryTimeoutMs, failureTimeoutMs) * 2 / 3;
+            var ground = search(startTime, startTime + budget, startTime + budget, blockedStepCosts, true, null, goal);
+            if (ground.isPresent() || cancelRequested) return ground;
+        }
+        Goal guide = line != null && line.partial() && (flight == null || !flight.mustLand)
+                ? Goals.xz(line.end().x,line.end().z) : goal;
+        return search(startTime, primaryDeadline, failureDeadline, blockedStepCosts, requireComplete, flight, guide);
+    }
+
+    private Optional<PathResult> search(long startTime, long primaryDeadline, long failureDeadline,
+                                        Map<Long, Map<Long, Double>> blockedStepCosts, boolean requireComplete,
+                                        FlightPlan flight, Goal guide) {
+        var nodes = new Nodes(guide, flight == null ? 1 : flight.heuristicScale());
+        PathNode startNode = nodes.get(startX, startY, startZ, packNodeKey(startX, startY, startZ), flight != null && flight.airborne);
         startNode.cost = 0.0;
         startNode.combinedCost = startNode.estimatedCostToGoal;
 
@@ -139,8 +159,6 @@ public final class AStarPathFinder {
 
         MoveType.MoveResult res = new MoveType.MoveResult();
         MoveType[] allMoves = MoveType.values();
-        long primaryDeadline = startTime + primaryTimeoutMs;
-        long failureDeadline = startTime + failureTimeoutMs;
         boolean failing = true;
         int numNodes = 0;
         boolean touchedUnloadedChunk = false;
@@ -159,11 +177,15 @@ public final class AStarPathFinder {
             if ((!current.airborne || !flight.mustLand) && goal.canStopAt(world, current.x, current.y, current.z)) {
                 return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
             }
+            if (guide != goal && guide.isInGoal(current.x, current.y, current.z)
+                    && !world.isDoorway(current.x,current.y,current.z)) {
+                return Optional.of(buildPath(current, false, numNodes, System.currentTimeMillis() - startTime));
+            }
 
             if (current.airborne && flight.landingSite(current.x,current.y,current.z)) {
                 // 同一格的地面和空中是两个状态。落地后可走入禁飞区，也可以从另一边重新起飞。
                 long key = packNodeKey(current.x,current.y,current.z);
-                PathNode land = getOrCreate(map,current.x,current.y,current.z,key,false);
+                PathNode land = nodes.get(current.x,current.y,current.z,key,false);
                 if (relax(openSet, current, land, null, flight.landingCost()) && flight.mustLand)
                     return Optional.of(buildPath(land, false, numNodes, System.currentTimeMillis() - startTime));
             }
@@ -199,7 +221,7 @@ public final class AStarPathFinder {
 
                 long hash = packNodeKey(res.x, res.y, res.z);
                 if (outgoingCosts != null) actionCost += outgoingCosts.getOrDefault(hash, 0.0);
-                PathNode neighbor = getOrCreate(map, res.x, res.y, res.z, hash, current.airborne || launches);
+                PathNode neighbor = nodes.get(res.x, res.y, res.z, hash, current.airborne || launches);
                 if (relax(openSet, current, neighbor, move, actionCost)) {
                     for (int i = 0; i < coeffs.length; i++) {
                         double metric = neighbor.estimatedCostToGoal + neighbor.cost / coeffs[i];
@@ -243,6 +265,20 @@ public final class AStarPathFinder {
         return Optional.empty();
     }
 
+    /** 绕过旧障碍后，余下的直线不必等整份阻塞记录过期才可使用。 */
+    private static boolean crossesBlockedStep(PathResult path, Map<Long, Map<Long, Double>> costs) {
+        if (costs.isEmpty()) return false;
+        BlockPos3 prev = path.start();
+        for (PathResult leg = path; leg != null; leg = leg.afterTakeoff) {
+            for (BlockPos3 p : leg.positions) {
+                var outgoing = costs.get(packNodeKey(prev.x,prev.y,prev.z));
+                if (outgoing != null && outgoing.containsKey(packNodeKey(p.x,p.y,p.z))) return true;
+                prev = p;
+            }
+        }
+        return false;
+    }
+
     private static boolean relax(BinaryHeapOpenSet openSet, PathNode from, PathNode to, MoveType move, double cost) {
         double total = from.cost + cost;
         if (to.cost - total <= MIN_IMPROVEMENT) return false;
@@ -255,15 +291,19 @@ public final class AStarPathFinder {
         return true;
     }
 
-    private PathNode getOrCreate(Map<Long, PathNode> map, int x, int y, int z, long hash, boolean air) {
-        // 1.7.10 的可达高度 1..254 只占低八位。对外的路段惩罚仍使用原坐标键。
-        if (air) hash |= 0x100L;
-        PathNode node = map.get(hash);
-        if (node == null) {
-            node = new PathNode(x,y,z,goal,air,flight == null ? 1 : flight.heuristicScale());
-            map.put(hash, node);
+    private record Nodes(Goal guide, double scale, Map<Long, PathNode> map) {
+        Nodes(Goal guide, double scale) { this(guide, scale, new HashMap<>(4096)); }
+
+        PathNode get(int x, int y, int z, long hash, boolean air) {
+            // 1.7.10 的可达高度 1..254 只占低八位。对外的路段惩罚仍使用原坐标键。
+            if (air) hash |= 0x100L;
+            PathNode node = map.get(hash);
+            if (node == null) {
+                node = new PathNode(x,y,z,guide,air,scale);
+                map.put(hash, node);
+            }
+            return node;
         }
-        return node;
     }
 
     private double distSqFromStart(PathNode node) {
@@ -311,7 +351,7 @@ public final class AStarPathFinder {
         }
         Collections.reverse(positions);
         Collections.reverse(moves);
-        var straight = flight != null && !flight.airborne && walkArea == null
+        var straight = (flight == null || !flight.airborne) && walkArea == null
                 ? DirectPath.groundLeg(world, positions) : null;
         return new PathResult(positions, moves, goal, reachedGoal, numNodes, elapsedMs, transition, straight, air);
     }

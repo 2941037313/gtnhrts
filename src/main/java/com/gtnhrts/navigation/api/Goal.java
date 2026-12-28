@@ -27,6 +27,9 @@ public interface Goal {
 
     default boolean allowsStep(int fromY, int toY) { return true; }
 
+    /** 包装了楼层等限制的目标也能给出行进方向。抵达仍按原目标逐项判断。 */
+    default BlockPos3 approachFrom(BlockPos3 start) { return null; }
+
     /** 路线终点有地板时，仍须等角色真正落地才能报到达。 */
     default boolean requiresGround() { return false; }
 

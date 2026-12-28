@@ -176,6 +176,12 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public int surfaceHeight(int x, int z) {
+        Chunk chunk = getChunk(x, z);
+        return chunk == null ? 0 : chunk.getHeightValue(x & 15, z & 15);
+    }
+
+    @Override
     public boolean isSoulSand(int x, int y, int z) { return getBlock(x, y, z) == Blocks.soul_sand; }
 
     @Override

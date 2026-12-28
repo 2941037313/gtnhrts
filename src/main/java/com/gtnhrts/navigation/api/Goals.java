@@ -45,7 +45,7 @@ public final class Goals {
             }
             return best;
         }
-        return null;
+        return goal.approachFrom(start);
     }
 
     public static Goal xz(int x, int z) {

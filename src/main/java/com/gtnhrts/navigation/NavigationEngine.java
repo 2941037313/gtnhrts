@@ -51,6 +51,7 @@ public final class NavigationEngine {
     private AStarPathFinder.WalkArea walkArea;
 
     public void setWalkArea(AStarPathFinder.WalkArea area) {
+        if (walkArea != area) discardContinuation();
         walkArea = area;
         updateWalkingMode(Minecraft.getMinecraft());
     }
@@ -75,9 +76,13 @@ public final class NavigationEngine {
                 ? com.gtnhrts.client.RtsI18n.zhEn(" · 已寻路 " + searches + " 次", " · " + searches + " searches") : "");
     }
     private long routeStarted;
-    private int searches;
+    private int searches, continuedSegments;
     private volatile AStarPathFinder inProgress;
     private volatile PathExecutor currentExecutor;
+    // 续段只在客户端线程交接。预取期间不改变 PATHING 或松开移动键。
+    private AStarPathFinder lookAhead;
+    private PathExecutor continuation;
+    private long nextLookAheadTick;
     private volatile State state = State.IDLE;
     private volatile String lastFailureReason = "";
     private volatile long lastFailureMs;
@@ -212,7 +217,7 @@ public final class NavigationEngine {
         routeStart = feet;
         routeDestination = String.valueOf(goal).replaceAll("Goal(?:PlaceBlock|GetToBlock|AdjacentBlock|Block|Near|XZ|Composite)", "");
         routeStarted = clientTick;
-        searches = 0;
+        searches = continuedSegments = 0;
         FailureLog.event("开始寻路 from=" + feet + " to=" + goal);
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
@@ -295,6 +300,7 @@ public final class NavigationEngine {
     }
 
     public void cancel() {
+        discardContinuation();
         lastEndpoint = null;
         noPath = false;
         takeoffTicks = 0;
@@ -354,6 +360,7 @@ public final class NavigationEngine {
         }
         if (AutoInputGuard.manualProductionMovement(mc)) {
             if (activeGoal != null) {
+                discardContinuation();
                 manualOverride = true;
                 confirmingTicks = settleTicks = takeoffTicks = 0;
                 if (inProgress != null) inProgress.cancel();
@@ -439,6 +446,14 @@ public final class NavigationEngine {
         }
         boolean stableHeight = flightRoute || InputOverrideHandler.grounded(mc.thePlayer)
                 || !activeGoal.requiresGround() && (mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder());
+        if (stableHeight && exec != null && continuation != null && exec.atJoin(feet)) {
+            currentExecutor = exec = continuation;
+            continuation = null;
+            state = State.PATHING;
+            continuedSegments++;
+            recovery.reachedWaypoint(feet);
+            searchStart = exec.getPath().start();
+        }
         boolean transition = exec != null && exec.getPath().transition != PathResult.Transition.NONE;
         if (flightRoute && (requestLanding || transition) && settleTicks > 0) {
             int x = feet.x, z = feet.z;
@@ -465,10 +480,18 @@ public final class NavigationEngine {
         }
 
         if (exec != null) {
+            if (!exec.isFinished() && continuation == null && lookAhead == null && !mustLand && clientTick >= nextLookAheadTick
+                    && exec.getPath().needsContinuation(exec.getIndex(), Math.hypot(mc.thePlayer.motionX,mc.thePlayer.motionZ))) {
+                calculateSegment(mc, exec.getPath().dest(), activeGoal, exec);
+            }
             int previousIndex = exec.getIndex();
             exec.tick(mc, input, walkArea);
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
-            if (exec.isFinished()) {
+            if (exec.isFinished() && lookAhead != null && exec.getPath().dest().equals(feet)) {
+                // 慢区块或复杂绕路可能仍在计算同一个起点，保留已做的工作。
+                input.clearAllKeys();
+                state = State.CALCULATING;
+            } else if (exec.isFinished()) {
                 currentExecutor = null;
                 if (activeGoal != null && (transition || !stableHeight || !exec.hasReachedGoal(stops, feet))) {
                     // 到达路径段末尾仍要核对真实脚下位置，避免在楼板另一边或门洞内宣告到达。
@@ -543,6 +566,7 @@ public final class NavigationEngine {
     }
 
     private void finishAtGoal(Minecraft mc, BlockPos3 feet) {
+        discardContinuation();
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
@@ -589,7 +613,7 @@ public final class NavigationEngine {
         activeGoal = null;
         lastEndpoint = feet;
         state = State.ARRIVED;
-        FailureLog.event("抵达 " + feet);
+        FailureLog.event("抵达 " + feet + (continuedSegments > 0 ? " 途中续接=" + continuedSegments : ""));
         settleTicks = takeoffTicks = 0;
         input.finishPath(mc);
     }
@@ -602,7 +626,16 @@ public final class NavigationEngine {
                 y -> InputOverrideHandler.isFlightVantage(mc.theWorld, feet.x, y, feet.z));
     }
 
+    private void discardContinuation() {
+        if (lookAhead != null) lookAhead.cancel();
+        if (currentExecutor != null && continuation != null) currentExecutor.prepareContinuation(null);
+        lookAhead = null;
+        continuation = null;
+        nextLookAheadTick = 0;
+    }
+
     private void startPathCalculation(Minecraft mc, BlockPos3 start, Goal goal) {
+        discardContinuation();
         if (recovery.repeatedSearch(start)) {
             failSearch("Path search repeated without moving near " + start);
             return;
@@ -617,8 +650,18 @@ public final class NavigationEngine {
         if (prev != null) {
             prev.cancel();
         }
+        mustLand = flightRoute && !permitsFlight(start.x,start.y,start.z);
+        calculateSegment(mc, start, goal, null);
+    }
+
+    private void calculateSegment(Minecraft mc, BlockPos3 start, Goal goal, PathExecutor owner) {
+        var planningWorld = mc.theWorld;
+        boolean flying = flightRoute;
         int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
-        boolean requireComplete = MiningManager.get().getMiner().isActive();
+        boolean requireComplete = MiningManager.get().getMiner().isActive() && !(goal instanceof Goals.GroundNear);
+        BlockPos3 destination = Goals.approach(goal, start);
+        if (destination != null && destination.distSq(start) >= 96 * 96)
+            chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
         if (requireComplete) chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
         if (goal instanceof Goals.VisibleStand stand) {
             // 盘点要求一次找到完整路线。远处已加载的领地也要纳入寻路快照，仍只读客户端区块。
@@ -634,10 +677,13 @@ public final class NavigationEngine {
                 && mc.thePlayer.ridingEntity == null;
         FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start, routeStrategy, routeSafety,
                 flightRoute, mayLaunch, routeZones, walkArea) : null;
-        mustLand = flightRoute && !permitsFlight(start.x,start.y,start.z);
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea, flight);
-        inProgress = finder;
-        state = State.CALCULATING;
+        if (owner == null) {
+            inProgress = finder;
+            state = State.CALCULATING;
+        } else {
+            lookAhead = finder;
+        }
 
         long primaryMs = RtsConfig.pathPrimaryTimeoutMs;
         // 盘点的候选已经全部加载。首轮搜索没有完整的开箱路线就继续检查下一个容器。
@@ -651,12 +697,31 @@ public final class NavigationEngine {
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("automatic pathfinding threw exception", t);
                 mc.func_152344_a(() -> {
+                    if (lookAhead == finder) {
+                        lookAhead = null;
+                        nextLookAheadTick = clientTick + 20;
+                    }
                     if (inProgress == finder && activeGoal == goal) failSearch("Pathfinder error: " + t.getMessage(), t);
                 });
                 return;
             }
             mc.func_152344_a(() -> {
                 // 与取消、换目标和逐 tick 执行在同一线程交接，迟到的结果不能重启旧路线。
+                if (owner != null) {
+                    if (lookAhead != finder) return;
+                    lookAhead = null;
+                    if (currentExecutor != owner || activeGoal != goal || flightRoute != flying
+                            || mc.theWorld != planningWorld) return;
+                    if (result.isEmpty() || result.get().moves.isEmpty() && result.get().transition == PathResult.Transition.NONE) {
+                        // 新区块还未同步，继续走当前路线，稍后从更新的视图再试。
+                        nextLookAheadTick = clientTick + 10;
+                        return;
+                    }
+                    continuation = new PathExecutor(result.get(), allowBreakForGoal, allowPlaceForGoal,
+                            flying, worldView, requireComplete);
+                    owner.prepareContinuation(result.get());
+                    return;
+                }
                 if (inProgress != finder || activeGoal != goal) return;
                 if (!result.isPresent()) {
                     noPath = true;
@@ -676,6 +741,7 @@ public final class NavigationEngine {
     }
 
     private void failSearch(String reason, Throwable cause) {
+        discardContinuation();
         FailureLog.record(Minecraft.getMinecraft(), "寻路", "from=" + routeStart + " to=" + activeGoal
                 + " lastSearchFrom=" + searchStart + " attempts=" + searches + " elapsedTicks=" + (clientTick - routeStarted)
                 + " state=" + state + " break=" + allowBreakForGoal + " place=" + allowPlaceForGoal

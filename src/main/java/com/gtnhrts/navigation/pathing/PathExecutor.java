@@ -60,6 +60,7 @@ public final class PathExecutor {
     private int plateStandWaitTicks;
     private int plateWaitStepIndex = -1;
     private final boolean exactDestination;
+    private BlockPos3 continuationAim;
     private boolean finished;
     private boolean failed;
 
@@ -153,6 +154,18 @@ public final class PathExecutor {
                 && Math.abs(path.positions.get(index + 1).y - path.positions.get(index).y) == 1;
     }
 
+    /** 上下台阶到位的这一刻就可执行下一步，不清空输入后原地等一刻。 */
+    void advanceLanding(BlockPos3 feet, double feetY, boolean swimming) {
+        if (!isOnStairStep()) return;
+        MoveType move = path.moves.get(index);
+        BlockPos3 dst = path.positions.get(index + 1);
+        if (!StairMovement.atLanding(feet,dst,move.dx,move.dz)
+                || move.dy < 0 && !swimming && feetY - dst.y >= .5) return;
+        index++;
+        ticksOnStep = breakTicksOnStep = 0;
+        finished = index >= path.moves.size();
+    }
+
     public int getIndex() {
         return index;
     }
@@ -163,8 +176,26 @@ public final class PathExecutor {
 
     public PathExecutor afterTakeoff(BlockPos3 feet) {
         PathResult air = path.afterTakeoff;
-        if (air == null || !air.start().equals(feet)) return null;
+        if (air == null) return null;
+        if (!air.start().equals(feet)) {
+            int rise = feet.y - air.start().y;
+            if (air.cruise == null || rise <= 0 || rise > air.cruise.first()
+                    || !air.positions.get(rise).equals(feet)) return null;
+        }
         return new PathExecutor(air, allowBreak, allowPlace, true, worldView, exactDestination);
+    }
+
+    public void prepareContinuation(PathResult next) {
+        continuationAim = path.forwardAim(next);
+    }
+
+    public boolean atJoin(BlockPos3 feet) {
+        return path.atJoin(feet, continuationAim != null);
+    }
+
+    BlockPos3 advanceStraight(double x, int y, double z) {
+        index = Math.max(index, path.cruise.progress(path,x,y,z));
+        return continuationAim != null && path.moves.size() - index <= 24 ? continuationAim : path.dest();
     }
 
     public boolean hasReachedGoal(BlockPos3 feet) {
@@ -217,7 +248,8 @@ public final class PathExecutor {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         boolean grounded = InputOverrideHandler.grounded(player);
         boolean stableHeight = allowFlight || grounded || player.isInWater() || player.isOnLadder();
-        if (stableHeight && !isOnStairStep() && hasReachedGoal(MinecraftWorldView.liveStops(mc.theWorld), feet)) {
+        if (stableHeight && !isOnStairStep() && (hasReachedGoal(MinecraftWorldView.liveStops(mc.theWorld), feet)
+                || !path.reachedGoal && path.transition == PathResult.Transition.NONE && path.dest().equals(feet))) {
             finished = true;
             input.clearLookTarget();
             return;
@@ -304,6 +336,12 @@ public final class PathExecutor {
             }
         }
 
+        advanceLanding(feet,feetY,player.isInWater());
+        if (finished) {
+            input.clearLookTarget();
+            return;
+        }
+
         // 检查是否偏离当前路径段过远（为 OpenBlocks 电梯、飞行及安全跌落放宽垂直容差）
         BlockPos3 src = path.positions.get(index);
         BlockPos3 dst = path.positions.get(index + 1);
@@ -320,16 +358,6 @@ public final class PathExecutor {
             input.clearLookTarget();
             return;
         }
-        if (stair && StairMovement.atLanding(feet, dst, move.dx, move.dz)
-                && (move.dy > 0 || player.isInWater() || feetY - dst.y < 0.5)) {
-            index++;
-            ticksOnStep = 0;
-            breakTicksOnStep = 0;
-            if (index >= path.length() - 1) finished = true;
-            input.clearLookTarget();
-            return;
-        }
-
         double distSrcSq = src.distSq(player.posX, feetY, player.posZ);
         double distDstSq = dst.distSq(player.posX, feetY, player.posZ);
         boolean verticalSpecial = (move == MoveType.ELEVATOR_UP || move == MoveType.ELEVATOR_DOWN
@@ -594,10 +622,9 @@ public final class PathExecutor {
 
     /** 已逐格验证的平地直线，按投影推进，可在一刻中跨过多个格点。 */
     private void runStraight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 feet) {
-        var dest = path.dest();
+        var dest = advanceStraight(player.posX,feet.y,player.posZ);
         double dx = dest.x + .5 - player.posX, dz = dest.z + .5 - player.posZ;
         double remaining = Math.hypot(dx,dz);
-        index = Math.max(index,path.cruise.progress(path,player.posX,feet.y,player.posZ));
         if (feet.y != dest.y || walkProgress.observe(index,tickNumber,remaining,player.isCollidedHorizontally)) {
             failed = blockedWalkingStep = true;
             input.clearLookTarget();
@@ -646,12 +673,11 @@ public final class PathExecutor {
     private void cruise(Minecraft mc, EntityPlayerSP player, InputOverrideHandler input,
                         GtnhMobilityInspector.MobilityProfile mob, BlockPos3 feet) {
         var line = path.cruise;
-        BlockPos3 dest = path.dest();
+        BlockPos3 dest = advanceStraight(player.posX,feet.y,player.posZ);
         int level = path.positions.get(line.first()).y;
         double dx = dest.x + .5 - player.posX, dz = dest.z + .5 - player.posZ;
         double distance = Math.hypot(dx,dz);
         double speed = Math.hypot(player.motionX,player.motionZ);
-        index = Math.max(index, line.progress(path,player.posX,feet.y,player.posZ));
         boolean descending = line.descentClear() ? distance < .85 && speed < .22
                 : index >= line.last() && FlightMotion.centered(dx,dz,player.motionX,player.motionZ);
         var passage = descending ? null : line.passage();
@@ -699,7 +725,7 @@ public final class PathExecutor {
         }
         // 非悬停背包会随喷射小幅升降。空旷处持续向前，接近墙或禁飞区则先达到通行高度。
         boolean rising = !descending && feet.y < level;
-        if (passage != null && !passageAligned || rising && (!line.riseClear() || speed > .75)) {
+        if (passage != null && !passageAligned || rising && !line.riseClear()) {
             steerHorizontal(player, input, 0,0,false);
         } else {
             steerHorizontal(player,input,dx,dz,!descending);

@@ -59,14 +59,14 @@ final class DirectPath {
     }
 
     /** 水平视线通畅且沿途都是普通整块地面才直跑。台阶、桥、门、农田和踏板均交还逐步寻路。 */
-    static PathResult walk(IWorldView world, FlightPlan plan, BlockPos3 start, Goal goal, long startTime) {
+    static PathResult walk(IWorldView world, FlightPlan plan, BlockPos3 start, Goal goal, TravelLine line, long startTime) {
         if (world.canFlyOrJetpack() || plan != null && plan.airborne || !goal.allowsStep(start.y,start.y)) return null;
-        BlockPos3 dest = Goals.approach(goal,start);
-        if (dest == null || dest.y != start.y) return null;
+        BlockPos3 dest = line.end();
+        if (dest.y != start.y) return null;
         int dx = dest.x - start.x, dz = dest.z - start.z;
         int length = Math.max(Math.abs(dx),Math.abs(dz));
         if (length == 0 || length > 512 || !world.isPlainFloor(start.x,start.y,start.z)) return null;
-        if (plan != null && plan.worthLaunching(Math.hypot(dx,dz),0)) return null;
+        if (plan != null && plan.worthLaunching(line.distance(),0)) return null;
         List<BlockPos3> points = new ArrayList<>();
         List<MoveType> moves = new ArrayList<>();
         points.add(start);
@@ -77,8 +77,9 @@ final class DirectPath {
             if (!plainStep(world, x, y, z, nx, nz)) return null;
             points.add(new BlockPos3(nx,y,nz));
             moves.add(LEVEL[1+nx-x][1+nz-z]);
-            if (goal.canStopAt(world,nx,y,nz)) {
-                return new PathResult(points,moves,goal,true,points.size(),System.currentTimeMillis() - startTime,
+            boolean arrived = goal.canStopAt(world,nx,y,nz);
+            if (arrived || i == length && line.partial()) {
+                return new PathResult(points,moves,goal,arrived,points.size(),System.currentTimeMillis() - startTime,
                         PathResult.Transition.NONE,new Cruise(0,i,false,false));
             }
             x = nx;
@@ -110,17 +111,26 @@ final class DirectPath {
         return best;
     }
 
-    static PathResult fly(IWorldView world, FlightPlan plan, BlockPos3 start, Goal goal,
+    static PathResult fly(IWorldView world, FlightPlan plan, BlockPos3 start, Goal goal, TravelLine line,
                            BooleanSupplier cancelled, long startTime) {
         if (plan.mustLand || !plan.clear(start.x,start.y,start.z)) return null;
-        BlockPos3 target = goal instanceof Goals.GroundNear ground
-                ? groundApproach(world, plan, start, ground) : Goals.approach(goal, start);
+        BlockPos3 target = !line.partial() && goal instanceof Goals.GroundNear ground
+                ? groundApproach(world, plan, start, ground) : line.end();
         if (target == null) return null;
         int dx = target.x - start.x, dz = target.z - start.z;
         int length = Math.max(Math.abs(dx), Math.abs(dz));
         if (length > 512 || !world.isLoaded(target.x,target.z)) return null;
-        if (!plan.airborne && (!plan.worthLaunching(Math.hypot(dx,dz),target.y - start.y)
+        if (!plan.airborne && (!plan.worthLaunching(line.distance(),target.y - start.y)
                 || !plan.launchSite(start.x,start.y,start.z))) return null;
+
+        int minimum = Math.max(start.y + (plan.airborne ? 0 : 1), target.y);
+        int high = line.cruiseHeight(minimum, plan.airborne);
+        if (line.partial()) {
+            PathResult route = highRoute(plan, start, target, high, goal, false, cancelled, startTime);
+            if (route != null || high == minimum || cancelled.getAsBoolean()) return route;
+            // 有低矮屋顶时先沿可通行的直线离开，再由后续已加载路段决定高度。
+            return highRoute(plan, start, target, minimum, goal, false, cancelled, startTime);
+        }
 
         // 先停在朝向玩家的一侧。机器自身占据方块，绝不把它当成落脚点。
         int travel = Math.max(1, length);
@@ -128,19 +138,23 @@ final class DirectPath {
             int x = start.x + (int) Math.round((double) dx * i / travel);
             int z = start.z + (int) Math.round((double) dz * i / travel);
             if (!goal.canStopAt(world,x,target.y,z) || !plan.clear(x,target.y,z)) continue;
-            int min = Math.max(start.y + (plan.airborne ? 0 : 1), target.y);
+            int min = minimum;
+            var dest = new BlockPos3(x, target.y, z);
+            if (line.distance() >= 96) {
+                PathResult route = highRoute(plan, start, dest, high, goal, true, cancelled, startTime);
+                if (route != null) return route;
+            }
             int cruise = min;
             if (i >= 4 && (world.canWalkOn(start.x,min-1,start.z) || world.canWalkOn(x,min-1,z)
                     || world.canWalkOn(start.x,min-2,start.z))) {
                 cruise = Math.max(min, Math.max(start.y, target.y) + (plan.airborne ? 1 : 2));
             }
             int limit = Math.min(253, min + Math.min(16, 2 + i / 3));
-            var dest = new BlockPos3(x, target.y, z);
             for (int y = min; y <= limit; y++) {
                 if (cancelled.getAsBoolean() || !plan.clear(start.x,y,start.z) || !plan.clear(x,y,z)) break;
                 boolean low = y < cruise && y < limit && plan.clear(start.x,y+1,start.z) && plan.clear(x,y+1,z);
                 if (low && (!plan.airborne || !plan.allowNarrowPassages)) continue;
-                PathResult route = trace(plan, start, dest, y, goal, startTime);
+                PathResult route = trace(plan, start, dest, y, goal, true, startTime);
                 // 管线贴地铺设时，不能为了保持普通巡航高度而跳过通道本身。
                 if (route != null && (!low || route.cruise != null && route.cruise.passage() != null)) return route;
             }
@@ -149,7 +163,20 @@ final class DirectPath {
         return null;
     }
 
-    private static PathResult trace(FlightPlan plan, BlockPos3 start, BlockPos3 dest, int y, Goal goal, long startTime) {
+    private static PathResult highRoute(FlightPlan plan, BlockPos3 start, BlockPos3 target, int high, Goal goal,
+                                        boolean complete, BooleanSupplier cancelled, long startTime) {
+        for (int y = high; y <= Math.min(253, high + 32); y += 4) {
+            if (cancelled.getAsBoolean() || !plan.clear(start.x,y,start.z)) break;
+            // 只有终段才下降。不能把每一段的临时端点当成落地点。
+            var dest = complete ? target : new BlockPos3(target.x, y, target.z);
+            var path = trace(plan,start,dest,y,goal,complete,startTime);
+            if (path != null) return path;
+        }
+        return null;
+    }
+
+    private static PathResult trace(FlightPlan plan, BlockPos3 start, BlockPos3 dest, int y, Goal goal,
+                                    boolean complete, long startTime) {
         List<BlockPos3> points = new ArrayList<>();
         List<MoveType> moves = new ArrayList<>();
         points.add(start);
@@ -182,13 +209,14 @@ final class DirectPath {
         Cruise cruise = null;
         if (length > 0) {
             int last = first + length;
-            boolean rise = openColumnRange(plan,points,first,Math.min(first + 2 * first + 2,last),start.y);
+            // 只有上升途中整条走廊均为空才允许同步加速，高速装备可能在爬升完成前横跨整段。
+            boolean rise = first == 0 || openColumnRange(plan,points,first,last,start.y);
             boolean descent = openColumnRange(plan,points,Math.max(first,last - 2),last,dest.y);
             var passage = gap < 4 ? new FlightPassage(y, y + gap) : null;
             cruise = new Cruise(first - skip,last - skip,rise,descent,passage);
         }
         PathResult air = new PathResult(points.subList(skip,points.size()), moves.subList(skip,moves.size()),
-                goal,true,points.size(),elapsed, PathResult.Transition.NONE,cruise);
+                goal,complete,points.size(),elapsed, PathResult.Transition.NONE,cruise);
         return plan.airborne ? air : new PathResult(List.of(start), List.of(), goal, false, points.size(), elapsed,
                 PathResult.Transition.TAKE_OFF, null, air);
     }
