@@ -98,11 +98,21 @@ public final class ProductionPlanner {
                     RtsI18n.tr("gtnhrts.plan.invalid_target_desc", "Invalid production target or count"));
         }
 
-        recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, initialCopy);
+        // 只隔离本单明确要求重做的初始现货。保留真实快照供界面显示，后续工序仍能用本单产物。
+        var fresh = ProductionQueue.freshInputs(pinnedRecipes);
+        Map<ItemKey, Integer> usable = initialCopy;
+        if (!fresh.isEmpty()) {
+            usable = new LinkedHashMap<>(initialCopy);
+            usable.keySet().removeIf(item -> {
+                for (var key : fresh) if (item.matches(key)) return true;
+                return false;
+            });
+        }
+        recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, usable);
         boolean manualTree = pinnedRecipes != null && pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY);
         if (manualTree) recipeSource = manualTreeSource(recipeSource, pinnedRecipes);
-        ReachabilityMap reachability = recipeSource.computeReachability(initialCopy, availableStations);
-        RecipeSearch state = new RecipeSearch(initialCopy, availableStations, recipeSource,
+        ReachabilityMap reachability = recipeSource.computeReachability(usable, availableStations);
+        RecipeSearch state = new RecipeSearch(usable, availableStations, recipeSource,
                 pinnedRecipes, reachability, origin, cancelled);
         int needed = count;
         if (!produceAdditional) {
@@ -124,7 +134,7 @@ public final class ProductionPlanner {
         // 刚按清单补过料时，先用现在的机器、真实库存和最新配方复核原路线。失效就继续正常求解。
         RefillRoutes refills = recipeSource.refillRoutes();
         RefillRoutes.Hint hint = refills == null ? null
-                : refills.lookup(target, needed, pinnedRecipes, initialCopy, availableStations);
+                : refills.lookup(target, needed, pinnedRecipes, usable, availableStations);
         if (hint != null && hint.replay.stillAvailable(recipeSource)) {
             RecipeSearch guided = state.forReplay(hint.replay);
             RecipeTreeNode filled = guided.solveSelectedRoute(target, needed, hint.choices);
@@ -154,7 +164,7 @@ public final class ProductionPlanner {
             int depthFromStock = reachability.getDepth(target);
             if (depthFromStock >= 0 && depthFromStock <= 4) {
                 // 一条深链耗尽预算后，从原库存重新核对短链；可达性只引导搜索，全部工序仍需实际规划成功。
-                RecipeSearch shortSearch = new RecipeSearch(initialCopy, availableStations, recipeSource,
+                RecipeSearch shortSearch = new RecipeSearch(usable, availableStations, recipeSource,
                         pinnedRecipes, reachability, origin, cancelled);
                 RecipeTreeNode shortTree = shortSearch.solveShortRoute(target, needed, depthFromStock);
                 if (shortTree != null) {

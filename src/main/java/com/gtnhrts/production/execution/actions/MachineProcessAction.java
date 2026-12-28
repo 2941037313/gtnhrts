@@ -2504,6 +2504,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return rest == null ? null : rest.copy();
     }
 
+    public static boolean hasReturnTank(Minecraft mc, ActiveMachineRun run, FluidStack rest, Map<ItemKey, Integer> reserved) {
+        var pos = run.assignedStation.getTelemetryPos();
+        return MachineTransfer.returnTank(mc, mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), rest, reserved) != null;
+    }
+
     private boolean tryReclaimInput(Minecraft mc, TileEntity te, Container open, ContainerSlotAdapter slots) {
         if (station.type != StationType.GT_SINGLEBLOCK || drainZeroAttempts != 0
                 || !MachineTransfer.hasFinishedRemainder(run, te)) return false;
@@ -2511,6 +2516,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         var input = isStationWorking(te) ? null : MachineTransfer.finishedRemainder(run, te, open);
         if (input == null) return ++returnSyncWait <= FLUID_SYNC_TICKS;
         FluidStack rest = input.getValue();
+        var refill = MachineTransfer.returnTank(mc, te, rest, buildLiveReservedSolidItems());
+        if (refill != null) {
+            for (Slot slot : slots.playerSlots) {
+                if (slot.getSlotIndex() != refill.inventoryIndex() || !slot.canTakeStack(mc.thePlayer)) continue;
+                fluid = refill.begin(mc, open, input, slot.getStack());
+                if (fluid == null) break;
+                beginFluidSlotClick(mc, open, slot, input);
+                return true;
+            }
+        }
         var fit = drainContainer(mc, slots, input, rest, true);
         if (fit == null || fit.unitMb() <= 0 || fit.unitMb() > rest.amount
                 || fit.source().getSlotIndex() < 9 && GuiClickDriver.cursorDestination(open, fit.filled()) == null
@@ -3267,6 +3282,17 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 throw unresolved("流体点击未确认，请核对液槽和容器 " + fluid.name);
             }
             fluid.wait = 0;
+            if (fluid.topUp != null) {
+                // 第一笔液槽与光标已同步。保留光标上的同一只缸，下一笔独立核对整槽回收量。
+                var drain = fluid.collectAfterTopUp(mc, open, fluidTank, machineTile, mb);
+                if (drain != null) {
+                    // This confirmed first click replaces the pending transfer before settleFluid can log it.
+                    recordFluidTransfer(fluid, mb);
+                    fluid = drain;
+                    com.gtnhrts.FailureLog.event("原缸回收余液 @" + station.pos + " 补入=" + mb + "L 待收=" + drain.tankBefore + "L");
+                    return true;
+                }
+            }
             if (fluid.batch || fluid.sent >= fluid.limit
                     || MachineTransfer.count(cursor, fluid.source) != fluid.source.stackSize - fluid.sent) {
                 if (phase == Phase.WAIT_AND_COLLECT && fluid.input == null && stage.recipe.primaryOutput.isFluid()
@@ -3337,13 +3363,19 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         run.waitingForCellsVisits = 0;
     }
 
+    private void recordFluidTransfer(MachineTransfer.Fluid move, int amount) {
+        ProductionRecorder.observe(r -> r.machineTransfer(run, move.transferKind(), ItemKey.fluid(move.name), amount));
+    }
+
     private void settleFluid(Minecraft mc, int amount) {
         var move = fluid;
         if (run.outputDrainReceipt != null && run.outputDrainReceipt.drainedMb != amount) {
             throw unresolved("重开后排液量变化");
         }
         windowRecovery.onProgress();
-        if (move.input != null) {
+        if (move.topUp != null) {
+            move.confirmTopUp(machineTile, amount);
+        } else if (move.input != null) {
             var empty = move.returnExcess && amount == move.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(move.result)
                     ? ItemKeyAdapter.fromStack(move.result) : null;
             long remainingFluidMb = move.keepSharedRemainder
@@ -3384,8 +3416,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         fluid = null;
         fluidTank = null;
-        ProductionRecorder.observe(r -> r.machineTransfer(run, move.input == null ? "FLUID_OUT" : "FLUID_IN",
-                ItemKey.fluid(move.name), amount));
+        recordFluidTransfer(move, amount);
         com.gtnhrts.FailureLog.event("机器流体已核对 @" + station.pos + " " + move + " mb=" + amount);
     }
     /** 判断当前工序是否为通过空桶/空单元从焦炉或储罐输出流体槽直接灌装满容器的特殊配方（[FIX-007 / FIX-027]）。 */

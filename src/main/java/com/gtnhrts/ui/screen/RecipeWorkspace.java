@@ -351,10 +351,10 @@ final class RecipeWorkspace {
         }
         if (!v.locked && !v.diagnostic && !v.pending) {
             if (space.w() < 440) {
-                header = b.below(35).top(29).left(510);
+                header = b.below(35).top(29).left(v.draft ? 610 : 510);
                 b = b.below(33);
             } else {
-                header = space.right(Math.min(388, space.w() - 150));
+                header = space.right(Math.min(v.draft ? 488 : 388, space.w() - 150));
                 space = space.before(header.w() + 5);
             }
             quantityControls(k, header, v);
@@ -415,6 +415,19 @@ final class RecipeWorkspace {
     private void quantityControls(CommanderWidgets k, CommanderBounds b, View v) {
         var p = k.colors;
         boolean fluid = TerminalCatalog.fluid(v.order.target);
+        if (v.draft) {
+            int width = b.w() >= 440 ? 96 : 76;
+            OrderSheet.queueButton(k, b.right(width), () -> {
+                if (host.patternTree.entry() != v.order || current == null || current.order != v.order) return;
+                commit(true); // 连点预设数量后立即入队，也应使用最后一次点击的值。
+                if (!CraftingUiApi.get().enqueueOnly(v.order, true)) return;
+                selectOrder(v.order);
+                host.focusQueue();
+                host.showToast(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(v.order.displayTarget())
+                        + " " + HomeStatus.count(v.order.target, v.order.getCount()));
+            }, null);
+            b = b.before(width + 6);
+        }
         b = OrderSheet.presets(k, b, fluid, v.count, next -> setAmount(v, next));
         var value = b.inset(28, 0);
         var control = k.action(value.w(), value.h(), (w,h,over) -> {

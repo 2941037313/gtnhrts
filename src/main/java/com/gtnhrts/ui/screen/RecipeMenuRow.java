@@ -31,6 +31,11 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
     record Cell(ItemKey key, String badge, String tooltip, RecipeStock.Material material) {
         Cell(ItemKey key, String badge, String tooltip) { this(key, badge, tooltip, null); }
 
+        static Cell circuit(int number) {
+            String name = zhEn("编程电路 ", "Programmed circuit ") + number;
+            return new Cell(ItemKey.of("gregtech:gt.integrated_circuit", number, name), "", name);
+        }
+
         static Cell item(ItemKey key, int count, boolean tool, String name) {
             boolean fluid = key != null && TerminalCatalog.fluid(key);
             String amount = TerminalCatalog.badge(key, count);
@@ -87,8 +92,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
             stage.consumedInputs.forEach((key, count) -> inputs.add(Cell.item(key, count, false, RecipeLabels.name(key))));
             for (ItemKey key : stage.requiredTools) inputs.add(Cell.item(key, 1, true, RecipeLabels.name(key)));
         }
-        if (circuit >= 0) inputs.add(0, new Cell(null, "#" + circuit,
-                zhEn("编程电路 #", "Circuit #") + circuit));
+        if (circuit >= 0) inputs.add(0, Cell.circuit(circuit));
 
         String machine = matched != null && matched.displayName != null && !matched.displayName.isBlank()
                 ? matched.displayName : TreeProcess.of(step).name();

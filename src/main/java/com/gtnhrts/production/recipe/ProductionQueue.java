@@ -18,7 +18,9 @@ public final class ProductionQueue {
     // 物品键都以 @数字 结尾。把全局模式放入规划快照，防止缓存和后台任务混用两种规则。
     private boolean requirePatterns;
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
+    // 沿用已保存的物品规则键。旧值 1/0 分别为只用现货、允许补做，不能按新复选框反转。
     private static final String STOCK_ONLY = "gtnhrts.stock-only/";
+    private static final String MAKE_NEW = "make-new";
     private static final String PAUSED = "gtnhrts.paused/";
     /** 本单开工时直接取用的库存。只用于恢复，不能写回玩家的样板。 */
     public static final String ORDER_STOCK = "gtnhrts.order-stock";
@@ -32,6 +34,24 @@ public final class ProductionQueue {
     private static boolean stockRule(Map<String, String> pins, String key) {
         String rule = pins.get(STOCK_ONLY + key);
         return "1".equals(rule) || ORDER_STOCK.equals(rule) || "1".equals(pins.get(PAUSED + key));
+    }
+
+    public static boolean useStock(Map<String, String> pins, ItemKey item) {
+        if (pins == null || item == null || stockOnly(pins, item)) return true;
+        return !MAKE_NEW.equals(pins.get(STOCK_ONLY + item.canonicalKey()))
+                && (item.meta == ItemKey.WILDCARD_META
+                || !MAKE_NEW.equals(pins.get(STOCK_ONLY + item.registryId + "@" + ItemKey.WILDCARD_META)));
+    }
+
+    static java.util.Set<ItemKey> freshInputs(Map<String, String> pins) {
+        if (pins == null || !pins.containsValue(MAKE_NEW)) return java.util.Set.of();
+        var items = new java.util.LinkedHashSet<ItemKey>();
+        pins.forEach((key, value) -> {
+            if (!MAKE_NEW.equals(value) || !key.startsWith(STOCK_ONLY)) return;
+            ItemKey item = ItemKey.fromCanonicalKey(key.substring(STOCK_ONLY.length()));
+            if (item != null && !stockOnly(pins, item)) items.add(item);
+        });
+        return items;
     }
 
     /** 供队列预览与恢复规划共享的在途/暂停订单分支上下文（零 Minecraft 依赖）。 */
@@ -166,6 +186,19 @@ public final class ProductionQueue {
             routePins.remove(key);
             routePins.put(STOCK_ONLY + key, enabled ? "1" : "0");
             lastPlan = null;
+        }
+
+        /** 只改本单材料的取用方式。重新勾选仍沿用刚选好的做法补缺。 */
+        public void setUseStock(ItemKey item, boolean enabled) {
+            if (item == null || item.equals(target) || isToolUpgrade()) return;
+            routePins.put(STOCK_ONLY + item.canonicalKey(), enabled ? "0" : MAKE_NEW);
+            lastPlan = null;
+        }
+
+        /** 玩家在树、NEI 或改用料页明确选方时才切换，旧订单加载和样板预选保持原意。 */
+        public void selectRecipe(ItemKey item, String pin) {
+            setRoutePin(item, pin);
+            if (normalizePin(pin) != null) setUseStock(item, false);
         }
 
         /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
@@ -515,8 +548,15 @@ public final class ProductionQueue {
         batch.put(target, PinnedRecipeSpec.withStockOnlyInputs(pattern, only));
         if (current && !collectManualInputs(entry, node, batch)) return 0;
         if (!savePatterns(batch, confirmedDeletes)) return 0;
-        for (ItemKey item : batch.keySet()) entry.setRoutePin(item, null);
-        for (ItemKey item : edited) entry.routePins.remove(STOCK_ONLY + item.canonicalKey());
+        for (ItemKey item : batch.keySet()) {
+            boolean fresh = MAKE_NEW.equals(entry.routePins.get(STOCK_ONLY + item.canonicalKey()));
+            entry.setRoutePin(item, null);
+            if (fresh) entry.setUseStock(item, false);
+        }
+        for (ItemKey item : edited) {
+            String key = STOCK_ONLY + item.canonicalKey();
+            if (!MAKE_NEW.equals(entry.routePins.get(key))) entry.routePins.remove(key);
+        }
         entry.setLastPlan(null);
         return batch.size();
     }
@@ -736,9 +776,13 @@ public final class ProductionQueue {
 
     /** A detached tree stays out of the queue until confirmation. Revalidate against earlier orders on entry. */
     public int enqueueDraft(QueueEntry draft) {
+        return enqueueDraft(draft, true);
+    }
+
+    public int enqueueDraft(QueueEntry draft, boolean manualTree) {
         if (draft == null || draft.target == null || draft.isToolUpgrade() || findByEntryId(draft.entryId) != null)
             return -1;
-        draft.manualTree = true;
+        draft.manualTree = manualTree;
         draft.setLastPlan(null);
         entries.add(draft);
         selectedIndex = entries.size() - 1;
@@ -1004,12 +1048,15 @@ public final class ProductionQueue {
             else keys.remove(key.substring(STOCK_ONLY.length()));
         });
         keys.remove(target.canonicalKey());
-        if (keys.isEmpty()) return pins;
+        if (keys.isEmpty() && !edits.containsValue(MAKE_NEW)) return pins;
         var result = new LinkedHashMap<>(pins);
         for (String key : keys) {
             result.remove(key);
             result.put(STOCK_ONLY + key, "1");
         }
+        edits.forEach((key, value) -> {
+            if (key.startsWith(STOCK_ONLY) && MAKE_NEW.equals(value)) result.put(key, value);
+        });
         return result;
     }
 
@@ -1235,7 +1282,7 @@ public final class ProductionQueue {
             int index = entries.indexOf(entry);
             if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft)) return;
             // 只记录树里点击的目标。通配元数据和同名流体由 lookupPinnedValue 映射，避免撤销时残留第二条锁。
-            entry.setRoutePin(pending, pinForPending);
+            entry.selectRecipe(pending, pinForPending);
             invalidateAfter(entry);
             return;
         }

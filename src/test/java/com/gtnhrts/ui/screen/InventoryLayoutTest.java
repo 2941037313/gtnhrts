@@ -191,35 +191,36 @@ class InventoryLayoutTest {
         }
     }
 
-    @Test void lightCountsKeepTheDarkThemeBaselineAndUseDarkInkOnAFrostedBacking() {
+    @Test void lightAndDarkCountsUseTheSameGlyphsScaleAndBaseline() {
         String previous = RtsConfig.uiThemeId;
         try {
             assertEquals(0xFFFFFFFF, SlotBadge.INK);
-            assertEquals(0xFF, SlotBadge.SHADOW >>> 24);
-            assertTrue((SlotBadge.SHADOW & 0xFF) < 0x40);
+            assertEquals(0xFF242424, SlotBadge.shadow(true));
             RtsConfig.uiThemeId = "trm-dark";
             var dark = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
-            var first = SlotBadge.measure(dark, "287ML", 0, 0, 34, SlotBadge.INK);
-            checkCountSizes();
+            var first = SlotBadge.measure(dark, "318ML", 0, 0, 34, SlotBadge.INK);
+            checkCountSizes(SlotBadge.INK);
             RtsConfig.uiThemeId = "trm-light";
             var light = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
-            var second = SlotBadge.measure(light, "287ML", 0, 0, 34, SlotBadge.LIGHT_INK);
+            var second = SlotBadge.measure(light, "318ML", 0, 0, 34, SlotBadge.LIGHT_INK);
+            assertSame(dark, light);
             assertEquals(first.x(), second.x());
             assertEquals(first.y(), second.y());
-            assertTrue((second.color() & 255) < 80);
-            assertTrue((SlotBadge.LIGHT_PLATE >>> 24) >= 225);
-            checkCountSizes();
+            assertEquals(first.scale(), second.scale());
+            assertEquals(0xFF182D43, second.color());
+            assertEquals(0xFFE7EFF7, SlotBadge.shadow(false));
+            checkCountSizes(SlotBadge.LIGHT_INK);
         } finally {
             RtsConfig.uiThemeId = previous;
         }
     }
 
-    private static void checkCountSizes() {
+    private static void checkCountSizes(int color) {
         for (int size : new int[]{14, 16, 18, 19, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 48, 54}) {
             var font = RtsTrueTypeFont.quantity(SlotBadge.fontSize(size));
-            for (String count : new String[]{"1", "64", "128", "99K", "287ML", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
+            for (String count : new String[]{"1", "64", "128", "99K", "287ML", "318ML", "6.1ML", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
                 String description = size + "px " + count;
-                var label = SlotBadge.measure(font, count, 17, 23, size, SlotBadge.INK);
+                var label = SlotBadge.measure(font, count, 17, 23, size, color);
                 float width = font.width(count), height = Math.min(font.height(), SlotBadge.fontSize(size));
                 float scale = label.scale();
                 assertTrue(scale > 0 && scale <= 1, description);

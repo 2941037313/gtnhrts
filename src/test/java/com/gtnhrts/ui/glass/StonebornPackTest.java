@@ -65,6 +65,25 @@ class StonebornPackTest {
         }
     }
 
+    @Test void fractionalSlotEdgesCannotSampleTheBlueSelectorNextDoor() {
+        var theme = RtsTheme.byId("trm-dark");
+        int[] pixels = SkinSprite.atlas(theme.style, theme.base, Map.of());
+        var r = SkinSprite.SLOT.local;
+        int first = r.y() * r.size() + r.x();
+        assertEquals(theme.base.accent, pixels[first - 1]);
+        // 图集边界向两侧各偏 1/64 个纹素，模拟缩放后光栅化位置的舍入误差。
+        for (double error : new double[]{-1d / 64, 0, 1d / 64}) {
+            int left = (int) Math.floor(r.minU() * r.size() + error);
+            int right = (int) Math.floor(r.maxU() * r.size() + error);
+            assertEquals(r.x(), left);
+            assertEquals(r.x() + r.w() - 1, right);
+            assertEquals(r.y(), Math.floor(r.minV() * r.size() + error));
+            assertEquals(r.y() + r.h() - 1, Math.floor(r.maxV() * r.size() + error));
+            for (int row = r.y(); row < r.y() + r.h(); row++)
+                assertNotEquals(theme.base.accent, pixels[row * r.size() + left]);
+        }
+    }
+
     @Test void offlineAtlasHasDarkOpaqueFacesAndTransparentSelectionCenter() {
         var iron = RtsTheme.byId("trm-dark");
         int[] pixels = SkinSprite.atlas(iron.style, iron.base, Map.of());

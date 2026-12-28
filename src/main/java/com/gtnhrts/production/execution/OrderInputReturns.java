@@ -48,7 +48,7 @@ final class OrderInputReturns {
                 containers.request(machine, rest, false, rest.amount, rest.amount);
             }
             before = rest;
-            if (containers.hasCompatible(mc, reserved)) {
+            if (MachineProcessAction.hasReturnTank(mc, run, rest, reserved) || containers.hasCompatible(mc, reserved)) {
                 visit = new MachineProcessAction(run, MachineProcessAction.Mode.RECLAIM_REMAINDER, false, reserved);
             } else {
                 visit = containers.fetch(mc, reserved);

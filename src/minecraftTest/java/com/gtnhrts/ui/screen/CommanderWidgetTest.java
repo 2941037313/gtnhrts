@@ -11,6 +11,11 @@ import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionHistory;
 import com.gtnhrts.production.recipe.ProductionQueue;
@@ -346,14 +351,17 @@ class CommanderWidgetTest {
                     Mockito.verify(events).adjust(-1);
                     Mockito.verify(events).adjust(1);
                     int bodyW = bounds.w() - 2 * bounds.pad();
-                    boolean stacked = bodyW < 320;
+                    boolean stacked = bodyW < 358;
                     int editOffset = stacked ? 48 : 14;
                     click(screen, bounds.x() + bounds.pad() + 24, bounds.bottom() - bounds.pad() - editOffset);
                     Mockito.verify(events).editPattern();
-                    int treeX = bounds.x() + bounds.pad() + (stacked ? bodyW - 24
-                            : Math.min(108, Math.max(82, bodyW * 27 / 100)) + 24);
+                    int treeX = bounds.x() + bounds.pad() + (stacked ? bodyW - 24 : bodyW * 3 / 8);
                     click(screen, treeX, bounds.bottom() - bounds.pad() - editOffset);
                     Mockito.verify(events).openTree();
+                    Mockito.verify(events, Mockito.never()).enqueue();
+                    int queueX = bounds.x() + bounds.pad() + (stacked ? bodyW / 4 : bodyW * 5 / 8);
+                    click(screen, queueX, bounds.bottom() - bounds.pad() - 14);
+                    Mockito.verify(events).enqueue();
                     Mockito.verify(events, Mockito.never()).submit();
                     // The time and bottleneck should not obstruct the primary control on a confirmed plan.
                     click(screen, bounds.right() - bounds.pad() - 24, bounds.bottom() - bounds.pad() - 14);
@@ -362,6 +370,57 @@ class CommanderWidgetTest {
                     Mockito.verify(events).close();
                 } finally { close(screen); }
             }
+        }
+    }
+
+    @Test void patternEditorQueuesOneItemOrTheTypedAmountWithoutOpeningPreviewOrSaving() {
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class);
+             var source = Mockito.mockStatic(InGameRecipeSource.class);
+             var stations = Mockito.mockStatic(StationRegistry.class);
+             var service = Mockito.mockStatic(CraftingUiApi.class);
+             var icons = Mockito.mockStatic(ItemKeyAdapter.class)) {
+            var index = Mockito.mock(InGameRecipeSource.class);
+            source.when(InGameRecipeSource::get).thenReturn(index);
+            Mockito.when(index.isIndexed()).thenReturn(true);
+            var storage = Mockito.mock(StationRegistry.class);
+            stations.when(StationRegistry::get).thenReturn(storage);
+            var api = Mockito.mock(CraftingUiApi.class);
+            service.when(CraftingUiApi::get).thenReturn(api);
+            var product = ItemKey.of("test:wire");
+            var step = new RecipeStep("draw", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 12,
+                    List.of(IngredientSpec.consumed(ItemKey.of("test:ingot"), 1)), List.of(), false, product, 4, List.of());
+            Mockito.when(api.treeRecipeChoices(product)).thenReturn(new ProductionPlanner.StationChoices(List.of(step), 1));
+            var queue = new ProductionQueue();
+            Mockito.when(api.enqueueOnly(Mockito.any(), Mockito.eq(false))).thenAnswer(call ->
+                    queue.enqueueDraft(call.getArgument(0), false) >= 0);
+            var host = Mockito.mock(LiquidCommanderScreen.class);
+            var fields = new LiquidWidgets();
+            var editor = new PatternEditor(fields, message -> {}, host);
+            var pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            editor.load(product, pin);
+            var bounds = new CommanderBounds(22, 34, 628, 520);
+            var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
+                    "gtnhrts.light", k -> editor.build(k, k.body));
+            try {
+                int x = bounds.right() - bounds.pad() - 42;
+                int y = bounds.bottom() - bounds.pad() - 24;
+                click(screen, x, y);
+                assertEquals(1, queue.size());
+                assertEquals(1, queue.getSelectedEntry().getCount(), "one item, even if the recipe outputs four");
+                assertTrue(editor.inline());
+                var amount = fields.registerInput("pattern_order_amount", "", "", 64);
+                amount.value = "37";
+                click(screen, x, y);
+                assertEquals(2, queue.size());
+                assertEquals(37, queue.getSelectedEntry().getCount());
+                assertEquals(pin, queue.getSelectedEntry().getPinnedRecipeOverride());
+                assertTrue(editor.inline());
+                Mockito.verify(host, Mockito.never()).openQuantityPicker(Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.verify(api, Mockito.never()).enqueueDraftOrStart(Mockito.any());
+            } finally { close(screen); }
         }
     }
 

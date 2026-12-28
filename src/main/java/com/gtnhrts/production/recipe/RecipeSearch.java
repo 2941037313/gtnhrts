@@ -63,6 +63,7 @@ final class RecipeSearch {
     private final List<WorldStation> stations;
     private IRecipeSource recipeSource;
     private final Map<String, String> pinnedRecipes;
+    private final Set<ItemKey> freshInputs;
     private Map<String, String> replayPins;
     private final GtCraftTools craftTools;
     private final ReachabilityMap reachability;
@@ -142,6 +143,7 @@ final class RecipeSearch {
         this.recipeSource = recipeSource;
         this.pinnedRecipes = pinnedRecipes == null ? Collections.emptyMap()
                 : recipeSource.disabledRecipes().activePins(pinnedRecipes);
+        this.freshInputs = ProductionQueue.freshInputs(this.pinnedRecipes);
         this.craftTools = GtCraftTools.fromPlanningInput(this.pinnedRecipes);
         this.reachability = reachability;
         this.origin = origin;
@@ -166,6 +168,7 @@ final class RecipeSearch {
             Map<ItemKey, Integer> activeSmelteryTotals = new LinkedHashMap<>();
             for (WorldStation st : smelteries) {
                 Map<ItemKey, Integer> tank = new LinkedHashMap<>(st.getSmelteryFluids());
+                if (!freshInputs.isEmpty()) tank.keySet().removeIf(freshInputs::contains);
                 this.smelteryFluidStocks.put(st.pos, tank);
                 this.initialSmelteryFluidStocks.put(st.pos, Collections.unmodifiableMap(new LinkedHashMap<>(tank)));
                 for (Map.Entry<ItemKey, Integer> fe : tank.entrySet()) {
@@ -285,11 +288,11 @@ final class RecipeSearch {
             siblingProducts.clear();
             uncraftableMemo.clear();
         }
-        int bootstrap = prependFluidCellStages(target, autoFluidCellKey, initialCopy, availableStations);
+        int bootstrap = prependFluidCellStages(target, autoFluidCellKey, initialStock, availableStations);
         int prependedCellStages = Math.max(0, bootstrap);
 
         List<ProductionPlan.PlannedStage> withDependencies = StageDependencies.resolve(
-                stages, initialCopy, prependedCellStages,
+                stages, initialStock, prependedCellStages,
                 initialSmelteryFluidStocks, strictPerSmelteryFluidStock);
         boolean[] keepUnmerged = new boolean[stages.size()];
         for (int i = 0; i < stages.size(); i++) {
@@ -1474,7 +1477,7 @@ final class RecipeSearch {
                 : new ArrayList<>(Collections.nCopies(order.length, null));
         for (int i = 0; i < allocationOrder.size(); i++) {
             int slot = order == null ? i : order[i];
-            IngredientSpec spec = allocationOrder.get(slot);
+            IngredientSpec spec = chosenInput(allocationOrder.get(slot));
             List<RecipeTreeNode> slotNodes = childNodes;
             if (bySlot != null) {
                 slotNodes = new ArrayList<>(1);
@@ -2781,7 +2784,8 @@ final class RecipeSearch {
             }
         }
         try {
-            for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
+            for (IngredientSpec input : IngredientSpec.allocationOrder(recipe.inputs)) {
+                IngredientSpec spec = chosenInput(input);
                 if (spec.isProgrammedCircuit || spec.count <= 0 && !spec.nonConsumed) continue;
                 RecipeTreeNode child;
                 if (spec.nonConsumed) {
@@ -3266,6 +3270,22 @@ final class RecipeSearch {
             if (tag != null && (tag.endsWith("WroughtIron") || tag.endsWith("CastIron"))) return 1;
         }
         return 0;
+    }
+
+    /** 不让同一槽位的另一种现货绕过本单选中的做法。实际规划和缺料树共用此限制。 */
+    private IngredientSpec chosenInput(IngredientSpec spec) {
+        if (freshInputs.isEmpty() || spec.isProgrammedCircuit || spec.alternatives.isEmpty()) return spec;
+        for (ItemKey item : freshInputs) {
+            if (!spec.accepts(item)) continue;
+            for (ItemKey alt : spec.alternatives) {
+                if (alt == null || !item.matches(alt)) continue;
+                if (spec.alternatives.size() == 1 && alt.equals(item)) return spec;
+                return new IngredientSpec(List.of(alt.meta == ItemKey.WILDCARD_META ? item : alt),
+                        spec.count, spec.nonConsumed, false, spec.circuitNumber, spec.label)
+                        .withConsumptionChance(spec.consumptionChance);
+            }
+        }
+        return spec;
     }
 
     private List<ItemKey> orderStockAlternatives(List<ItemKey> alternatives, int totalRequired, Set<ItemKey> visiting) {

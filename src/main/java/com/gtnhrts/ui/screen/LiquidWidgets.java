@@ -1514,7 +1514,12 @@ public final class LiquidWidgets {
                         setTooltip(action.label, action.subLabel, mx, my);
                     }
                     int color = hover ? pal.trmAccentText() : aw > 26 ? pal.ink : pal.muted;
-                    RtsIcons.draw(action.icon, ax + 13, ay + 13, 15, color);
+                    if (action.icon == RtsIcons.Icon.STORAGE) {
+                        LiquidGlassRenderer.drawRoundedRect(ax + 6, ay + 6, 14, 14, 2,
+                                action.selected || hover ? pal.accent : pal.muted);
+                        if (action.selected) RtsIcons.draw(RtsIcons.Icon.CHECK, ax + 13, ay + 13, 12, pal.onAccent());
+                        else LiquidGlassRenderer.drawRoundedRect(ax + 7, ay + 7, 12, 12, 1, pal.trmSurface());
+                    } else RtsIcons.draw(action.icon, ax + 13, ay + 13, 15, color);
                     if (aw > 26) fItem.draw(fItem.trim(action.label, aw - 27), ax + 23,
                             ay + (26 - fItem.height()) / 2d, color);
                     if (ps.open) popupHits.add(new HitZone(ax, ay, aw, 26, action.onSelect, null));

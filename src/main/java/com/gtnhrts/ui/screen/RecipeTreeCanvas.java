@@ -735,7 +735,8 @@ final class RecipeTreeCanvas {
         if (repeated && !process) lines.add(zhEn("Shift + 左键查找下一个相同物品", "Shift-click to find next occurrence"));
         if (process && cycle != null) lines.add(zhEn("Shift + 左键切换到下一种做法", "Shift-click to cycle recipes"));
         ui.recipeTooltip((process ? machine : item)
-                + (ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 只用库存", " · Stock only")
+                + (!ProductionQueue.useStock(displayedPins, data.item) ? zhEn(" · 全部制作", " · Make full amount")
+                : ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 使用库存，不补做", " · Stock only")
                 : pinned ? zhEn(" · 本次选择", " · Chosen")
                 : pattern ? zhEn(" · 样板", " · Pattern") : ""),
                 String.join("\n", lines), mx, my, data.recipe == null ? null

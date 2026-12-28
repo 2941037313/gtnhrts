@@ -47,6 +47,9 @@ class PatternProductTest {
         var initial = new PatternInputs(carbon, List.of(carbon), null, index);
         assertTrue(queue.saveEditedPattern(CARBON, initial.pin(), null));
         assertEquals(List.of(carbon, ethylene), initial.products());
+        var choices = initial.resolve(List.of());
+        assertTrue(choices.editableOutput(), "a co-product can be chosen even when its stock is zero");
+        assertSame(ethylene, choices.outputs().get(ETHYLENE));
         assertTrue(initial.changesOutput(ETHYLENE));
         assertFalse(initial.changesOutput(METHANE));
         assertNull(initial.chooseOutput(METHANE));
@@ -127,6 +130,7 @@ class PatternProductTest {
         var other = distill(new Object(), ETHYLENE, 300, 3, new ItemAmount(CARBON, 1));
         var unrelated = new PatternInputs(carbon, List.of(carbon), null, key -> List.of(other));
         assertEquals(List.of(carbon), unrelated.products());
+        assertFalse(unrelated.resolve(List.of(ETHYLENE)).editableOutput());
         assertNull(unrelated.chooseOutput(ETHYLENE));
         var tree = new PatternInputs(carbon, List.of(carbon), null);
         assertEquals(List.of(carbon), tree.products());
