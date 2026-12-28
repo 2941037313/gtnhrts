@@ -54,6 +54,24 @@ public class GtCraftToolsTest {
         assertNull(GtCraftTools.AUTO.firstChoice(spare, Map.of()));
     }
 
+    @Test void configuredToolPreferencePlansReplacementUpfrontWhenDurabilityIsShort() {
+        var pins = GtCraftTools.AUTO.with(Role.HARD_HAMMER, "Bronze").planningInput(Map.of());
+        // 手头锤子仅剩 1 次耐久，但订单需 6 次且玩家已配置青铜锤偏好 -> 下单期即提前排入补做青铜锤工序，避免中途碎裂重规划
+        var upfront = plan(6, Map.of(HAMMER.withCraftUses(1), 1, BLANK, 6, BRONZE, 6), pins);
+        assertTrue(upfront.success, upfront.summary);
+        assertEquals(2, upfront.stages.size(), "应提前规划替换工具 + 目标加工两道工序");
+        assertEquals(HAMMER, upfront.stages.get(0).recipe.primaryOutput);
+        assertEquals("Bronze", upfront.stages.get(0).recipe.toolMaterial());
+        assertEquals(6, upfront.baseResourcesUsed.get(BRONZE));
+        assertTrue(upfront.stages.get(1).dependsOn.contains(upfront.stages.get(0).stageIndex));
+
+        // 若手头锤子剩余耐久刚好足够（6 >= 6），绝不浪费材料多做一把
+        var sufficient = plan(6, Map.of(HAMMER.withCraftUses(6), 1, BLANK, 6, BRONZE, 6), pins);
+        assertTrue(sufficient.success, sufficient.summary);
+        assertEquals(1, sufficient.stages.size(), "耐久足够时不应提前多做替换工具");
+        assertFalse(sufficient.baseResourcesUsed.containsKey(BRONZE));
+    }
+
     @Test void previewIsReadOnlyAndChosenMaterialNeverFallsBack() {
         var stock = Map.of(IRON, 12, BRONZE, 6, BLANK, 32);
         var proposal = plan(32, stock, Map.of());

@@ -143,10 +143,54 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private Slot pickupSource;
     private ItemStack pickupStack;
     private int pickupBefore, pickupWait;
+    private static final int MAX_WINDOW_REOPENS = 3;
+    private int windowReopenAttempts;
 
     static int received(int sourceBefore, int sourceNow, int inventoryBefore, int inventoryNow) {
         int gained = inventoryNow - inventoryBefore;
         return gained > 0 && gained == sourceBefore - sourceNow ? gained : 0;
+    }
+
+    /**
+     * 纯 Java 丢窗后收货核验：仅当服务端已确认本次全部点击、玩家光标为空、且背包精确增量等于点击前整组数量时，
+     * 才能无歧义证明整组物品已安全到达背包，允许清掉 Hold 并自动重开机器续收后续槽位。
+     */
+    static int reconcileAcceptedPickupAfterWindowLoss(int sourceBefore,
+                                                      int inventoryBefore,
+                                                      int inventoryNow,
+                                                      boolean allAccepted,
+                                                      boolean cursorEmpty) {
+        if (!allAccepted || !cursorEmpty || sourceBefore <= 0) return 0;
+        int gained = inventoryNow - inventoryBefore;
+        return gained == sourceBefore ? gained : 0;
+    }
+
+    /** 在服务端已确认点击但随后发生窗口关闭时，通过背包精确增量核验已取物品并静默重开当前机器继续回收。 */
+    public boolean tryReconcileWindowLoss(Minecraft mc, boolean allAccepted) {
+        if (!allAccepted || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (phase != Phase.CLEAN_OPEN_GUI || currentPos == null || windowReopenAttempts >= MAX_WINDOW_REOPENS) {
+            return false;
+        }
+        boolean cursorEmpty = mc.thePlayer.inventory.getItemStack() == null;
+        if (!cursorEmpty) return false;
+        if (pickupSource != null && pickupStack != null) {
+            int gained = reconcileAcceptedPickupAfterWindowLoss(
+                    pickupStack.stackSize, pickupBefore, countExact(mc), true, true);
+            if (gained <= 0) return false;
+            itemsExtracted += gained;
+            if (pickingTarget) receivedTarget += gained;
+            pickingTarget = false;
+            com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED_AFTER_CLOSE " + currentPos + " slot="
+                    + pickupSource.slotNumber + " gained=" + gained);
+            pickupSource = null;
+            pickupStack = null;
+            pickupWait = 0;
+            clicker.clear();
+            windowReopenAttempts++;
+            openCurrentMachine(mc);
+            return true;
+        }
+        return false;
     }
 
     private int countExact(Minecraft mc) {
@@ -330,6 +374,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         drainAttempts = 0;
                         drainSupply.resetAttempts();
                         waitWorkingTicks = 0;
+                        windowReopenAttempts = 0;
                         pendingDrainTank = null;
                         fluidDelay = 0;
                         return Status.RUNNING;
@@ -379,6 +424,13 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case CLEAN_OPEN_GUI: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
+                    if (harvestOutputsOnlyIfWorking && pickupSource == null && pendingDrainTank == null
+                            && !clicker.hasQueuedOps() && mc.thePlayer.inventory.getItemStack() == null
+                            && windowReopenAttempts < MAX_WINDOW_REOPENS) {
+                        windowReopenAttempts++;
+                        openCurrentMachine(mc);
+                        return Status.RUNNING;
+                    }
                     if (harvestOutputsOnlyIfWorking || pickupSource != null) return blocked("回收时界面关闭", "Window closed", currentPos);
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;

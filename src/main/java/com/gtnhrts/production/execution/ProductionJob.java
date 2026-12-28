@@ -1771,6 +1771,11 @@ public final class ProductionJob {
 
     boolean needsToolReplan() { return needsToolReplan; }
 
+    /** 当点击批次已全部获服务端确认后意外丢窗时，通知当前机器步骤标记已确认以衔接重开守恒对账。 */
+    boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        return activeStep instanceof MachineProcessAction machine && machine.tryAcceptBeforeWindowLoss(mc);
+    }
+
     // 工具也可能恰好在上一道工序的最后一次合成时损坏。
     private boolean exhaustedBetweenStages(Minecraft mc) {
         Map<ItemKey, Integer> available = null;
@@ -1799,48 +1804,50 @@ public final class ProductionJob {
 
     private boolean tryResupplyCraftTool(Minecraft mc, CraftStationAction craft) {
         IngredientSpec missing = craft.missingToolForResupply();
-        // 此时已确认成品并收回工作台物品。重新扫描所有可取的备用工具，再决定是否需要补做。
-        if (replanForMissingTool(activeStepStageIdx, missing)) return true;
-        if (missing == null || activeStepStageIdx < 0 || ProductionInventory.freeSlots(mc) == 0) {
+        if (missing == null || activeStepStageIdx < 0) {
             return false;
         }
-        Map<ItemKey, Integer> inventory = reservations.playerStock(mc);
-        for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
-            if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
-            StorageFetchAction fetch = buildBatchFetchFromDeficits(
-                    mc, inventory, Collections.singletonMap(tool, 1), activeStepStageIdx);
-            if (fetch == null) continue;
-            stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx, craft.getStation());
-            openCraftingStationPos = null;
-            activeStep = null;
-            GtnhRtsMod.LOG.info("[CraftStation] Refilling {} for stage {} from {}",
-                    tool.displayName, activeStepStageIdx + 1, fetch.getChestPos());
-            startStep(fetch, -1, false, false, fetch.getChestPos());
-            return true;
-        }
-        for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
-            if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
-            ProductionPlan.PlannedStage replacement = reservations.replacementTool(tool, reservations.availableStock(mc));
-            if (replacement == null || (replacement.station != null
-                    && !MachineDispatch.isStationRuntimePermitted(replacement.station,
-                            InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) continue;
-            var needed = StageSupplies.deficits(inventory, replacement.consumedInputs, replacement);
-            StorageFetchAction fetch = null;
-            if (!needed.isEmpty()) {
-                fetch = buildBatchFetchFromDeficits(mc, inventory, needed, activeStepStageIdx, true);
+        // 优先在不中断其他并行运行机器的前提下就地补给：1）从仓储取备用工具；2）用非预留库存原地补做一把同材质工具。
+        if (ProductionInventory.freeSlots(mc) > 0) {
+            Map<ItemKey, Integer> inventory = reservations.playerStock(mc);
+            for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
+                if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
+                StorageFetchAction fetch = buildBatchFetchFromDeficits(
+                        mc, inventory, Collections.singletonMap(tool, 1), activeStepStageIdx);
                 if (fetch == null) continue;
+                stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx, craft.getStation());
+                openCraftingStationPos = null;
+                activeStep = null;
+                GtnhRtsMod.LOG.info("[CraftStation] Refilling {} for stage {} from {}",
+                        tool.displayName, activeStepStageIdx + 1, fetch.getChestPos());
+                startStep(fetch, -1, false, false, fetch.getChestPos());
+                return true;
             }
-            GtnhRtsMod.LOG.info("[CraftStation] Recrafting {} for stage {} using {}",
-                    tool.displayName, activeStepStageIdx + 1, replacement.recipe.recipeId);
-            stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx,
-                    craft.getStation(), replacement);
-            openCraftingStationPos = null;
-            activeStep = null;
-            activeStepStageIdx = -1;
-            if (fetch != null) startStep(fetch, -1, false, false, fetch.getChestPos());
-            return true;
+            for (ItemKey tool : plan.stages.get(activeStepStageIdx).requiredTools) {
+                if (!missing.accepts(tool) || isAnyToolLocked(Collections.singletonList(tool))) continue;
+                ProductionPlan.PlannedStage replacement = reservations.replacementTool(tool, reservations.availableStock(mc));
+                if (replacement == null || (replacement.station != null
+                        && !MachineDispatch.isStationRuntimePermitted(replacement.station,
+                                InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) continue;
+                var needed = StageSupplies.deficits(inventory, replacement.consumedInputs, replacement);
+                StorageFetchAction fetch = null;
+                if (!needed.isEmpty()) {
+                    fetch = buildBatchFetchFromDeficits(mc, inventory, needed, activeStepStageIdx, true);
+                    if (fetch == null) continue;
+                }
+                GtnhRtsMod.LOG.info("[CraftStation] Recrafting {} for stage {} using {}",
+                        tool.displayName, activeStepStageIdx + 1, replacement.recipe.recipeId);
+                stepToResume = new SuspendedStep(craft.resumeAfterToolFetch(), activeStepStageIdx,
+                        craft.getStation(), replacement);
+                openCraftingStationPos = null;
+                activeStep = null;
+                activeStepStageIdx = -1;
+                if (fetch != null) startStep(fetch, -1, false, false, fetch.getChestPos());
+                return true;
+            }
         }
-        return false;
+        // 仅当既无库存备用工具也无法单步就地补做时，才回退至工具重规划。
+        return replanForMissingTool(activeStepStageIdx, missing);
     }
 
     private void recordCompletedRecipe(String key, String pin) {

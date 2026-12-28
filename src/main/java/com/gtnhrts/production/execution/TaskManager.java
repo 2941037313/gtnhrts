@@ -2103,7 +2103,10 @@ public final class TaskManager {
             tickAutomation(mc);
         } catch (ClickReceipts.Hold hold) {
             ClickReceipts.leaveDispatch();
-            if (!recoverHeldItem(mc, receipts, hold.getMessage())) holdForReview(mc, hold.getMessage());
+            if (!recoverAcceptedWindowLoss(mc, receipts, hold.getMessage())
+                    && !recoverHeldItem(mc, receipts, hold.getMessage())) {
+                holdForReview(mc, hold.getMessage());
+            }
         } finally {
             ClickReceipts.leaveDispatch();
             // 暂停、等待收货、自动盘点和顺延时仍要用原来的工作范围。
@@ -2121,6 +2124,31 @@ public final class TaskManager {
         if (expected > applied) setNotice(RtsI18n.zhEn("设备或配置已变化，请重新编辑产线 × ",
                 "Changed devices or settings. Review lines × ") + (expected - applied));
         else if (applied > 0) setNotice(RtsI18n.zhEn("产线更改已生效 × ", "Line changes applied × ") + applied);
+    }
+
+    /**
+     * 服务端已确认本批次全部点击（S32 accepted）、仅因窗口紧接着关闭/丢失而触发 UNKNOWN Hold 时，
+     * 优先尝试按背包增量核验或标记已确认以衔接重开守恒对账，避免无谓中断自动化进度。
+     */
+    private boolean recoverAcceptedWindowLoss(Minecraft mc, ClickReceipts receipts, String reason) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (!receipts.allAcceptedOnSameConnection(mc.getNetHandler())) return false;
+        boolean recovered = false;
+        String notice = "";
+        if (activeCleanupOrRecovery != null && activeCleanupOrRecovery.tryReconcileWindowLoss(mc, true)) {
+            recovered = true;
+            notice = activeCleanupOrRecovery.getStatusText();
+        } else if (activeJob != null && activeJob.tryAcceptBeforeWindowLoss(mc)) {
+            recovered = true;
+            notice = activeJob.getCurrentStepText();
+        }
+        if (!recovered) return false;
+        NavigationEngine.get().input().stopAll(mc);
+        FailureLog.event("窗口变化但点击已获服务端确认，自动对账续跑 " + receipts.detail() + " " + reason);
+        receipts.reset();
+        if (notice != null && !notice.isEmpty()) setNotice(notice);
+        return true;
     }
 
     private boolean recoverHeldItem(Minecraft mc, ClickReceipts receipts, String reason) {

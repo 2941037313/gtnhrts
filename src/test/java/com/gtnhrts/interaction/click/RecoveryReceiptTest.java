@@ -27,4 +27,38 @@ class RecoveryReceiptTest {
         receipt.reset();
         assertFalse(receipt.unsettled());
     }
+
+    @Test void allAcceptedOnSameConnectionAllowsRecoveryAfterWindowLossOnlyWhenFullyAccepted() {
+        var receipt = new ClickReceipts();
+        var connection = new Object();
+        var otherConnection = new Object();
+        var window42 = new Object();
+        var playerWindow = new Object();
+
+        // 1. 服务端已接受本次点击（accepted=1/1），随后窗口 42 丢失切回 window 0
+        assertTrue(receipt.arm(connection, window42, 42, 3, 0, 1));
+        receipt.sent(connection, 42, 3, 0, 1, (short) 1);
+        assertTrue(receipt.finishSend(true));
+        receipt.confirmed(connection, 42, (short) 1, true);
+        assertEquals(ClickReceipts.Outcome.UNKNOWN, receipt.poll(connection, playerWindow, 0));
+        assertTrue(receipt.allAcceptedOnSameConnection(connection), "同连接全部点击已获 S32 确认时应允许对账恢复");
+        assertFalse(receipt.allAcceptedOnSameConnection(otherConnection), "跨连接绝不允许沿用旧确认");
+        receipt.reset();
+
+        // 2. 未收到 S32 确认即丢窗 -> 绝不允许对账放行
+        assertTrue(receipt.arm(connection, window42, 42, 3, 0, 1));
+        receipt.sent(connection, 42, 3, 0, 1, (short) 2);
+        assertTrue(receipt.finishSend(true));
+        assertEquals(ClickReceipts.Outcome.UNKNOWN, receipt.poll(connection, playerWindow, 0));
+        assertFalse(receipt.allAcceptedOnSameConnection(connection));
+        receipt.reset();
+
+        // 3. 服务端拒绝（S32 false）-> 绝不允许对账放行
+        assertTrue(receipt.arm(connection, window42, 42, 3, 0, 1));
+        receipt.sent(connection, 42, 3, 0, 1, (short) 3);
+        assertTrue(receipt.finishSend(true));
+        receipt.confirmed(connection, 42, (short) 3, false);
+        assertFalse(receipt.allAcceptedOnSameConnection(connection));
+        receipt.reset();
+    }
 }

@@ -1479,10 +1479,14 @@ final class RecipeSearch {
             }
             if (spec.nonConsumed) {
                 int uses = recipe.isCraftingRecipe() || recipe.isTreeFarm() ? batches : 0;
-                boolean handTool = recipe.isCraftingRecipe() && GtCraftTools.roleOf(spec) != null;
-                ItemKey matchedTool = findExistingAlternative(spec, handTool ? 1 : uses);
-                // 本次快照中仍有实物时，不提前制作备用工具。在实际用尽、收回格子后重新核算剩余订单。
-                if (handTool && matchedTool == null) matchedTool = observedTool(spec);
+                GtCraftTools.Role handRole = recipe.isCraftingRecipe() ? GtCraftTools.roleOf(spec) : null;
+                boolean handTool = handRole != null;
+                // 若玩家已配置该工具的首选材质或直连样板，则按整单累计耐久缺口提前规划替换工具，避免中途碎裂引发整单重规划；
+                // 未配置材质偏好时仍优先用完手头残损工具，不强行在开工前弹窗打断。
+                boolean planReplacementUpfront = handTool && uses > 0
+                        && (craftTools.get(handRole) != null || hasDirectPin(handRole.key()));
+                ItemKey matchedTool = findExistingAlternative(spec, (handTool && !planReplacementUpfront) ? 1 : uses);
+                if (handTool && !planReplacementUpfront && matchedTool == null) matchedTool = observedTool(spec);
                 if (matchedTool != null) {
                     int left = remainingToolUses.getOrDefault(matchedTool, Integer.MAX_VALUE);
                     if (uses > 0) remainingToolUses.computeIfPresent(matchedTool, (k, n) -> Math.max(0, n - uses));

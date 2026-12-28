@@ -212,6 +212,15 @@ public final class ClickReceipts {
         return overlay || state == Outcome.PENDING || state == Outcome.UNKNOWN || state == Outcome.REJECTED;
     }
 
+    /**
+     * 当且仅当本次点击批次在当前网络连接上已收到全部服务端 {@code S32(accepted=true)} 确认且无任何拒绝，
+     * 仅因随后容器窗口关闭/变化导致常规 {@link #poll} 返回 {@link Outcome#UNKNOWN} 时返回 {@code true}。
+     */
+    public synchronized boolean allAcceptedOnSameConnection(Object link) {
+        return !overlay && armed == null && link != null && connection == link
+                && !sent.isEmpty() && accepted == sent.size() && rejectedAction == null;
+    }
+
     /** A refusal is usable only after the original window AND its cursor were replaced by the server.
      * Never treat a timeout or a local prediction as a withdrawal receipt. */
     public synchronized boolean canReturnCursor(Object link, Object owner, int number) {

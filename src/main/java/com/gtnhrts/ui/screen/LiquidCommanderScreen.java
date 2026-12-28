@@ -2919,7 +2919,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 break;
         }
         if ((keyCode == Keyboard.KEY_ESCAPE || keyCode == invKeyCode)
-                && HeadlessContainerHelper.hasActiveHeadlessContainer()) {
+                && (HeadlessContainerHelper.hasActiveHeadlessContainer()
+                        || com.gtnhrts.interaction.click.ClickReceipts.live().unsettled())) {
             requestAnimatedClose();
             return;
         }

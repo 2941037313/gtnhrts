@@ -690,7 +690,8 @@ public final class HeadlessContainerHelper {
         }
         tickDeferredCleanup(mc);
         if (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer
-                && InteractionHost.current().isContainerAutomationActive()) return;
+                && (InteractionHost.current().isContainerAutomationActive()
+                        || ClickReceipts.live().unsettled())) return;
         if (isPlayerOwnedWindow(mc) || preserveWindow(mc)) return;
         Container open = mc.thePlayer.openContainer;
         if (activeHeadlessGui != null && open == activeHeadlessGui.inventorySlots

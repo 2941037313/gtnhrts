@@ -2724,6 +2724,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         com.gtnhrts.FailureLog.event("机器已核对 @" + station.pos + " " + move + " count=" + amount);
     }
 
+    /**
+     * 当本次批次全部点击均已收到服务端 {@code S32(accepted=true)} 确认、仅因随后窗口被意外关闭导致
+     * {@link ClickReceipts#poll} 报窗口变化时，标记该笔在途固体转移已获服务端接受，交由既有重开对账逻辑
+     * （{@link #reconcileReopened}）重新打开原机器做两端守恒核验并自动续跑。
+     */
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (solid == null || !solid.attempted || clicker.hasQueuedOps()) return false;
+        if (localRefresh != null || refreshedCursor != null || oldOutputs.hasPendingTransfer()) return false;
+        solid.accepted();
+        return true;
+    }
+
     // 只读重开后的原槽，不继续旧窗口中的拆分、整组或右键序列。
     private boolean reconcileReopened(Minecraft mc, Container open) {
         if (solid == null && fluid == null) return true;
