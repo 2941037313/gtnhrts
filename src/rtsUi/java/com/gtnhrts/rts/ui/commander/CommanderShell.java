@@ -4,6 +4,8 @@ import com.gtnhrts.rts.api.diag.DiagnosticEvent;
 import com.gtnhrts.rts.api.diag.DiagnosticSink;
 import com.gtnhrts.rts.api.diag.Severity;
 import com.gtnhrts.rts.api.nav.InputOwner;
+import com.gtnhrts.rts.api.ui.Overlay;
+import com.gtnhrts.rts.api.ui.OverlayKind;
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
@@ -189,18 +191,50 @@ public final class CommanderShell implements HostSceneBuilder {
         }
         return true;
     }
-    /** MODAL/POPUP confirmation keys never reach pages/world; only confirmation dialog metadata is touched. */
+    /**
+     * MODAL/POPUP confirmation keys never reach pages/world. The topmost interactive confirmation
+     * overlay (command-bar or page-owned, in the real P104 layer order) owns Enter/Esc. Enter only
+     * marks the dialog confirmed; a page consumes the one-shot result through its actions on tick.
+     */
     public synchronized UiInputReply handleConfirmationInput(InputOwner owner, UiInputEvent event) {
-        if (!attached || commandBar == null || dialogs == null || commandBar.activeDialog().isEmpty()) return null;
-        String id = commandBar.activeDialog();
-        if (!dialogs.isOpen(id)) { commandBar.resolveDialog(); return null; }
+        if (!attached || commandBar == null || dialogs == null) return null;
+        String barDialog = commandBar.activeDialog();
+        if (!barDialog.isEmpty() && !dialogs.isOpen(barDialog)) commandBar.resolveDialog();
+        String id = topConfirmationDialogId();
+        if (id.isEmpty()) return null;
+        boolean commandBarDialog = id.equals(commandBar.activeDialog());
         if (event != null && event.kind() == com.gtnhrts.rts.api.ui.UiInputKind.KEY_DOWN && event.keyCode() == 1) {
-            dialogs.cancel(id); commandBar.resolveDialog(); return new UiInputReply(true, owner, true, true, false, false, false);
+            dialogs.cancel(id);
+            if (commandBarDialog) commandBar.resolveDialog();
+            return new UiInputReply(true, owner, true, true, false, false, false);
         }
         if (event != null && event.kind() == com.gtnhrts.rts.api.ui.UiInputKind.KEY_DOWN && event.keyCode() == 28) {
-            if (dialogs.confirm(id)) commandBar.resolveDialog(); return new UiInputReply(true, owner, true, true, false, false, false);
+            if (dialogs.confirm(id) && commandBarDialog) commandBar.resolveDialog();
+            return new UiInputReply(true, owner, true, true, false, false, false);
         }
         return new UiInputReply(false, owner, true, true, false, false, false);
+    }
+    private String topConfirmationDialogId() {
+        Optional<Overlay> top = runtime.layers().topInteractive();
+        if (top.isEmpty()) return "";
+        Overlay overlay = top.get();
+        if (overlay.kind() != OverlayKind.SCREEN_MODAL && overlay.kind() != OverlayKind.POPUP) return "";
+        String prefix = "confirm:";
+        if (!overlay.id().startsWith(prefix)) return "";
+        String id = overlay.id().substring(prefix.length());
+        return dialogs.isOpen(id) ? id : "";
+    }
+    /** P107 host tick -> current page tick (search debounce, confirmation polling, timers). */
+    @Override public synchronized void tick(long clientTick) {
+        if (!attached || disposed || navigation == null || registry == null) return;
+        try {
+            PageId current = navigation.current();
+            if (current == null) return;
+            Optional<CommanderPage> page = registry.find(current);
+            if (page.isPresent()) page.get().tick(Math.max(0L, clientTick));
+        } catch (RuntimeException failure) {
+            diag("RTS-UI-002", "rts.ui.commander.command.rejected");
+        }
     }
     /** Host calls this only for a candidate B forwarded by P107/host (never a global listener). */
     public synchronized boolean offerScreenEntry(UiInputEvent event) {

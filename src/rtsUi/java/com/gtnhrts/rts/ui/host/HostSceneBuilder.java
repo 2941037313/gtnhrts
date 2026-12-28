@@ -19,6 +19,8 @@ public interface HostSceneBuilder {
     }
     void attach(HostServices services, UiState state);
     DrawList buildScene(RenderFrame frame);
+    /** P107 host tick forwarded to the scene; P108 dispatches it to the current page. */
+    default void tick(long clientTick) { }
     default void dispose() { }
     /** Zero or multiple providers are unavailable (RTS-UI-001), never a random/default guess. */
     static HostSceneBuilder loadUnique(ClassLoader loader, DiagnosticSink diagnostics) {

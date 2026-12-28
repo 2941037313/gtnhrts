@@ -40,6 +40,10 @@ public final class CommanderDialogs {
     }
     public synchronized boolean isOpen(String id) { Entry e = entries.get(id); return e != null && !e.resolved; }
     public synchronized boolean isResolved(String id) { Entry e = entries.get(id); return e != null && e.resolved; }
+    /** True after confirm() until the owning page/actions takes the one-shot confirmation. */
+    public synchronized boolean isConfirmed(String id) { Entry e = entries.get(id); return e != null && e.confirmed && !e.delivered; }
+    /** Cancelled/unknown/closed dialogs can never deliver a confirmation; used to clear page-local waits. */
+    public synchronized boolean isCancelled(String id) { Entry e = entries.get(id); return e == null || (e.resolved && !e.confirmed); }
     public synchronized int openCount() { int n = 0; for (Entry e : entries.values()) if (!e.resolved) n++; return n; }
     public synchronized void closeAll() { for (String id : entries.keySet()) { Entry e = entries.get(id); if (!e.resolved) { e.resolved = true; runtime.removeOverlay("confirm:" + id); } } }
 }

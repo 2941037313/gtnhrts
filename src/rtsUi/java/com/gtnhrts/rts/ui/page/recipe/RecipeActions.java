@@ -47,8 +47,8 @@ public final class RecipeActions {
     private record PendingOrder(String dialogId, String requestId, String planId, String recipeKey, String intent) {
     }
 
-    private final CommandSink commands;
-    private final ConfirmSink confirmations;
+    private CommandSink commands;
+    private ConfirmSink confirmations;
     private final LinkedHashMap<String, PendingIntent> pending = new LinkedHashMap<>();
     private long nextRequest;
     private long nextDialog;
@@ -57,6 +57,12 @@ public final class RecipeActions {
     public RecipeActions(CommandSink commands, ConfirmSink confirmations) {
         this.commands = Objects.requireNonNull(commands, "commands");
         this.confirmations = Objects.requireNonNull(confirmations, "confirmations");
+    }
+
+    /** Rebind to the attached P108 page context; tests keep their injected fake sinks. */
+    public void bind(CommandSink nextCommands, ConfirmSink nextConfirmations) {
+        this.commands = Objects.requireNonNull(nextCommands, "commands");
+        this.confirmations = Objects.requireNonNull(nextConfirmations, "confirmations");
     }
 
     private String nextRequestId() {

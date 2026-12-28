@@ -29,6 +29,8 @@ public final class CommanderPageContext {
     public UiResult submit(UiCommand command) { return services.commands().submit(Objects.requireNonNull(command)); }
     public String confirm(CommanderDialogs.ConfirmRequest request) { return dialogs.request(page, request); }
     public Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String dialogId) { return dialogs.takeConfirmed(dialogId); }
+    public boolean isDialogConfirmed(String dialogId) { return dialogs.isConfirmed(dialogId); }
+    public boolean isDialogCancelled(String dialogId) { return dialogs.isCancelled(dialogId); }
     public boolean publishOverlay(Overlay overlay) { if (overlay == null || !page.equals(overlay.owner())) return false; return services.runtime().publishOverlay(overlay); }
     public int clearOwnOverlays() { return services.runtime().clearOverlays(page); }
 }

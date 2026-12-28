@@ -50,6 +50,10 @@ public final class BuildActions {
         for (PendingConfirm pending : confirmations.values()) if (pending.key().equals(key)) return true;
         return false;
     }
+    /** Drops a cancelled page dialog without submitting; the P108 overlay is already resolved. */
+    public boolean cancelConfirmation(String dialogId) {
+        return dialogId != null && confirmations.remove(dialogId) != null;
+    }
     private void fail(String code, String messageKey) {
         failureCode = code == null || code.isBlank() ? "RTS-UI-003" : code;
         failureMessageKey = messageKey == null || messageKey.isBlank()

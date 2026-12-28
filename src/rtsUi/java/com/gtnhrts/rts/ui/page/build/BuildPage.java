@@ -211,6 +211,26 @@ public final class BuildPage implements CommanderPage {
         if (!state.detailLayer()) return false;
         state.setDetailLayer(false); persistState(); return true;
     }
+    /**
+     * P107/P108 host tick: reconcile command tracking, then consume a P108-confirmed page dialog
+     * exactly once (or clear it after cancel). Enter/Esc only resolve the overlay; no command is
+     * submitted until this page-owned action consumes the one-shot confirmation.
+     */
+    public boolean tick(long now) {
+        if (context == null || actions == null) return false;
+        actions.refresh();
+        if (lastConfirmationId.isEmpty()) return false;
+        String dialogId = lastConfirmationId;
+        if (context.isDialogConfirmed(dialogId)) {
+            lastConfirmationId = "";
+            return actions.confirm(dialogId) != null;
+        }
+        if (context.isDialogCancelled(dialogId)) {
+            actions.cancelConfirmation(dialogId);
+            lastConfirmationId = "";
+        }
+        return false;
+    }
     public void scrollBy(int delta) {
         if (stateReadOnly) return;
         state.scrollBy(delta); persistState();
