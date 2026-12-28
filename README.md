@@ -69,11 +69,11 @@
 > [!NOTE]
 > 适用于 **Minecraft 1.7.10 和 GT New Horizons 2.9.x**（LWJGL3ify，Java 17–26）。只装在自己的客户端，服务器不用装。联机前请先确认服务器允许使用自动化模组。
 
-1. 退出游戏，下载 [gtnhrts-0.2.3.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.3/gtnhrts-0.2.3.jar)。保留整合包里的 **ModularUI2**。
+1. 退出游戏，下载 [gtnhrts-0.2.4.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.4/gtnhrts-0.2.4.jar)。保留整合包里的 **ModularUI2**。
 2. 在启动器里打开整合包的游戏目录，把旧版 gtnhrts 移出 `mods`，再把新 JAR 放进去。只留一份。
 3. 进世界，关掉背包和聊天框，按 **B**。没反应就去 **选项 → 控制**，找到 **GTNH RTS**，把冲突的按键换掉。
 
-[v0.2.3 操作指南](docs/main-build.md) · [更新说明](docs/releases/v0.2.3.md) · [旧版手册](docs/guide.md)
+[v0.2.4 操作指南](docs/main-build.md) · [更新说明](docs/releases/v0.2.4.md) · [旧版手册](docs/guide.md)
 
 ---
 
