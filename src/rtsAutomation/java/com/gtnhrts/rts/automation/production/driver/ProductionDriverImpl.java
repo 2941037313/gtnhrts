@@ -7,6 +7,10 @@ import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import com.gtnhrts.rts.autocore.production.shared.SharedGroupRegistry;
 import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
 import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
+import com.gtnhrts.rts.autocore.production.dispatch.SiteDispatcher;
+import com.gtnhrts.rts.autocore.production.dispatch.DispatchRequest;
+import com.gtnhrts.rts.autocore.production.dispatch.DispatchResult;
+import com.gtnhrts.rts.automation.production.actions.*;
 import java.util.*;
 
 /**
@@ -29,11 +33,13 @@ public final class ProductionDriverImpl implements ProductionDriver {
         final Map<Integer, StageClaim> claims = new LinkedHashMap<>();
         final Map<Integer, Map<String, Long>> consumed = new LinkedHashMap<>();
         final Map<Integer, SharedInputMerger.Result> inputMerges = new LinkedHashMap<>();
+        final Map<String, MachineActionResult> p066Collects = new LinkedHashMap<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
         Map<Integer, Map<String, Long>> txConsumed = new LinkedHashMap<>();
         Map<Integer, SharedInputMerger.Result> txInputMerges = new LinkedHashMap<>();
+        Map<String, MachineActionResult> txP066Collects = new LinkedHashMap<>();
         Run(ProductionOrder order) { this.order = order; }
     }
     private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
@@ -71,6 +77,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.claims.clear();
         run.consumed.clear();
         run.inputMerges.clear();
+        run.p066Collects.clear();
         run.waitingSince = -1L;
     }
     private static Map<Integer, Map<String, Long>> copyConsumed(Map<Integer, Map<String, Long>> source) {
@@ -112,6 +119,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.txWaitingSince = run.waitingSince; run.txSliceSets = copySlices(run.sliceSets);
         run.txClaims = new LinkedHashMap<>(run.claims); run.txConsumed = copyConsumed(run.consumed);
         run.txInputMerges = new LinkedHashMap<>(run.inputMerges);
+        run.txP066Collects = new LinkedHashMap<>(run.p066Collects);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -128,6 +136,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 run.claims.clear(); run.claims.putAll(run.txClaims);
                 run.consumed.clear(); run.consumed.putAll(copyConsumed(run.txConsumed));
                 run.inputMerges.clear(); run.inputMerges.putAll(run.txInputMerges);
+                run.p066Collects.clear(); run.p066Collects.putAll(run.txP066Collects);
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -187,7 +196,13 @@ public final class ProductionDriverImpl implements ProductionDriver {
             }
             for (Map.Entry<Integer, MachineRun> active : new ArrayList<>(set.active.entrySet())) {
                 int sliceIndex = active.getKey(); MachineRun before = active.getValue();
-                MachineRun advanced = wiring.machines.advance(before, tick);
+                MachineRun advanced;
+                if (wiring.machines.actionExecutor() != null) {
+                    advanced = advanceWithP066(run, i, stage, spec, before, tick);
+                    if (advanced == null) return;
+                } else {
+                    advanced = wiring.machines.advance(before, tick);
+                }
                 if (advanced == null) {
                     if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick);
                     return;
@@ -271,7 +286,30 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 if (run.waitingSince < 0L) run.waitingSince = tick;
                 StageRun sliceView = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(),
                         StageState.READY, Optional.empty(), Optional.empty(), Optional.empty(), stage.receipts(), stage.retryCount());
-                DispatchDecision dispatch = wiring.machines.dispatch(sliceView, Collections.unmodifiableSet(busy), Map.of(), tick);
+                DispatchDecision dispatch;
+                List<PortClaim> activeClaims = new ArrayList<>();
+                for (StageClaim held : run.claims.values()) activeClaims.add(held.claim());
+                Optional<DispatchRequest> siteRequest = wiring.machines.siteDispatchRequest(spec, sliceView,
+                        Collections.unmodifiableSet(busy), Map.of(), activeClaims, tick);
+                if (siteRequest != null && siteRequest.isPresent()) {
+                    DispatchResult siteResult;
+                    try { siteResult = new SiteDispatcher().dispatch(siteRequest.get()); }
+                    catch (RuntimeException failure) { attention(run, "RTS-EXEC-030", "site_dispatcher_failed", true); return; }
+                    if (siteResult == null) { attention(run, "RTS-EXEC-004", "site_dispatcher_no_result", true); return; }
+                    if (!siteResult.assigned()) {
+                        waited = true;
+                        String waitingReason = siteResult.waitingReason();
+                        String waitCode = "WAIT_PORT".equals(waitingReason) || "WAIT_OCCUPIED".equals(waitingReason)
+                                ? "RTS-EXEC-007" : "RTS-EXEC-004";
+                        wiring.evidence.emit(orderId, spec.stageId(), waitCode, "site_dispatch_wait:" + waitingReason);
+                        break;
+                    }
+                    var assignment = siteResult.assignments().get(0);
+                    dispatch = new DispatchDecision(Optional.of(assignment.station().id().value()), false, "");
+                    wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-005", "site_dispatcher_assignment:" + assignment.station().id().value());
+                } else {
+                    dispatch = wiring.machines.dispatch(sliceView, Collections.unmodifiableSet(busy), Map.of(), tick);
+                }
                 MachineRunCoordinator.Decision decision = machineDecision.consider(sliceView, dispatch, busy.size(), run.waitingSince, tick);
                 if (!decision.dispatch()) {
                     waited = true;
@@ -505,13 +543,69 @@ public final class ProductionDriverImpl implements ProductionDriver {
             { attention(run, "RTS-EXEC-030", "order_binding_rejected", true); return false; }
         persist(run); return false;
     }
+    private MachineRun advanceWithP066(Run run, int index, StageRun stage, PlanStage spec, MachineRun before, long tick) {
+        MachineActionExecutor executor = wiring.machines.actionExecutor();
+        MachineActionKind kind = switch (before.phase()) {
+            case PREPARE -> MachineActionKind.LOAD;
+            case LOAD -> MachineActionKind.CONFIGURE;
+            case CONFIGURE -> MachineActionKind.START;
+            case START -> MachineActionKind.WAIT;
+            case WAIT -> MachineActionKind.COLLECT;
+            default -> null;
+        };
+        if (kind == null) return wiring.machines.advance(before, tick);
+        StageRun frozen = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(),
+                mapPhase(before.phase()), Optional.of(before.stationId()), Optional.empty(), Optional.of(before),
+                stage.receipts(), stage.retryCount());
+        String actionId = before.runId() + "#p066#" + kind.name();
+        Optional<MachineActionRequest> request = wiring.machines.actionRequest(spec, frozen, before, kind, actionId, tick);
+        if (request == null || request.isEmpty() || request.get() == null) {
+            attention(run, "RTS-EXEC-008", "p066_action_request_missing", true); return null;
+        }
+        MachineActionResult result;
+        try {
+            result = switch (kind) {
+                case LOAD -> executor.load(request.get());
+                case CONFIGURE -> executor.configure(request.get());
+                case START -> executor.start(request.get());
+                case WAIT -> executor.wait(request.get());
+                case COLLECT -> executor.collect(request.get());
+            };
+        } catch (RuntimeException failure) { attention(run, "RTS-EXEC-008", "p066_action_call_failed", true); return null; }
+        if (result == null) { attention(run, "RTS-EXEC-008", "p066_action_result_missing", true); return null; }
+        String evidenceCode = result.code().isEmpty() ? "RTS-EXEC-005" : result.code();
+        wiring.evidence.emit(run.order.orderId(), spec.stageId(), evidenceCode,
+                "p066_action:" + kind + ":" + result.outcome() + ":receipts=" + result.receipts().size());
+        if (result.outcome() == ActionOutcome.UNCONFIRMED) {
+            attention(run, result.code().isEmpty() ? "RTS-EXEC-008" : result.code(), "p066_action_unconfirmed_no_replay", true); return null;
+        }
+        if (result.outcome() != ActionOutcome.CONFIRMED && result.outcome() != ActionOutcome.PARTIAL) {
+            attention(run, result.code().isEmpty() ? "RTS-EXEC-008" : result.code(), "p066_action_" + result.outcome(), true); return null;
+        }
+        if (kind == MachineActionKind.COLLECT) run.p066Collects.put(before.runId(), result);
+        MachinePhase next = switch (kind) {
+            case LOAD -> MachinePhase.LOAD;
+            case CONFIGURE -> MachinePhase.CONFIGURE;
+            case START -> MachinePhase.START;
+            case WAIT -> MachinePhase.WAIT;
+            case COLLECT -> MachinePhase.DRAIN;
+        };
+        return new MachineRun(before.runId(), before.stationId(), before.recipeRef(), before.batches(), next,
+                before.claims(), before.outputOwner(), before.expectedOutputs(), before.receivedOutputs(),
+                before.receivedExtras(), before.startedTick());
+    }
     private boolean collectSlice(Run run, int stageIndex, int sliceIndex, PlanStage spec, StageRun stage,
             MachineRun machine, long tick, SliceSet set) {
         OutputPolicy policy = new OutputPolicy(OutputDisposition.COLLECT_AND_COUNT, OutputDisposition.COLLECT_AND_COUNT,
                 OutputDisposition.COLLECT_OBSERVED, TailingsDisposition.RETURN_TO_SOURCE, true, 8, 10);
         CollectionResult result;
-        try { result = wiring.machines.collect(machine, policy); }
-        catch (RuntimeException failure) { attention(run, "RTS-RES-015", "collection_failed", true); return false; }
+        MachineActionResult recordedP066 = run.p066Collects.get(machine.runId());
+        if (recordedP066 != null) {
+            result = new CollectionResult(true, recordedP066.receipts(), recordedP066.code());
+        } else {
+            try { result = wiring.machines.collect(machine, policy); }
+            catch (RuntimeException failure) { attention(run, "RTS-RES-015", "collection_failed", true); return false; }
+        }
         if (result == null) { attention(run, "RTS-RES-015", "collection_missing", true); return false; }
         CollectionCoordinator.Decision decision = collections.evaluate(result, 0);
         if (!decision.needsAttention() && decision.releaseAllowed()) {

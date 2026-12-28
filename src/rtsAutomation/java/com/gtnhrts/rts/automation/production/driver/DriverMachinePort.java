@@ -4,6 +4,10 @@ import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.resource.ResourceKey;
 import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
 import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
+import com.gtnhrts.rts.autocore.production.dispatch.DispatchRequest;
+import com.gtnhrts.rts.automation.production.actions.MachineActionExecutor;
+import com.gtnhrts.rts.automation.production.actions.MachineActionKind;
+import com.gtnhrts.rts.automation.production.actions.MachineActionRequest;
 import java.util.*;
 
 /**
@@ -52,6 +56,14 @@ public interface DriverMachinePort extends MachineRunPort {
     default Optional<ReleaseGate.Input> releaseInput(PlanStage stage, MachineRun slice, CollectionResult result, OutputPolicy policy) {
         return Optional.empty();
     }
+    /** Real P066 action executor injected by host; null keeps the legacy neutral advance seam. */
+    default MachineActionExecutor actionExecutor() { return null; }
+    /** Host builds the exact P066 immutable request for this slice action; absent evidence fails closed. */
+    default Optional<MachineActionRequest> actionRequest(PlanStage stage, StageRun slice, MachineRun run,
+            MachineActionKind kind, String actionId, long tick) { return Optional.empty(); }
+    /** Host supplies real P078 dispatcher snapshot/request; absent falls back to legacy neutral dispatch. */
+    default Optional<DispatchRequest> siteDispatchRequest(PlanStage stage, StageRun slice, Set<String> busy,
+            Map<String, Integer> stock, List<PortClaim> heldClaims, long tick) { return Optional.empty(); }
     /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
     default int batchQuantum(PlanStage stage) { return 1; }
     /** Host machine slot capacity in batch units; default all stage batches in one slice. */

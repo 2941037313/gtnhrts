@@ -17,6 +17,15 @@ import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import com.gtnhrts.rts.autocore.production.shared.SharedInputMerger;
 import com.gtnhrts.rts.autocore.production.collect.CollectionPlan;
 import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
+import com.gtnhrts.rts.autocore.production.dispatch.*;
+import com.gtnhrts.rts.automation.production.actions.*;
+import com.gtnhrts.rts.api.core.CancelToken;
+import com.gtnhrts.rts.api.interact.InteractionPort;
+import com.gtnhrts.rts.api.nav.*;
+import com.gtnhrts.rts.api.recipe.*;
+import com.gtnhrts.rts.api.storage.*;
+import com.gtnhrts.rts.api.world.WorldQuery;
+import java.lang.reflect.Proxy;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -65,11 +74,34 @@ final class DriverFixture {
             gateSharedGroupReady = true;
     int gateLocalTopUpsUsed, gateOrderReplansUsed;
     Set<String> gateExplicitLeaveConfirmed = Set.of();
+    MachineActionExecutor p066Executor;
+    boolean useSiteDispatcher;
+    final List<String> p066ControlCalls = new ArrayList<>();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
         public Optional<SharedGroup> sharedGroup(PlanStage spec) { return Optional.ofNullable(sharedGroups.get(spec)); }
         public Map<String, Integer> observedConsumed(PlanStage spec, MachineRun slice, CollectionResult result) { return consumedObserved; }
         public Set<String> confirmedEmptyPorts(MachineRun slice, CollectionResult result) { return emptyPortsConfirmed; }
+        public MachineActionExecutor actionExecutor() { return p066Executor; }
+        public Optional<MachineActionRequest> actionRequest(PlanStage spec, StageRun slice, MachineRun run,
+                MachineActionKind kind, String actionId, long tick) {
+            if (p066Executor == null) return Optional.empty();
+            Recipe recipe = new Recipe(new RecipeId(run.recipeRef()), "test", RecipeKind.MACHINE, "test:group",
+                    List.of(), List.of(), new RecipeConditions(1, 300, false, 0, List.of(), Set.of(), true, true),
+                    null, 100, Set.of());
+            return Optional.of(new MachineActionRequest(run.outputOwner().orderId(), run.outputOwner().stageIndex(),
+                    slice.planGeneration(), run.runId(), actionId, run, slice, run.stationId(), slice.planStageId(),
+                    recipe, run.batches(), run.claims(), tick, tick + 1000L, Map.of(), CancelToken.none(),
+                    MachineActionRequest.ActionSpec.standard()));
+        }
+        public Optional<DispatchRequest> siteDispatchRequest(PlanStage spec, StageRun slice, Set<String> busy,
+                Map<String, Integer> stock, List<PortClaim> heldClaims, long tick) {
+            if (!useSiteDispatcher) return Optional.empty();
+            Observation obs = new Observation(0L, 1L, "driver-test", Confidence.OBSERVED);
+            PortTopology topology = new PortTopology("topology-1", 1L, List.of(), Map.of(), List.of(), obs);
+            return Optional.of(new DispatchRequest(spec, List.of(), topology, heldClaims,
+                    DispatchPolicy.defaults(), CancelToken.none(), StageRequirements.none(), null, tick, null));
+        }
         public Optional<DriverMachinePort.SharedInputEvidence> sharedInputEvidence(PlanStage spec, String orderId, int stageIndex) {
             return Optional.ofNullable(sharedInputEvidence.get(spec));
         }
@@ -538,5 +570,51 @@ final class MachineDriverContractTest {
                     : s.contains("RTS-EXEC-006:shared_input_merge_rejected")), f.evidence.toString());
             assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
         }
+    }
+    @SuppressWarnings("unchecked")
+    private static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {
+        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler);
+    }
+    @Test void p066ActionExecutorIsActuallyCalledAndFailureStopsWithoutNeutralAdvance() {
+        java.util.function.Function<java.lang.reflect.Method, Object> defaultValue = m -> {
+            Class<?> rt = m.getReturnType();
+            if (rt == boolean.class) return false;
+            if (rt == int.class) return 0;
+            if (rt == long.class) return 0L;
+            return null;
+        };
+        InteractionPort interaction = proxy(InteractionPort.class, (p, m, a) -> defaultValue);
+        StorageService storage = proxy(StorageService.class, (p, m, a) -> defaultValue);
+        StorageProvider provider = proxy(StorageProvider.class, (p, m, a) -> defaultValue);
+        WorldQuery world = proxy(WorldQuery.class, (p, m, a) -> defaultValue);
+        PlayerControl control = proxy(PlayerControl.class, (p, m, a) -> {
+            if (m.getName().equals("state")) {
+                return new PlayerControlState(ControlOwner.PLAYER, PlayerControl.Reason.NONE, 0L, 1L, null);
+            }
+            return defaultValue;
+        });
+        MachineActionPorts.MachineTelemetry telemetry = id -> Optional.empty();
+        MachineActionPorts.MachineActuator actuator = (kind, request, key, amount, config) ->
+                MachineActionPorts.Actuation.rejected(MachineActionExecutor.TRANSITION_ILLEGAL, ActionEvidence.empty());
+        DriverFixture f = new DriverFixture();
+        f.p066Executor = new MachineActionExecutor(new MachineActionPorts(interaction, storage, provider, world,
+                control, telemetry, actuator));
+        String id = "order-p066-fail-closed";
+        driveP067(f, id);
+        assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("RTS-EXEC-028") && s.contains("p066_action_FAILED")), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("p066_action:LOAD:FAILED:receipts=0")), f.evidence.toString());
+        assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("advance:")), "P066 path must not use neutral advance stub");
+        assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("completed")));
+    }
+    @Test void p078SiteDispatcherIsActuallyCalledAndNoAssignmentWaitsFailClosed() {
+        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true;
+        String id = "order-p078-no-station";
+        driveP067(f, id);
+        assertEquals(OrderState.WAITING, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatch_wait:BLOCKED")), f.evidence.toString());
+        assertTrue(f.calls.stream().noneMatch("dispatch"::equals));
+        assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("advance:")));
+        assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("completed")));
     }
 }
