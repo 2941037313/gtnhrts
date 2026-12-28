@@ -149,10 +149,13 @@ public final class BuildActions {
         return result;
     }
     /** Reconciles only P104-tracked own requests; completed results are observed once, never resent. */
-    public void refresh() {
+    public boolean refresh() {
+        String previousCode = failureCode, previousMessage = failureMessageKey, previousAccepted = lastAcceptedRequestId;
+        UiResult previousResult = lastResult;
+        int previousPending = pendingByKey.size();
         try {
             Object section = context.snapshot().sections().get("commands");
-            if (!(section instanceof Collection<?> commands)) return;
+            if (!(section instanceof Collection<?> commands)) return false;
             for (Object item : commands) {
                 if (!(item instanceof PendingCommand tracked)) continue;
                 String key = keyByRequest.get(tracked.requestId());
@@ -167,6 +170,9 @@ public final class BuildActions {
         } catch (RuntimeException failure) {
             fail("RTS-UI-008", "rts.ui.build.state.outcomeUnknown");
         }
+        return previousPending != pendingByKey.size() || previousResult != lastResult
+                || !Objects.equals(previousCode, failureCode) || !Objects.equals(previousMessage, failureMessageKey)
+                || !Objects.equals(previousAccepted, lastAcceptedRequestId);
     }
     public void resetTransient() {
         confirmations.clear(); pendingByKey.clear();

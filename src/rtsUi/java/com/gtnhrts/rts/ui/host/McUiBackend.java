@@ -60,7 +60,7 @@ public final class McUiBackend implements UiBackend {
         catch (RuntimeException failure) { return new UiInputReply(true, InputOwner.PAGE, true, true, false, false, false); }
     }
     @Override public synchronized void tick(long tick) {
-        runtime.tick(tick); if (ownHost != null) ownHost.onTick(tick);
+        services.commands().tick(tick); if (ownHost != null) ownHost.onTick(tick);
     }
     private static UiInputReply world() { return new UiInputReply(false, InputOwner.WORLD, false, false, false, false, false); }
     private void diag(String reason) {

@@ -224,17 +224,18 @@ public final class CommanderShell implements HostSceneBuilder {
         String id = overlay.id().substring(prefix.length());
         return dialogs.isOpen(id) ? id : "";
     }
-    /** P107 host tick -> current page tick (search debounce, confirmation polling, timers). */
-    @Override public synchronized void tick(long clientTick) {
-        if (!attached || disposed || navigation == null || registry == null) return;
+    /** P107 host tick -> current page tick; true when the page reports visible local state changed. */
+    @Override public synchronized boolean tick(long clientTick) {
+        if (!attached || disposed || navigation == null || registry == null) return false;
         try {
             PageId current = navigation.current();
-            if (current == null) return;
+            if (current == null) return false;
             Optional<CommanderPage> page = registry.find(current);
-            if (page.isPresent()) page.get().tick(Math.max(0L, clientTick));
+            if (page.isPresent()) return page.get().tick(Math.max(0L, clientTick));
         } catch (RuntimeException failure) {
             diag("RTS-UI-002", "rts.ui.commander.command.rejected");
         }
+        return false;
     }
     /** Host calls this only for a candidate B forwarded by P107/host (never a global listener). */
     public synchronized boolean offerScreenEntry(UiInputEvent event) {

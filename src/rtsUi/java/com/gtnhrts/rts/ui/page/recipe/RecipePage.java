@@ -146,7 +146,7 @@ public final class RecipePage implements CommanderPage {
             if (outcome.submitted()) return true;
             if (context != null && actions.awaitingOrderConfirmation()
                     && context.isDialogCancelled(actions.pendingOrderDialogId())) {
-                actions.cancelOrderConfirmation();
+                if (actions.cancelOrderConfirmation()) return true;
             }
         }
         return issued;
