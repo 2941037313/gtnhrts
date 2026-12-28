@@ -6,6 +6,7 @@ import com.gtnhrts.rts.api.nav.InputOwner;
 import com.gtnhrts.rts.api.ui.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.input.Keyboard;
 
 final class OverlayInputTest {
     private static UiInputEvent mouse(UiInputKind kind, int x, int y) {
@@ -39,10 +40,37 @@ final class OverlayInputTest {
         assertTrue(up.handled()); assertTrue(up.releasePointer());
         assertTrue(f.state.islandExpanded());
         assertEquals("", f.host.inputConsumer().pressedId());
-        UiInputReply esc = f.runtime.onInput(key(256));
+        UiInputReply esc = f.runtime.onInput(key(Keyboard.KEY_ESCAPE));
         assertTrue(esc.handled()); assertEquals(InputOwner.OVERLAY, esc.owner()); assertTrue(esc.releasePointer());
         assertTrue(f.runtime.layers().overlays().isEmpty());
         assertEquals("", f.state.selectedMarker());
+    }
+
+    @Test
+    void realLwjglEscClosesInteractiveOverlaysOneLayerAtATimeAndLegacy256IsInert() {
+        OverlayHostTest.Fixture f = new OverlayHostTest.Fixture();
+        assertTrue(f.host.publish(marker()));
+        assertTrue(f.host.publish(island()));
+        assertTrue(f.host.publish(notification()));
+        assertEquals(List.of("note", "island", "marker"),
+                f.runtime.layers().overlays().stream().map(Overlay::id).toList());
+        // The old AWT-style 256 (not an LWJGL keyboard code) must not consume Esc or close anything.
+        UiInputReply legacy = f.host.inputConsumer().handle(InputOwner.OVERLAY, key(256), null);
+        assertFalse(legacy.handled(), "legacy keyCode 256 is inert; real Esc is LWJGL KEY_ESCAPE=1");
+        assertEquals(3, f.runtime.layers().overlays().size());
+        for (String expectedTop : List.of("note", "island", "marker")) {
+            assertEquals(expectedTop, f.runtime.layers().topInteractive().orElseThrow().id());
+            UiInputReply esc = f.runtime.onInput(key(Keyboard.KEY_ESCAPE));
+            assertTrue(esc.handled());
+            assertEquals(InputOwner.OVERLAY, esc.owner());
+            assertTrue(esc.releasePointer());
+            assertFalse(f.runtime.layers().overlays().stream().anyMatch(o -> o.id().equals(expectedTop)),
+                    "Esc closes only the top interactive overlay: " + expectedTop);
+        }
+        assertTrue(f.runtime.layers().overlays().isEmpty());
+        UiInputReply noLayer = f.runtime.onInput(key(Keyboard.KEY_ESCAPE));
+        assertFalse(noLayer.handled(), "with no interactive overlay left Esc falls through to the host");
+        assertEquals(InputOwner.WORLD, noLayer.owner());
     }
     @Test
     void markerSelectsLocallyAndNotificationCloseRemovesItsOwnLayer() {

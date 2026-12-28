@@ -13,8 +13,8 @@ import java.util.function.Predicate;
  * listener and never overrides TEXT_FIELD/IME_COMPOSING/NEI/modal ownership.
  */
 public final class CommanderEntry {
-    /** LWJGL/Minecraft keyboard code for B, kept as a plain int: commander has zero MC/LWJGL imports. */
-    public static final int ENTRY_KEY = 66;
+    /** LWJGL Keyboard.KEY_B = 48, kept as a plain int: commander has zero MC/LWJGL imports. */
+    public static final int ENTRY_KEY = 48;
     public record Context(boolean backendAvailable, boolean screenOpen, boolean textFocused, boolean composing,
             InputOwner owner, boolean modalOpen, boolean emergencyStop, Predicate<PageId> available) { }
     private PageId lastPage;

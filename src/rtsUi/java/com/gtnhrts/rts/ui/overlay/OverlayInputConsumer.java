@@ -6,6 +6,7 @@ import com.gtnhrts.rts.api.ui.*;
 import com.gtnhrts.rts.ui.core.runtime.*;
 import com.gtnhrts.rts.ui.kit.hit.*;
 import java.util.*;
+import org.lwjgl.input.Keyboard;
 
 /**
  * Single P104 OVERLAY consumer. P104 routes only the top interactive layer here; higher owners
@@ -54,7 +55,7 @@ public final class OverlayInputConsumer implements InputConsumer {
     @Override public UiInputReply handle(InputOwner owner, UiInputEvent event, InputRouter.Context context) {
         if (owner != InputOwner.OVERLAY || event == null) return unhandled(false);
         if (event.kind() == UiInputKind.FOCUS_LOST) { reset(); return unhandled(true); }
-        if (event.kind() == UiInputKind.KEY_DOWN && event.keyCode() == 256) {
+        if (event.kind() == UiInputKind.KEY_DOWN && event.keyCode() == Keyboard.KEY_ESCAPE) {
             Optional<Overlay> top = runtime.layers().topInteractive();
             if (top.isEmpty() || top.get().kind() == OverlayKind.POPUP || top.get().kind() == OverlayKind.SCREEN_MODAL)
                 return unhandled(false);
