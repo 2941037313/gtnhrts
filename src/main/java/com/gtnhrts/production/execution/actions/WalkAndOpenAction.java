@@ -16,6 +16,7 @@ import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import java.util.List;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -322,6 +323,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     handSettle--;
                     return Status.RUNNING;
                 }
+                // 上一个外部容器刚关闭时，等服务端回发完 window=0 背包变动槽再开下一个容器，
+                // 防止迟到的 S2FPacketSetSlot(window=0) 覆盖新容器点击后的本地背包槽（联机服连收相邻熔炉/箱子竞态）。
+                if (InventoryReturnSync.waiting(mc.thePlayer)) {
+                    return Status.RUNNING;
+                }
                 InputOverrideHandler.AimHit aim = findAim(mc);
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
@@ -572,6 +578,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     "Wireless terminal unavailable. Check power, link and range.");
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             return Status.FAILED;
+        }
+        if (phase == Phase.OPENING && InventoryReturnSync.waiting(mc.thePlayer)) {
+            return Status.RUNNING;
         }
         if (waitTicks-- > 0) return Status.RUNNING;
         int result = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc, reservedSlot);

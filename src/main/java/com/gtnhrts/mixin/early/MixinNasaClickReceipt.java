@@ -71,8 +71,7 @@ public abstract class MixinNasaClickReceipt {
         if (mc.thePlayer == null || (Object) mc.getNetHandler() != this) return;
         var open = mc.thePlayer.openContainer;
         if (number == 0) {
-            if (open != null && open.windowId == 0)
-                InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
+            InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
             return;
         }
         IntegratedMachineSync.cursorApplied(this, open, packet);

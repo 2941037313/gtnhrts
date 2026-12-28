@@ -86,10 +86,33 @@ public final class InventoryReturnSync {
     }
 
     public static synchronized boolean waiting(EntityPlayer player) {
-        if (inventory.get() != player.inventoryContainer || pending.isEmpty()) return false;
-        int age = player.ticksExisted - closedAt;
+        if (player == null) return false;
+        return waitingAtTick(player.inventoryContainer, player.ticksExisted);
+    }
+
+    static synchronized boolean waitingAtTick(Container bag, int currentTick) {
+        if (bag == null || inventory.get() != bag || pending.isEmpty()) return false;
+        int age = currentTick - closedAt;
         if (age >= 0 && age < MAX_WAIT_TICKS) return true;
         pending.clear();
         return false;
+    }
+
+    static synchronized void armForTest(Container bag, int closedAtTick, int... slots) {
+        inventory = new WeakReference<>(bag);
+        closedAt = closedAtTick;
+        pending.clear();
+        for (int slot : slots) {
+            if (slot >= 0) pending.set(slot);
+        }
+    }
+
+    static synchronized void resetForTest() {
+        external.clear();
+        before = null;
+        changedIndices.clear();
+        inventory.clear();
+        pending.clear();
+        closedAt = 0;
     }
 }
