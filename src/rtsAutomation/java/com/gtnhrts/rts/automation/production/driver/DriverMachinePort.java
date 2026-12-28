@@ -61,6 +61,10 @@ public interface DriverMachinePort extends MachineRunPort {
     /** Host builds the exact P066 immutable request for this slice action; absent evidence fails closed. */
     default Optional<MachineActionRequest> actionRequest(PlanStage stage, StageRun slice, MachineRun run,
             MachineActionKind kind, String actionId, long tick) { return Optional.empty(); }
+    /** Real host-owned HELD claims (LOAD/RUN/COLLECT) copied onto the frozen machine run for P066 preflight. */
+    default List<PortClaim> actionClaims(PlanStage stage, String orderId, int stageIndex, String runId, long tick) {
+        return List.of();
+    }
     /** Host supplies real P078 dispatcher snapshot/request; absent falls back to legacy neutral dispatch. */
     default Optional<DispatchRequest> siteDispatchRequest(PlanStage stage, StageRun slice, Set<String> busy,
             Map<String, Integer> stock, List<PortClaim> heldClaims, long tick) { return Optional.empty(); }

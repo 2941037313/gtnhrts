@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.api.machine.PortTopology;
 import com.gtnhrts.rts.api.machine.PortId;
+import com.gtnhrts.rts.api.machine.*;
 import com.gtnhrts.rts.api.machine.StationId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.recipe.RecipeId;
@@ -20,11 +21,13 @@ import com.gtnhrts.rts.autocore.production.collect.ReleaseGate;
 import com.gtnhrts.rts.autocore.production.dispatch.*;
 import com.gtnhrts.rts.automation.production.actions.*;
 import com.gtnhrts.rts.api.core.CancelToken;
+import com.gtnhrts.rts.api.core.TaskId;
 import com.gtnhrts.rts.api.interact.InteractionPort;
 import com.gtnhrts.rts.api.nav.*;
 import com.gtnhrts.rts.api.recipe.*;
 import com.gtnhrts.rts.api.storage.*;
 import com.gtnhrts.rts.api.world.WorldQuery;
+import com.gtnhrts.rts.api.world.*;
 import java.lang.reflect.Proxy;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -75,7 +78,10 @@ final class DriverFixture {
     int gateLocalTopUpsUsed, gateOrderReplansUsed;
     Set<String> gateExplicitLeaveConfirmed = Set.of();
     MachineActionExecutor p066Executor;
+    Recipe p066Recipe;
+    Map<String, String> p066Configuration = Map.of();
     boolean useSiteDispatcher;
+    boolean siteNoStations;
     final List<String> p066ControlCalls = new ArrayList<>();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
@@ -86,21 +92,42 @@ final class DriverFixture {
         public Optional<MachineActionRequest> actionRequest(PlanStage spec, StageRun slice, MachineRun run,
                 MachineActionKind kind, String actionId, long tick) {
             if (p066Executor == null) return Optional.empty();
-            Recipe recipe = new Recipe(new RecipeId(run.recipeRef()), "test", RecipeKind.MACHINE, "test:group",
+            Recipe recipe = p066Recipe != null ? p066Recipe : new Recipe(new RecipeId(run.recipeRef()), "test", RecipeKind.MACHINE, "test:group",
                     List.of(), List.of(), new RecipeConditions(1, 300, false, 0, List.of(), Set.of(), true, true),
                     null, 100, Set.of());
+            MachineActionRequest.ActionSpec actionSpec = p066Recipe == null ? MachineActionRequest.ActionSpec.standard()
+                    : new MachineActionRequest.ActionSpec(Map.of(), p066Configuration,
+                            new StorageRef(new StorageId("chest-1"), "test.storage"), 2400L, 60, 200);
             return Optional.of(new MachineActionRequest(run.outputOwner().orderId(), run.outputOwner().stageIndex(),
                     slice.planGeneration(), run.runId(), actionId, run, slice, run.stationId(), slice.planStageId(),
                     recipe, run.batches(), run.claims(), tick, tick + 1000L, Map.of(), CancelToken.none(),
-                    MachineActionRequest.ActionSpec.standard()));
+                    actionSpec));
+        }
+        public List<PortClaim> actionClaims(PlanStage spec, String orderId, int stageIndex, String runId, long tick) {
+            if (p066Recipe == null) return List.of();
+            return List.of(
+                    new PortClaim(runId + ":load", orderId, stageIndex, "g-load", Set.of("in-port"), ClaimKind.LOAD, ClaimState.HELD, tick),
+                    new PortClaim(runId + ":run", orderId, stageIndex, "g-run", Set.of("power-port"), ClaimKind.RUN, ClaimState.HELD, tick),
+                    new PortClaim(runId, orderId, stageIndex, "g-collect", Set.of("out-port"), ClaimKind.COLLECT, ClaimState.HELD, tick));
         }
         public Optional<DispatchRequest> siteDispatchRequest(PlanStage spec, StageRun slice, Set<String> busy,
                 Map<String, Integer> stock, List<PortClaim> heldClaims, long tick) {
             if (!useSiteDispatcher) return Optional.empty();
             Observation obs = new Observation(0L, 1L, "driver-test", Confidence.OBSERVED);
             PortTopology topology = new PortTopology("topology-1", 1L, List.of(), Map.of(), List.of(), obs);
-            return Optional.of(new DispatchRequest(spec, List.of(), topology, heldClaims,
-                    DispatchPolicy.defaults(), CancelToken.none(), StageRequirements.none(), null, tick, null));
+            List<Station> stations = new ArrayList<>();
+            for (String stationId : siteNoStations ? List.<String>of() : List.of("s-first", "s-second")) {
+                if (busy.contains(stationId)) continue;
+                MachineSpec machineSpec = new MachineSpec("machine:" + stationId, "group", EnumSet.allOf(RecipeKind.class),
+                        10, 5000, true, true, 4, 4, 4, 4, 10000, 10000);
+                MachineCapability capability = new MachineCapability(1, 0, false, Set.of(1), 4, 4, 4, 4, 10000,
+                        true, Set.of("group"), Evidence.CONFIRMED);
+                stations.add(new Station(new StationId(stationId), new WorldPos(0, new BlockPos(stationId.equals("s-first") ? 1 : 2, 64, 0)),
+                        machineSpec, capability, TriState.YES, TriState.YES, false, Set.of(), obs));
+            }
+            DispatchPolicy policy = new DispatchPolicy(true, true, true, 2, true, DispatchBudget.standard(), false, Integer.MAX_VALUE);
+            return Optional.of(new DispatchRequest(spec, stations, topology, heldClaims, policy, CancelToken.none(),
+                    StageRequirements.none(), null, tick, null));
         }
         public Optional<DriverMachinePort.SharedInputEvidence> sharedInputEvidence(PlanStage spec, String orderId, int stageIndex) {
             return Optional.ofNullable(sharedInputEvidence.get(spec));
@@ -203,6 +230,96 @@ final class DriverFixture {
             Optional<DriverPersistence.Record> current = persistence.load(id);
             if (current.isPresent() && (current.get().order().state() == OrderState.COMPLETED || current.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
         }
+    }
+}
+
+final class P066Harness {
+    final String station = "station-a";
+    final List<String> performed = new ArrayList<>();
+    final Map<String, Integer> inputs = new LinkedHashMap<>();
+    final Map<String, Integer> outputs = new LinkedHashMap<>();
+    final Map<String, String> configuration = new LinkedHashMap<>();
+    final Map<String, String> desired = Map.of("circuit", "0", "mode", "auto", "facing", "north", "recipe", "minecraft:stone");
+    final Recipe recipe;
+    final ItemKey stone = ItemKey.of("minecraft:stone", 0, "");
+    MachinePhase phase = MachinePhase.LOAD;
+    boolean running, uncertainLoad;
+    int sourceUnits = 100;
+    String lastActionId = "", recipeRef = "minecraft:stone";
+    long revision = 1L;
+    OutputOwner owner;
+    P066Harness() {
+        recipe = new Recipe(new RecipeId("minecraft:stone"), "test", RecipeKind.MACHINE, "test:group",
+                List.of(new Ingredient(List.of(stone), List.of(), 2, IngredientUse.CONSUME, 10000, 1, 0)),
+                List.of(new OutputSpec(stone, null, 5, 10000, OutputRole.PRIMARY)),
+                new RecipeConditions(1, 0, false, 0, List.of(), Set.of("test:machine"), true, false),
+                null, 100, Set.of());
+    }
+    Optional<MachineActionPorts.MachineObservation> observe(String id) {
+        if (!id.equals(station)) return Optional.empty();
+        return Optional.of(new MachineActionPorts.MachineObservation(id, true, true, true, true, "test:machine", 1, 0, false,
+                phase, running, recipeRef, running, running ? 100 : 0, inputs, outputs, Set.of(0), true, false, "",
+                configuration, owner, Set.of(), lastActionId, revision));
+    }
+    MachineActionPorts.Actuation perform(MachineActionKind kind, MachineActionRequest request, String key, int amount,
+            Map<String, String> config) {
+        performed.add(kind.name());
+        lastActionId = request.actionId();
+        owner = request.run().outputOwner();
+        switch (kind) {
+            case LOAD -> {
+                if (uncertainLoad) return MachineActionPorts.Actuation.uncertain(ActionEvidence.of("lost_ack", "true"));
+                inputs.merge(key, amount, Integer::sum);
+                return MachineActionPorts.Actuation.applied(Map.of(key, amount), ActionEvidence.of("deposit", "readback"));
+            }
+            case CONFIGURE -> {
+                configuration.putAll(config);
+                return MachineActionPorts.Actuation.applied(Map.of(), ActionEvidence.of("configured", "readback"));
+            }
+            case START -> {
+                running = true; phase = MachinePhase.DONE; recipeRef = request.run().recipeRef();
+                outputs.put(stone.canonical(), 5);
+                return MachineActionPorts.Actuation.applied(Map.of(), ActionEvidence.of("started", "readback"));
+            }
+            case COLLECT -> {
+                int left = Math.max(0, outputs.getOrDefault(key, 0) - amount);
+                if (left == 0) outputs.remove(key); else outputs.put(key, left);
+                return MachineActionPorts.Actuation.applied(Map.of(key, amount), ActionEvidence.of("collected", "readback"));
+            }
+            case WAIT -> { return MachineActionPorts.Actuation.applied(Map.of(), ActionEvidence.empty()); }
+        }
+        return MachineActionPorts.Actuation.rejected(MachineActionExecutor.TRANSITION_ILLEGAL, ActionEvidence.empty());
+    }
+    MachineActionExecutor executor() {
+        StorageId storageId = new StorageId("chest-1");
+        StorageSnapshot source = new StorageSnapshot(storageId, 1L, 1L, Source.CONTAINER,
+                com.gtnhrts.rts.api.storage.Confidence.CONFIRMED,
+                List.of(new StorageEntry(new SlotRef(storageId, 0), stone, sourceUnits,
+                        Unit.COUNT, 4096, com.gtnhrts.rts.api.storage.Confidence.CONFIRMED, 1L)), List.of());
+        Object nil = Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{InteractionPort.class},
+                (p, m, a) -> null);
+        StorageService storage = (StorageService) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{StorageService.class, StorageProvider.class}, (p, m, a) -> switch (m.getName()) {
+                    case "snapshot", "read" -> source;
+                    case "providerId" -> "test.storage";
+                    case "supports" -> true;
+                    case "knownStorages" -> List.of();
+                    default -> null;
+                });
+        WorldQuery world = (WorldQuery) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{WorldQuery.class}, (p, m, a) -> m.getName().equals("revision") ? 1L : null);
+        ControlLease lease = new ControlLease(1L, TaskId.parse("00000000-0000-0000-0000-000000000073"), 1L, 1L);
+        PlayerControl control = (PlayerControl) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{PlayerControl.class}, (p, m, a) -> switch (m.getName()) {
+                    case "owner" -> ControlOwner.AUTO;
+                    case "state" -> new PlayerControlState(ControlOwner.AUTO, PlayerControl.Reason.NONE, 0L, 1L, lease);
+                    case "canAutoRun" -> true;
+                    case "sinceTick" -> 0L;
+                    default -> null;
+                });
+        MachineActionPorts ports = new MachineActionPorts((InteractionPort) nil, storage, (StorageProvider) storage,
+                world, control, this::observe, this::perform);
+        return new MachineActionExecutor(ports);
     }
 }
 
@@ -608,7 +725,7 @@ final class MachineDriverContractTest {
         assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("completed")));
     }
     @Test void p078SiteDispatcherIsActuallyCalledAndNoAssignmentWaitsFailClosed() {
-        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true;
+        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true; f.siteNoStations = true;
         String id = "order-p078-no-station";
         driveP067(f, id);
         assertEquals(OrderState.WAITING, f.persisted(id).state(), f.evidence.toString());
@@ -616,5 +733,62 @@ final class MachineDriverContractTest {
         assertTrue(f.calls.stream().noneMatch("dispatch"::equals));
         assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("advance:")));
         assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("completed")));
+    }
+    @Test void realP066ConfirmedLoadConfigureStartWaitCollectDrivesCompletionUsingCollectReceipt() {
+        DriverFixture f = new DriverFixture(); P066Harness h = new P066Harness();
+        f.p066Executor = h.executor(); f.p066Recipe = h.recipe; f.p066Configuration = h.desired; f.p067Strict = true;
+        String id = "order-p066-confirmed-chain";
+        driveP067(f, id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        assertEquals(List.of("LOAD", "CONFIGURE", "START", "COLLECT"), h.performed, "WAIT is read-only and never actuates");
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("p066_action:WAIT:CONFIRMED")), f.evidence.toString());
+        assertTrue(h.configuration.equals(h.desired));
+        assertEquals(List.of("progress:5"), f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList());
+        assertEquals(1, f.lifecycleCalls.stream().filter("completed:5"::equals).count());
+        DriverPersistence.Record saved = f.persistence.load(id).orElseThrow();
+        assertEquals(1, saved.receipts().size(), "P066 collect receipt recorded once");
+        assertEquals(ReceiptKind.COLLECT, saved.receipts().get(0).kind());
+        assertEquals(5, saved.receipts().get(0).observed());
+        assertTrue(f.calls.stream().filter("dispatch"::equals).count() == 1);
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("p066_action:COLLECT:CONFIRMED:receipts=1")), f.evidence.toString());
+        int calls = f.calls.size(), rev = f.lifecycleCalls.size(); f.tick(id);
+        assertEquals(calls, f.calls.size()); assertEquals(rev, f.lifecycleCalls.size(), "terminal P066 run never replays");
+    }
+    @Test void realP066PartialLoadAdvancesButShortfallStopsBeforeStartAndUnconfirmedNeverReplays() {
+        DriverFixture partial = new DriverFixture(); P066Harness ph = new P066Harness(); ph.sourceUnits = 1;
+        partial.p066Executor = ph.executor(); partial.p066Recipe = ph.recipe; partial.p066Configuration = ph.desired;
+        String pid = "order-p066-partial-load";
+        driveP067(partial, pid);
+        assertEquals(OrderState.NEEDS_ATTENTION, partial.persisted(pid).state(), partial.evidence.toString());
+        assertTrue(ph.performed.contains("LOAD") && ph.performed.contains("CONFIGURE"), ph.performed.toString());
+        assertTrue(partial.evidence.stream().anyMatch(s -> s.contains("p066_action:LOAD:PARTIAL")), partial.evidence.toString());
+        assertTrue(partial.evidence.stream().anyMatch(s -> s.contains("p066_action:START:FAILED")), partial.evidence.toString());
+        assertTrue(partial.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        assertTrue(partial.persistence.load(pid).orElseThrow().receipts().isEmpty());
+
+        DriverFixture unknown = new DriverFixture(); P066Harness uh = new P066Harness(); uh.uncertainLoad = true;
+        unknown.p066Executor = uh.executor(); unknown.p066Recipe = uh.recipe; unknown.p066Configuration = uh.desired;
+        String uid = "order-p066-unconfirmed-load";
+        driveP067(unknown, uid);
+        assertEquals(OrderState.NEEDS_ATTENTION, unknown.persisted(uid).state(), unknown.evidence.toString());
+        assertEquals(List.of("LOAD"), uh.performed, "UNCONFIRMED LOAD is never retried or advanced");
+        assertTrue(unknown.evidence.stream().anyMatch(s -> s.contains("p066_action:LOAD:UNCONFIRMED")), unknown.evidence.toString());
+        assertTrue(unknown.evidence.stream().anyMatch(s -> s.contains("p066_action_unconfirmed_no_replay")), unknown.evidence.toString());
+        assertTrue(unknown.calls.stream().noneMatch(s -> s.startsWith("advance:")));
+        assertTrue(unknown.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+    }
+    @Test void realP078SiteDispatcherAssignsDistinctStationsForParallelStagesWithoutReusingBusyStation() {
+        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true; f.twoStages = true;
+        String id = "order-p078-success";
+        driveP067(f, id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size());
+        assertEquals(Set.of("s-first", "s-second"), prepares.stream().map(MachineRun::stationId).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1L, prepares.stream().map(MachineRun::startedTick).distinct().count(), "both ready stages dispatch in same tick on distinct selected stations");
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-first")), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-second")), f.evidence.toString());
+        assertTrue(f.calls.stream().noneMatch("dispatch"::equals), "successful dispatch must come from real P078, not neutral stub");
+        assertEquals(1, f.lifecycleCalls.stream().filter("completed:5"::equals).count());
     }
 }

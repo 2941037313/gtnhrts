@@ -333,7 +333,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 }
                 int sliceIndex = set.next++;
                 MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), slice.batches(), MachinePhase.PREPARE,
-                        List.of(), owner, sliceExpectedOutputs(spec, set, sliceIndex, constraints), Map.of(), Map.of(), tick);
+                        wiring.machines.actionClaims(spec, orderId, i, runId, tick), owner,
+                        sliceExpectedOutputs(spec, set, sliceIndex, constraints), Map.of(), Map.of(), tick);
                 set.active.put(sliceIndex, machine);
                 Optional<String> assigned = stage.assignedStation().isPresent() ? stage.assignedStation() : Optional.of(station);
                 Optional<PlanDeviation> firstDeviation = stage.deviation().isPresent() ? stage.deviation() : deviation;
