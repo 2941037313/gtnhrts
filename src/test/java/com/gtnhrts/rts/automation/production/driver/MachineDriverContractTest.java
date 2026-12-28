@@ -85,6 +85,8 @@ final class DriverFixture {
     boolean siteNoStations;
     final Map<PlanStage, Ae2Request> ae2Drafts = new HashMap<>();
     final Map<PlanStage, LpOrder> lpDrafts = new HashMap<>();
+    DriverMachinePort.ReplanNeed replanNeed;
+    String replanNeedId;
     final List<String> p066ControlCalls = new ArrayList<>();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
@@ -137,6 +139,12 @@ final class DriverFixture {
         }
         public Optional<LpOrder> lpDraft(PlanStage stage, ProductionOrder order, long tick) {
             return Optional.ofNullable(lpDrafts.get(stage));
+        }
+        public DriverMachinePort.ReplanNeed replanNeed(PlanStage stage, ProductionOrder order, long tick) {
+            return DriverFixture.this.replanNeed == null ? DriverMachinePort.ReplanNeed.NONE : DriverFixture.this.replanNeed;
+        }
+        public String replanNeedId(PlanStage stage, ProductionOrder order, DriverMachinePort.ReplanNeed need) {
+            return replanNeedId == null ? "" : replanNeedId;
         }
         public Optional<DriverMachinePort.SharedInputEvidence> sharedInputEvidence(PlanStage spec, String orderId, int stageIndex) {
             return Optional.ofNullable(sharedInputEvidence.get(spec));
@@ -963,5 +971,64 @@ final class MachineDriverContractTest {
         assertNotEquals(OrderState.COMPLETED, f.persisted(id).state(), "cancel remains recovery/attention, never auto-completes");
         assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
         assertEquals(1, fake.submits);
+    }
+    @Test void materialReplanUsesRealPlanServiceOnceKeepsConfirmedEvidenceAndIgnoresRepeatedDemand() {
+        DriverFixture f = new DriverFixture(); String id = "order-material-replan";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 2, Map.of(DriverFixture.STONE, 4),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 1; f.machineSlotCapacity = 1; f.rotatingStations = false; f.scaledReceipts = true;
+        for (int i = 0; i < 30; i++) {
+            f.clock++; f.tick(id);
+            if (f.persistence.load(id).isPresent() && f.persisted(id).confirmedProduced() > 0) break;
+        }
+        int confirmedBefore = f.persisted(id).confirmedProduced();
+        assertEquals(1, confirmedBefore, f.calls.toString());
+        assertEquals(OrderState.RUNNING, f.persisted(id).state());
+        String oldReceipt = f.persistence.load(id).orElseThrow().receipts().get(0).receiptId();
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 5, Map.of(DriverFixture.STONE, 10),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.replanNeed = DriverMachinePort.ReplanNeed.MATERIAL_GAP; f.replanNeedId = "material-event-1";
+        f.clock++; f.tick(id);
+        assertEquals(2, f.calls.stream().filter("submit"::equals).count(), "preview+submit fresh plan via real PlanService");
+        assertEquals(2, f.persisted(id).planGeneration());
+        assertEquals(1, f.persisted(id).confirmedProduced(), "confirmed output is retained exactly once across replan");
+        assertTrue(f.persistence.load(id).orElseThrow().receipts().stream().anyMatch(r -> r.receiptId().equals(oldReceipt)));
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("material_replan_material_gap")), f.evidence.toString());
+        for (int i = 0; i < 3; i++) { f.clock++; f.tick(id); }
+        assertEquals(2, f.calls.stream().filter("submit"::equals).count(), "same repeated signal id never triggers a second replan");
+        f.replanNeed = null;
+        for (int i = 0; i < 250 && f.persisted(id).state() != OrderState.COMPLETED
+                && f.persisted(id).state() != OrderState.NEEDS_ATTENTION; i++) { f.clock++; f.tick(id); }
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        assertEquals(5, f.persisted(id).confirmedProduced());
+        var receipts = f.persistence.load(id).orElseThrow().receipts();
+        assertEquals(6, receipts.size(), "old confirmed receipt retained plus five new slice receipts");
+        assertEquals(6, receipts.stream().map(DriverPersistence.ReceiptRef::receiptId).distinct().count());
+        assertTrue(receipts.stream().anyMatch(r -> r.receiptId().equals(oldReceipt)));
+        assertTrue(f.seen.stream().allMatch(r -> r.runId().contains(id + ":0:2:")) || f.seen.stream().filter(r -> r.phase()==MachinePhase.PREPARE).anyMatch(r -> r.runId().contains(id + ":0:2:")),
+                "fresh generation has fresh run ids");
+    }
+    @Test void localTopUpEightOrderTenMaterialTwelveBudgetsStopWith016NoShortageProofClaimed() {
+        int[] limits = {8, 10, 12};
+        DriverMachinePort.ReplanNeed[] needs = {DriverMachinePort.ReplanNeed.PROBABILITY_UNDERPRODUCTION,
+                DriverMachinePort.ReplanNeed.STATION_CHANGED, DriverMachinePort.ReplanNeed.MATERIAL_GAP};
+        String[] exhaustion = {"local_topup_budget_exhausted", "replan_budget_exhausted", "material_replan_budget_exhausted"};
+        for (int c = 0; c < limits.length; c++) {
+            DriverFixture f = new DriverFixture(); String id = "order-budget-" + c;
+            f.tick(id);
+            assertEquals(1, f.calls.stream().filter("submit"::equals).count());
+            for (int n = 1; n <= limits[c]; n++) {
+                f.replanNeed = needs[c]; f.replanNeedId = id + "-event-" + n; f.clock++; f.tick(id);
+                assertEquals(n + 1, f.calls.stream().filter("submit"::equals).count(), needs[c] + " n=" + n);
+                assertEquals(OrderState.RUNNING, f.persisted(id).state());
+            }
+            f.replanNeed = needs[c]; f.replanNeedId = id + "-event-over"; f.clock++; f.tick(id);
+            assertEquals(limits[c] + 1, f.calls.stream().filter("submit"::equals).count(), "no submit after exhausted budget");
+            assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state(), f.evidence.toString());
+            String exhausted = exhaustion[c];
+            assertTrue(f.evidence.stream().anyMatch(s -> s.contains("RTS-EXEC-016") && s.contains(exhausted)), f.evidence.toString());
+            assertTrue(f.evidence.stream().noneMatch(s -> s.toLowerCase().contains("shortageproof")), "budget exhaustion is not a shortage proof");
+            assertEquals(0, f.persisted(id).confirmedProduced());
+        }
     }
 }

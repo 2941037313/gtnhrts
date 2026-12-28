@@ -39,6 +39,9 @@ public final class ProductionDriverImpl implements ProductionDriver {
         boolean safeFinish;
         CancelReport lastReport;
         final Set<String> releasedClaimIds = new LinkedHashSet<>();
+        int localTopUps, materialReplans;
+        final Set<String> consumedReplanIds = new LinkedHashSet<>();
+        List<Receipt> retainedReceipts = List.of();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
         Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
@@ -48,6 +51,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
         Map<Integer, Ae2Request> txAe2Requests = new LinkedHashMap<>();
         Map<Integer, LpOrder> txLpOrders = new LinkedHashMap<>();
         boolean txSafeFinish; CancelReport txLastReport; Set<String> txReleasedClaimIds = new LinkedHashSet<>();
+        int txOrderReplans, txLocalTopUps, txMaterialReplans; Set<String> txConsumedReplanIds = new LinkedHashSet<>();
+        List<Receipt> txRetainedReceipts = List.of();
         Run(ProductionOrder order) { this.order = order; }
     }
     private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
@@ -108,6 +113,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
             Run loaded = new Run(p);
             if (p.state() == OrderState.RUNNING || p.state() == OrderState.READY || p.state() == OrderState.WAITING) {
                 loaded.order = withState(p, OrderState.RECOVERING);
+                loaded.replans = 1;
                 wiring.evidence.emit(orderId, "", "RTS-EXEC-027", "restart_requires_latest_replan");
                 persist(loaded);
             }
@@ -135,6 +141,9 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.txLpOrders = new LinkedHashMap<>(run.lpOrders);
         run.txSafeFinish = run.safeFinish; run.txLastReport = run.lastReport;
         run.txReleasedClaimIds = new LinkedHashSet<>(run.releasedClaimIds);
+        run.txOrderReplans = run.replans; run.txLocalTopUps = run.localTopUps; run.txMaterialReplans = run.materialReplans;
+        run.txConsumedReplanIds = new LinkedHashSet<>(run.consumedReplanIds);
+        run.txRetainedReceipts = run.retainedReceipts;
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -156,6 +165,9 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 run.lpOrders.clear(); run.lpOrders.putAll(run.txLpOrders);
                 run.safeFinish = run.txSafeFinish; run.lastReport = run.txLastReport;
                 run.releasedClaimIds.clear(); run.releasedClaimIds.addAll(run.txReleasedClaimIds);
+                run.replans = run.txOrderReplans; run.localTopUps = run.txLocalTopUps; run.materialReplans = run.txMaterialReplans;
+                run.consumedReplanIds.clear(); run.consumedReplanIds.addAll(run.txConsumedReplanIds);
+                run.retainedReceipts = run.txRetainedReceipts;
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -190,6 +202,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         if (!gate.executable()) { attention(run, gate.code(), "plan_gate_" + gate.kind().name().toLowerCase(Locale.ROOT), true); return; }
         boolean changed = false;
         if (!processExternalRequests(run, tick, true)) return;
+        if (processReplanSignals(run, tick)) return;
         // Advance every active machine slice; slices of one stage run independently and aggregate once.
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
@@ -602,10 +615,39 @@ public final class ProductionDriverImpl implements ProductionDriver {
         }
     }
     private boolean tryReplan(Run run, long tick, String reason) {
-        if (run.replans >= ReplanTrigger.ORDER_REPLANS) { attention(run, "RTS-EXEC-016", "replan_budget_exhausted", true); return false; }
-        run.replans++; clearPlanWork(run);
+        return requestReplan(run, tick, DriverMachinePort.ReplanNeed.INVENTORY_CHANGED, reason);
+    }
+    private boolean requestReplan(Run run, long tick, DriverMachinePort.ReplanNeed need, String reason) {
+        String label;
+        String evidencePrefix;
+        if (need == DriverMachinePort.ReplanNeed.PROBABILITY_UNDERPRODUCTION) {
+            label = "local_topup";
+            if (run.localTopUps >= ReplanTrigger.LOCAL_TOP_UPS) {
+                attention(run, "RTS-EXEC-016", "local_topup_budget_exhausted", true); return false;
+            }
+            run.localTopUps++; evidencePrefix = "local_topup_";
+        } else if (need == DriverMachinePort.ReplanNeed.MATERIAL_GAP) {
+            label = "material_replan";
+            if (run.materialReplans >= ReplanTrigger.MATERIAL_REPLANS) {
+                attention(run, "RTS-EXEC-016", "material_replan_budget_exhausted", true); return false;
+            }
+            run.materialReplans++; evidencePrefix = "material_replan_";
+        } else {
+            label = "replan";
+            if (run.replans >= ReplanTrigger.ORDER_REPLANS) {
+                attention(run, "RTS-EXEC-016", "replan_budget_exhausted", true); return false;
+            }
+            run.replans++; evidencePrefix = "replan_";
+        }
+        LinkedHashSet<String> seenReceipts = new LinkedHashSet<>();
+        List<Receipt> kept = new ArrayList<>();
+        for (Receipt receipt : run.retainedReceipts) if (seenReceipts.add(receipt.receiptId())) kept.add(receipt);
+        for (StageRun stage : run.stages) for (Receipt receipt : stage.receipts())
+            if (seenReceipts.add(receipt.receiptId())) kept.add(receipt);
+        run.retainedReceipts = List.copyOf(kept);
+        clearPlanWork(run);
         run.order = withState(run.order, OrderState.RECOVERING);
-        wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-006", "replan_" + reason);
+        wiring.evidence.emit(run.order.orderId(), "", "RTS-EXEC-006", evidencePrefix + reason);
         return true;
     }
     private void replace(Run run, StageRun updated) {
@@ -635,6 +677,15 @@ public final class ProductionDriverImpl implements ProductionDriver {
         }
         run.sliceSets.clear();
         run.plan = submitted; run.stages = sequencer.planStages(submitted, run.order.state());
+        if (!run.retainedReceipts.isEmpty() && !run.stages.isEmpty()) {
+            StageRun first = run.stages.get(0);
+            List<Receipt> combined = new ArrayList<>(run.retainedReceipts);
+            LinkedHashSet<String> ids = new LinkedHashSet<>();
+            for (Receipt receipt : combined) ids.add(receipt.receiptId());
+            for (Receipt receipt : first.receipts()) if (ids.add(receipt.receiptId())) combined.add(receipt);
+            replace(run, new StageRun(first.stageIndex(), first.planStageId(), first.planGeneration(), first.state(),
+                    first.assignedStation(), first.deviation(), first.machineRun(), combined, first.retryCount()));
+        }
         int generation = Math.max(0, (int) Math.min(Integer.MAX_VALUE, submitted.generation()));
         run.order = withProgress(run.order, run.order.confirmedProduced(), OrderState.RUNNING, generation);
         if (run.replans == 0 && priorState == OrderState.PLANNING && !wiring.lifecycle.opened(run.order.scope(), run.order.entryId(), run.order.orderId()))
@@ -713,6 +764,19 @@ public final class ProductionDriverImpl implements ProductionDriver {
             }
         }
         return true;
+    }
+    private boolean processReplanSignals(Run run, long tick) {
+        for (int i = 0; i < run.stages.size(); i++) {
+            PlanStage spec = run.plan.stages().get(i);
+            DriverMachinePort.ReplanNeed need = wiring.machines.replanNeed(spec, run.order, tick);
+            if (need == null || need == DriverMachinePort.ReplanNeed.NONE) continue;
+            String eventId = wiring.machines.replanNeedId(spec, run.order, need);
+            if (eventId == null || eventId.isBlank()) eventId = "stage:" + i + ":" + need.name();
+            if (!run.consumedReplanIds.add(eventId)) continue;
+            if (requestReplan(run, tick, need, need.name().toLowerCase(Locale.ROOT))) plan(run, tick);
+            return true;
+        }
+        return false;
     }
     private static boolean terminalAe2(Ae2RequestState state) {
         return state == Ae2RequestState.CONFIRMED || state == Ae2RequestState.TIMEOUT

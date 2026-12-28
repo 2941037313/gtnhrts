@@ -72,6 +72,12 @@ public interface DriverMachinePort extends MachineRunPort {
     default Optional<Ae2Request> ae2Draft(PlanStage stage, ProductionOrder order, long tick) { return Optional.empty(); }
     /** Host fresh LP draft for this stage; absent means no LP order is needed. */
     default Optional<LpOrder> lpDraft(PlanStage stage, ProductionOrder order, long tick) { return Optional.empty(); }
+    enum ReplanNeed { NONE, INVENTORY_CHANGED, STATION_CHANGED, PIN_CHANGED, RECIPE_INDEX_CHANGED,
+        PROBABILITY_UNDERPRODUCTION, MATERIAL_GAP }
+    /** Host-structured fresh trigger evidence; no string/message inference. */
+    default ReplanNeed replanNeed(PlanStage stage, ProductionOrder order, long tick) { return ReplanNeed.NONE; }
+    /** Stable host event id for one-shot trigger delivery; blank falls back to stage+need identity. */
+    default String replanNeedId(PlanStage stage, ProductionOrder order, ReplanNeed need) { return ""; }
     /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
     default int batchQuantum(PlanStage stage) { return 1; }
     /** Host machine slot capacity in batch units; default all stage batches in one slice. */
