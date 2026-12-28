@@ -3,6 +3,7 @@ package com.gtnhrts.rts.automation.production.driver;
 import static org.junit.jupiter.api.Assertions.*;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.api.machine.PortTopology;
+import com.gtnhrts.rts.api.machine.PortId;
 import com.gtnhrts.rts.api.machine.StationId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.recipe.RecipeId;
@@ -10,6 +11,7 @@ import com.gtnhrts.rts.api.recipe.RecipeCatalog;
 import com.gtnhrts.rts.api.resource.*;
 import com.gtnhrts.rts.api.world.Confidence;
 import com.gtnhrts.rts.api.world.Observation;
+import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 
@@ -48,8 +50,14 @@ final class DriverFixture {
     Integer machineSlotCapacity;
     boolean rotatingStations, scaledReceipts;
     int stationSequence;
+    final Map<PlanStage, SharedGroup> sharedGroups = new HashMap<>();
+    Map<String, Integer> consumedObserved = Map.of();
+    Set<String> emptyPortsConfirmed = Set.of();
     final List<MachineRun> seen = new ArrayList<>();
     final class Machines implements DriverMachinePort {
+        public Optional<SharedGroup> sharedGroup(PlanStage spec) { return Optional.ofNullable(sharedGroups.get(spec)); }
+        public Map<String, Integer> observedConsumed(PlanStage spec, MachineRun slice, CollectionResult result) { return consumedObserved; }
+        public Set<String> confirmedEmptyPorts(MachineRun slice, CollectionResult result) { return emptyPortsConfirmed; }
         public int batchQuantum(PlanStage spec) { return batchQuantum; }
         public int machineSlotCapacity(PlanStage spec) { return machineSlotCapacity == null ? Math.max(1, spec.batches()) : machineSlotCapacity; }
         public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
@@ -275,5 +283,133 @@ final class MachineDriverContractTest {
                 .map(MachineRun::stationId).distinct().count());
         assertEquals(32, capped.calls.stream().filter("dispatch"::equals).count(),
                 "no further slice dispatches while thirty-two are active");
+    }
+    @Test void stageConstraintsExposeGuaranteedOnlyAndEnforceConsumedUpperBound() {
+        ItemKey bonus = ItemKey.of("minecraft:gold_ingot", 0, "");
+        DriverFixture f = new DriverFixture(); String id = "order-stage-constraints";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 4, Map.of(DriverFixture.STONE, 4),
+                Map.of(DriverFixture.STONE, 5), Map.of(bonus, 3), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 2; f.machineSlotCapacity = 2; f.rotatingStations = true;
+        f.consumedObserved = Map.of(DriverFixture.STONE.canonical(), 1);
+        for (int i = 0; i < 80; i++) {
+            f.clock++; f.tick(id);
+            Optional<DriverPersistence.Record> r = f.persistence.load(id);
+            if (r.isPresent() && (r.get().order().state() == OrderState.COMPLETED
+                    || r.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(4, prepares.size());
+        int totalExpected = 0;
+        for (MachineRun run : prepares) {
+            int expected = run.expectedOutputs().getOrDefault(DriverFixture.STONE.canonical(), 0);
+            assertTrue(expected > 0);
+            assertFalse(run.expectedOutputs().containsKey(bonus.canonical()), "chanced output is never promised as guaranteed");
+            totalExpected += expected;
+        }
+        assertEquals(5, totalExpected, "guaranteed outputs are distributed across slices without double counting");
+        assertEquals(List.of("progress:5"), f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList());
+
+        DriverFixture over = new DriverFixture(); String oid = "order-consumed-over";
+        over.stage = f.stage; over.batchQuantum = 2; over.machineSlotCapacity = 2; over.rotatingStations = true;
+        over.consumedObserved = Map.of(DriverFixture.STONE.canonical(), 2);
+        for (int i = 0; i < 60; i++) {
+            over.clock++; over.tick(oid);
+            Optional<DriverPersistence.Record> r = over.persistence.load(oid);
+            if (r.isPresent() && (r.get().order().state() == OrderState.COMPLETED
+                    || r.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.NEEDS_ATTENTION, over.persisted(oid).state());
+        assertTrue(over.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-016:consumed_upper_exceeded")), over.evidence.toString());
+        assertTrue(over.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+    }
+    @Test void sharedOutputClaimNeedsAllMembersAndEmptyPortsAndCountsConfirmedOnce() {
+        DriverFixture f = new DriverFixture(); String id = "order-shared-output";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 2, Map.of(DriverFixture.STONE, 4),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 1; f.machineSlotCapacity = 1; f.rotatingStations = true; f.scaledReceipts = false;
+        SharedGroup group = new SharedGroup("group-out", SharedKind.OUTPUT_ITEM,
+                Set.of("station-rot-1", "station-rot-2", "station-rot-3"), Set.of("out-port"), 1, null, "minecraft:stone");
+        f.sharedGroups.put(f.stage, group);
+        PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
+        f.wiring.withPortClaims(scheduler);
+        f.emptyPortsConfirmed = Set.of("out-port");
+        for (int i = 0; i < 14; i++) { f.clock++; f.tick(id); }
+        DriverPersistence.Record waiting = f.persistence.load(id).orElseThrow();
+        assertEquals(OrderState.RUNNING, waiting.order().state(), f.evidence.toString());
+        assertEquals(5, waiting.order().confirmedProduced());
+        List<PortClaim> held = scheduler.heldBy("group-out");
+        assertEquals(1, held.size());
+        String claimId = held.get(0).claimId();
+        List<String> missingMembers = scheduler.outputs().uncollectedMembers(claimId);
+        assertEquals(List.of("station-rot-3"), missingMembers);
+        assertEquals(1, scheduler.outputs().emptyCheckCount(claimId), "duplicate port-empty confirmation is not counted twice");
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size());
+        assertEquals(1, prepares.stream().map(r -> r.outputOwner().claimId()).distinct().count(),
+                "shared output owner comes from P068 coordinator, not a second local owner");
+        assertFalse(scheduler.outputs().canRelease(claimId), "missing member prevents release");
+        assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("completed")), "stage cannot be DONE before shared output release");
+        scheduler.outputs().recordMemberCollected(claimId, "station-rot-3");
+        f.clock++; f.tick(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(scheduler.heldBy("group-out").isEmpty());
+        assertEquals(List.of("progress:5"), f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList());
+        assertEquals(1, f.lifecycleCalls.stream().filter("completed:5"::equals).count());
+    }
+    @Test void sharedInputGroupSingleFeedSerializesSlicesAndReusesOneStageClaim() {
+        DriverFixture f = new DriverFixture(); String id = "order-shared-input";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 4, Map.of(DriverFixture.STONE, 8),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 2; f.machineSlotCapacity = 4; f.rotatingStations = true; f.scaledReceipts = false;
+        SharedGroup group = new SharedGroup("group-in", SharedKind.INPUT_ITEM,
+                Set.of("station-rot-1", "station-rot-2", "station-rot-3", "station-rot-4"), Set.of("in-port"), 1, null, "minecraft:stone");
+        f.sharedGroups.put(f.stage, group);
+        PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
+        f.wiring.withPortClaims(scheduler);
+        for (int i = 0; i < 80; i++) {
+            f.clock++; f.tick(id);
+            Optional<DriverPersistence.Record> r = f.persistence.load(id);
+            if (r.isPresent() && (r.get().order().state() == OrderState.COMPLETED
+                    || r.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size());
+        assertEquals(Set.of(2), prepares.stream().map(MachineRun::batches).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(2L, prepares.stream().map(MachineRun::startedTick).distinct().count(),
+                "single feed allows only one active slice of the group at a time");
+        assertEquals(List.of("progress:5"), f.lifecycleCalls.stream().filter(s -> s.startsWith("progress:")).toList());
+        assertTrue(scheduler.heldBy("group-in").isEmpty());
+        assertEquals(0, scheduler.occupiedPorts().size());
+    }
+    @Test void sharedPortClaimBlocksSecondStageUntilReleaseThenSecondProceeds() {
+        DriverFixture f = new DriverFixture(); String id = "order-shared-port-fairness";
+        f.twoStages = true; f.perStageStations = true;
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(DriverFixture.STONE, 2),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.stage2 = new PlanStage(1, "stage-1", new RecipeId("minecraft:stone"), 1, Map.of(DriverFixture.STONE, 2),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        SharedGroup group = new SharedGroup("shared-port", SharedKind.INPUT_ITEM,
+                Set.of("station-0", "station-1"), Set.of("port-a"), 1, null, "minecraft:stone");
+        f.sharedGroups.put(f.stage, group); f.sharedGroups.put(f.stage2, group);
+        PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
+        f.wiring.withPortClaims(scheduler);
+        for (int i = 0; i < 80; i++) {
+            f.clock++; f.tick(id);
+            Optional<DriverPersistence.Record> r = f.persistence.load(id);
+            if (r.isPresent() && (r.get().order().state() == OrderState.COMPLETED
+                    || r.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size());
+        assertEquals("station-0", prepares.get(0).stationId());
+        assertEquals("station-1", prepares.get(1).stationId());
+        assertTrue(prepares.get(0).startedTick() < prepares.get(1).startedTick(),
+                "physical shared port held by stage0 blocks stage1 claim until release");
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("shared_claim_wait")), f.evidence.toString());
+        assertTrue(scheduler.heldBy("shared-port").isEmpty());
+        assertTrue(scheduler.occupiedPorts().isEmpty());
     }
 }

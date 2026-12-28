@@ -4,6 +4,7 @@ import com.gtnhrts.rts.api.ledger.ReservationLedger;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.automation.production.queue.QueueDriverCallbacks;
+import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
 import java.util.*;
 import java.util.function.LongSupplier;
 
@@ -27,6 +28,7 @@ public final class DriverWiring {
     public final DriverEvidenceSink evidence; public final OrderSource orders; public final RequestSource requests;
     public final LifecycleBridge lifecycle; public final LongSupplier ticker;
     public QueueService queue; public PortScheduler portScheduler; public Ae2Port ae2; public LpPort lp; public ReservationLedger ledger;
+    public PortClaimScheduler portClaims;
     public DriverWiring(PlanService plans, DriverMachinePort machines, DriverPersistence persistence,
             DriverEvidenceSink evidence, OrderSource orders, RequestSource requests, LifecycleBridge lifecycle, LongSupplier ticker) {
         this.plans = Objects.requireNonNull(plans, "plans"); this.machines = Objects.requireNonNull(machines, "machines");
@@ -36,7 +38,11 @@ public final class DriverWiring {
     }
     public DriverWiring withQueue(QueueService value) { this.queue = value; return this; }
     public DriverWiring withPorts(PortScheduler ports, Ae2Port ae2, LpPort lp, ReservationLedger ledger) {
-        this.portScheduler = ports; this.ae2 = ae2; this.lp = lp; this.ledger = ledger; return this;
+        this.portScheduler = ports; if (ports instanceof PortClaimScheduler actual) this.portClaims = actual;
+        this.ae2 = ae2; this.lp = lp; this.ledger = ledger; return this;
+    }
+    public DriverWiring withPortClaims(PortClaimScheduler actual) {
+        this.portClaims = actual; this.portScheduler = actual; return this;
     }
     /** Thin adapter onto the real P065 callbacks; no queue state is edited here. */
     public static LifecycleBridge fromQueueCallbacks(QueueDriverCallbacks callbacks) {

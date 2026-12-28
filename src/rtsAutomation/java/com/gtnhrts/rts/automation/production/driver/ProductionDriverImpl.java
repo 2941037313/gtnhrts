@@ -3,6 +3,8 @@ package com.gtnhrts.rts.automation.production.driver;
 import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.blueprint.GridPos;
 import com.gtnhrts.rts.autocore.production.driver.*;
+import com.gtnhrts.rts.autocore.production.shared.PortClaimScheduler;
+import com.gtnhrts.rts.autocore.production.shared.SharedGroupRegistry;
 import java.util.*;
 
 /**
@@ -22,9 +24,17 @@ public final class ProductionDriverImpl implements ProductionDriver {
         ProductionOrder order; Plan plan; List<StageRun> stages = List.of(); long waitingSince = -1L;
         int runSequence, replans; boolean pauseRequested;
         final Map<Integer, SliceSet> sliceSets = new LinkedHashMap<>();
+        final Map<Integer, StageClaim> claims = new LinkedHashMap<>();
+        final Map<Integer, Map<String, Long>> consumed = new LinkedHashMap<>();
         boolean txActive; ProductionOrder txOrder; Plan txPlan; List<StageRun> txStages = List.of(); long txWaitingSince;
         Map<Integer, SliceSet> txSliceSets = new LinkedHashMap<>();
+        Map<Integer, StageClaim> txClaims = new LinkedHashMap<>();
+        Map<Integer, Map<String, Long>> txConsumed = new LinkedHashMap<>();
         Run(ProductionOrder order) { this.order = order; }
+    }
+    private record StageClaim(PortClaim claim, SharedGroup group, Set<String> ports) {
+        StageClaim { ports = Set.copyOf(Objects.requireNonNull(ports, "ports")); Objects.requireNonNull(claim, "claim"); }
+        boolean outputGroup() { return group != null && (group.kind() == SharedKind.OUTPUT_ITEM || group.kind() == SharedKind.OUTPUT_FLUID); }
     }
     /** One stage's immutable slice plan plus its currently in-flight machine runs (P074 never sees this). */
     private static final class SliceSet {
@@ -54,7 +64,14 @@ public final class ProductionDriverImpl implements ProductionDriver {
         run.plan = null;
         run.stages = List.of();
         run.sliceSets.clear();
+        run.claims.clear();
+        run.consumed.clear();
         run.waitingSince = -1L;
+    }
+    private static Map<Integer, Map<String, Long>> copyConsumed(Map<Integer, Map<String, Long>> source) {
+        Map<Integer, Map<String, Long>> copy = new LinkedHashMap<>();
+        for (Map.Entry<Integer, Map<String, Long>> entry : source.entrySet()) copy.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+        return copy;
     }
     public ProductionDriverImpl(DriverWiring wiring) { this.wiring = Objects.requireNonNull(wiring, "wiring"); }
     private long now() { long tick = wiring.ticker.getAsLong(); if (tick < 0L) throw new IllegalArgumentException("negative tick"); return tick; }
@@ -88,6 +105,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
     private void checkpoint(Run run) {
         run.txActive = true; run.txOrder = run.order; run.txPlan = run.plan; run.txStages = run.stages;
         run.txWaitingSince = run.waitingSince; run.txSliceSets = copySlices(run.sliceSets);
+        run.txClaims = new LinkedHashMap<>(run.claims); run.txConsumed = copyConsumed(run.consumed);
     }
     private boolean persist(Run run) {
         List<DriverPersistence.ReceiptRef> refs = new ArrayList<>();
@@ -101,6 +119,8 @@ public final class ProductionDriverImpl implements ProductionDriver {
             if (run.txActive) {
                 run.order = run.txOrder; run.plan = run.txPlan; run.stages = run.txStages;
                 run.waitingSince = run.txWaitingSince; run.sliceSets.clear(); run.sliceSets.putAll(copySlices(run.txSliceSets));
+                run.claims.clear(); run.claims.putAll(run.txClaims);
+                run.consumed.clear(); run.consumed.putAll(copyConsumed(run.txConsumed));
                 run.txActive = false;
             }
             String code = failure instanceof DriverPersistence.Failure f ? f.code : "RTS-EXEC-025";
@@ -137,6 +157,14 @@ public final class ProductionDriverImpl implements ProductionDriver {
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
             if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED || stage.state() == StageState.DONE) continue;
+            if (stage.state() == StageState.RELEASING && run.claims.containsKey(i)) {
+                SliceSet releasingSet = run.sliceSets.get(i);
+                if (releasingSet != null && releasingSet.allCompleted()) {
+                    if (releaseClaimIfReady(run, i, stage, spec, tick)) { changed = true; continue; }
+                    if (run.order.state() == OrderState.NEEDS_ATTENTION) return;
+                    continue;
+                }
+            }
             if (stage.state() == StageState.PENDING) {
                 replace(run, sequencer.move(stage, StageState.READY, tick)); changed = true; continue;
             }
@@ -185,7 +213,7 @@ public final class ProductionDriverImpl implements ProductionDriver {
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i);
             if (stage.state() == StageState.DONE || stage.state() == StageState.FAILED
-                    || stage.state() == StageState.CANCELLED) continue;
+                    || stage.state() == StageState.CANCELLED || stage.state() == StageState.RELEASING) continue;
             PlanStage spec = run.plan.stages().get(i);
             SliceSet set = run.sliceSets.get(i);
             if (set == null) {
@@ -194,7 +222,37 @@ public final class ProductionDriverImpl implements ProductionDriver {
                 stage = run.stages.get(i);
             }
             if (set.next >= set.slices.size() || set.active.size() >= set.concurrency) continue;
-            boolean sharedPort = spec.flags().contains(StageFlag.SHARED_PORT);
+            DriverMachinePort.StageConstraints constraints = wiring.machines.stageConstraints(spec);
+            PortClaimScheduler actualScheduler = wiring.portClaims;
+            SharedGroup claimGroup = wiring.machines.sharedGroup(spec).orElse(null);
+            boolean needsShared = claimGroup != null || !constraints.requiredPorts().isEmpty()
+                    || constraints.flags().contains(StageFlag.SHARED_PORT);
+            StageClaim stageClaim = run.claims.get(i);
+            if (needsShared && stageClaim == null) {
+                if (claimGroup == null) { attention(run, "RTS-EXEC-007", "shared_group_missing", true); return; }
+                if (wiring.portScheduler == null) { attention(run, "RTS-EXEC-007", "shared_scheduler_missing", true); return; }
+                Set<String> requested = constraints.requiredPorts().isEmpty() ? claimGroup.ports() : constraints.requiredPorts();
+                if (!claimGroup.ports().containsAll(requested) || requested.isEmpty()) {
+                    attention(run, "RTS-EXEC-007", "shared_required_ports_invalid", true); return;
+                }
+                Optional<PortClaim> acquired;
+                try { acquired = wiring.portScheduler.tryAcquire(orderId, i, claimGroup.groupId(), requested, wiring.machines.claimKind(spec)); }
+                catch (SharedGroupRegistry.Rejection rejection) { attention(run, rejection.code(), "shared_claim_rejected", true); return; }
+                catch (RuntimeException failure) { attention(run, "RTS-EXEC-007", "shared_claim_failed", true); return; }
+                if (acquired == null || acquired.isEmpty()) {
+                    waited = true;
+                    String reason = actualScheduler == null ? "" : actualScheduler.waitReason(orderId, i, claimGroup.groupId(), requested, wiring.machines.claimKind(spec));
+                    String code = "RTS-EXEC-007";
+                    if (reason.startsWith("RTS-EXEC-")) { int colon = reason.indexOf(':'); code = colon > 0 ? reason.substring(0, colon) : reason; }
+                    wiring.evidence.emit(orderId, spec.stageId(), code, "shared_claim_wait:" + reason); continue;
+                }
+                stageClaim = new StageClaim(acquired.get(), claimGroup, requested);
+                run.claims.put(i, stageClaim);
+            }
+            if (stageClaim != null && stageClaim.outputGroup() && actualScheduler == null) {
+                attention(run, "RTS-EXEC-007", "shared_output_scheduler_required", true); return;
+            }
+            boolean sharedPort = constraints.flags().contains(StageFlag.SHARED_PORT);
             if (sharedPort && !busy.isEmpty()) {
                 waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "shared_port_single_feed_serialized"); continue;
             }
@@ -218,9 +276,15 @@ public final class ProductionDriverImpl implements ProductionDriver {
                     deviation = Optional.of(new PlanDeviation(spec.preferredStation().get().value(), station, "RTS-EXEC-006", tick));
                     wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-006", "station_changed_within_same_generation");
                 }
-                MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), slice.batches(), MachinePhase.PREPARE,
-                        List.of(), new OutputOwner(orderId, i, runId), Map.of(), Map.of(), Map.of(), tick);
+                OutputOwner owner = new OutputOwner(orderId, i, runId);
+                if (stageClaim != null && stageClaim.outputGroup() && actualScheduler != null) {
+                    Optional<OutputOwner> sharedOwner = actualScheduler.outputs().ownerOfClaim(stageClaim.claim().claimId());
+                    if (sharedOwner.isEmpty()) { attention(run, "RTS-EXEC-012", "shared_output_owner_missing", true); return; }
+                    owner = sharedOwner.get();
+                }
                 int sliceIndex = set.next++;
+                MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), slice.batches(), MachinePhase.PREPARE,
+                        List.of(), owner, sliceExpectedOutputs(spec, set, sliceIndex, constraints), Map.of(), Map.of(), tick);
                 set.active.put(sliceIndex, machine);
                 Optional<String> assigned = stage.assignedStation().isPresent() ? stage.assignedStation() : Optional.of(station);
                 Optional<PlanDeviation> firstDeviation = stage.deviation().isPresent() ? stage.deviation() : deviation;
@@ -244,7 +308,10 @@ public final class ProductionDriverImpl implements ProductionDriver {
         };
     }
     private SliceSet createSliceSet(Run run, int index, PlanStage spec) {
-        boolean shared = spec.flags().contains(StageFlag.SHARED_PORT);
+        DriverMachinePort.StageConstraints constraints = wiring.machines.stageConstraints(spec);
+        SharedGroup group = wiring.machines.sharedGroup(spec).orElse(null);
+        boolean shared = constraints.flags().contains(StageFlag.SHARED_PORT)
+                || (group != null && (group.kind() == SharedKind.INPUT_ITEM || group.kind() == SharedKind.INPUT_FLUID));
         int quantum = Math.max(1, wiring.machines.batchQuantum(spec));
         int capacity = Math.max(1, wiring.machines.machineSlotCapacity(spec));
         BatchAllocator allocator = new BatchAllocator();
@@ -257,6 +324,66 @@ public final class ProductionDriverImpl implements ProductionDriver {
         SliceSet set = new SliceSet(slices, allocation.concurrency());
         run.sliceSets.put(index, set);
         return set;
+    }
+    private Map<String, Integer> sliceExpectedOutputs(PlanStage spec, SliceSet set, int sliceIndex,
+            DriverMachinePort.StageConstraints constraints) {
+        int start = 0;
+        for (int j = 0; j < sliceIndex; j++) start += set.slices.get(j).batches();
+        int end = start + set.slices.get(sliceIndex).batches();
+        int total = 0;
+        for (BatchAllocator.MachineSlice slice : set.slices) total += slice.batches();
+        if (total <= 0) return Map.of();
+        Map<String, Integer> expected = new LinkedHashMap<>();
+        for (Map.Entry<com.gtnhrts.rts.api.resource.ResourceKey, Integer> entry : constraints.guaranteedOutputs().entrySet()) {
+            long amount = entry.getValue();
+            if (amount <= 0) continue;
+            long share = amount * end / total - amount * start / total;
+            if (share > 0) expected.put(entry.getKey().canonical(), (int) Math.min(Integer.MAX_VALUE, share));
+        }
+        return Collections.unmodifiableMap(expected);
+    }
+    private boolean recordOutputClaimEvidence(Run run, int index, StageClaim stageClaim, MachineRun machine,
+            CollectionResult result) {
+        PortClaimScheduler scheduler = wiring.portClaims;
+        if (stageClaim == null || !stageClaim.outputGroup() || scheduler == null) return true;
+        try {
+            scheduler.outputs().recordMemberCollected(stageClaim.claim().claimId(), machine.stationId());
+            Set<String> empty = wiring.machines.confirmedEmptyPorts(machine, result);
+            if (empty != null) for (String port : empty) {
+                if (!stageClaim.ports().contains(port)) {
+                    attention(run, "RTS-EXEC-013", "shared_output_port_not_claimed", true); return false;
+                }
+                scheduler.outputs().confirmPortEmpty(stageClaim.claim().claimId(), port,
+                        scheduler.registry().topologyRevision());
+            }
+            return true;
+        } catch (SharedGroupRegistry.Rejection rejection) {
+            attention(run, rejection.code(), "shared_output_evidence_rejected", true); return false;
+        } catch (RuntimeException failure) {
+            attention(run, "RTS-EXEC-013", "shared_output_evidence_failed", true); return false;
+        }
+    }
+    private boolean releaseClaimIfReady(Run run, int index, StageRun stage, PlanStage spec, long tick) {
+        StageClaim stageClaim = run.claims.get(index);
+        if (stageClaim == null) return true;
+        if (wiring.portScheduler == null) { attention(run, "RTS-EXEC-007", "shared_scheduler_missing", true); return false; }
+        try {
+            if (stageClaim.outputGroup()) {
+                PortClaimScheduler scheduler = wiring.portClaims;
+                if (scheduler == null) { attention(run, "RTS-EXEC-007", "shared_output_scheduler_required", true); return false; }
+                if (!scheduler.outputs().canRelease(stageClaim.claim().claimId())) return false;
+            }
+            wiring.portScheduler.beginRelease(stageClaim.claim().claimId());
+            wiring.portScheduler.confirmReleased(stageClaim.claim().claimId());
+            run.claims.remove(index);
+            replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
+                    stage.assignedStation(), stage.deviation(), stage.machineRun(), stage.receipts(), stage.retryCount()));
+            return true;
+        } catch (SharedGroupRegistry.Rejection rejection) {
+            attention(run, rejection.code(), "shared_claim_release_rejected", true); return false;
+        } catch (RuntimeException failure) {
+            attention(run, "RTS-EXEC-030", "shared_claim_release_failed", true); return false;
+        }
     }
     private static Optional<MachineRun> firstActive(SliceSet set) {
         return set.active.isEmpty() ? Optional.empty() : Optional.of(set.active.values().iterator().next());
@@ -350,24 +477,68 @@ public final class ProductionDriverImpl implements ProductionDriver {
         if (result == null) { attention(run, "RTS-RES-015", "collection_missing", true); return false; }
         CollectionCoordinator.Decision decision = collections.evaluate(result, 0);
         if (!decision.needsAttention() && decision.releaseAllowed()) {
-            List<Receipt> receipts = new ArrayList<>(stage.receipts()); receipts.addAll(result.receipts());
+            List<Receipt> receipts = new ArrayList<>(stage.receipts());
+            Set<String> receiptIds = new HashSet<>();
+            for (Receipt receipt : receipts) receiptIds.add(receipt.receiptId());
+            for (Receipt receipt : result.receipts()) {
+                if (receipt == null || !receiptIds.add(receipt.receiptId())) {
+                    attention(run, "RTS-EXEC-012", "duplicate_receipt_evidence", true); return false;
+                }
+                receipts.add(receipt);
+            }
+            DriverMachinePort.StageConstraints constraints = wiring.machines.stageConstraints(spec);
+            Map<String, Integer> upper = new LinkedHashMap<>();
+            for (Map.Entry<com.gtnhrts.rts.api.resource.ResourceKey, Integer> entry : constraints.consumed().entrySet())
+                upper.put(entry.getKey().canonical(), entry.getValue());
+            Map<String, Integer> observedConsumed = wiring.machines.observedConsumed(spec, machine, result);
+            if (observedConsumed == null) { attention(run, "RTS-EXEC-016", "consumed_evidence_missing", true); return false; }
+            Map<String, Long> used = new LinkedHashMap<>(run.consumed.getOrDefault(stageIndex, Map.of()));
+            for (Map.Entry<String, Integer> entry : observedConsumed.entrySet()) {
+                Integer observed = entry.getValue();
+                Integer bound = upper.get(entry.getKey());
+                if (entry.getKey() == null || observed == null || observed < 0 || bound == null) {
+                    attention(run, "RTS-EXEC-016", "consumed_upper_unknown_or_invalid", true); return false;
+                }
+                long total = used.getOrDefault(entry.getKey(), 0L) + observed;
+                if (total > bound) { attention(run, "RTS-EXEC-016", "consumed_upper_exceeded", true); return false; }
+                used.put(entry.getKey(), total);
+            }
+            run.consumed.put(stageIndex, used);
+            StageClaim stageClaim = run.claims.get(stageIndex);
+            if (!recordOutputClaimEvidence(run, stageIndex, stageClaim, machine, result)) return false;
             set.active.remove(sliceIndex);
             StageRun updated;
             if (set.allCompleted()) {
-                updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
-                        stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
+                if (stageClaim != null) {
+                    updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.RELEASING,
+                            stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
+                    replace(run, updated);
+                } else {
+                    updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.DONE,
+                            stage.assignedStation(), stage.deviation(), Optional.of(machine), receipts, stage.retryCount());
+                    replace(run, updated);
+                }
             } else {
                 Optional<MachineRun> representative = firstActive(set);
                 StageState state = representative.isPresent() ? mapPhase(representative.get().phase()) : StageState.READY;
                 updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), state,
                         stage.assignedStation(), stage.deviation(), representative, receipts, stage.retryCount());
+                replace(run, updated);
             }
-            replace(run, updated);
+            long targetDelta = 0L;
+            for (Receipt receipt : result.receipts())
+                if (receipt.key().equals(run.order.targetKey())
+                        && (receipt.status() == ReceiptStatus.CONFIRMED || receipt.status() == ReceiptStatus.PARTIAL))
+                    targetDelta += receipt.observed();
             int previousProduced = run.order.confirmedProduced();
-            int produced = (int) Math.min(run.order.targetCount(), (long) previousProduced + decision.confirmedDelta());
+            int produced = (int) Math.min(run.order.targetCount(), (long) previousProduced + targetDelta);
             run.order = withProgress(run.order, produced, run.order.state() == OrderState.PAUSED ? OrderState.PAUSED : OrderState.RUNNING, run.order.planGeneration());
             if (produced > previousProduced && !wiring.lifecycle.progress(run.order.scope(), run.order.entryId(), run.order.orderId(), produced))
                 { attention(run, "RTS-EXEC-030", "progress_callback_rejected", true); return false; }
+            if (set.allCompleted() && stageClaim != null && updated.state() == StageState.RELEASING) {
+                if (!releaseClaimIfReady(run, stageIndex, updated, spec, tick)
+                        && run.order.state() == OrderState.NEEDS_ATTENTION) return false;
+            }
             return true;
         } else {
             replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.COLLECTING, stage.assignedStation(), stage.deviation(), Optional.of(machine), stage.receipts(), stage.retryCount()));

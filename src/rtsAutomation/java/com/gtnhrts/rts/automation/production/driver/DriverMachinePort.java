@@ -1,6 +1,7 @@
 package com.gtnhrts.rts.automation.production.driver;
 
 import com.gtnhrts.rts.api.plan.*;
+import com.gtnhrts.rts.api.resource.ResourceKey;
 import java.util.*;
 
 /**
@@ -9,6 +10,32 @@ import java.util.*;
  * a machine/world directly.
  */
 public interface DriverMachinePort extends MachineRunPort {
+    /** Host-projected C04 stage constraints; default reads the authoritative PlanStage fields. */
+    record StageConstraints(Map<ResourceKey, Integer> consumed, Map<ResourceKey, Integer> guaranteedOutputs,
+            Map<ResourceKey, Integer> chancedOutputs, Set<String> requiredPorts, Set<StageFlag> flags) {
+        public StageConstraints {
+            consumed = Map.copyOf(Objects.requireNonNull(consumed, "consumed"));
+            guaranteedOutputs = Map.copyOf(Objects.requireNonNull(guaranteedOutputs, "guaranteedOutputs"));
+            chancedOutputs = Map.copyOf(Objects.requireNonNull(chancedOutputs, "chancedOutputs"));
+            requiredPorts = Set.copyOf(Objects.requireNonNull(requiredPorts, "requiredPorts"));
+            flags = Set.copyOf(Objects.requireNonNull(flags, "flags"));
+        }
+        public static StageConstraints of(PlanStage stage) {
+            Objects.requireNonNull(stage, "stage");
+            Set<String> ports = new LinkedHashSet<>();
+            stage.requiredPorts().forEach(port -> ports.add(port.value()));
+            return new StageConstraints(stage.consumed(), stage.guaranteedOutputs(), stage.chancedOutputs(),
+                    ports, stage.flags());
+        }
+    }
+    default StageConstraints stageConstraints(PlanStage stage) { return StageConstraints.of(stage); }
+    /** Explicit P068 shared group for this stage, supplied by host policy/topology facts. */
+    default Optional<SharedGroup> sharedGroup(PlanStage stage) { return Optional.empty(); }
+    default ClaimKind claimKind(PlanStage stage) { return ClaimKind.RUN; }
+    default Map<String, Integer> observedConsumed(PlanStage stage, MachineRun slice, CollectionResult result) {
+        return Map.of();
+    }
+    default Set<String> confirmedEmptyPorts(MachineRun slice, CollectionResult result) { return Set.of(); }
     /** C04 batch quantum supplied by the host policy; default one keeps legacy single-slice runs. */
     default int batchQuantum(PlanStage stage) { return 1; }
     /** Host machine slot capacity in batch units; default all stage batches in one slice. */
