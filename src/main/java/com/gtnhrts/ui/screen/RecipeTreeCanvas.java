@@ -82,6 +82,8 @@ final class RecipeTreeCanvas {
     private final Map<ItemKey, String> names = new HashMap<>();
     private final Map<String, List<Integer>> steps = new HashMap<>();
     private QueueEntry entry;
+    private long patternRevision = -1;
+    private final Map<RecipeTreeNode, Boolean> matchedPatterns = new java.util.IdentityHashMap<>();
     private Map<String, String> displayedPins = Map.of();
     private ProductionPlan plan;
     private Set<String> folded = Set.of();
@@ -183,7 +185,10 @@ final class RecipeTreeCanvas {
         boolean switched = entry != row && (entry == null || row == null || !entry.entryId.equals(row.entryId));
         boolean reset = switched || filtered != missingOnly || slot != cellSize;
         slot = cellSize;
-        boolean changed = plan != displayed;
+        long revision = ProductionQueue.get().manualPinsRevision();
+        boolean changed = plan != displayed || revision != patternRevision;
+        if (changed || switched) matchedPatterns.clear();
+        patternRevision = revision;
         if (!reset && !changed && entry == row && w == width && h == height && folded.equals(collapsed)) return;
         if (reset) {
             release();
@@ -520,8 +525,13 @@ final class RecipeTreeCanvas {
         int cx = x + view.screenX(n.centerX());
         boolean repeated = occurrences.get(data.item) > 1;
         boolean stockOnly = ProductionQueue.stockOnly(displayedPins, data.item);
-        boolean pinned = !stockOnly && entry.hasRoutePin(data.item);
-        boolean pattern = !stockOnly && !pinned && ProductionQueue.get().patternFor(data.item) != null;
+        ItemKey key = data == plan.rootTree ? entry.target : data.item;
+        boolean pattern = !stockOnly && matchedPatterns.computeIfAbsent(data, node -> {
+            var queue = ProductionQueue.get();
+            if (node.recipe == null) return !entry.hasRoutePin(key) && queue.patternFor(key) != null;
+            return OrderShortcuts.pattern(queue, key, node, ProductionQueue.lookupPinnedValue(displayedPins, key), null).saved();
+        });
+        boolean pinned = !stockOnly && !pattern && entry.hasRoutePin(key);
         boolean missing = data.isStationMissing() || select;
         int status = missing ? pal.trmDanger() : data.missing ? pal.trmWarn() : pal.ink;
         boolean focus = selected || hover;

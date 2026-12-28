@@ -8,6 +8,9 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.PortableGrid;
+import com.gtnhrts.navigation.api.Rotation;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.api.Goals;
@@ -240,6 +243,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        PortableGrid grid = PortableGrid.at(targetPos);
+        if (grid != null) return openPortable(mc, grid);
         if (WorldStation.AE2_WIRELESS_POS.equals(targetPos)) return openWireless(mc);
         if (!hasTeamAccess()) {
             failureReason = RtsI18n.zhEn("目标不在已同步的本队领地内，已停止访问",
@@ -620,6 +625,138 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (!sessionManagesWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
         restoreBorrowedHand(mc);
+    }
+
+    private int previousHand = -1, gridHand = -1;
+    private int restoreTick = -1;
+
+    private Status openPortable(Minecraft mc, PortableGrid grid) {
+        var player = mc.thePlayer;
+        var inventory = player.inventory;
+        if (HeadlessContainerHelper.isPlayerOwnedWindow(mc) || inventory.getItemStack() != null)
+            return portableFailure("请先核对手持物和当前窗口");
+        if (phase == Phase.WAITING_GUI) {
+            var window = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (window != null && window.windowId > 0 && trackedOpen.accepted(window)
+                    && grid.matchesWindow(window.getClass().getName()))
+                return Status.DONE;
+            if (window != null || --waitTicks <= 0) return portableFailure("随身工作台未打开或窗口不符");
+            return Status.RUNNING;
+        }
+        if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.RUNNING;
+        }
+        if (InventoryReturnSync.waiting(player) || ClickReceipts.live().unsettled()) return Status.RUNNING;
+        boolean worn = grid == PortableGrid.WORN;
+        if (!worn && gridHand < 0) {
+            if (BackpackStorageBridge.grid(inventory.mainInventory[targetPos.x], false) != grid)
+                return portableFailure("随身工作台已换位，请重新规划");
+            previousHand = inventory.currentItem;
+            if (targetPos.x >= 9) {
+                if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, targetPos.x, 8))
+                    return portableFailure("无法借用快捷栏打开随身工作台");
+                parkedSlot = targetPos.x;
+                parkedStack = ItemStack.copyItemStack(inventory.mainInventory[parkedSlot]);
+            } else {
+                inventory.currentItem = targetPos.x;
+                mc.playerController.updateController();
+            }
+            gridHand = inventory.currentItem;
+            handSettle = 3;
+            return Status.RUNNING;
+        }
+        if (handSettle-- > 0) return Status.RUNNING;
+        ItemStack stack = worn ? BackpackStorageBridge.wornAdventure(player) : inventory.getCurrentItem();
+        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.grid(stack, worn) != grid)
+            return portableFailure("随身工作台已变化");
+        trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> window != null
+                && grid.matchesWindow(window.getClass().getName()));
+        if (grid.backpack()) {
+            // ItemAdventureBackpack ignores right-clicks aimed at blocks (including liquids).
+            // In that case send its held-item GUI request without interacting with the block.
+            if (!worn && InputOverrideHandler.rayTraceFromEye(mc.theWorld, InputOverrideHandler.getEyePosition(player),
+                    new Rotation(player.rotationYaw, player.rotationPitch), 5.0, true) == null) {
+                HeadlessContainerHelper.runAutoContainerOpen(trackedOpen,
+                        () -> mc.playerController.sendUseItem(player, mc.theWorld, stack));
+            } else {
+                boolean[] sent = {false};
+                HeadlessContainerHelper.runAutoContainerOpen(trackedOpen,
+                        () -> sent[0] = BackpackStorageBridge.openAdventure(worn));
+                if (!sent[0]) return portableFailure("探险背包未响应");
+            }
+        } else {
+            Rotation aim = haloAim(mc, stack);
+            if (aim == null) return portableFailure("无法确认合成环的工作台扇区，已取消右键");
+            HeadlessContainerHelper.runAutoContainerOpen(trackedOpen,
+                    () -> InputOverrideHandler.sendUseItemFacing(mc, stack, aim));
+        }
+        phase = Phase.WAITING_GUI;
+        waitTicks = HeadlessContainerHelper.MACHINE_OPEN_TICKS;
+        return Status.RUNNING;
+    }
+
+    private static Rotation haloAim(Minecraft mc, ItemStack stack) {
+        var player = mc.thePlayer;
+        var tag = stack.getTagCompound();
+        if (tag == null || !tag.getBoolean("equipped") || !tag.hasKey("rotationBase", 5)) return null;
+        float yaw = PortableGrid.haloYaw(tag.getFloat("rotationBase"));
+        if (!Float.isFinite(yaw)) return null;
+        // Verify against the mod itself. Other segments assign or execute stored recipes.
+        float old = player.rotationYaw;
+        try {
+            var halo = Class.forName("vazkii.botania.common.item.ItemCraftingHalo");
+            var segment = halo.getDeclaredMethod("getSegmentLookedAt", ItemStack.class,
+                    net.minecraft.entity.EntityLivingBase.class);
+            segment.setAccessible(true);
+            player.rotationYaw = yaw;
+            return Integer.valueOf(0).equals(segment.invoke(null, stack, player))
+                    ? new Rotation(yaw, player.rotationPitch) : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        } finally {
+            player.rotationYaw = old;
+        }
+    }
+
+    private Status portableFailure(String reason) {
+        failureReason = reason;
+        if (phase == Phase.WAITING_GUI) HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        return Status.FAILED;
+    }
+
+    boolean reservedForGrid(int index) {
+        return index == gridHand || parkedSlot >= 0 && index == parkedSlot;
+    }
+
+    boolean portableStillHeld(Minecraft mc) {
+        var grid = PortableGrid.at(targetPos);
+        if (grid == null) return true;
+        if (grid == PortableGrid.WORN) return BackpackStorageBridge.wornAdventure(mc.thePlayer) != null;
+        var inv = mc.thePlayer.inventory;
+        return inv.currentItem == gridHand && BackpackStorageBridge.grid(inv.getCurrentItem(), false) == grid;
+    }
+
+    /** Wait for final window-zero corrections. Never swap a changed slot or an unconfirmed cursor. */
+    boolean restorePortable(Minecraft mc) {
+        if (gridHand < 0 || mc == null || mc.thePlayer == null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                || HeadlessContainerHelper.isServerContainerOpen(mc)) return true;
+        var inv = mc.thePlayer.inventory;
+        if (inv.getItemStack() != null || ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer))
+            return false;
+        if (restoreTick < 0) restoreTick = mc.thePlayer.ticksExisted + 4;
+        if (mc.thePlayer.ticksExisted < restoreTick) return false;
+        if (parkedSlot >= 0 && BackpackStorageBridge.grid(inv.mainInventory[gridHand], false) == PortableGrid.at(targetPos)
+                && ItemStack.areItemStacksEqual(inv.mainInventory[parkedSlot], parkedStack)) {
+            int source = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, parkedSlot);
+            if (source >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, source, gridHand, 2);
+        }
+        if (inv.currentItem == gridHand) {
+            inv.currentItem = previousHand;
+            mc.playerController.updateController();
+        }
+        gridHand = -1;
+        return true;
     }
 
     private Status openWireless(Minecraft mc) {

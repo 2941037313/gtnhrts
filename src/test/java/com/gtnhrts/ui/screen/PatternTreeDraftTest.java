@@ -184,6 +184,20 @@ class PatternTreeDraftTest {
         assertSame(resolved, tree.plan());
     }
 
+    @Test void savingDisplayedMethodKeepsTheChoiceMenuWhileTheDraftIsRechecked() {
+        tree.open(draft);
+        var displayed = ready(FRAME, 2);
+        checks.get(0).complete(displayed);
+        tree.refresh(displayed);
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        assertSame(displayed, tree.displayPlan());
+        assertTrue(tree.acceptsChoice(draft, displayed, FRAME));
+        var updated = ready(FRAME, 2);
+        checks.get(1).complete(updated);
+        assertSame(updated, tree.plan());
+    }
+
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {
         tree.open(draft);
         checks.get(0).complete(ready(FRAME, 2));

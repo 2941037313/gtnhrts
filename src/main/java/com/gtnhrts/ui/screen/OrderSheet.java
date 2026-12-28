@@ -23,6 +23,8 @@ final class OrderSheet {
         void submit();
         void retry();
         void savePattern();
+        default boolean canSavePattern() { return false; }
+        default void makeFirst(ItemKey item) {}
         void input(int x, int y, int w, int h, int mx, int my);
     }
 
@@ -108,7 +110,7 @@ final class OrderSheet {
         k.paint(b.top(hero).left(art), (w, h, over) -> { if (over) k.ui.hoverItem(item, stack); });
         k.root.child(display(item, stack, art).pos(b.x(), b.y() + (hero - art) / 2));
         var title = b.top(hero).after(art + 8);
-        boolean canSave = data.lastRecipe != null;
+        boolean canSave = events.canSavePattern();
         var name = canSave ? title.before(30) : title;
         String hint = OrderMaterials.recipePolicy() + " · " + zhEn("可用 ", "Have ") + OrderMaterials.amount(item, data.stock);
         String product = RecipeLabels.name(item, stack);
@@ -120,7 +122,7 @@ final class OrderSheet {
                     : " · " + com.gtnhrts.client.RtsI18n.pinSummary(data.pin)));
         });
         if (canSave) k.icon(title.right(28), RtsIcons.Icon.PATTERN,
-                zhEn("将上次的做法保存为样板", "Save the last method as a pattern"), events::savePattern);
+                zhEn("存为样板", "Save as pattern"), events::savePattern);
         b = b.below(hero + (compact ? 0 : 4));
         boolean fluid = TerminalCatalog.fluid(item);
         int hStep = compact ? 28 : 30;
@@ -201,7 +203,7 @@ final class OrderSheet {
             });
             table = table.below(22);
         }
-        if (!lines.isEmpty() && table.h() > 36) materials(k, table, lines);
+        if (!lines.isEmpty() && table.h() > 36) materials(k, table, lines, updating || !valid ? null : plan, events);
         else if (table.h() >= 22 && ready)
             k.paint(table.top(26), (w,h,over) -> center(zhEn("无需额外材料", "No extra materials"),0,0,w,h,11,p.muted));
 
@@ -257,7 +259,17 @@ final class OrderSheet {
                 : zhEn("每次 1 件 · Shift 调 10 件 · Ctrl 调 64 件", "1 item · Shift 10 · Ctrl 64");
     }
 
-    private static void materials(CommanderWidgets k, CommanderBounds table, java.util.List<OrderMaterials.Line> lines) {
+    private static void materials(CommanderWidgets k, CommanderBounds table, java.util.List<OrderMaterials.Line> lines,
+                                  ProductionPlan plan, Events events) {
+        int[] demands = new int[lines.size()];
+        if (plan != null) {
+            var totals = com.gtnhrts.production.recipe.ProductionQueue.childDemands(plan.rootTree);
+            for (int i = 0; i < demands.length; i++) {
+                var line = lines.get(i);
+                if (line.making() > 0 || line.missing() > 0)
+                    demands[i] = totals.getOrDefault(line.key(), 0);
+            }
+        }
         var p = k.colors;
         int column = Math.min(96, (table.w() - 9) / 5);
         String[] labels = {zhEn("需要", "Need"), zhEn("可用", "Have"), zhEn("还缺", "Short")};
@@ -274,7 +286,9 @@ final class OrderSheet {
             rect(0,h-1,w,1,0,p.trmHairline());
             int ink = line.missing() > 0 ? p.trmWarn() : p.ink;
             int x = w - column * 3;
-            text(RecipeLabels.name(key), art + 9, 0, x - art - 12, h, 13, ink);
+            boolean split = demands[i] > 0;
+            text(RecipeLabels.name(key), art + 9, 0, x - art - (split ? 30 : 12), h, 13, ink);
+            if (split) RtsIcons.draw(RtsIcons.Icon.PLUS, x - 12, h / 2, 14, p.accent);
             int need = line.needed() > 0 ? line.needed() : line.making();
             right(number(key, need, column), x, 0, column-4,h,11,p.ink);
             right(number(key, line.available(), column), x+column,0,column-4,h,11,p.ink);
@@ -285,9 +299,12 @@ final class OrderSheet {
                         + zhEn(" · 可用 ", " · Have ") + OrderMaterials.amount(key, line.available());
                 if (line.missing() > 0) note += zhEn(" · 还缺 ", " · Short ") + OrderMaterials.amount(key,line.missing());
                 if (line.making() > 0) note += zhEn(" · 要合成 ", " · Make ") + OrderMaterials.amount(key,line.making());
+                if (split) note += " · " + zhEn("左键", "Click to ") + OrderShortcuts.makeFirst(key, demands[i]);
                 k.tooltip(note);
             }
-        }, null);
+        }, (i, mouse) -> {
+            if (mouse == 0 && demands[i] > 0) events.makeFirst(lines.get(i).key());
+        });
     }
 
     private static String number(ItemKey key, int count, int width) {

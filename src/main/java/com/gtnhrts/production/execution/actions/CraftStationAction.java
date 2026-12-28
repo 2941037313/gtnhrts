@@ -214,6 +214,8 @@ public final class CraftStationAction implements IExecutionStep {
         return (int) Math.min(stage.expectedOutputCount, (long) batchesCompleted * stage.recipe.primaryOutputCount);
     }
 
+    private boolean portable() { return station != null && station.isPortableGrid(); }
+
     private boolean aeGrid() {
         return station != null && station.isAeCraftingStation();
     }
@@ -318,14 +320,15 @@ public final class CraftStationAction implements IExecutionStep {
     public CraftStationAction(ProductionPlan.PlannedStage stage, boolean reuseAlreadyOpen, boolean keepOpenOnDone) {
         this.stage = stage;
         this.station = stage.station;
-        this.reuseAlreadyOpen = reuseAlreadyOpen;
-        this.keepOpenOnDone = keepOpenOnDone;
+        this.reuseAlreadyOpen = reuseAlreadyOpen && !portable();
+        this.keepOpenOnDone = keepOpenOnDone && !portable();
         this.clicker.setFastBurstEnabled(true);
         this.session = createSession();
     }
 
     private ContainerInteractionSession createSession() {
-        this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint) : null;
+        if (!portable() || walkAction == null)
+            this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint) : null;
         BlockPos3 targetPos = station != null ? station.pos : null;
         return new ContainerInteractionSession(
                 targetPos,
@@ -350,7 +353,7 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     public void setKeepOpenOnDone(boolean keepOpenOnDone) {
-        this.keepOpenOnDone = keepOpenOnDone;
+        this.keepOpenOnDone = keepOpenOnDone && !portable();
     }
 
     public boolean isKeepOpenOnDone() {
@@ -384,7 +387,7 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private boolean canReopenOnWindowLoss(Minecraft mc) {
-        return station != null && !aeGrid() && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+        return station != null && !aeGrid() && !portable() && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
                 && activeContainer(mc) == null && !unsettled() && gridReopens < 2
                 && (mc.thePlayer.inventory == null || mc.thePlayer.inventory.getItemStack() == null)
                 && (phase == Phase.CLEAR_GRID || phase == Phase.FILL_GRID || phase == Phase.TAKE_RESULT);
@@ -405,6 +408,7 @@ public final class CraftStationAction implements IExecutionStep {
         if (session.tick(mc) != IInteractionSession.State.FINISHED) {
             return Status.RUNNING;
         }
+        if (portable() && !walkAction.restorePortable(mc)) return Status.RUNNING;
         InteractionResult res = session.result();
         if (res != null && res.isOk()) {
             return Status.DONE;
@@ -436,7 +440,7 @@ public final class CraftStationAction implements IExecutionStep {
 
         @Override
         public boolean isWaitingWindowSync(Container window) {
-            return false;
+            return portable() && !com.gtnhrts.interaction.window.ChestWindowSync.received(window);
         }
 
         @Override
@@ -555,6 +559,8 @@ public final class CraftStationAction implements IExecutionStep {
         @Override
         public boolean isTargetStillValid(Minecraft mc, Container open) {
             if (window == null || open != window || window.windowId != windowId) return false;
+            if (portable() && !walkAction.portableStillHeld(mc))
+                throw new ClickReceipts.Hold("随身工作台已换位，请核对合成格和手持物");
             if (aeGrid() && phase != Phase.CLEAR_GRID && !terminalUnavailable
                     && !terminal.matches(mc, open, station.pos)) {
                 throw new ClickReceipts.Hold("AE2 合成终端或无线连接已变化，请核对合成格");
@@ -807,7 +813,7 @@ public final class CraftStationAction implements IExecutionStep {
                 if (grid == null) {
                     var fill = CraftGridFill.plan(slots, targetPattern, safeBatchCap);
                     if (fill != null) {
-                        if (station != null && !aeGrid() && slots.storageSlots.isEmpty()
+                        if (station != null && !portable() && !aeGrid() && slots.storageSlots.isEmpty()
                                 && !triedNeiFillThisBatch && HeadlessContainerHelper.getActiveHeadlessGui() != null
                                 && cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
                             triedNeiFillThisBatch = true;
@@ -861,7 +867,7 @@ public final class CraftStationAction implements IExecutionStep {
                     fillOrder.sort(java.util.Comparator.comparingInt(index ->
                             targetPattern[index] == null ? -1 : targetPattern[index].allocationPriority()));
                 }
-                if (!triedNeiFillThisBatch && station != null && !aeGrid() && !hasMaterialChoice && !needsToolCheck) {
+                if (!triedNeiFillThisBatch && station != null && !portable() && !aeGrid() && !hasMaterialChoice && !needsToolCheck) {
                     triedNeiFillThisBatch = true;
                     boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
@@ -1075,7 +1081,7 @@ public final class CraftStationAction implements IExecutionStep {
                 || !stage.recipe.matchesToolMaterial(out))
             throw new ClickReceipts.Hold("合成结果或工具发生变化，请核对合成格");
         int remaining = plannedWave(slots.craftGridSlots.size()).batches();
-        boolean single = out.stackSize > out.getMaxStackSize()
+        boolean single = portable() || out.stackSize > out.getMaxStackSize()
                 || CraftResultPickup.mayRefillStorage(slots.storageSlots, out);
         // Vanilla retries Shift while the same product is visible, even if the recipe changes.
         // A shorter ingredient stack alone cannot enforce the order or tool limit.
@@ -1259,10 +1265,12 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private ContainerSlotAdapter inspectActive(Minecraft mc, Container open) {
-        TileEntity te = station != null && !station.isWirelessCraftingStation()
+        TileEntity te = station != null && !portable() && !station.isWirelessCraftingStation()
                 ? mc.theWorld.getTileEntity(station.pos.x, station.pos.y, station.pos.z)
                 : null;
-        return ContainerSlotAdapter.inspect(open, station, te);
+        var slots = ContainerSlotAdapter.inspect(open, station, te);
+        if (portable()) slots.playerSlots.removeIf(slot -> walkAction.reservedForGrid(slot.getSlotIndex()));
+        return slots;
     }
 
     /** 根据当前容器排料。无序配方的每份原料各占一格，有序配方保留原有行列。 */

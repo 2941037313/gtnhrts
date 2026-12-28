@@ -39,6 +39,21 @@ class StationProtectionTest {
     }
 
     @Test
+    void portableCraftingCannotBypassBackpackTransferRestrictions() {
+        for (var grid : java.util.List.of(PortableGrid.WORN, PortableGrid.BACKPACK)) {
+            int slot = grid == PortableGrid.WORN ? 0 : 19;
+            var bag = grid.storage(slot);
+            var table = grid.station(slot, "Backpack");
+            assertTrue(access.isPublicStationPermitted(table, outside));
+            access.addBlacklistBlock(bag);
+            assertFalse(access.isPublicStationPermitted(table, outside));
+            assertFalse(access.isStorageWritable(bag, outside));
+            assertFalse(access.isStorageReadable(bag, outside));
+            assertTrue(access.isPublicStationPermitted(PortableGrid.HALO.station(slot, "Halo"), outside));
+        }
+    }
+
+    @Test
     void lateBlastFurnaceUsesControllerWhitelistButStillChecksItsPorts() {
         var port = inside.offset(0, 0, 1);
         String ebf = "gt.recipe.blastfurnace";

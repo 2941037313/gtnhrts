@@ -6,6 +6,7 @@ import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.PortableGrid;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizons.modularui.api.forge.SlotItemHandler;
 import com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot;
@@ -168,6 +169,16 @@ public final class ContainerSlotAdapter {
 
         // 同种原料或空位都先用主背包，避免自动合成来回搬动快捷栏工具。
         adapter.playerSlots.sort(Comparator.comparingInt(s -> s.getSlotIndex() < 9 ? 1 : 0));
+
+        if (station != null && station.isPortableGrid()) {
+            var grid = PortableGrid.at(station.pos);
+            if (grid.matchesWindow(container.getClass().getName())) adapter.bindPortable(container, grid);
+            return adapter; // Never fall through to generic adjacent chest detection.
+        }
+        if (PortableGrid.BAG_WINDOW.equals(container.getClass().getName())) {
+            for (Slot slot : nonPlayer) if (isCountableStorageSlot(slot)) adapter.storageSlots.add(slot);
+            return adapter;
+        }
 
         // 主控上的树苗、烙印等专用槽不能回退成普通箱槽。以实际窗口为准，避免旧扫描位置指向另一台设备。
         if (te != null && GtMachineInspector.usesSeparatePorts(te)
@@ -455,8 +466,37 @@ public final class ContainerSlotAdapter {
         return false;
     }
 
+    private static final String BAG_SLOTS = "com.darkona.adventurebackpack.inventory.";
+
+    private void bindPortable(Container window, PortableGrid grid) {
+        if (window.inventorySlots.size() < (grid.backpack() ? 100 : 46) || playerSlots.size() != 36) return;
+        Slot result = window.getSlot(grid.resultSlot());
+        if (!(result instanceof SlotCrafting) || result.slotNumber != grid.resultSlot()
+                || grid.backpack() && !(BAG_SLOTS + "SlotCraftResult").equals(result.getClass().getName())) return;
+        List<Slot> cells = new ArrayList<>(9);
+        for (int i = 0; i < 9; i++) {
+            int index = grid.inputSlot(i);
+            Slot slot = window.getSlot(index);
+            if (slot == null || slot.slotNumber != index || playerSlots.contains(slot)
+                    || i > 0 && slot.inventory != cells.get(0).inventory) return;
+            if (grid.backpack()) {
+                Slot mirror = window.getSlot(90 + i);
+                if (!(BAG_SLOTS + "SlotBackpack").equals(slot.getClass().getName())
+                        || slot.getSlotIndex() != PortableGrid.bagIndex(i)
+                        || mirror == null || !(BAG_SLOTS + "SlotCraftMatrix").equals(mirror.getClass().getName())
+                        || mirror.getSlotIndex() != i || !(mirror.inventory instanceof InventoryCrafting)) return;
+            } else if (!(slot.inventory instanceof InventoryCrafting) || slot.getSlotIndex() != i) return;
+            cells.add(slot);
+        }
+        craftGridSlots.addAll(cells);
+        craftResultSlot = result;
+    }
+
     /** 只把可实际取走的储物格计入基地库存。 */
     public static boolean isCountableStorageSlot(Slot slot) {
+        if (slot != null && slot.getClass().getName().startsWith(BAG_SLOTS))
+            return (BAG_SLOTS + "SlotBackpack").equals(slot.getClass().getName())
+                    && PortableGrid.storageIndex(slot.getSlotIndex());
         return slot != null && !(slot instanceof SlotCrafting)
                 && !(slot.inventory instanceof InventoryCrafting)
                 && !(slot.inventory instanceof net.minecraft.inventory.InventoryCraftResult)

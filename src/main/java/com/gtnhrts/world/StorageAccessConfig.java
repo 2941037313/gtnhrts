@@ -1544,6 +1544,15 @@ public final class StorageAccessConfig {
         if (st == null || st.pos == null) return Access.UNKNOWN;
         // 禁止存、取的箱子仍可被发现并重新设置。取放另由 isStorageReadable/Writable 处理。
         if (st.type == StationType.STORAGE) return storageAccess(st.pos, feet, null);
+        if (st.isPortableGrid()) {
+            var grid = PortableGrid.at(st.pos);
+            if (!grid.backpack()) return Access.ALLOWED;
+            var storage = grid.storage(st.pos.x);
+            Access access = storageAccess(storage, feet, null);
+            if (access != Access.ALLOWED) return access;
+            return isStorageReadable(storage, feet) && isStorageWritable(storage, feet)
+                    ? Access.ALLOWED : Access.TRANSFER_DISABLED;
+        }
         if (st.isAeCraftingStation()) {
             Access storage = storageAccess(st.pos, feet, null);
             if (storage != Access.ALLOWED) return storage;

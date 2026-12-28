@@ -199,9 +199,11 @@ final class RecipePatterns {
     }
 
     // 同配方的不同选材需要保留。显示名和配方的临时序号可能在重启后改变。
-    private static boolean same(String pin, String other) {
+    static boolean same(String pin, String other) {
         return pin != null && other != null && PinnedRecipeSpec.sameSavedChoice(pin, other)
-                && PinnedRecipeSpec.inputSignatureOf(pin).equals(PinnedRecipeSpec.inputSignatureOf(other));
+                && PinnedRecipeSpec.inputSignatureOf(pin).equals(PinnedRecipeSpec.inputSignatureOf(other))
+                && PinnedRecipeSpec.allowsOreSubstitution(pin) == PinnedRecipeSpec.allowsOreSubstitution(other)
+                && PinnedRecipeSpec.stockOnlyInputs(pin).equals(PinnedRecipeSpec.stockOnlyInputs(other));
     }
 
     boolean save(Map<String, String> batch) {

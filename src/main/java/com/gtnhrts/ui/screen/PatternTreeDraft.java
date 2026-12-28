@@ -76,7 +76,7 @@ final class PatternTreeDraft {
 
     void refresh() { refresh(null); }
 
-    private void refresh(ProductionPlan previous) {
+    void refresh(ProductionPlan previous) {
         if (entry == null) return;
         suspend();
         refreshing = previous;

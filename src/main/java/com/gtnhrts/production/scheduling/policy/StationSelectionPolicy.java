@@ -44,6 +44,7 @@ public final class StationSelectionPolicy {
             if (stage.station == null) {
                 return null;
             }
+            WorldStation portable = null;
             WorldStation bestAny = null;
             double bestAnyDist = Double.MAX_VALUE;
             WorldStation bestTic = null;
@@ -57,6 +58,10 @@ public final class StationSelectionPolicy {
                         continue;
                     }
                     if (cand.isWirelessCraftingStation()) return cand;
+                    if (cand.isPortableGrid()) {
+                        if (portable == null || cand.craftingPriority() < portable.craftingPriority()) portable = cand;
+                        continue;
+                    }
                     double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
                     if (d < bestAnyDist - 1.0E-6D
                             || (Math.abs(d - bestAnyDist) <= 1.0E-6D
@@ -71,6 +76,7 @@ public final class StationSelectionPolicy {
                     }
                 }
             }
+            if (portable != null) return portable;
             if (bestTic != null && bestAny != null
                     && bestTicDist <= bestAnyDist + TIC_CRAFTING_STATION_PREF_MARGIN + 1.0E-6D) {
                 return bestTic;

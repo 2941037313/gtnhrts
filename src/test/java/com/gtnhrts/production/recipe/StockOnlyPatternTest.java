@@ -32,6 +32,13 @@ class StockOnlyPatternTest {
                 List.of(inputs), List.of(), false, output, 1, List.of());
     }
 
+    @Test void splitOrderDoesNotChargeEarlierByproductsOrReservedToolsTwice() {
+        var root = new RecipeTreeNode(PART, 1, 0, 1, ASSEMBLE, null, 1, false, false, "",
+                List.of(RecipeTreeNode.allocated(PLATE, 4, 3, false),
+                        RecipeTreeNode.missingLeaf(PLATE, 6, 1, false, "").withAllocatedInputs(6, 3, 2)));
+        assertEquals(3, ProductionQueue.childDemand(root, PLATE));
+    }
+
     private ProductionQueue load() {
         var queue = new ProductionQueue();
         queue.useSuccessfulRecipeWorld(folder.resolve("world.json").toFile());

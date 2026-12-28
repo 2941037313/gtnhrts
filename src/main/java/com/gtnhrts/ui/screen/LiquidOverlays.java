@@ -849,8 +849,12 @@ public final class LiquidOverlays {
                 quantityPreview != null && quantityPreview.isCompletedExceptionally(), TaskManager.get().willAppendOrder(),
                 qtyRecipePin, qtyLastRecipe, qtyAvailableStock, editQueueEntryId != null);
         var icon = qtyStackRaw instanceof ItemStack stack ? stack : null;
-        modalWindow.render(owner, ui, bounds, preview, mx, my, 0, k ->
-                orderSheet.build(k, preview, icon, new OrderSheet.Events() {
+        var queue = ProductionQueue.get();
+        modalWindow.render(owner, ui, bounds, java.util.List.of(preview, queue.manualPinsRevision()), mx, my, 0, k -> {
+            var parent = editQueueEntryId == null ? null : queue.findByEntryId(editQueueEntryId);
+            String selected = qtyRecipePin.isEmpty() ? queue.patternFor(qtyKey) : qtyRecipePin;
+            var shortcut = OrderShortcuts.pattern(queue, qtyKey, plan == null ? null : plan.rootTree, selected, qtyLastRecipe);
+            orderSheet.build(k, preview, icon, new OrderSheet.Events() {
                     public void close() { LiquidOverlays.this.close(ui); }
                     public void preset(int amount) {
                         setQuantity(amount);
@@ -885,15 +889,23 @@ public final class LiquidOverlays {
                         cancelPreview();
                         RtsUiApi.crafting().refreshChoiceStations();
                     }
+                    public boolean canSavePattern() { return shortcut.canSave(); }
+                    public void makeFirst(ItemKey item) {
+                        if (plan == null || plan != displayedQuantity || plan.targetCount != qty
+                                || editQueueEntryId != null && (parent == null || queue.findByEntryId(editQueueEntryId) != parent))
+                            return;
+                        OrderShortcuts.makeFirst(queue, parent, plan.rootTree, item, tab -> {
+                            LiquidOverlays.this.close(ui);
+                            openCommander(LiquidCommanderScreen.Route.HOME).showChildOrder(tab);
+                        }, RtsUiApi.crafting()::requestQueuePreview);
+                    }
                     public void savePattern() {
-                        if (qtyLastRecipe == null) return;
-                        boolean ok = ProductionQueue.get().savePattern(qtyKey, qtyLastRecipe);
-                        if (ok) {
-                            qtyRecipePin = "";
+                        boolean ok = shortcut.save(queue, () -> {
                             qtyLastRecipe = null;
+                            modalWindow.invalidate();
                             RtsUiApi.crafting().requestQueuePreview();
                             if (qtyOnMutated != null) qtyOnMutated.run();
-                        }
+                        });
                         if (toast != null) toast.accept(ok ? RtsI18n.zhEn("已保存样板", "Pattern saved")
                                 : RtsI18n.zhEn("无法保存样板，请检查做法", "Check the method before saving the pattern"));
                     }
@@ -905,7 +917,8 @@ public final class LiquidOverlays {
                         };
                         ui.drawTextInput(fr, qtyInput, x, y, w, h);
                     }
-                }));
+                });
+        });
     }
 
     void click(LiquidWidgets ui, int mx, int my, int button) {

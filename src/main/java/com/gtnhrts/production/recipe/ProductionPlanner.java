@@ -1116,8 +1116,8 @@ public final class ProductionPlanner {
         }
 
         public static boolean isBetterCrafting3x3Station(WorldStation cand, WorldStation best, BlockPos3 origin) {
-            if (cand.isWirelessCraftingStation() != best.isWirelessCraftingStation())
-                return cand.isWirelessCraftingStation();
+            if (cand.craftingPriority() != best.craftingPriority())
+                return cand.craftingPriority() < best.craftingPriority();
             boolean candTc = cand.isTinkersCraftingStation();
             boolean bestTc = best.isTinkersCraftingStation();
             if (origin != null) {

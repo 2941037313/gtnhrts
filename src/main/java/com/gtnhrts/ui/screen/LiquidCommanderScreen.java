@@ -560,7 +560,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                    int x, int y) {
         if (entry == null || displayed == null || node == null || node.item == null) return;
         var choice = new RecipeChoiceContext(entry, displayed, node);
-        if (!checkRecipeChoice(choice)) return;
+        if (!choice.current()) {
+            checkRecipeChoice(choice);
+            return;
+        }
+        boolean locked = TaskManager.get().isExecutingEntry(entry);
         var source = InGameRecipeSource.get();
         if (!source.isIndexed()) {
             source.triggerAsyncWarmup();
@@ -568,11 +572,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         var item = choice.item;
-        if (node != displayed.rootTree && ProductionQueue.get().isPatternPaused(item)) {
-            showToast(zhEn("样板已暂停，只用库存。可在样板页右键恢复。",
-                    "Pattern paused. Stock only. Right-click it in Patterns to resume."));
-            return;
-        }
+        boolean paused = node != displayed.rootTree && ProductionQueue.get().isPatternPaused(item);
+        locked |= paused;
         var actions = new ArrayList<LiquidWidgets.MenuOption>();
         String pinned = ProductionQueue.lookupPinnedValue(choice.pins, item);
         String currentPin = pinned;
@@ -581,7 +582,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         final String editPin = currentPin;
         var indexed = CraftingUiApi.get().treeRecipeChoices(item);
-        if (editPin != null && !editPin.isBlank() && indexed.recipes().stream()
+        if (!locked && editPin != null && !editPin.isBlank() && indexed.recipes().stream()
                 .filter(step -> PinnedRecipeSpec.matchesExactRecipe(step, editPin)).findFirst()
                 .map(step -> PatternEditor.hasEditableInput(new PatternInputs(step, indexed.recipes(), editPin),
                         displayed.initialStockSnapshot)).orElse(false)) {
@@ -593,7 +594,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         terminal.patterns().openForTreeNode(item, editPin, newPin -> applyDiagnosticChoice(choice, newPin));
                     }));
         }
-        if (node != displayed.rootTree && !item.equals(entry.target)) {
+        if (!locked && node != displayed.rootTree && !item.equals(entry.target)) {
             boolean useStock = ProductionQueue.useStock(choice.pins, item);
             actions.add(new LiquidWidgets.MenuOption(zhEn("使用库存", "Use stock"),
                     ProductionQueue.stockOnly(choice.pins, item)
@@ -615,6 +616,39 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         ui.closePopup();
                         openInNei(entry, item, resolveTreeIcon(item), false, null);
                     }));
+        }
+
+        var queue = ProductionQueue.get();
+        int count = ProductionQueue.childDemand(displayed.rootTree, item);
+        if (count > 0 && !item.equals(entry.target)) {
+            actions.add(LiquidWidgets.MenuOption.action(OrderShortcuts.makeFirst(item, count),
+                    RtsIcons.Icon.PLUS, false, () -> {
+                        if (!choice.current()) { checkRecipeChoice(choice); return; }
+                        ui.closePopup();
+                        OrderShortcuts.makeFirst(queue, entry, displayed.rootTree, item,
+                                this::showChildOrder, CraftingUiApi.get()::requestQueuePreview);
+                    }));
+        }
+        var shortcut = OrderShortcuts.pattern(queue, item, node, pinned, pinned);
+        if (shortcut.pin() != null) {
+            actions.add(LiquidWidgets.MenuOption.action(shortcut.saved() ? zhEn("已存为样板", "Pattern saved")
+                    : zhEn("存为样板", "Save as pattern"), shortcut.saved() ? RtsIcons.Icon.CHECK : RtsIcons.Icon.PATTERN,
+                    false, shortcut.saved() ? null : () -> {
+                        if (!choice.current()) { checkRecipeChoice(choice); return; }
+                        if (!shortcut.save(queue, () -> {
+                            if (entry == patternTree.entry()) patternTree.refresh(displayed);
+                            CraftingUiApi.get().requestQueuePreview();
+                            refreshView();
+                            openRecipeChoices(entry, displayed, node, x, y);
+                        })) showToast(zhEn("无法保存样板，请检查做法", "Could not save pattern"));
+                    }));
+        }
+        if (locked) {
+            var reason = paused ? zhEn("样板已暂停，可在样板页右键恢复", "Pattern paused. Resume it in Patterns.")
+                    : zhEn("此订单正在执行，暂时不能换做法", "This order is running. Its method is locked.");
+            ui.openRecipeMenu("craft_diagnostic_choices", x, y, RecipeLabels.name(item), actions,
+                    List.of(LiquidWidgets.MenuOption.item(reason, false, null)));
+            return;
         }
 
         // 只比较本层还要做的数量。库存来源与当前的树完全一致。
@@ -1165,6 +1199,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private boolean craftingDesk() {
         return route == Route.INVENTORY || route == Route.CRAFTING;
+    }
+
+    void showChildOrder(String tab) {
+        board.revealSelectedOrder();
+        openCraftingSubTab(tab);
     }
 
     void focusQueue() {

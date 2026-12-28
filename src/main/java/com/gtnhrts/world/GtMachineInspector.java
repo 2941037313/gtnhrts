@@ -2205,6 +2205,12 @@ public final class GtMachineInspector {
 
     public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
             java.util.Collection<net.minecraft.world.chunk.Chunk> chunks, java.util.Set<Long> flightObstacles) {
+        return collectHazardousTilePositions(clientWorld, chunks, flightObstacles, HazardPolicy.UNPROTECTED);
+    }
+
+    public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
+            java.util.Collection<net.minecraft.world.chunk.Chunk> chunks, java.util.Set<Long> flightObstacles,
+            HazardPolicy protection) {
         if (!GT_LOADED || clientWorld == null || chunks == null || chunks.isEmpty()) {
             return java.util.Collections.emptySet();
         }
@@ -2223,24 +2229,16 @@ public final class GtMachineInspector {
                             gregtech.api.metatileentity.implementations.MTEFluidPipe pipe =
                                     (gregtech.api.metatileentity.implementations.MTEFluidPipe) mte;
                             // 客户端不一定同步管内流体。飞行时给管壁留距离，不改变步行时的空管判定。
-                            if (flightObstacles != null) flightObstacles.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
-                            boolean hotOrCryo = false;
+                            var contents = HazardPolicy.Pipe.NORMAL;
                             if (pipe.mFluids != null) {
-                                for (net.minecraftforge.fluids.FluidStack fs : pipe.mFluids) {
-                                    if (isHazardousPipeFluid(fs)) {
-                                        hotOrCryo = true;
-                                        break;
-                                    }
-                                }
+                                for (var fluid : pipe.mFluids) contents = includeFluid(contents, fluid);
                             }
-                            if (!hotOrCryo && isHazardousPipeFluid(pipe.getFluid())) {
-                                hotOrCryo = true;
-                            }
-                            if (hotOrCryo) {
-                                hazards.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
-                            }
+                            contents = includeFluid(contents, pipe.getFluid());
+                            long pos = packBlockPos(te.xCoord, te.yCoord, te.zCoord);
+                            if (flightObstacles != null && protection.avoidPipeInFlight(contents)) flightObstacles.add(pos);
+                            if (protection.dangerousPipe(contents)) hazards.add(pos);
                         } else if (mte instanceof gregtech.api.metatileentity.implementations.MTECable) {
-                            if (!((gregtech.api.metatileentity.implementations.MTECable) mte).mInsulated) {
+                            if (protection.dangerousCable(((gregtech.api.metatileentity.implementations.MTECable) mte).mInsulated)) {
                                 long pos = packBlockPos(te.xCoord, te.yCoord, te.zCoord);
                                 if (flightObstacles != null) flightObstacles.add(pos);
                                 hazards.add(pos);
@@ -2252,7 +2250,7 @@ public final class GtMachineInspector {
                     if (te instanceof IGregTechTileEntity) {
                         IGregTechTileEntity gte = (IGregTechTileEntity) te;
                         IMetaTileEntity mte = gte.getMetaTileEntity();
-                        if (mte instanceof MTEBasicMachineBronze && gte.isActive()) {
+                        if (mte instanceof MTEBasicMachineBronze && protection.dangerousHeat(gte.isActive())) {
                             net.minecraftforge.common.util.ForgeDirection vf = gte.getFrontFacing();
                             if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
                                 hazards.add(packBlockPos(te.xCoord + vf.offsetX, te.yCoord + vf.offsetY, te.zCoord + vf.offsetZ));
@@ -2265,13 +2263,9 @@ public final class GtMachineInspector {
         return hazards;
     }
 
-    private static boolean isHazardousPipeFluid(net.minecraftforge.fluids.FluidStack fs) {
-        if (fs == null || fs.amount <= 0 || fs.getFluid() == null) return false;
-        net.minecraftforge.fluids.Fluid fl = fs.getFluid();
-        int temp = fl.getTemperature(fs);
-        if (temp >= 350 || temp <= 220) return true;
-        String name = fl.getName() != null ? fl.getName().toLowerCase(java.util.Locale.ROOT) : "";
-        return name.contains("steam") || name.contains("lava") || name.contains("molten") || name.contains("plasma");
+    private static HazardPolicy.Pipe includeFluid(HazardPolicy.Pipe contents, net.minecraftforge.fluids.FluidStack fs) {
+        if (fs == null || fs.amount <= 0 || fs.getFluid() == null) return contents;
+        return contents.include(fs.getFluid().getTemperature(fs), fs.getFluid().getName());
     }
 
     public static long packBlockPos(int x, int y, int z) {

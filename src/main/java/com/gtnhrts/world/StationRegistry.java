@@ -87,6 +87,7 @@ public final class StationRegistry {
     // 仅保留本次会话已同步的原生流体通道。合并展示时不能把已装液的实物再当作原生库存。
     private final Map<BlockPos3, Map<ItemKey, Long>> ae2Fluids = new LinkedHashMap<>();
     private final Map<BlockPos3, java.lang.ref.WeakReference<TileEntity>> wiredHosts = new HashMap<>();
+    private volatile List<WorldStation> portableGrids = List.of();
     private Object wirelessLink;
     private int wirelessCheckTick = Integer.MIN_VALUE;
     // 库存键只记录流体名称。保留界面实际见过的半满单元，防止仅凭名称取到满单元。
@@ -185,6 +186,7 @@ public final class StationRegistry {
         lastStationScanFeet = null;
         lastMachineCheckNanos = 0;
         controllerCursor = 0;
+        portableGrids = List.of();
         stations.clear();
         allDiscoveredStations.clear();
         itemHolders.clear();
@@ -728,7 +730,10 @@ public final class StationRegistry {
     public List<WorldStation> getPlanningStations(World world, BlockPos3 feet) {
         refreshSyncedMachines(world, feet, true);
         Minecraft mc = world == null ? null : Minecraft.getMinecraft();
-        if (mc != null && mc.theWorld == world) refreshWireless(mc.thePlayer, feet);
+        if (mc != null && mc.theWorld == world) {
+            refreshWireless(mc.thePlayer, feet);
+            portableGrids = BackpackStorageBridge.portableGrids(mc.thePlayer);
+        }
         List<WorldStation> snapshot = getStationsSortedByDistance(feet);
         if (world == null || feet == null) return snapshot;
         for (java.util.ListIterator<WorldStation> it = snapshot.listIterator(); it.hasNext();) {
@@ -897,6 +902,7 @@ public final class StationRegistry {
             if (!stations.containsKey(entry.getKey()) && (includeTerrain || !entry.getValue().naturalWater))
                 count += addPermittedViews(access, entry.getValue(), feet, result);
         }
+        for (var portable : portableGrids) count += addPermittedViews(access, portable, feet, result);
         // 产线和实体输出箱可以是同一坐标。虚拟站点只供规划，不覆盖真实箱子，也不跨重划保留。
         var candidates = ProductionLineRecipeBridge.activeLines();
         candidates.removeIf(line -> !access.inLineRange(line, feet));
@@ -1077,6 +1083,12 @@ public final class StationRegistry {
     }
 
     public WorldStation getStationAt(BlockPos3 pos) {
+        if (PortableGrid.at(pos) != null) {
+            for (var portable : portableGrids)
+                if (portable.pos.equals(pos) && StorageAccessConfig.get().isPublicStationPermitted(portable, null))
+                    return portable;
+            return null;
+        }
         WorldStation station = stations.get(pos);
         if (station == null) station = allDiscoveredStations.get(pos);
         return StorageAccessConfig.get().isPublicStationPermitted(station, currentPlayerFeet()) ? station : null;
@@ -3255,6 +3267,7 @@ public final class StationRegistry {
     /** 扫描并更新 {@code player} 随身携带或穿戴的所有背包的虚拟站点及实时 NBT 库存内容（Bug #14）。 */
     public synchronized void refreshVirtualCarriedBackpacks(EntityPlayerSP player) {
         if (player == null) return;
+        portableGrids = BackpackStorageBridge.portableGrids(player);
         java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
         java.util.List<BackpackStorageBridge.CarriedBackpack> bags =
                 BackpackStorageBridge.scanPlayerBackpacks(player);

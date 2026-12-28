@@ -485,6 +485,13 @@ public final class ProductionQueue {
                 .anyMatch(p -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(p.pin())));
     }
 
+    /** Compare the complete choice, including locked ingredients, against all variants of this product. */
+    public boolean hasPattern(ItemKey item, String pin) {
+        if (item == null || pin == null) return false;
+        String key = item.canonicalKey();
+        return patternChoices().stream().anyMatch(p -> key.equals(p.key()) && RecipePatterns.same(pin, p.pin()));
+    }
+
     public boolean savePattern(ItemKey item, String pin) {
         return item != null && pin != null && savePatterns(Map.of(item, pin));
     }
@@ -787,6 +794,58 @@ public final class ProductionQueue {
         entries.add(draft);
         selectedIndex = entries.size() - 1;
         return selectedIndex;
+    }
+
+    /** Insert a separate order without changing the parent's count, pins or running plan. */
+    public QueueEntry enqueueChild(QueueEntry parent, RecipeTreeNode root, ItemKey target) {
+        int count = childDemand(root, target);
+        if (count == 0 || parent != null && parent.target.equals(target)) return null;
+        var child = new QueueEntry(target, null, count);
+        if (parent != null) {
+            child.manualTree = parent.manualTree;
+            inheritBranch(parent, child, root, false);
+        }
+        int index = entries.indexOf(parent);
+        if (index < 0) index = entries.size();
+        while (index < entries.size() && executing.test(entries.get(index))) index++;
+        entries.add(index, child);
+        selectedIndex = index;
+        invalidateFrom(index + 1);
+        return child;
+    }
+
+    public static int childDemand(RecipeTreeNode root, ItemKey target) {
+        if (root == null || target == null || target.equals(root.item)) return 0;
+        return childDemands(root).getOrDefault(target, 0);
+    }
+
+    public static Map<ItemKey, Integer> childDemands(RecipeTreeNode root) {
+        if (root == null) return Map.of();
+        var totals = new java.util.HashMap<ItemKey, Integer>();
+        var pending = new java.util.ArrayDeque<>(root.children);
+        while (!pending.isEmpty()) {
+            var node = pending.removeFirst();
+            // A batch can overproduce. Only count demand still unpaid at this occurrence.
+            long net = (long) node.requiredCount - node.fromStockCount - node.fromEarlierStages;
+            if (net > 0 && node.item != null && !node.item.equals(root.item)) {
+                long total = net + totals.getOrDefault(node.item, 0);
+                totals.put(node.item, (int) Math.min(total, QueueEntry.maxAllowedCount(node.item)));
+            }
+            pending.addAll(node.children);
+        }
+        return totals;
+    }
+
+    private static void inheritBranch(QueueEntry source, QueueEntry child, RecipeTreeNode node, boolean inside) {
+        inside |= child.target.equals(node.item);
+        if (inside && node.item != null) {
+            String key = node.item.canonicalKey();
+            if (source.routePins.containsKey(key)) child.routePins.put(key, source.routePins.get(key));
+            if (source.clearedRouteKeys.contains(key)) child.clearedRouteKeys.add(key);
+            if (!node.item.equals(child.target) && source.routePins.containsKey(STOCK_ONLY + key))
+                child.routePins.put(STOCK_ONLY + key, source.routePins.get(STOCK_ONLY + key));
+        }
+        for (var input : node.children) inheritBranch(source, child, input, inside);
     }
 
     /** 每棵手动树独占一单，入口带来的配方也可以通过节点菜单更换。 */

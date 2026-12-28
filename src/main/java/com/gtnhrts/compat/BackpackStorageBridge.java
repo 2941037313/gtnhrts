@@ -9,6 +9,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.PortableGrid;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
@@ -113,6 +114,63 @@ public final class BackpackStorageBridge {
             } finally {
                 advWearingInit = true;
             }
+        }
+    }
+
+    /** Native right-click message. A held pack uses FROM_HOLDING, a worn one uses FROM_WEARING. */
+    public static boolean openAdventure(boolean worn) {
+        initAdvNet();
+        if (advNetworkInstance == null || ctorAdvGuiMessage == null || mAdvSendToServer == null) return false;
+        try {
+            Object msg = ctorAdvGuiMessage.newInstance((byte) 1, (byte) (worn ? 0 : 1));
+            mAdvSendToServer.invoke(advNetworkInstance, msg);
+            return true;
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    public static PortableGrid grid(ItemStack stack, boolean worn) {
+        return stack == null || stack.stackSize <= 0 || stack.getItem() == null ? null
+                : PortableGrid.identify(ItemKeyAdapter.getCachedRegistryId(stack.getItem()), worn);
+    }
+
+    public static List<WorldStation> portableGrids(EntityPlayer player) {
+        if (player == null || player.inventory == null) return List.of();
+        var result = new ArrayList<WorldStation>();
+        ItemStack worn = wornAdventure(player);
+        if (grid(worn, true) == PortableGrid.WORN)
+            result.add(PortableGrid.WORN.station(0, safeDisplayName(worn, "Adventure Backpack")));
+        ItemStack[] slots = player.inventory.mainInventory;
+        for (int i = 0; i < ProductionInventory.limit(slots); i++) {
+            var grid = grid(slots[i], false);
+            if (grid != null) result.add(grid.station(i, safeDisplayName(slots[i], "3×3")));
+        }
+        return List.copyOf(result);
+    }
+
+    public static ItemStack wornAdventure(EntityPlayer player) {
+        initAdvWearing();
+        if (player == null || mGetWearingBackpack == null) return null;
+        try {
+            return (ItemStack) mGetWearingBackpack.invoke(null, player);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    public static boolean hasFireAbility(EntityPlayer player) {
+        ItemStack worn = wornAdventure(player);
+        if (worn == null || !worn.hasTagCompound() || !worn.getTagCompound().hasKey("wearableData", 10)) return false;
+        try {
+            Class<?> config = Class.forName("com.darkona.adventurebackpack.config.ConfigHandler");
+            Class<?> types = Class.forName("com.darkona.adventurebackpack.reference.BackpackTypes");
+            // getType can initialize missing tags. Never modify a live equipment stack while inspecting it.
+            Enum<?> type = (Enum<?>) types.getMethod("getType", ItemStack.class).invoke(null, worn.copy());
+            return type != null && com.gtnhrts.world.HazardPolicy.backpack(type.name(),
+                    config.getField("backpackAbilities").getBoolean(null));
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+            return false;
         }
     }
 
@@ -386,7 +444,7 @@ public final class BackpackStorageBridge {
         NBTTagCompound tag = backpack.getTagCompound();
         if (tag == null) return counts;
 
-        // 1. 冒险背包：wearableData.inventory（槽位 0..38）+ leftTank/rightTank 流体储罐
+        // 1. 冒险背包：wearableData.inventory（39 个普通槽）+ leftTank/rightTank 流体储罐
         if (tag.hasKey("wearableData", 10)) {
             NBTTagCompound wd = tag.getCompoundTag("wearableData");
             if (wd.hasKey("inventory", 9)) {
@@ -394,8 +452,7 @@ public final class BackpackStorageBridge {
                 for (int i = 0; i < list.tagCount(); i++) {
                     NBTTagCompound itemTag = list.getCompoundTagAt(i);
                     int slot = itemTag.hasKey("Slot") ? (itemTag.getByte("Slot") & 0xFF) : i;
-                    // 冒险背包：槽位 0..38 为主存储区；39..47 为 3x3 合成格；48+ 为储罐输入/输出槽
-                    if (slot >= 39) continue;
+                    if (!PortableGrid.storageIndex(slot)) continue;
                     addStackToCounts(counts, ItemStack.loadItemStackFromNBT(itemTag));
                 }
             }
@@ -504,21 +561,7 @@ public final class BackpackStorageBridge {
         int kind = vpos.z;
         int slotIdx = vpos.x;
 
-        if (kind == KIND_WORN_ADVENTURE) {
-            initAdvNet();
-            if (advNetworkInstance == null || ctorAdvGuiMessage == null || mAdvSendToServer == null) {
-                return -1;
-            }
-            try {
-                // 背包界面常量：GUIPacket.BACKPACK_GUI = 1，GUIPacket.FROM_WEARING = 0
-                Object msg = ctorAdvGuiMessage.newInstance((byte) 1, (byte) 0);
-                mAdvSendToServer.invoke(advNetworkInstance, msg);
-                return 1;
-            } catch (Throwable t) {
-                GtnhRtsMod.LOG.debug("[BackpackBridge] Failed to open worn Adventure Backpack: {}", t.getMessage());
-                return -1;
-            }
-        }
+        if (kind == KIND_WORN_ADVENTURE) return openAdventure(true) ? 1 : -1;
 
         if (kind == KIND_WORN_TIC_KNAPSACK) {
             initTicNet();

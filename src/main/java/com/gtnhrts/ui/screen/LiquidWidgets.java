@@ -793,7 +793,8 @@ public final class LiquidWidgets {
     }
 
     private static int recipeActionWidth(MenuOption action, RtsTrueTypeFont font, int available) {
-        if (action.icon == RtsIcons.Icon.SEARCH || available < 58) return 26;
+        if (action.icon == RtsIcons.Icon.SEARCH || action.icon == RtsIcons.Icon.CHECK
+                || action.icon == RtsIcons.Icon.PATTERN && action.subLabel.isEmpty() || available < 58) return 26;
         return Math.min(available, 31 + (int) Math.ceil(font.width(action.label)));
     }
 

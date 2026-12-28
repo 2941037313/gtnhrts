@@ -236,6 +236,13 @@ final class OrderBoard {
         return Math.min(Math.max(40, room / 3), Math.max(56, needed + 26));
     }
 
+    private String revealOrder;
+
+    void revealSelectedOrder() {
+        var selected = ProductionQueue.get().getSelectedEntry();
+        revealOrder = selected == null ? null : selected.entryId;
+    }
+
     private void orderRows(CommanderWidgets k, String id, CommanderBounds area, List<QueueEntrySnapshot> items) {
         var p = k.colors;
         int width = area.w() - VIRTUAL_GUTTER;
@@ -243,13 +250,22 @@ final class OrderBoard {
         int right = width - 2 * arrow;
         int origin = k.window.x() + area.x();
         int pitch = HomeLayout.pendingPitch();
+        if (revealOrder != null) {
+            for (int i = 0; i < items.size(); i++) {
+                if (revealOrder.equals(items.get(i).entryId)) {
+                    k.ui.setScrollOffset(id, Math.max(0, i * pitch - (area.h() - pitch) / 2));
+                    revealOrder = null;
+                    break;
+                }
+            }
+        }
         k.virtualList(id, area, items.size(), pitch, 22, i -> items.get(i).displayTarget,
                 i -> items.get(i).displayIconStack, (i,w,h,over) -> {
             var item = items.get(i);
             int x = host.pointerX() - origin;
             var q = ProductionQueue.get();
             int at = q.indexOfEntryId(item.entryId);
-            if (over) rect(0, 0, w, h - 1, 4, p.hover);
+            if (over || item.selected) rect(0, 0, w, h - 1, 4, over ? p.hover : p.accentSoft());
             rect(0, h - 1, w, 1, 0, p.trmHairline());
             int amount = right - quantityWidth(item, right);
             paintOrder(k, item, states.getOrDefault(item.entryId, State.QUEUED), amount, h, over && x < amount);

@@ -2447,8 +2447,7 @@ public final class ProductionJob {
         }
         // 没有隔热装备时，先备齐下游的普通材料和工具，尽量让高温产物留在机器中。
         if (!readyToCollect.hasRemainingInputsToLoad()
-                && HotItemSafetyHelper.stageProducesHotItem(s)
-                && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)) {
+                && !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, s.recipe.primaryOutput)) {
             IExecutionStep preHotFetch = createDownstreamNonHotPrepStep(mc, readyToCollect);
             if (preHotFetch != null) {
                 BlockPos3 hl = preHotFetch instanceof StorageFetchAction
@@ -3603,8 +3602,8 @@ public final class ProductionJob {
         }
         // 焦炉内可能已有焦油。能否装满桶要看现场液位，不能仅凭订单尾数拒绝开工。
         boolean isMultiblock = assigned != null && assigned.type == StationType.GT_MULTIBLOCK;
-        boolean producesHotUnprotected = HotItemSafetyHelper.stageProducesHotItem(readyToStart)
-                && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
+        boolean producesHotUnprotected = !HotItemSafetyHelper.isPlayerProtectedAgainst(
+                mc.thePlayer, readyToStart.recipe.primaryOutput);
         int estTicksOnAssigned = assigned != null
                 ? WorldStation.estimateDurationTicksOn(assigned, readyToStart.recipe, readyToStart.batches)
                 : readyToStart.estimatedDurationTicks();
@@ -3715,7 +3714,7 @@ public final class ProductionJob {
         if (hotKey == null) return null;
         Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
         Map<ItemKey, Integer> totalAvail = reservations.availableStock(mc);
-        boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
+        boolean protectedItem = HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, hotKey);
         ProductionPlan.PlannedStage best = null;
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i)) continue;
@@ -3733,7 +3732,7 @@ public final class ProductionJob {
             if (s.station != null && free == null) continue;
             if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
             // 没有隔热装备时，若还要绕路取料，先把高温物品放入缓冲容器。
-            if (!heatProtected && !hasAllNonHotInputsInInventory(playerInv, s)) {
+            if (!protectedItem && !hasAllNonHotInputsInInventory(playerInv, s)) {
                 continue;
             }
             if (best == null || HotItemSafetyHelper.isVacuumFreezerStage(s)) {
@@ -4950,8 +4949,7 @@ public final class ProductionJob {
         // 给后续步骤预留空间时优先卸掉余料。只有背包确实装满才允许卸成品。
         boolean storingFinishedOutput = !filling && freeSlots == 0;
         if (!storingFinishedOutput && plan.target != null
-                && (HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
-                        || !HotItemSafetyHelper.isHotKey(plan.target))) {
+                && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, plan.target)) {
             immediateKeep.add(plan.target);
         }
 
@@ -5197,9 +5195,9 @@ public final class ProductionJob {
         if (mandatoryDeficits.isEmpty()) return null;
 
         // 没有隔热装备时，普通材料先取，高温物品在即将装机时再取。
-        boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
-        mandatoryDeficits = HotItemSafetyHelper.filterDeferredHotDeficits(mandatoryDeficits, heatProtected);
-        boolean fetchingHotFinalStep = !heatProtected && HotItemSafetyHelper.containsAnyHotKey(mandatoryDeficits);
+        mandatoryDeficits = HotItemSafetyHelper.filterDeferredHotDeficits(mandatoryDeficits, mc.thePlayer);
+        boolean fetchingHotFinalStep = mandatoryDeficits.keySet().stream()
+                .anyMatch(key -> !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, key));
 
         Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
         Map<ItemKey, Integer> globalSolidReserve = FluidContainerReservationPolicy
@@ -5586,8 +5584,7 @@ public final class ProductionJob {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
         if (userPaused || furnaceSuspended || pauseNewDispatches) return null;
         int freeSlots = ProductionInventory.freeSlots(mc);
-        boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
-        boolean carryingUnprotectedHot = !heatProtected && !HotItemSafetyHelper.findAllHotItemsInInventory(mc).isEmpty();
+        boolean carryingUnprotectedHot = !HotItemSafetyHelper.findAllUnprotectedHotItemsInInventory(mc).isEmpty();
         if (!ShoppingSweepPolicy.canContinueSweep(currentSweepStops, freeSlots, carryingUnprotectedHot)) {
             return null;
         }

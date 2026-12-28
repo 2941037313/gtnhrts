@@ -9,6 +9,8 @@ import com.gtnhrts.navigation.pathing.IWorldView;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.HazardPolicy;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
 import com.gtnhrts.features.mining.automation.MiningArea;
@@ -49,6 +51,7 @@ public final class MinecraftWorldView implements IWorldView {
     private final int maxFallHeight;
     private final double placePenalty;
     private final GtnhMobilityInspector.MobilityProfile mobility;
+    private final HazardPolicy protection;
     private final java.util.Set<Long> hazardousBlocks;
     private final java.util.Set<Long> flightObstacles;
 
@@ -56,7 +59,7 @@ public final class MinecraftWorldView implements IWorldView {
                                boolean allowBreak, boolean allowPlace, boolean allowSprint,
                                int maxFallHeight, double placePenalty, boolean allowFlight,
                                GtnhMobilityInspector.MobilityProfile mobility,
-                               java.util.Set<Long> hazardousBlocks, java.util.Set<Long> flightObstacles) {
+                               java.util.Set<Long> hazardousBlocks, java.util.Set<Long> flightObstacles, HazardPolicy protection) {
         this.world = world;
         this.player = player;
         this.chunkSnapshot = snapshot;
@@ -73,6 +76,7 @@ public final class MinecraftWorldView implements IWorldView {
                 : Math.max(.5, player.jumpMovementFactor / .05F);
         this.placePenalty = placePenalty;
         this.mobility = mobility;
+        this.protection = protection;
         this.hazardousBlocks = hazardousBlocks;
         this.flightObstacles = flightObstacles;
     }
@@ -105,10 +109,11 @@ public final class MinecraftWorldView implements IWorldView {
         boolean canSprint = RtsConfig.allowSprint && player.getFoodStats().getFoodLevel() > 6;
         GtnhMobilityInspector.MobilityProfile mob = GtnhMobilityInspector.inspect(player);
         var pipes = new java.util.HashSet<Long>();
-        var hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values(), pipes);
+        var protection = HotItemSafetyHelper.navigationProtection(player);
+        var hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values(), pipes, protection);
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
                 canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
-                20.0, allowFlight, mob, hazards, pipes);
+                20.0, allowFlight, mob, hazards, pipes, protection);
     }
 
     private static boolean door(Block block) {
@@ -473,14 +478,12 @@ public final class MinecraftWorldView implements IWorldView {
         Block b = getBlock(x, y, z);
         if (b == null) return false;
         Material mat = b.getMaterial();
-        return mat == Material.lava
-                || mat == Material.fire
+        return protection.dangerousHeat(mat == Material.lava || mat == Material.fire || b == Blocks.fire)
                 || mat == Material.portal
                 || b == Blocks.portal
                 || b == Blocks.end_portal
                 || b == Blocks.cactus
-                || b == Blocks.web
-                || b == Blocks.fire;
+                || b == Blocks.web;
     }
 
     @Override

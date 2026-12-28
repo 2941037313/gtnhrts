@@ -39,11 +39,11 @@ public final class WorldStation {
     }
 
     /**
-     * 若为随身/穿戴的零走位虚拟存储坐标，则返回 true：涵盖已绑定的 AE2 无线终端（{@code y = -1000}）
-     * 与随身/穿戴背包（{@code y = -1100}）。纯 Java 安全（零 Minecraft 类引用）。
+     * 零走位的虚拟坐标包括已绑定的 AE2 无线终端（{@code y = -1000}）、
+     * 随身或穿戴的背包（{@code y = -1100}）和随身工作台（{@code y = -1200}）。
      */
     public static boolean isZeroWalkVirtualStorage(BlockPos3 pos) {
-        return AE2_WIRELESS_POS.equals(pos) || (pos != null && pos.y == VIRTUAL_BACKPACK_Y);
+        return AE2_WIRELESS_POS.equals(pos) || isVirtualBackpackPos(pos) || PortableGrid.at(pos) != null;
     }
 
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
@@ -221,6 +221,16 @@ public final class WorldStation {
 
     public boolean isAeCraftingStation() {
         return type == StationType.CRAFTING_STATION && extraMachineIds.contains(AE_GRID);
+    }
+
+    public boolean isPortableGrid() {
+        return type == StationType.CRAFTING_STATION && PortableGrid.at(pos) != null;
+    }
+
+    /** Wireless first, then worn, halo, automatic halo and held backpack, then placed stations. */
+    public int craftingPriority() {
+        if (isWirelessCraftingStation()) return 0;
+        return isPortableGrid() ? PortableGrid.at(pos).ordinal() + 1 : 10;
     }
 
     public boolean isWirelessCraftingStation() {

@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.world.HazardPolicy;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -28,6 +30,8 @@ public final class HotItemSafetyHelper {
     private static boolean gtHazmatReflectInit;
     private static Method mIsWearingFullHeatHazmat;
     private static Method mIsWearingFullFrostHazmat;
+    private static Method mElectricHazmat;
+    private static Method mFullHazmatPiece;
     private static Method mGetHeatDamageFromItem;
     private static Method mProtectsAgainstHazardFully;
     private static Object enumHazardHeat;
@@ -237,6 +241,9 @@ public final class HotItemSafetyHelper {
                                                             boolean hasHotOreTag,
                                                             String unlocalizedName,
                                                             String displayName) {
+            if (isCryogenicFluidName(containedFluidName)
+                    || containedFluidTempKelvin > 0 && isCryogenicTemperature(containedFluidTempKelvin)
+                    && !isNonCryogenicRoomTempGasName(containedFluidName)) return true;
             if (isSafeNonScaldingBucketRegistry(registryId)
                     && !"lava".equalsIgnoreCase(containedFluidName != null ? containedFluidName.trim() : "")) {
                 return false;
@@ -247,14 +254,6 @@ public final class HotItemSafetyHelper {
                 }
                 if (isGtnhHazardousXmlBurnItem(registryId, meta, containedFluidName)) {
                     return true;
-                }
-                if (containedFluidName != null && !containedFluidName.isEmpty()) {
-                    if (isCryogenicFluidName(containedFluidName)
-                            || (!isNonCryogenicRoomTempGasName(containedFluidName)
-                                    && containedFluidTempKelvin > 0
-                                    && isCryogenicTemperature(containedFluidTempKelvin))) {
-                        return true;
-                    }
                 }
                 return false;
             }
@@ -344,7 +343,7 @@ public final class HotItemSafetyHelper {
         int meta = stack.getItemDamage();
         // FIX-020：非岩浆安全桶类（如匠魂黏性凝胶桶、杂酚油粘土桶等）在 GTNH 中无背包热伤，直接快速放行
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
-            return false;
+            return isCryogenicStack(stack);
         }
         // 0. 精确调用 GTNH 2.9.0 的 GTUtility.getHeatDamageFromItem(stack)（正数为高温烫伤，负数为深冷冻伤，0 为无 GT 背包热伤！）
         initGtHazmatReflect();
@@ -399,7 +398,7 @@ public final class HotItemSafetyHelper {
         String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
         // FIX-020：豁免无背包热伤的常规流体桶，同时显式拦截 HazardousItems.xml 中的岩浆粘土桶等灼烧物
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
-            return false;
+            return isCryogenicKey(key);
         }
         if (ProtectionPolicy.isGtnhHazardousXmlBurnItem(reg, key.meta, extractContainedFluidName(key))) {
             return true;
@@ -595,6 +594,33 @@ public final class HotItemSafetyHelper {
 
     /** 判断 {@code player} 当前是否免疫 GTNH 热锭高温烫伤伤害。 */
     public static boolean isPlayerHeatProtected(EntityPlayer player) {
+        return protection(player, false).heat();
+    }
+
+    public static HazardPolicy navigationProtection(EntityPlayer player) {
+        return protection(player, true);
+    }
+
+    private static HazardPolicy protection(EntityPlayer player, boolean navigation) {
+        if (player == null) return HazardPolicy.UNPROTECTED;
+        initGtHazmatReflect();
+        boolean electric = navigation && Boolean.TRUE.equals(wearing(player, mElectricHazmat));
+        Boolean heat = wearing(player, mIsWearingFullHeatHazmat);
+        int pieces = !Boolean.TRUE.equals(heat) || navigation && !electric ? fullHazmatPieces(player) : 0;
+        boolean fire = !Boolean.TRUE.equals(heat) && pieces < 4 && fireProtection(player, heat);
+        return HazardPolicy.equipped(fire, Boolean.TRUE.equals(heat), electric, pieces);
+    }
+
+    private static Boolean wearing(EntityPlayer player, Method method) {
+        if (method == null) return null;
+        try {
+            return (Boolean) method.invoke(null, player);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean fireProtection(EntityPlayer player, Boolean heatHazmat) {
         if (player == null) return false;
         boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
         if (creative) return true;
@@ -607,26 +633,22 @@ public final class HotItemSafetyHelper {
             return true;
         }
 
-        initGtHazmatReflect();
-        Boolean heatHazmat = null;
-        if (mIsWearingFullHeatHazmat != null) {
-            try {
-                Object res = mIsWearingFullHeatHazmat.invoke(null, player);
-                if (res instanceof Boolean) {
-                    heatHazmat = (Boolean) res;
-                }
-            } catch (Throwable ignored) {}
-        }
-        boolean baubleGloves = isWearingHeatProofGlovesInBaubles(player);
-        if (heatHazmat != null) {
-            // 严格采信 HazardProtection.isWearingFullHeatHazmat（无论 TRUE 或 FALSE），绝不回退到护甲字符串启发式判断！
-            return ProtectionPolicy.isProtectedAgainstHazard(
-                    false, false, false, false, heatHazmat, baubleGloves, 0);
-        }
+        if (BackpackStorageBridge.hasFireAbility(player) || isWearingHeatProofGlovesInBaubles(player)) return true;
+        return heatHazmat == null && countFallbackProtectiveArmorPieces(player, enumHazardHeat) >= 4;
+    }
 
-        int protectedPieces = countFallbackProtectiveArmorPieces(player, enumHazardHeat);
-        return ProtectionPolicy.isProtectedAgainstHazard(
-                false, false, false, false, null, baubleGloves, protectedPieces);
+    private static int fullHazmatPieces(EntityPlayer player) {
+        if (mFullHazmatPiece == null || player.inventory == null) return 0;
+        int pieces = 0;
+        try {
+            for (ItemStack armor : player.inventory.armorInventory) {
+                if (armor == null || !Boolean.TRUE.equals(mFullHazmatPiece.invoke(null, armor))) return 0;
+                pieces++;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return 0;
+        }
+        return pieces;
     }
 
     private static int countFallbackProtectiveArmorPieces(EntityPlayer player, Object enumHazard) {
@@ -659,7 +681,8 @@ public final class HotItemSafetyHelper {
                     for (int i = 0; i < inv.getSizeInventory(); i++) {
                         ItemStack st = inv.getStackInSlot(i);
                         if (st == null || st.getItem() == null) continue;
-                        if (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st)) {
+                        if (HazardPolicy.bauble(ItemKeyAdapter.getCachedRegistryId(st.getItem()), st.getItem().getClass().getName())
+                                || isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st)) {
                             return true;
                         }
                     }
@@ -887,6 +910,11 @@ public final class HotItemSafetyHelper {
                     mIsWearingFullHeatHazmat = m;
                 } else if ("isWearingFullFrostHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
                     mIsWearingFullFrostHazmat = m;
+                } else if (("isWearingFullElectroHazmat".equals(m.getName())
+                        || "isWearingFullElectricHazmat".equals(m.getName())) && m.getParameterCount() == 1) {
+                    mElectricHazmat = m;
+                } else if ("providesFullHazmatProtection".equals(m.getName()) && m.getParameterCount() == 1) {
+                    mFullHazmatPiece = m;
                 } else if ("protectsAgainstHazardFully".equals(m.getName()) && m.getParameterTypes().length == 3) {
                     mProtectsAgainstHazardFully = m;
                 }
