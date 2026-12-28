@@ -268,9 +268,10 @@ final class P066Harness {
     final Recipe recipe;
     final ItemKey stone = ItemKey.of("minecraft:stone", 0, "");
     MachinePhase phase = MachinePhase.LOAD;
-    boolean running, uncertainLoad;
+    boolean running, uncertainLoad, loadStale, blockAfterStart;
     int sourceUnits = 100;
     String lastActionId = "", recipeRef = "minecraft:stone";
+    boolean outputBlocked, outputCapacityAvailable = true;
     long revision = 1L;
     OutputOwner owner;
     P066Harness() {
@@ -283,7 +284,7 @@ final class P066Harness {
     Optional<MachineActionPorts.MachineObservation> observe(String id) {
         if (!id.equals(station)) return Optional.empty();
         return Optional.of(new MachineActionPorts.MachineObservation(id, true, true, true, true, "test:machine", 1, 0, false,
-                phase, running, recipeRef, running, running ? 100 : 0, inputs, outputs, Set.of(0), true, false, "",
+                phase, running, recipeRef, running, running ? 100 : 0, inputs, outputs, Set.of(0), outputCapacityAvailable, outputBlocked, "",
                 configuration, owner, Set.of(), lastActionId, revision));
     }
     MachineActionPorts.Actuation perform(MachineActionKind kind, MachineActionRequest request, String key, int amount,
@@ -304,6 +305,7 @@ final class P066Harness {
             case START -> {
                 running = true; phase = MachinePhase.DONE; recipeRef = request.run().recipeRef();
                 outputs.put(stone.canonical(), 5);
+                if (blockAfterStart) { outputBlocked = true; outputCapacityAvailable = false; }
                 return MachineActionPorts.Actuation.applied(Map.of(), ActionEvidence.of("started", "readback"));
             }
             case COLLECT -> {
@@ -318,7 +320,7 @@ final class P066Harness {
     MachineActionExecutor executor() {
         StorageId storageId = new StorageId("chest-1");
         StorageSnapshot source = new StorageSnapshot(storageId, 1L, 1L, Source.CONTAINER,
-                com.gtnhrts.rts.api.storage.Confidence.CONFIRMED,
+                loadStale ? com.gtnhrts.rts.api.storage.Confidence.UNKNOWN : com.gtnhrts.rts.api.storage.Confidence.CONFIRMED,
                 List.of(new StorageEntry(new SlotRef(storageId, 0), stone, sourceUnits,
                         Unit.COUNT, 4096, com.gtnhrts.rts.api.storage.Confidence.CONFIRMED, 1L)), List.of());
         Object nil = Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{InteractionPort.class},
@@ -1038,5 +1040,83 @@ final class MachineDriverContractTest {
             assertTrue(f.evidence.stream().noneMatch(s -> s.toLowerCase().contains("shortageproof")), "budget exhaustion is not a shortage proof");
             assertEquals(0, f.persisted(id).confirmedProduced());
         }
+    }
+    @Test void realP066BlockedCollectAndStaleLoadAreExplicitAttentionWithoutPhaseAdvanceOrReplay() {
+        DriverFixture blocked = new DriverFixture(); P066Harness bh = new P066Harness(); bh.blockAfterStart = true;
+        blocked.p066Executor = bh.executor(); blocked.p066Recipe = bh.recipe; blocked.p066Configuration = bh.desired;
+        String bid = "order-p066-blocked";
+        driveP067(blocked, bid);
+        assertEquals(OrderState.NEEDS_ATTENTION, blocked.persisted(bid).state(), blocked.evidence.toString());
+        assertTrue(blocked.evidence.stream().anyMatch(s -> s.contains("p066_action:COLLECT:BLOCKED")), blocked.evidence.toString());
+        assertTrue(blocked.evidence.stream().anyMatch(s -> s.contains("p066_action_BLOCKED")), blocked.evidence.toString());
+        assertTrue(blocked.calls.stream().noneMatch(s -> s.startsWith("completed")));
+        assertTrue(blocked.persistence.load(bid).orElseThrow().receipts().isEmpty());
+        int blockedCalls = blocked.calls.size(); blocked.tick(bid);
+        assertEquals(blockedCalls, blocked.calls.size(), "BLOCKED attention never retries/replays action");
+
+        DriverFixture stale = new DriverFixture(); P066Harness sh = new P066Harness(); sh.loadStale = true;
+        stale.p066Executor = sh.executor(); stale.p066Recipe = sh.recipe; stale.p066Configuration = sh.desired;
+        String sid = "order-p066-stale";
+        driveP067(stale, sid);
+        assertEquals(OrderState.NEEDS_ATTENTION, stale.persisted(sid).state(), stale.evidence.toString());
+        assertTrue(stale.evidence.stream().anyMatch(s -> s.contains("p066_action:LOAD:FAILED")), stale.evidence.toString());
+        assertTrue(stale.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-010")), stale.evidence.toString());
+        assertTrue(sh.performed.stream().noneMatch(k -> !k.equals("LOAD")), "STALE LOAD never advances to CONFIGURE/START");
+        assertTrue(stale.calls.stream().noneMatch(s -> s.startsWith("completed")));
+        assertTrue(stale.persistence.load(sid).orElseThrow().receipts().isEmpty());
+    }
+    @Test void p078SuccessAndP068SharedClaimPortexclusionAreCoordinatedWithoutBypass() {
+        DriverFixture f = new DriverFixture(); f.useSiteDispatcher = true; f.twoStages = true;
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(DriverFixture.STONE, 2),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.stage2 = new PlanStage(1, "stage-1", new RecipeId("minecraft:stone"), 1, Map.of(DriverFixture.STONE, 2),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        SharedGroup group = new SharedGroup("group-shared-site", SharedKind.INPUT_ITEM,
+                Set.of("s-first", "s-second"), Set.of("in-port"), 1, null, "minecraft:stone");
+        f.sharedGroups.put(f.stage, group); f.sharedGroups.put(f.stage2, group);
+        String id = "order-p078-p068-joint";
+        f.sharedInputEvidence.put(f.stage, new DriverMachinePort.SharedInputEvidence("minecraft:stone",
+                List.of(new SharedInputMerger.Contribution(id, 0, 2)), 10));
+        f.sharedInputEvidence.put(f.stage2, new DriverMachinePort.SharedInputEvidence("minecraft:stone",
+                List.of(new SharedInputMerger.Contribution(id, 1, 2)), 10));
+        PortClaimScheduler scheduler = PortClaimScheduler.from(List.of(group), 1L);
+        f.wiring.withPortClaims(scheduler);
+        for (int i = 0; i < 120; i++) {
+            f.clock++; f.tick(id);
+            if (f.persistence.load(id).isPresent() && (f.persisted(id).state() == OrderState.COMPLETED
+                    || f.persisted(id).state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+        List<MachineRun> prepares = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).toList();
+        assertEquals(2, prepares.size());
+        assertEquals(2L, prepares.stream().map(MachineRun::startedTick).distinct().count(),
+                "one shared port claim means the two stages never start concurrently");
+        assertEquals("s-first", prepares.get(0).stationId());
+        assertTrue(prepares.get(1).startedTick() > prepares.get(0).startedTick());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("shared_claim_wait")), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("site_dispatcher_assignment:s-first")), f.evidence.toString());
+        assertTrue(scheduler.heldBy("group-shared-site").isEmpty());
+        assertTrue(scheduler.occupiedPorts().isEmpty());
+        assertEquals(2, scheduler.inputMerger().feeds().size(), "one physical feed per stage, each merged once");
+        assertEquals(4, scheduler.inputMerger().attributedTo(id, 0) + scheduler.inputMerger().attributedTo(id, 1));
+    }
+    @Test void stalePlanPreviewAfterReplanIsNotAdoptedAndOldGenerationIsNeverRedispatched() {
+        DriverFixture f = new DriverFixture(); String id = "order-stale-old-generation";
+        f.stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 2, Map.of(DriverFixture.STONE, 4),
+                Map.of(DriverFixture.STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+        f.batchQuantum = 1; f.machineSlotCapacity = 1; f.rotatingStations = false; f.scaledReceipts = true;
+        for (int i = 0; i < 30; i++) { f.clock++; f.tick(id); if (f.persisted(id).confirmedProduced() > 0) break; }
+        int oldPreparesBefore = (int) f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).count();
+        f.previewStatus = PlanStatus.STALE;
+        f.replanNeed = DriverMachinePort.ReplanNeed.MATERIAL_GAP; f.replanNeedId = "stale-plan-demand";
+        f.clock++; f.tick(id);
+        assertEquals(OrderState.WAITING, f.persisted(id).state(), f.evidence.toString());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.contains("plan_stale")), f.evidence.toString());
+        int oldPreparesAfter = (int) f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).count();
+        assertEquals(oldPreparesBefore, oldPreparesAfter, "STALE preview never re-dispatches old generation runs");
+        int submits = (int) f.calls.stream().filter("submit"::equals).count();
+        for (int i = 0; i < 6; i++) { f.clock++; f.tick(id); }
+        assertEquals(submits, f.calls.stream().filter("submit"::equals).count(), "STALE preview is not adopted as executable plan");
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
     }
 }

@@ -1,6 +1,7 @@
-# P073 · 生产任务驱动 — 交接（PARTIAL neutral core，未达全量验收）
+# P073 · 生产任务驱动 — 交接（最终候选 DONE_WITH_CAVEAT）
 
-- 状态：**BLOCKED · PARTIAL_NEUTRAL_CORE · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE**；不得按 P073 全量 DONE 记账。分支/worktree `pkg/P073-production-driver` @ `.agents/worktrees/P073-production-driver`，创建基线 `aea64713`，已无冲突 rebase 至最终验证主线 `3b2d16cb`（含 P126；P073相关基座P065/P066/P067/P068/P070/P071/P072/P078等仍齐）；提交 `1de0c1a1`，未 push/合入。
+- **最终状态（本节优先于下文各历史增量描述）：`DONE_WITH_CAVEAT · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE(P073 host真实MC/P066/P067/P068/P070/P071/P072/P078装配/P065真实宿主接入)`**。候选分支/worktree `pkg/P073-production-driver` @ `.agents/worktrees/P073-production-driver`；最终提交与整树读数见 §17。下文 §1–§16 为逐轮增量记录，早期“PARTIAL/未做”条目已由后续增量部分覆盖，仍缺项以 §17 为准。未实机/未打包/无独立reviewer；不得计实机通过或全量DONE无caveat。
+- 原始基线 `aea64713` → 最终对齐最新安全主线（含P116/P111等，merge不改§3外路径）；执行者豆沙起始 + 年糕接手后全部增量（§7–§17）。
 - 执行者：豆沙。按 P073 §3 精确写集共 **25代码/测试/语言路径 + 交接=26新增文件**：纯 `autocore.production.driver` 11（package-info/DriverState/DriverTickPlan/StageSequencer/BatchAllocator/MachineRunCoordinator/CollectionCoordinator/PauseResumePolicy/RecoveryPlanner/ReplanTrigger/DriverCancelPolicy）；automation `automation.production.driver` 6（package-info/ProductionDriverImpl/DriverWiring/DriverPersistence/DriverMachinePort/DriverEvidenceSink）；纯测4（ProductionDriverStateTest4/StageBatchSequencerTest4/ReplanTriggerTest5/PauseRecoveryTest5=18 @Test）；r2测2（MachineDriverContractTest5/ProductionDriverRecoveryTest6=11 @Test）；en_US/zh_CN `automation.production.driver.lang` 各10同键；handoff。无修改 api.*/C02/C03/C04/C05/P018/P021/P064-P072/P078/build/CI/旧码/他包。
 
 ## 1. 已落盘且可测的 neutral 子集
