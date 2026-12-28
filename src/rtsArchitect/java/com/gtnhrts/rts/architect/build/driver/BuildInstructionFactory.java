@@ -19,7 +19,7 @@ public final class BuildInstructionFactory {
         BuildInstructionArgs args = new BuildInstructionArgs(order.orderId(), order.planId(), order.planHash(),
                 stage.index(), step.index(), step.kind().name(), order.worldRevision(),
                 BuildInstructionArgs.cellsDigest(step));
-        return new Instruction(ctx.newInstructionId(), ctx.taskId(), kind, args.asMap(),
+        return new Instruction(ctx.newInstructionId(), ctx.taskId(), kind, args.toMap(),
                 InstructionPolicy.world(BuildDriverPolicy.timeoutTicks(step), false));
     }
 }

@@ -31,6 +31,11 @@ public record BuildInstructionArgs(String orderId, String planId, String planHas
     }
 
     public Map<String, String> asMap() {
+        return toMap();
+    }
+
+    /** Same frozen map under a non-Gson-like name for production callers. */
+    public Map<String, String> toMap() {
         LinkedHashMap<String, String> map = new LinkedHashMap<>();
         map.put("orderId", orderId);
         map.put("planId", planId);

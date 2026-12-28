@@ -62,7 +62,7 @@ final class BuildDriverRecoveryTest {
     }
 
     @Test
-    void instructionArgsRoundTripDigestAndRejectExtraKeys() {
+    void instructionArgsRoundTripDigestAndRejectExtraKeys() throws Exception {
         BuildPlan plan = P090Fixtures.plan("p-args", List.of(
                 P090Fixtures.step(0, BuildStepKind.PLACE, 2, Set.of(), Map.of())));
         BuildStep step = plan.steps().get(0);
@@ -70,12 +70,14 @@ final class BuildDriverRecoveryTest {
         assertTrue(digest.matches("[0-9a-f]{64}"));
         BuildInstructionArgs args = new BuildInstructionArgs("o-args", plan.planId(), plan.planHash(), 0, 0,
                 "PLACE", plan.worldRevision(), digest);
-        assertEquals(args, BuildInstructionArgs.parse(args.asMap()));
-        assertEquals(8, args.asMap().size());
-        Map<String, String> extra = new LinkedHashMap<>(args.asMap());
+        Map<String, String> encoded = args.toMap();
+        assertEquals(args, BuildInstructionArgs.parse(encoded));
+        assertEquals(8, encoded.size());
+        assertEquals(encoded, BuildInstructionArgs.class.getMethod("asMap").invoke(args));
+        Map<String, String> extra = new LinkedHashMap<>(encoded);
         extra.put("extra", "x");
         assertThrows(IllegalArgumentException.class, () -> BuildInstructionArgs.parse(extra));
-        Map<String, String> missing = new LinkedHashMap<>(args.asMap());
+        Map<String, String> missing = new LinkedHashMap<>(encoded);
         missing.remove("cellsDigest");
         assertThrows(IllegalArgumentException.class, () -> BuildInstructionArgs.parse(missing));
         assertThrows(IllegalArgumentException.class, () -> BuildInstructionKinds.of(BuildStepKind.VERIFY));

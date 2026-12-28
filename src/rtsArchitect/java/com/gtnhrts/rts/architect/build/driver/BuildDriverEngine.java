@@ -531,7 +531,7 @@ public final class BuildDriverEngine {
 
     private static boolean evidenceMatches(BuildInstructionArgs args, Map<String, String> evidence) {
         if (args == null || evidence == null) return false;
-        for (Map.Entry<String, String> entry : args.asMap().entrySet())
+        for (Map.Entry<String, String> entry : args.toMap().entrySet())
             if (!entry.getValue().equals(evidence.get(entry.getKey()))) return false;
         return true;
     }
