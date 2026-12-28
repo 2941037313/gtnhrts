@@ -32,3 +32,8 @@
 
 ## 最终强制整树验证（按7567359d）
 - ASCII镜像上 `r2Check --rerun-tasks --no-daemon --console=plain`：BUILD SUCCESSFUL in4m18s；rtsPureTest 324类/1380 tests/0fail,error,skip；r2Test 308类/1407 tests/0fail,error,skip；合计2787/2787 PASSED，含P143既有core.migrate纯测21与P144定向。真实目标映射余缺仍见上文：Queue/PolicyRules真实类型已写archive namespace但未接正式Store；Favorite受稳定RecipeId/RecipeSelectionSnapshot解析缺口阻塞未造真实记录；Line/Crop/Blueprint尚未真实绑定；KEEP_BOTH等边界未完成；非最终完整候选。
+
+## 交付状态（候选）
+- DONE_WITH_CAVEAT 候选（非完整真实迁移）：36路径保持；真实P143 dry-run/apply/rollback与SKIP冲突已实测；Queue真实ProductionQueue/QueueEntry与Rule真实PolicyRules/PolicyRegion经ImportContext.put写归档namespace；新增/已修WriteResult.written计数仅Queue；KEEP_BOTH及其他importer written计数、更多边界专项尚未完成，不伪称。
+- NEED_SHARED_CHANGE: P065/P144 queue formal store adapter；P047/P144 policy formal store adapter；P077/P144 stable recipe resolution（FavoriteEntry RecipeId/RecipeSelectionSnapshot无唯一公开解析，保留neutral不猜）；P069/P070/P144 line mapping；P121/P124/P144 crop mapping；P083/P143/P144 library/filecopy（无安全可回滚copy port，只读report不复制）；P073/P074/P144 RecoveryArchive；P117/P144 StorageCache/OreSim真实adapter（只STALE/history不实时）。
+- 验证：强制 fresh r2Check --rerun-tasks --no-daemon（非offline）BUILD SUCCESSFUL4m18s，pure324类1380、r2Test308类1407，合计2787/0；offline复跑未再执行，不伪称。未实机/未打包/未merge/push；非最终完整完成，待总控裁决候选或继续补测。
