@@ -392,7 +392,7 @@ public final class ProductionJob {
                 + (activeStepIsLoad ? " 投料" : activeStepIsCollect ? " 收货/补料" : "");
     }
     private final InputStall inputStall = new InputStall();
-    private IJobScheduler scheduler = new HeuristicJobScheduler();
+    private IJobScheduler scheduler = new com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner();
 
     public ProductionJob withScheduler(IJobScheduler customScheduler) {
         if (customScheduler != null) {
