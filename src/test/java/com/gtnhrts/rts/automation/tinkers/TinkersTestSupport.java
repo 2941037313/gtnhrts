@@ -100,7 +100,7 @@ final class TinkersTestSupport {
     static TinkersStep step(String id, ToolOperation operation, TinkersStationType station,
             Map<ItemKey, Integer> consumeItems, Map<FluidKey, Integer> consumeFluids,
             Map<ItemKey, Integer> reusableItems, List<String> dependsOn) {
-        return new TinkersStep(id, operation, station, "rts.tinkers.step.operateStation", "", "", "",
+        return new TinkersStep(id, operation, station, "rts.automation.tinkers.step.operateStation", "", "", "",
                 consumeItems, consumeFluids, reusableItems, Map.of(), dependsOn, 0, ClickKind.PICKUP, 0, 1);
     }
 

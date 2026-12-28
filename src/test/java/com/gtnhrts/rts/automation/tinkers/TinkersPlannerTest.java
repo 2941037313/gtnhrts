@@ -29,7 +29,7 @@ final class TinkersPlannerTest {
                         TinkersTestSupport.fullStock(), List.of(TinkersTestSupport.multiStepReplaceRecipe())));
         assertEquals(TinkersPlan.Status.READY, inspect.status());
         assertTrue(inspect.steps().isEmpty());
-        assertEquals("rts.tinkers.reason.inspectOnly", inspect.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.inspectOnly", inspect.reasonKey());
         assertEquals("pick-1", inspect.targetToolId());
 
         TinkersPlan unavailable = TinkersPlanner.plan(
@@ -39,7 +39,7 @@ final class TinkersPlannerTest {
         assertEquals(TinkersPlan.Status.UNAVAILABLE, unavailable.status());
         assertTrue(unavailable.steps().isEmpty());
         assertFalse(unavailable.missing().isEmpty());
-        assertEquals("rts.tinkers.reason.unavailable", unavailable.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.unavailable", unavailable.reasonKey());
     }
 
     @Test
@@ -58,7 +58,7 @@ final class TinkersPlannerTest {
         assertEquals(List.of("make-part"), plan.steps().get(1).dependsOn());
         assertEquals(1, plan.neededItems().get(TinkersTestSupport.DIAMOND));
         assertEquals(1, plan.neededItems().get(TinkersTestSupport.MOLD), "reusable mold is still a needed item");
-        assertEquals("rts.tinkers.reason.replaceReady", plan.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.replaceReady", plan.reasonKey());
         assertTrue(plan.missing().isEmpty());
     }
 
@@ -75,7 +75,7 @@ final class TinkersPlannerTest {
         TinkersPlan.Gap gap = plan.missing().stream().filter(g -> g.kind().equals("ITEM")).findFirst().orElseThrow();
         assertEquals(TinkersTestSupport.DIAMOND.canonical(), gap.key());
         assertEquals(1, gap.amount());
-        assertEquals("rts.tinkers.reason.missingMaterial", plan.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.missingMaterial", plan.reasonKey());
         assertEquals(1, plan.neededItems().get(TinkersTestSupport.DIAMOND));
     }
 
@@ -83,7 +83,7 @@ final class TinkersPlannerTest {
     void missingFluidIsReportedWithMillibucketAmount() {
         TinkersRecipe smeltStep = new TinkersRecipe("tinkers:cast-part", ToolOperation.REPLACE_PART, "pickaxe",
                 "head", "diamond", "", List.of(new TinkersStep("cast", ToolOperation.REPLACE_PART,
-                TinkersStationType.CASTING_TABLE, "rts.tinkers.step.operateStation", "head", "diamond", "",
+                TinkersStationType.CASTING_TABLE, "rts.automation.tinkers.step.operateStation", "head", "diamond", "",
                 Map.of(), Map.of(TinkersTestSupport.MANYULI, 144), Map.of(TinkersTestSupport.MOLD, 1), Map.of(),
                 List.of(), 0, com.gtnhrts.rts.api.interact.ClickKind.PICKUP, 0, 1)));
         TinkersStock stock = new TinkersStock(Map.of(TinkersTestSupport.MOLD, 1), Map.of(TinkersTestSupport.LAVA, 1000));
@@ -106,7 +106,7 @@ final class TinkersPlannerTest {
                 List.of(TinkersTestSupport.singleStepNewBuildRecipe())));
         assertEquals(TinkersPlan.Status.NEEDS_CONFIRMATION, needsConfirm.status());
         assertTrue(needsConfirm.steps().isEmpty());
-        assertEquals("rts.tinkers.reason.newBuildNeedsConfirmation", needsConfirm.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.newBuildNeedsConfirmation", needsConfirm.reasonKey());
 
         TinkersJobRequest confirmed = new TinkersJobRequest("", "pickaxe", ToolOperation.BUILD_NEW,
                 "", "", "", true);
@@ -125,7 +125,7 @@ final class TinkersPlannerTest {
         assertEquals(TinkersPlan.Status.NEEDS_SELECTION, missingOld.status());
         assertTrue(missingOld.steps().isEmpty(), "a lost old tool stops for re-selection; it never auto-builds");
         assertEquals(ToolOperation.REPLACE_PART, missingOld.operation());
-        assertEquals("rts.tinkers.reason.toolMissing", missingOld.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.toolMissing", missingOld.reasonKey());
     }
 
     @Test
@@ -136,7 +136,7 @@ final class TinkersPlannerTest {
                 List.of(TinkersTestSupport.tool("pick-1", "pickaxe", "iron", 0)), TinkersTestSupport.allStations(),
                 TinkersTestSupport.fullStock(), recipes));
         assertEquals(TinkersPlan.Status.UNSAFE_TOOL, unsafe.status());
-        assertEquals("rts.tinkers.reason.toolUnsafe", unsafe.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.toolUnsafe", unsafe.reasonKey());
         assertTrue(unsafe.steps().isEmpty());
 
         TinkersPlan unchanged = TinkersPlanner.plan(replace("pick-1"), ctx(TinkersStatus.AVAILABLE,
@@ -154,7 +154,7 @@ final class TinkersPlannerTest {
                 ctx(TinkersStatus.AVAILABLE, List.of(full), TinkersTestSupport.allStations(),
                         TinkersTestSupport.fullStock(), recipes));
         assertEquals(TinkersPlan.Status.BLOCKED, slotFull.status());
-        assertEquals("rts.tinkers.reason.upgradeSlotFull", slotFull.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.upgradeSlotFull", slotFull.reasonKey());
         assertTrue(slotFull.steps().isEmpty());
     }
 
@@ -175,13 +175,13 @@ final class TinkersPlannerTest {
         assertEquals(TinkersPlan.Status.READY, ready.status());
         assertEquals(ToolOperation.REPLACE_PART, ready.operation());
         assertEquals(1, ready.neededItems().get(TinkersTestSupport.UPGRADE));
-        assertEquals("rts.tinkers.reason.upgradeReady", ready.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.upgradeReady", ready.reasonKey());
         assertEquals(ToolOperation.REPLACE_PART, ready.steps().get(0).operation());
 
         TinkersPlan noRecipe = TinkersPlanner.plan(replace("pick-1"), ctx(TinkersStatus.AVAILABLE,
                 List.of(tool), TinkersTestSupport.allStations(), TinkersTestSupport.fullStock(), List.of()));
         assertEquals(TinkersPlan.Status.BLOCKED, noRecipe.status());
-        assertEquals("rts.tinkers.reason.noRecipe", noRecipe.reasonKey());
+        assertEquals("rts.automation.tinkers.reason.noRecipe", noRecipe.reasonKey());
         assertEquals("RECIPE", noRecipe.missing().get(0).kind());
     }
 

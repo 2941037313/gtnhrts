@@ -95,7 +95,7 @@ public final class TinkersActions {
     public void abortPending(InteractionSession session, String reasonKey) {
         if (session == null) return;
         try {
-            port.abortPending(session, reasonKey == null ? "rts.tinkers.reason.aborted" : reasonKey);
+            port.abortPending(session, reasonKey == null ? "rts.automation.tinkers.reason.aborted" : reasonKey);
         } catch (RuntimeException ignored) {
             // A failed abort leaves the window in the host's hands; the driver still stops (no replay).
         }

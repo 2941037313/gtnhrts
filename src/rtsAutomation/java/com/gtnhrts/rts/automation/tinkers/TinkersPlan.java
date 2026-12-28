@@ -36,7 +36,7 @@ public record TinkersPlan(
                 throw new IllegalArgumentException("unknown gap kind");
             }
             if (amount <= 0) throw new IllegalArgumentException("gap amount must be positive");
-            if (!reasonKey.startsWith("rts.tinkers.")) throw new IllegalArgumentException("gap reason key");
+            if (!reasonKey.startsWith("rts.automation.tinkers.")) throw new IllegalArgumentException("gap reason key");
         }
     }
 
@@ -49,7 +49,7 @@ public record TinkersPlan(
         neededFluids = copyFluids(neededFluids);
         missing = List.copyOf(Objects.requireNonNull(missing, "missing"));
         Objects.requireNonNull(reasonKey, "reasonKey");
-        if (!reasonKey.startsWith("rts.tinkers.")) throw new IllegalArgumentException("reasonKey must be an rts.tinkers key");
+        if (!reasonKey.startsWith("rts.automation.tinkers.")) throw new IllegalArgumentException("reasonKey must be an rts.tinkers key");
         if (revision < 0) throw new IllegalArgumentException("revision must be >= 0");
     }
 
