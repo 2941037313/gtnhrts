@@ -98,57 +98,65 @@ public final class ProductionDriverImpl implements ProductionDriver {
         ReplanTrigger.Trigger gate = new ReplanTrigger().evaluate(run.plan.status(), run.plan.generation() == run.order.planGeneration(),
                 false, run.plan.worldRevision() >= 0L);
         if (!gate.executable()) { attention(run, gate.code(), "plan_gate_" + gate.kind().name().toLowerCase(Locale.ROOT), true); return; }
-        int index = sequencer.firstPending(run.stages);
-        if (index < 0) { finishIfComplete(run, tick); return; }
-        StageRun stage = run.stages.get(index);
-        PlanStage spec = run.plan.stages().get(index);
-        if (stage.state() == StageState.PENDING) { replace(run, sequencer.move(stage, StageState.READY, tick)); persist(run); return; }
-        if (stage.state() == StageState.READY) {
-            if (run.waitingSince < 0L) run.waitingSince = tick;
-            Set<String> busy = new HashSet<>();
-            for (StageRun s : run.stages) if (s.machineRun().isPresent()) {
-                MachinePhase phase = s.machineRun().get().phase();
-                if (phase != MachinePhase.DONE && phase != MachinePhase.FAILED) busy.add(s.machineRun().get().stationId());
+        boolean changed = false;
+        // Advance every already-touched run; stages are independent and may finish together.
+        for (int i = 0; i < run.stages.size(); i++) {
+            StageRun stage = run.stages.get(i); PlanStage spec = run.plan.stages().get(i);
+            if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED || stage.state() == StageState.DONE) continue;
+            if (stage.machineRun().isEmpty()) {
+                if (stage.state() == StageState.PENDING) { replace(run, sequencer.move(stage, StageState.READY, tick)); changed = true; continue; }
+                if (stage.state() == StageState.READY) continue;
+                attention(run, "RTS-EXEC-030", "missing_machine_run", true); return;
             }
+            MachineRun before = stage.machineRun().get();
+            if (before.phase() == MachinePhase.DONE) { collect(run, i, stage, spec, before, tick); if (run.order.state() == OrderState.NEEDS_ATTENTION) return; continue; }
+            MachineRun advanced = wiring.machines.advance(before, tick);
+            if (advanced == null) { if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick); return; }
+            if (advanced.phase() == MachinePhase.FAILED) {
+                replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
+                if (tryReplan(run, tick, "machine_failed")) plan(run, tick); return;
+            }
+            StageRun updated = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapPhase(advanced.phase()), stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount());
+            replace(run, updated); changed = true;
+            if (advanced.phase() == MachinePhase.DONE) { collect(run, i, updated, spec, advanced, tick); if (run.order.state() == OrderState.NEEDS_ATTENTION) return; }
+        }
+        if (sequencer.firstPending(run.stages) < 0) { finishIfComplete(run, tick); return; }
+        if (changed) { if (!persist(run)) return; }
+        Set<String> busy = new HashSet<>();
+        for (StageRun s : run.stages) if (s.machineRun().isPresent()) {
+            MachinePhase p = s.machineRun().get().phase();
+            if (p != MachinePhase.DONE && p != MachinePhase.FAILED) busy.add(s.machineRun().get().stationId());
+        }
+        boolean dispatched = false, waited = false;
+        for (int i = 0; i < run.stages.size(); i++) {
+            StageRun stage = run.stages.get(i); if (stage.state() != StageState.READY) continue;
+            PlanStage spec = run.plan.stages().get(i);
+            if (run.waitingSince < 0L) run.waitingSince = tick;
             DispatchDecision dispatch = wiring.machines.dispatch(stage, Collections.unmodifiableSet(busy), Map.of(), tick);
             MachineRunCoordinator.Decision decision = machineDecision.consider(stage, dispatch, busy.size(), run.waitingSince, tick);
             if (!decision.dispatch()) {
-                if (!decision.waitRequired() || "RTS-EXEC-024".equals(decision.code())) attention(run, "RTS-EXEC-024".equals(decision.code()) ? "RTS-EXEC-024" : decision.code().isEmpty() ? "RTS-EXEC-004" : decision.code(), "machine_dispatch_wait", false);
-                else wiring.evidence.emit(orderId, spec.stageId(), decision.code(), "machine_dispatch_backoff");
-                if (run.order.state() != OrderState.NEEDS_ATTENTION) { run.order = withState(run.order, OrderState.WAITING); persist(run); }
-                return;
+                waited = true;
+                if (!decision.waitRequired() || "RTS-EXEC-024".equals(decision.code())) { attention(run, "RTS-EXEC-024".equals(decision.code()) ? "RTS-EXEC-024" : decision.code().isEmpty() ? "RTS-EXEC-004" : decision.code(), "machine_dispatch_wait", false); return; }
+                wiring.evidence.emit(orderId, spec.stageId(), decision.code(), "machine_dispatch_backoff"); continue;
             }
-            run.waitingSince = -1L;
             String station = dispatch.stationId().orElseThrow();
-            String runId = orderId + ":" + index + ":" + run.order.planGeneration() + ":" + (++run.runSequence);
+            if (busy.contains(station) || busy.size() >= MachineRunCoordinator.MAX_CONCURRENT) { waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "physical_port_or_machine_busy"); continue; }
+            String runId = orderId + ":" + i + ":" + run.order.planGeneration() + ":" + (++run.runSequence);
             Optional<PlanDeviation> deviation = Optional.empty();
             if (spec.preferredStation().isPresent() && !spec.preferredStation().get().value().equals(station)) {
                 deviation = Optional.of(new PlanDeviation(spec.preferredStation().get().value(), station, "RTS-EXEC-006", tick));
                 wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-006", "station_changed_within_same_generation");
             }
             MachineRun machine = new MachineRun(runId, station, spec.recipeId().value(), spec.batches(), MachinePhase.PREPARE,
-                    List.of(), new OutputOwner(orderId, index, runId), Map.of(), Map.of(), Map.of(), tick);
-            StageRun claimed = new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.CLAIMED,
-                    Optional.of(station), deviation, Optional.of(machine), stage.receipts(), stage.retryCount());
-            replace(run, claimed);
-            if (!wiring.lifecycle.executing(run.order.scope(), run.order.entryId(), orderId))
-                attention(run, "RTS-EXEC-030", "executing_callback_rejected", true);
-            else { wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-005", "dispatched_neutral_station"); persist(run); }
-            return;
+                    List.of(), new OutputOwner(orderId, i, runId), Map.of(), Map.of(), Map.of(), tick);
+            replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.CLAIMED,
+                    Optional.of(station), deviation, Optional.of(machine), stage.receipts(), stage.retryCount()));
+            if (!wiring.lifecycle.executing(run.order.scope(), run.order.entryId(), orderId)) { attention(run, "RTS-EXEC-030", "executing_callback_rejected", true); return; }
+            wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-005", "dispatched_neutral_station"); busy.add(station); dispatched = true;
         }
-        if (stage.state() == StageState.FAILED || stage.state() == StageState.CANCELLED) { attention(run, "RTS-EXEC-025", "stage_terminal_noncompletion", true); return; }
-        if (stage.machineRun().isEmpty()) { attention(run, "RTS-EXEC-030", "missing_machine_run", true); return; }
-        MachineRun before = stage.machineRun().get();
-        if (before.phase() == MachinePhase.DONE) { collect(run, index, stage, spec, before, tick); return; }
-        MachineRun advanced = wiring.machines.advance(before, tick);
-        if (advanced == null) { if (tryReplan(run, tick, "machine_advance_unconfirmed")) plan(run, tick); return; }
-        StageState mapped = mapPhase(advanced.phase());
-        if (advanced.phase() == MachinePhase.FAILED) {
-            replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), StageState.FAILED, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
-            if (tryReplan(run, tick, "machine_failed")) plan(run, tick); else return; return;
-        }
-        replace(run, new StageRun(stage.stageIndex(), stage.planStageId(), stage.planGeneration(), mapped, stage.assignedStation(), stage.deviation(), Optional.of(advanced), stage.receipts(), stage.retryCount()));
-        if (advanced.phase() == MachinePhase.DONE) collect(run, index, stage, spec, advanced, tick); else persist(run);
+        if (dispatched) run.waitingSince = waited ? run.waitingSince : -1L;
+        if (waited && !dispatched) { if (run.order.state() != OrderState.NEEDS_ATTENTION) run.order = withState(run.order, OrderState.WAITING); persist(run); return; }
+        if (dispatched) persist(run);
     }
     private static StageState mapPhase(MachinePhase phase) {
         return switch (phase) {

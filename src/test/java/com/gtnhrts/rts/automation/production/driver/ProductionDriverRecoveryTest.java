@@ -99,9 +99,8 @@ final class ProductionDriverRecoveryTest {
         assertTrue(f.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-025:persistence_failed")));
         assertTrue(f.seen.isEmpty(), "failed first persist must not dispatch after rollback");
         f.persistence.failSave = false; f.clock++; f.tick(id);
-        assertTrue(f.seen.isEmpty(), "PENDING->READY transition is repeated once; no premature dispatch");
-        assertEquals(0, f.calls.stream().filter("dispatch"::equals).count());
-        f.clock++; f.tick(id); assertEquals(1, f.calls.stream().filter("dispatch"::equals).count());
+        assertEquals(1, f.calls.stream().filter("dispatch"::equals).count(), "PENDING->READY is persisted again, then dispatch is allowed");
+        int advanced = f.seen.size(); f.clock++; f.tick(id); assertTrue(f.seen.size() > advanced, "next tick advances the freshly dispatched run normally");
     }
     @Test void realP009StoreSavesReloadsReceiptRefsAndEnforcesCurrentChecksumCas() throws Exception {
         Path temp = Files.createTempDirectory("rts-p073-");

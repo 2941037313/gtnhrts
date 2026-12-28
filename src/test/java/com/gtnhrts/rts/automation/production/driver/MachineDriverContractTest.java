@@ -18,6 +18,9 @@ final class DriverFixture {
     final ScopeId scope = ScopeId.solo("solo");
     PlanStage stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
             Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+    PlanStage stage2 = new PlanStage(1, "stage-1", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
+            Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+    boolean twoStages, perStageStations;
     void preferStation() {
         stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
                 Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.of(new StationId("preferred-station")), Set.of(), Set.of());
@@ -34,7 +37,7 @@ final class DriverFixture {
         public PlanStatus status(PlanId id) { return submitStatus; }
         public void cancel(PlanId id) { calls.add("cancel"); }
         private Plan plan(PlanId id, long gen, PlanStatus status, PlanStage s) {
-            List<PlanStage> stages = status == PlanStatus.READY ? List.of(s) : List.of();
+            List<PlanStage> stages = status == PlanStatus.READY ? (twoStages ? List.of(s, stage2) : List.of(s)) : List.of();
             return new Plan(id, gen, gen + 1, status, new Goal(STONE, 5), "input", "policy", "hash-" + gen, null, stages, List.of(), Map.of(), List.of(), List.of(), 0, 0);
         }
     }
@@ -46,7 +49,7 @@ final class DriverFixture {
         public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
             calls.add("dispatch");
             return dispatchWait ? new DispatchDecision(Optional.empty(), true, "RTS-EXEC-005")
-                    : new DispatchDecision(Optional.of("station-a"), false, "");
+                    : new DispatchDecision(Optional.of(perStageStations ? "station-" + st.stageIndex() : "station-a"), false, "");
         }
         public MachineRun advance(MachineRun run, long tick) {
             calls.add("advance:" + run.phase()); seen.add(run); if (advanceFails) return null;
@@ -146,6 +149,20 @@ final class MachineDriverContractTest {
         assertTrue(f.seen.stream().allMatch(run -> run.stationId().equals("station-a")));
         assertTrue(f.evidence.stream().anyMatch(s -> s.equals("RTS-EXEC-006:station_changed_within_same_generation")));
         assertEquals(1, f.calls.stream().filter("submit"::equals).count(), "deviation does not edit or recompute the Plan");
+    }
+    @Test void twoIndependentStagesRunParallelMachinesWithinOneTickAndCompleteTogether() {
+        DriverFixture f = new DriverFixture(); f.twoStages = true; f.perStageStations = true; String id = "order-parallel";
+        f.driveToComplete(id);
+        assertEquals(OrderState.COMPLETED, f.persisted(id).state()); assertEquals(5, f.persisted(id).confirmedProduced());
+        assertEquals(2, f.persistence.load(id).orElseThrow().receipts().size());
+        assertEquals(2, f.calls.stream().filter("dispatch"::equals).count());
+        assertEquals(2, f.calls.stream().filter("collect"::equals).count());
+        assertEquals(1, f.calls.stream().filter("submit"::equals).count());
+        assertEquals(2, f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).map(MachineRun::runId).distinct().count());
+        long starts = f.seen.stream().filter(r -> r.phase() == MachinePhase.PREPARE).map(MachineRun::startedTick).distinct().count();
+        assertEquals(1L, starts, "both distinct machines are dispatched in the same tick");
+        assertTrue(f.seen.stream().anyMatch(r -> r.stationId().equals("station-0") && r.runId().contains(id + ":0:")));
+        assertTrue(f.seen.stream().anyMatch(r -> r.stationId().equals("station-1") && r.runId().contains(id + ":1:")));
     }
     @Test void budgetExhaustedPreviewCallsNoSubmitNoMachineAndNoShortageExecution() {
         DriverFixture f = new DriverFixture(); f.previewStatus = PlanStatus.BUDGET_EXHAUSTED; String id = "order-budget";

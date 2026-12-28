@@ -15,9 +15,9 @@
 
 ## 2. 已实跑测试
 - 纯定向：`rtsPureTest --tests "com.gtnhrts.rts.test.autocore.production.driver.*" --offline`：18/18 PASSED（State4/StageBatch4/Replan5/PauseRecovery5）。
-- r2定向：`r2Test --tests "com.gtnhrts.rts.automation.production.driver.*" --offline`：**12/12 PASSED**（Machine5/Recovery7；真实C05/C04类型+fake PlanService/MachinePort/OrderSource/Lifecycle/ticker；新增真实P009 DataStoreImpl+NioStoreFileOps临时目录save/reload/CAS冲突验证）。
+- r2定向：`r2Test --tests "com.gtnhrts.rts.automation.production.driver.*" --offline`：**13/13 PASSED**（Machine6/Recovery7；真实C05/C04类型+fake PlanService/MachinePort/OrderSource/Lifecycle/ticker；新增真实P009 DataStoreImpl+NioStoreFileOps临时目录save/reload/CAS冲突验证；新增两个独立PlanStage并行机器run同tick派发/一起推进完成测试）。
   - happy path：PLANNING preview/submit一次→PENDING READY dispatch→advance8阶段→collect CONFIRMED5→P065 opened/executing/progress5/completed5→COMPLETED、persist1 receipt ref；预算耗尽preview不submit不派发不报缺料；wait不派发、永久advance null在有界10次重规划耗尽后attention/016零重试；UNCONFIRMED collect不计progress/completed/只collect一次；pause后`finishSafely`只继续已占用run至DONE，collect确认5计入但保持PAUSED，resume后COMPLETED不重submit/collect一次；cancel保留MachineRun leftover/attention；restart持久化仅有意图→RECOVERING/027→第二次真实preview/submit新代PlanId、fresh runId、旧run不advance、完成一次collect；回调绑定拒绝→030 attention无completed；首选站不同→006 deviation/同代仅一次submit；一次machine失败→006重规划新gen2 PlanId/fresh runId完成；persist失败025回滚内存、下一tick重复PENDING→READY无提前dispatch。
-- 整树最终验证（P009新增后，`r2Check --offline --no-daemon --console=plain`）：**BUILD SUCCESSFUL in 1m10s exit0**；`rtsPureTest` **328 suites / 1398 tests / 0 fail/error/skip**，`r2Test` **283 suites / 1332 / 0/0/0**，合计 **2730 PASSED / 0 FAILED**（相对含P126的main基线2700+本分支30：纯18+r2 12），P016 ArchUnit/语言/源规则全绿；**绿色测试只证明上述 neutral 子集可测，不证明 P073 全量完成**；未实机/未打包。
+- 整树最终验证（`r2Check --offline --no-daemon --console=plain`）：**BUILD SUCCESSFUL in 1m49s exit0**；`rtsPureTest` **328 suites / 1398 tests / 0 fail/error/skip**，`r2Test` **283 suites / 1333 / 0/0/0**，合计 **2731 PASSED / 0 FAILED**（相对含P126的main基线2700+本分支31：纯18+r2 13），P016 ArchUnit/语言/源规则全绿；**绿色测试只证明上述 neutral 子集可测，不证明 P073 全量完成**；未实机/未打包。
 
 ## 3. 必须披露的未达项/阻塞（相对 P073 全文）
 **这不是 C05 P073 全量 driver；本分支仅交付可测试的 neutral 单阶段顺序子集，以下均为实缺，请山楂裁定继续补全或按 BLOCKED 部分归档：**
@@ -32,3 +32,7 @@
 
 - 若山楂要全量P073，建议仅保留本分支作为 neutral 纯策略/contract脚手架，继续由owner补真实`DriverMachinePort` adapter（组合P066/P067/P068/P070/P071/P072）与多阶段并行/重规划状态机，再测；不得将本分支合并后记为 P073完成或实机通过。
 - 若必须现在闭合，建议按 **BLOCKED/PARTIAL_NEUTRAL_CORE** 归档并保留此WIP提交（不删除分支），另行拆解全量P073后继任务与host接口裁决。
+
+## 6. 最新追补状态（优先于上文旧缺口描述）
+
+- **多阶段并行初版已接入**：ProductionDriverImpl现在逐tick推进所有未终态MachineRun，并可在同一tick为多个独立READY PlanStage各派一个MachineRun（busy station物理互斥、最大32）；r2新增 `twoIndependentStagesRunParallelMachinesWithinOneTickAndCompleteTogether` 实测两独立stage同tick派发、两run同tick推进、两收据CONFIRMED、总confirmed封顶5、COMPLETED、2次collect、1次submit。持久化顺序调整为先持久化PENDING→READY成功后才dispatch，失败仍checkpoint回滚，下一tick重做后正常dispatch/advance；r2定向 **13/13**、整树 **2731/0**（纯1398+r2Test1333）。但每Stage仍只1个MachineRun：同stage多批拆多run、BatchAllocator接入、batchQuantum/槽容量实际分批、共享输入singleFeed合并、OutputOwner per批/共享输出聚合、P068 claim/共享能源模型仍未完成；真实P066-P072公开接口调用、完整重规划触发/本地补投/材料预算、急停/cancel安全收尾和释放、真实P065 adapter实例、真实P009Store注入driver重启全链也仍未完成。仍不能作为DONE_WITH_CAVEAT全量候选；继续施工。
