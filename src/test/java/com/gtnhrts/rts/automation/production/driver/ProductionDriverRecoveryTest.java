@@ -5,6 +5,8 @@ import com.gtnhrts.rts.api.plan.*;
 import com.gtnhrts.rts.api.data.ScopeId;
 import com.gtnhrts.rts.core.store.*;
 import com.gtnhrts.rts.core.scope.DataRoot;
+import com.gtnhrts.rts.api.core.CancelToken;
+import com.gtnhrts.rts.automation.production.queue.*;
 import java.nio.file.*;
 import java.time.*;
 import java.util.*;
@@ -221,6 +223,38 @@ final class ProductionDriverRecoveryTest {
                     g.evidence.toString());
             assertTrue(g.calls.stream().noneMatch(s -> s.equals("preview") || s.equals("submit") || s.equals("dispatch")));
             assertTrue(g.seen.isEmpty());
+        } finally {
+            try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
+        }
+    }
+    @Test void realP065AdapterCallbacksBindExecuteProgressOnceAndCompleteEntryWithoutDriverQueueEdits() throws Exception {
+        Path temp = Files.createTempDirectory("rts-p073-p065-");
+        try {
+            java.time.Clock fixed = java.time.Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+            DataStoreImpl data = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(), fixed,
+                    event -> { }, "p073-p065");
+            QueueScopeRegistry registry = new QueueScopeRegistry();
+            QueueEventPublisher publisher = new QueueEventPublisher();
+            QueueServiceAdapter adapter = new QueueServiceAdapter(new QueueStore(data), registry, publisher);
+            ScopeId queueScope = ScopeId.solo("solo");
+            adapter.setRunning(queueScope, true);
+            QueueEntry entry = adapter.enqueue(queueScope, DriverFixture.STONE.canonical(), 5, false, Map.of(), false,
+                    CancelToken.none());
+            assertNotNull(entry);
+            adapter.startEntry(queueScope, entry.entryId());
+            DriverWiring.LifecycleBridge bridge = DriverWiring.fromQueueCallbacks(new QueueDriverCallbacks(adapter));
+            DriverFixture f = new DriverFixture(null, bridge);
+            f.entryId = entry.entryId();
+            String id = "order-p065-lifecycle";
+            f.driveToComplete(id);
+            assertEquals(OrderState.COMPLETED, f.persisted(id).state(), f.evidence.toString());
+            QueueEntry done = adapter.snapshot(queueScope).entries().stream()
+                    .filter(e -> e.entryId().equals(entry.entryId())).findFirst().orElseThrow();
+            assertEquals(QueueEntryState.COMPLETED, done.state());
+            assertTrue(f.calls.stream().filter("submit"::equals).count() == 1, "driver never edits/restarts queue or resubmits old plan");
+            assertEquals(OrderState.COMPLETED, adapter.snapshot(queueScope).entries().stream()
+                    .filter(e -> e.entryId().equals(entry.entryId())).findFirst().orElseThrow().state() == QueueEntryState.COMPLETED
+                    ? OrderState.COMPLETED : OrderState.FAILED);
         } finally {
             try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
         }
