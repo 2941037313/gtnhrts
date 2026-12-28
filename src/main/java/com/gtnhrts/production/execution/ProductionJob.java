@@ -44,6 +44,11 @@ import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.StageMetrics;
+import com.gtnhrts.production.scheduling.DispatchIntent;
+import com.gtnhrts.production.scheduling.HeuristicJobScheduler;
+import com.gtnhrts.production.scheduling.IJobScheduler;
+import com.gtnhrts.production.scheduling.SchedulingSnapshot;
+import com.gtnhrts.production.scheduling.SupplyBatchPlanner;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.world.BlockPos3;
@@ -387,6 +392,18 @@ public final class ProductionJob {
                 + (activeStepIsLoad ? " 投料" : activeStepIsCollect ? " 收货/补料" : "");
     }
     private final InputStall inputStall = new InputStall();
+    private IJobScheduler scheduler = new HeuristicJobScheduler();
+
+    public ProductionJob withScheduler(IJobScheduler customScheduler) {
+        if (customScheduler != null) {
+            this.scheduler = customScheduler;
+        }
+        return this;
+    }
+
+    public IJobScheduler getScheduler() {
+        return scheduler;
+    }
 
     public ProductionJob(ProductionPlan plan) {
         this(plan, Collections.emptyMap());
@@ -2462,6 +2479,13 @@ public final class ProductionJob {
         if (pending != null && pending.first != null) {
             if (recorder != null) recorder.selected(pending.first.stageIndex, "BEST_REMAINING");
             launchPendingStage(mc, pending.first, feet);
+            return;
+        }
+
+        // 优先级 2.5（闲时提前备下游静态料 Prepare-Ahead）：
+        // 所有立即可跑的工序都在等待运行中机器产出，且距离最近一次机器验货仍有充裕空档时，
+        // 构造只读快照交由独立调度器 IJobScheduler 决策提前去箱子备好下游工序的静态非在途原料与整单燃料。
+        if (!pauseNewDispatches && !runningStages.isEmpty() && tryDispatchIdlePrepareAhead(mc, feet, freeSlots)) {
             return;
         }
 
@@ -5021,6 +5045,37 @@ public final class ProductionJob {
             }
         }
 
+        // 阶段 A2（整单熔炉燃料一次性合批 Whole-Order Furnace Fuel Batching）：
+        // 当本次取料包含安全熔炉燃料时，顺手把整张计划中其余尚未启动的原版熔炉工序所需的总燃烧热值一并折算进同一张取料单，
+        // 消除多台熔炉逐台单取煤炭/焦煤的来回跑箱子损耗。
+        long otherFurnaceBurnTicks = SupplyBatchPlanner.computeRemainingOtherFurnaceBurnTicks(
+                plan, completedStages, runningStages.keySet(), primaryStageIdx);
+        if (otherFurnaceBurnTicks > 0L) {
+            for (ItemKey fuelKey : new ArrayList<>(batchList.keySet())) {
+                if (fetchOnlyForCurrentStage(fuelKey) || HotItemSafetyHelper.isHotKey(fuelKey)) continue;
+                ItemStack probe = ItemKeyAdapter.toStack(fuelKey);
+                if (!MachineProcessAction.isSafeFurnaceFuelStack(probe)) continue;
+                int burnPerItem = net.minecraft.tileentity.TileEntityFurnace.getItemBurnTime(probe);
+                if (burnPerItem <= 0) continue;
+                int availInChest = StorageCapacity.countMatching(chestStock, fuelKey);
+                int alreadyPlanned = batchList.getOrDefault(fuelKey, 0);
+                int[] spec = StorageCapacity.resolveStoredContainerSpec(mc, storagePos, chestStock, fuelKey);
+                int maxStack = Math.max(1, spec[0]);
+                int upgraded = SupplyBatchPlanner.computeWholeOrderFuelFetchTarget(
+                        alreadyPlanned, otherFurnaceBurnTicks, burnPerItem, availInChest, maxStack, extraSlotBudget);
+                if (upgraded > alreadyPlanned) {
+                    int slotsBefore = Math.max(1, (alreadyPlanned + maxStack - 1) / maxStack);
+                    int slotsAfter = Math.max(1, (upgraded + maxStack - 1) / maxStack);
+                    int extraSlots = Math.max(0, slotsAfter - slotsBefore);
+                    batchList.put(fuelKey, upgraded);
+                    extraSlotBudget = Math.max(0, extraSlotBudget - extraSlots);
+                    long coveredBurn = (long) (upgraded - alreadyPlanned) * burnPerItem;
+                    otherFurnaceBurnTicks = Math.max(0L, otherFurnaceBurnTicks - coveredBurn);
+                    if (otherFurnaceBurnTicks == 0L) break;
+                }
+            }
+        }
+
         // 阶段 B1 + B2：顺带预取同一存储容器内的其他后续工序输入原料、工具以及空通用流体单元（UFC）
         if (extraSlotBudget > 0) {
             ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
@@ -5567,6 +5622,98 @@ public final class ProductionJob {
     }
 
     // 机器扫描半径可能大于仓储半径。走到远处合成站后，先核对开工地点的库存，再判定缺料。
+    private static final long MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD = 70L;
+
+    /**
+     * 在机器全忙的等待空档期构建只读 {@link SchedulingSnapshot}，交由 {@link IJobScheduler} 评估是否可提前前往箱子
+     * 备齐下游工序的静态非在途原料与燃料。
+     */
+    private boolean tryDispatchIdlePrepareAhead(Minecraft mc, BlockPos3 feet, int freeSlots) {
+        if (freeSlots < SupplyBatchPlanner.MIN_FREE_SLOTS_FOR_PREPARE_AHEAD) return false;
+        if (!HotItemSafetyHelper.unprotectedHotSlots(mc).isEmpty()) return false;
+
+        List<SchedulingSnapshot.RunningMachineView> runningViews = new ArrayList<>(runningStages.size());
+        long minTicksUntilMachineDue = Long.MAX_VALUE;
+        for (ActiveMachineRun run : runningStages.values()) {
+            long ticksToDue = run.ticksToOutputCheck(jobTick);
+            long effectiveWait = ticksToDue >= 0 ? ticksToDue : run.estimateRemainingTicks(jobTick);
+            if (effectiveWait < minTicksUntilMachineDue) {
+                minTicksUntilMachineDue = effectiveWait;
+            }
+            long nextDueTick = jobTick + Math.max(0L, effectiveWait);
+            runningViews.add(new SchedulingSnapshot.RunningMachineView(
+                    run.stage.stageIndex, run.stage, run.assignedStation, resolveCollectTargetPos(run),
+                    true, run.isComplete(), false, false, false, run.willSaturateOutputSlot(),
+                    nextDueTick, jobTick + run.estimateRemainingTicks(jobTick),
+                    0L, false, run.hasRemainingInputsToLoad(), run.collectedOutput, 0.0D));
+        }
+        if (minTicksUntilMachineDue < MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD) {
+            return false;
+        }
+
+        Map<ItemKey, Integer> inv = reservations.playerStock(mc);
+        Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
+        if (rawChestSnap.isEmpty()) return false;
+        Map<ItemKey, Integer> globalSolidReserve = FluidContainerReservationPolicy
+                .computeLocalSolidReservationsAfterElsewhereStock(reservations.reservedSolidItems(), inv);
+        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = FluidContainerReservationPolicy
+                .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
+        if (chestSnap.isEmpty()) return false;
+
+        List<SchedulingSnapshot.PendingStageView> pendingViews = new ArrayList<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            if (areDependenciesComplete(s)) continue;
+            boolean depsRunningOrDone = true;
+            for (int dep : s.dependsOn) {
+                if (dep >= 0 && dep < completedStages.length
+                        && !completedStages[dep] && !runningStages.containsKey(dep)) {
+                    depsRunningOrDone = false;
+                    break;
+                }
+            }
+            Map<ItemKey, Integer> stageInv = reservations.playerStockForStage(mc, s);
+            Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
+            StageSupplies.deficits(stageInv, requirements(s, Scope.FETCH), s).forEach((k, v) -> {
+                if (k != null && v != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()
+                        && !fetchOnlyForCurrentStage(k) && !HotItemSafetyHelper.isHotKey(k)) {
+                    deficits.put(k, v);
+                }
+            });
+            supplies.addStationSupplies(mc, s, deficits);
+            deficits.keySet().removeIf(k -> k == null || k.isFluid() || k.isSmelteryFluid()
+                    || fetchOnlyForCurrentStage(k) || HotItemSafetyHelper.isHotKey(k));
+            if (deficits.isEmpty()) continue;
+
+            pendingViews.add(new SchedulingSnapshot.PendingStageView(
+                    i, s, false, depsRunningOrDone, null, 1, false, false, true, false, "",
+                    deficits, s.recipe.durationTicks, plan.getCriticalPathTicks(i),
+                    0, false, plan.dependencyLayer(i), 0.0D));
+        }
+        if (pendingViews.isEmpty()) return false;
+
+        SchedulingSnapshot snapshot = new SchedulingSnapshot(
+                plan, jobTick, feet, freeSlots, MAX_CONCURRENT_MACHINES, pauseNewDispatches,
+                cellBootstrapPending(), FluidContainers.countTotalEmptyUniversalCells(mc), cellTarget(),
+                openCraftingStationPos, stickyFetchStageIdx, inv, inv, chestSnap, runningViews, pendingViews);
+
+        DispatchIntent intent = scheduler.decide(snapshot);
+        if (intent instanceof DispatchIntent.FetchSupplies fetchIntent && fetchIntent.prepareAhead()) {
+            Map<ItemKey, Integer> localChestReserve = FluidContainerReservationPolicy
+                    .computeLocalChestSolidReservations(rawChestSnap, fetchIntent.storagePos(), globalSolidReserve);
+            StorageFetchAction fetchStep = ActionAssembler.assembleFetch(fetchIntent, localChestReserve);
+            if (fetchStep != null) {
+                ActionAssembler.recordTrace(recorder, fetchIntent.trace());
+                GtnhRtsMod.LOG.info("[Scheduler] Idle Prepare-Ahead fetching downstream supplies @{} (slack={}t): {}",
+                        fetchIntent.storagePos(), minTicksUntilMachineDue, fetchIntent.itemsToTake());
+                startStep(fetchStep, fetchIntent.primaryStageIndex(), false, false, fetchIntent.storagePos());
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean tryReturnForSupplies(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (supplyOrigin == null || supplyOrigin.equals(feet) || lastSupplyReturnProgress == completedCount) return false;
@@ -5723,142 +5870,55 @@ public final class ProductionJob {
      *   <li>完工回收阶段保留开局前本就存在的常备流体及外部管道持续补入的流体，仅回收本轮任务自行倒入且超出常备基线的有限盈余。</li>
      * </ul>
      */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy}。 */
     public static final class PipedInputFluidPolicy {
         private PipedInputFluidPolicy() {}
 
-        /**
-         * 为绑定在指定空闲单方块机器 {@code stationPos} 上的单个待启动阶段分配可抵扣的常备输入流体毫桶数，
-         * 并实时扣减该机器剩余可分配储量；若遇到异种流体冲突则标记该机器禁止后续阶段透支。
-         */
         public static Map<String, Integer> allocateStageCreditsForStation(
                 Map<BlockPos3, Map<String, Integer>> availableByStationFluid,
-                Set<BlockPos3> taintedConflictStations,
-                BlockPos3 stationPos,
-                Map<String, Integer> stageFluidNeeds) {
-            if (availableByStationFluid == null || stationPos == null
-                    || stageFluidNeeds == null || stageFluidNeeds.isEmpty()) {
-                return Collections.emptyMap();
-            }
-            if (taintedConflictStations != null && taintedConflictStations.contains(stationPos)) {
-                return Collections.emptyMap();
-            }
-            Map<String, Integer> tankMap = availableByStationFluid.get(stationPos);
-            if (tankMap == null || tankMap.isEmpty()) {
-                return Collections.emptyMap();
-            }
-            Map<String, Integer> allocated = new LinkedHashMap<>();
-            for (Map.Entry<String, Integer> req : stageFluidNeeds.entrySet()) {
-                String rawName = req.getKey();
-                int needMb = req.getValue() != null ? req.getValue() : 0;
-                if (rawName == null || rawName.trim().isEmpty() || needMb <= 0) continue;
-                String norm = rawName.trim().toLowerCase(Locale.ROOT);
-                boolean hasForeignFluid = false;
-                for (Map.Entry<String, Integer> te : tankMap.entrySet()) {
-                    if (te.getValue() != null && te.getValue() > 0 && !norm.equals(te.getKey())) {
-                        hasForeignFluid = true;
-                        break;
-                    }
-                }
-                if (hasForeignFluid) {
-                    if (taintedConflictStations != null) {
-                        taintedConflictStations.add(stationPos);
-                    }
-                    return Collections.emptyMap();
-                }
-                int avail = Math.max(0, tankMap.getOrDefault(norm, 0));
-                if (avail > 0) {
-                    int credit = Math.min(needMb, avail);
-                    tankMap.put(norm, avail - credit);
-                    allocated.put(norm, credit);
-                }
-            }
-            return allocated;
+                Set<BlockPos3> taintedConflictStations, BlockPos3 stationPos, Map<String, Integer> stageFluidNeeds) {
+            return com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy.allocateStageCreditsForStation(
+                    availableByStationFluid, taintedConflictStations, stationPos, stageFluidNeeds);
         }
 
-        /**
-         * 判断机器工序完工进入 {@code RETRIEVE_AND_CLEANUP} 时是否应保留输入流体槽内的当前流体而不抽空：
-         * <ul>
-         *   <li>{@code pouredByThisRunMb <= 0}：本轮从未向该槽倾倒过流体，属开局常备或外部管道自动注入资产，必须保留；</li>
-         *   <li>{@code curTankMb <= initialStandingMb}：剩余液量未超过本轮开局前的常备基线，必须保留；</li>
-         *   <li>{@code curTankMb > initialStandingMb + pouredByThisRunMb}：运行期间液量超出“初始基线+本轮倾倒量”，证明外部供液管线正持续注入，严禁逆向抽水对抗管线；</li>
-         *   <li>其余情形（{@code initialStandingMb < curTankMb <= initialStandingMb + pouredByThisRunMb}）：确系本轮容器超额倒入的有限残液（如向空流体固化机倒入 1000L 熔融钢剩余 424L），返回 {@code false} 正常抽回空单元。</li>
-         * </ul>
-         */
-        public static boolean shouldRetainInputTankFluidOnCleanup(int curTankMb,
-                                                                  int initialStandingMb,
-                                                                  int pouredByThisRunMb) {
-            if (curTankMb <= 0) {
-                return true;
-            }
-            if (pouredByThisRunMb <= 0) {
-                return true;
-            }
-            int safeInitial = Math.max(0, initialStandingMb);
-            if (curTankMb <= safeInitial) {
-                return true;
-            }
-            return (long) curTankMb > (long) safeInitial + (long) pouredByThisRunMb;
+        public static boolean shouldRetainInputTankFluidOnCleanup(int curTankMb, int initialStandingMb, int pouredByThisRunMb) {
+            return com.gtnhrts.production.scheduling.policy.PipedInputFluidPolicy.shouldRetainInputTankFluidOnCleanup(
+                    curTankMb, initialStandingMb, pouredByThisRunMb);
         }
     }
 
-    /**
-     * 处理熔炉后台挂起、烧制结束或超时后的恢复，以及 F6 手动暂停。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy}。 */
     public static final class FurnaceSuspendPolicy {
-        public static final int MIN_SUSPEND_REMAINING_TICKS = 60;
-        public static final int IDLE_WAIT_CONFIRM_TICKS = 5;
-        /** 解除挂起后的保护宽限期（200 tick = 10 秒），在此期间禁止重复触发熔炉自动挂起。 */
-        public static final int POST_RESUME_GRACE_TICKS = 200;
-        /** 预估烧制剩余时间归零后允许继续维持挂起态的最大核验等待 tick（60 tick = 3 秒）。 */
-        public static final int MAX_OVERTIME_VERIFY_TICKS = 60;
+        public static final int MIN_SUSPEND_REMAINING_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.MIN_SUSPEND_REMAINING_TICKS;
+        public static final int IDLE_WAIT_CONFIRM_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.IDLE_WAIT_CONFIRM_TICKS;
+        public static final int POST_RESUME_GRACE_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.POST_RESUME_GRACE_TICKS;
+        public static final int MAX_OVERTIME_VERIFY_TICKS = com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
 
         private FurnaceSuspendPolicy() {}
 
-        public static boolean shouldAutoSuspendForFurnace(boolean hasActiveStep,
-                                                          boolean hasRunningFurnaceOrSmelter,
-                                                          long maxRemainingTicks,
-                                                          int idleWaitTicks) {
-            return !hasActiveStep && hasRunningFurnaceOrSmelter
-                    && maxRemainingTicks >= MIN_SUSPEND_REMAINING_TICKS
-                    && idleWaitTicks >= IDLE_WAIT_CONFIRM_TICKS;
+        public static boolean shouldAutoSuspendForFurnace(boolean hasActiveStep, boolean hasRunningFurnaceOrSmelter,
+                                                          long maxRemainingTicks, int idleWaitTicks) {
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoSuspendForFurnace(
+                    hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks);
         }
 
-        /**
-         * 会话级自动挂起门控：当自动化看门狗锁定（{@code watchLockedAutomation}）或刚恢复尚处于宽限期时，
-         * 一律禁止进入熔炉挂起，确保无人值守测试与刚唤醒后的收料流程连续推进。
-         */
-        public static boolean shouldAutoSuspendSession(boolean hasActiveStep,
-                                                       boolean hasRunningFurnaceOrSmelter,
-                                                       long maxRemainingTicks,
-                                                       int idleWaitTicks,
-                                                       boolean watchLockedAutomation,
-                                                       int postResumeGraceTicks) {
-            if (watchLockedAutomation || postResumeGraceTicks > 0) {
-                return false;
-            }
-            return shouldAutoSuspendForFurnace(hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks);
+        public static boolean shouldAutoSuspendSession(boolean hasActiveStep, boolean hasRunningFurnaceOrSmelter,
+                                                       long maxRemainingTicks, int idleWaitTicks,
+                                                       boolean watchLockedAutomation, int postResumeGraceTicks) {
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoSuspendSession(
+                    hasActiveStep, hasRunningFurnaceOrSmelter, maxRemainingTicks, idleWaitTicks,
+                    watchLockedAutomation, postResumeGraceTicks);
         }
 
         public static boolean isCookingComplete(boolean hasAnyStillWorking) {
-            return !hasAnyStillWorking;
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.isCookingComplete(hasAnyStillWorking);
         }
 
-        /**
-         * 判断处于熔炉自动挂起态（非用户 F6 手动暂停）的任务是否应当立即自动唤醒：
-         * 所有机器均已停止工作，或预估烧制时间已归零且超时满 {@link #MAX_OVERTIME_VERIFY_TICKS} 时立即自动恢复以开窗核验产物。
-         */
-        public static boolean shouldAutoResumeSuspendedFurnace(boolean userPaused,
-                                                               boolean furnaceSuspended,
-                                                               boolean anyStillWorking,
-                                                               long maxRemainingTicks,
+        public static boolean shouldAutoResumeSuspendedFurnace(boolean userPaused, boolean furnaceSuspended,
+                                                               boolean anyStillWorking, long maxRemainingTicks,
                                                                int overtimeSuspendedTicks) {
-            if (userPaused || !furnaceSuspended) {
-                return false;
-            }
-            if (isCookingComplete(anyStillWorking)) {
-                return true;
-            }
-            return maxRemainingTicks <= 0L && overtimeSuspendedTicks >= MAX_OVERTIME_VERIFY_TICKS;
+            return com.gtnhrts.production.scheduling.policy.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+                    userPaused, furnaceSuspended, anyStillWorking, maxRemainingTicks, overtimeSuspendedTicks);
         }
     }
 
@@ -5996,164 +6056,101 @@ public final class ProductionJob {
      *       无缝支持 {@code 16,000L..64,000L+} 不可堆叠流体桶的分波次流式补液！</li>
      * </ul>
      */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy}。 */
     public static final class FetchCapacityPolicy {
-        /** 单趟取物后必须保留的最低空闲主背包槽位数（供机器退回空桶/副产物周转）。 */
-        public static final int MIN_SPARE_INV_SLOTS_AFTER_FETCH = 2;
-        /** 可分波次流式投料的机器/补料工序单波次输入槽位估算上限。 */
-        public static final int MAX_SINGLE_WAVE_INPUT_SLOTS = 12;
+        public static final int MIN_SPARE_INV_SLOTS_AFTER_FETCH = com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+        public static final int MAX_SINGLE_WAVE_INPUT_SLOTS = com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.MAX_SINGLE_WAVE_INPUT_SLOTS;
 
         private FetchCapacityPolicy() {}
 
-        /** 根据当前有效空闲槽位、可合并半组余量、真实容器堆叠上限与首波最低批量门槛，裁算本趟允许提取的最大物料/流体量。 */
-        public static int computeMaxFetchAmountForTrip(int requestedAmount,
-                                                       int effectiveFreeInvSlots,
-                                                       int containerMaxStackSize,
-                                                       int perContainerAmount,
-                                                       int mergeableExistingSpaceInInv,
-                                                       int alreadyCarriedAmount,
+        public static int computeMaxFetchAmountForTrip(int requestedAmount, int effectiveFreeInvSlots,
+                                                       int containerMaxStackSize, int perContainerAmount,
+                                                       int mergeableExistingSpaceInInv, int alreadyCarriedAmount,
                                                        int singleBatchMinAmount) {
-            if (requestedAmount <= 0) {
-                return 0;
-            }
-            int safeStack = Math.max(1, containerMaxStackSize);
-            int safeUnit = Math.max(1, perContainerAmount);
-            int safeMerge = Math.max(0, mergeableExistingSpaceInInv);
-            int safeMinBatch = Math.max(1, singleBatchMinAmount);
-            int usableEmptySlots = Math.max(0, effectiveFreeInvSlots - MIN_SPARE_INV_SLOTS_AFTER_FETCH);
-            long maxItems = (long) usableEmptySlots * (long) safeStack + (long) safeMerge;
-            if (maxItems <= 0L) {
-                // 若随身已够至少 1 批机器输入，本轮不再强挤最后 2 格安全余量，立即放行去机器倾倒首波
-                if (alreadyCarriedAmount >= safeMinBatch) {
-                    return 0;
-                }
-                if (effectiveFreeInvSlots <= 0) {
-                    return 0;
-                }
-                // 尚未凑够首波最低 1 批且仍有空槽时，紧急借用至仅留 1 格兜底以打破启动饥饿
-                int emergencySlots = Math.max(1, effectiveFreeInvSlots - 1);
-                maxItems = (long) emergencySlots * (long) safeStack;
-            }
-            long maxAmount = Math.min((long) Integer.MAX_VALUE, maxItems * (long) safeUnit);
-            return (int) Math.min((long) requestedAmount, maxAmount);
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+                    requestedAmount, effectiveFreeInvSlots, containerMaxStackSize, perContainerAmount,
+                    mergeableExistingSpaceInInv, alreadyCarriedAmount, singleBatchMinAmount);
         }
 
-        /** 对支持多波次流式装填的机器/收取补料工序，将单次前置腾槽需求封顶在 {@link #MAX_SINGLE_WAVE_INPUT_SLOTS} 格。 */
         public static int clampSingleWaveSlotEstimate(int rawEstimatedSlots, boolean streamableMachineOrCollect) {
-            int safeRaw = Math.max(0, rawEstimatedSlots);
-            if (!streamableMachineOrCollect) {
-                return safeRaw;
-            }
-            return Math.min(MAX_SINGLE_WAVE_INPUT_SLOTS, safeRaw);
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.clampSingleWaveSlotEstimate(
+                    rawEstimatedSlots, streamableMachineOrCollect);
         }
 
-        /** 判断当前随身携带的部分输入波次是否已满足机器流式先行启动条件（工具齐全且每种原料均已集齐至少 1 批）。 */
-        public static boolean canStreamPartialWaveToMachine(boolean isMachineRecipe,
-                                                            boolean allToolsCarried,
-                                                            boolean atLeastOneBatchCarried,
-                                                            boolean allRemainingDeficitsSlotCapped) {
-            return isMachineRecipe && allToolsCarried && atLeastOneBatchCarried && allRemainingDeficitsSlotCapped;
+        public static boolean canStreamPartialWaveToMachine(boolean isMachineRecipe, boolean allToolsCarried,
+                                                            boolean atLeastOneBatchCarried, boolean allRemainingDeficitsSlotCapped) {
+            return com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy.canStreamPartialWaveToMachine(
+                    isMachineRecipe, allToolsCarried, atLeastOneBatchCarried, allRemainingDeficitsSlotCapped);
         }
     }
 
-    /**
-     * 背包和箱子都没有空格时，先检查能否合并已有的物品堆。
-     * 无法腾出空间且缺少启动材料时报告满仓，避免到达机器后才发现缺料。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy}。 */
     public static final class StorageFullGuardPolicy {
         private StorageFullGuardPolicy() {}
 
-        /** 终端一次只送到一个箱子。没有空槽时，半组余量至少要能放下本次整叠。 */
         public static int terminalDepositSlots(int free, int matchingCount, int limit, int requested) {
-            if (requested <= 0) return 0;
-            if (free != 0) return Math.max(1, free);
-            return computePartialStackMergeRoom(matchingCount, limit) >= requested ? 1 : 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.terminalDepositSlots(
+                    free, matchingCount, limit, requested);
         }
 
         public static boolean tryNextDepositChest(boolean noFittingSlot, int attemptsWithoutTransfer) {
-            return noFittingSlot || attemptsWithoutTransfer > 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.tryNextDepositChest(
+                    noFittingSlot, attemptsWithoutTransfer);
         }
 
         public static int depositTarget(int freeSlots, int evictableSlots, int requiredFreeSlots) {
-            return Math.min(freeSlots + evictableSlots, requiredFreeSlots + 2);
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.depositTarget(
+                    freeSlots, evictableSlots, requiredFreeSlots);
         }
 
-        /** 计算满槽位箱子中某类可堆叠物品现有的未满组槽位还能额外合并容纳多少件同类物品。 */
         public static int computePartialStackMergeRoom(int chestTotalCount, int maxStackSize) {
-            if (chestTotalCount <= 0 || maxStackSize <= 1) {
-                return 0;
-            }
-            int partialRem = chestTotalCount % maxStackSize;
-            return partialRem > 0 ? (maxStackSize - partialRem) : 0;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.computePartialStackMergeRoom(
+                    chestTotalCount, maxStackSize);
         }
 
-        /** 判断是否处于“无箱可卸、无物可取、随身物料不足且空闲背包槽已触底”的背包+仓储双满死锁态。 */
         public static boolean shouldAbortForFullInventoryAndStorage(boolean depositActionAvailable,
                                                                     boolean fetchActionAvailable,
                                                                     boolean readyToLaunchWithCarriedInputs,
                                                                     int freeInvSlots) {
-            if (depositActionAvailable || fetchActionAvailable || readyToLaunchWithCarriedInputs) {
-                return false;
-            }
-            return freeInvSlots <= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+            return com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy.shouldAbortForFullInventoryAndStorage(
+                    depositActionAvailable, fetchActionAvailable, readyToLaunchWithCarriedInputs, freeInvSlots);
         }
     }
 
-    /**
-     * 可无头测试的纯 Java 收益（ROI）决策策略：对比原地等待（{@code Mode.FULL}）与往返跑路
-     * + 二次开 GUI（{@code Mode.LOAD_ONLY}）的耗时，并处理邻近机器就绪时的立即抢占收取。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy}。 */
     public static final class TravelAwareDispatchPolicy {
-        public static final int INLINE_STAY_MAX_TICKS = 65;
-        public static final int SOLO_INLINE_MAX_TICKS = 80;
-        public static final double ADJACENT_COLLECT_RADIUS = 5.5D;
-        public static final double SPRINT_BLOCKS_PER_TICK = 0.28D;
-        public static final int GUI_REOPEN_OVERHEAD_TICKS = 16;
+        public static final int INLINE_STAY_MAX_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.INLINE_STAY_MAX_TICKS;
+        public static final int SOLO_INLINE_MAX_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.SOLO_INLINE_MAX_TICKS;
+        public static final double ADJACENT_COLLECT_RADIUS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.ADJACENT_COLLECT_RADIUS;
+        public static final double CHAIN_COLLECT_RADIUS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.CHAIN_COLLECT_RADIUS;
+        public static final double SPRINT_BLOCKS_PER_TICK = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.SPRINT_BLOCKS_PER_TICK;
+        public static final int GUI_REOPEN_OVERHEAD_TICKS = com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.GUI_REOPEN_OVERHEAD_TICKS;
 
         private TravelAwareDispatchPolicy() {}
 
         public static int estimateRoundTripWalkTicks(double oneWayBlocks) {
-            if (!Double.isFinite(oneWayBlocks)) return Integer.MAX_VALUE;
-            double walkEachWay = Math.max(0.0D, oneWayBlocks - 2.5D);
-            int walkTicks = (int) Math.ceil((2.0D * walkEachWay) / SPRINT_BLOCKS_PER_TICK);
-            return walkTicks + GUI_REOPEN_OVERHEAD_TICKS;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.estimateRoundTripWalkTicks(oneWayBlocks);
         }
 
-        public static boolean shouldRunAsync(boolean isMultiblock,
-                                             boolean producesHotUnprotected,
-                                             boolean isChancedOutput,
-                                             boolean exceedsSingleLoadCapacity,
-                                             int estimatedDurationTicks,
-                                             boolean hasOtherWork,
+        public static boolean shouldRunAsync(boolean isMultiblock, boolean producesHotUnprotected,
+                                             boolean isChancedOutput, boolean exceedsSingleLoadCapacity,
+                                             int estimatedDurationTicks, boolean hasOtherWork,
                                              double nearestOtherWorkDistBlocks) {
-            if (isMultiblock || producesHotUnprotected || isChancedOutput || exceedsSingleLoadCapacity) {
-                return true;
-            }
-            if (!hasOtherWork) {
-                return estimatedDurationTicks > SOLO_INLINE_MAX_TICKS;
-            }
-            if (estimatedDurationTicks > INLINE_STAY_MAX_TICKS) {
-                return true;
-            }
-            return estimatedDurationTicks > estimateRoundTripWalkTicks(nearestOtherWorkDistBlocks);
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldRunAsync(
+                    isMultiblock, producesHotUnprotected, isChancedOutput, exceedsSingleLoadCapacity,
+                    estimatedDurationTicks, hasOtherWork, nearestOtherWorkDistBlocks);
         }
-
-        public static final double CHAIN_COLLECT_RADIUS = 10.0D;
 
         public static boolean shouldPreemptWithAdjacentCollect(double collectDistBlocks, boolean machineStillWorking) {
-            return !machineStillWorking && collectDistBlocks <= ADJACENT_COLLECT_RADIUS;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(
+                    collectDistBlocks, machineStillWorking);
         }
 
         public static boolean shouldChainReadyCollectBeforePending(boolean isReadyToCollectNow,
                                                                    double collectDistBlocks,
                                                                    double pendingStageDistBlocks) {
-            if (!isReadyToCollectNow || !Double.isFinite(collectDistBlocks)) {
-                return false;
-            }
-            if (collectDistBlocks <= CHAIN_COLLECT_RADIUS) {
-                return true;
-            }
-            return Double.isFinite(pendingStageDistBlocks)
-                    && collectDistBlocks * 2.0D < pendingStageDistBlocks;
+            return com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
+                    isReadyToCollectNow, collectDistBlocks, pendingStageDistBlocks);
         }
     }
 
@@ -6419,33 +6416,15 @@ public final class ProductionJob {
         return run != null && !run.canReleaseStation();
     }
 
-    /**
-     * 当所有主生产工序（包括最终目标物品合成）已 100% 完成，
-     * 仅剩前置预防性通用流体单元（UFC）补充工序（{@code stageIdx <= fluidCellBootstrapStageIndex}）发生尾数停滞时，
-     * 安全收尾结项而不将已造好的主目标任务误判为整体失败（避免阻断后续投影自动放置）。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.BootstrapCompletionPolicy}。 */
     public static final class BootstrapCompletionPolicy {
         private BootstrapCompletionPolicy() {}
 
-        /** 校验失败工序是否仅属于前置预防性 UFC 补充阶段，且其后所有主目标生产阶段均已 100% 完成。 */
         public static boolean canCompleteJobDespiteAuxiliaryBootstrapFailure(int failedStageIdx,
                                                                              int fluidCellBootstrapStageIndex,
                                                                              boolean[] completedStages) {
-            if (fluidCellBootstrapStageIndex < 0 || completedStages == null || completedStages.length == 0) {
-                return false;
-            }
-            if (failedStageIdx < 0 || failedStageIdx > fluidCellBootstrapStageIndex) {
-                return false;
-            }
-            if (fluidCellBootstrapStageIndex >= completedStages.length - 1) {
-                return false;
-            }
-            for (int i = fluidCellBootstrapStageIndex + 1; i < completedStages.length; i++) {
-                if (!completedStages[i]) {
-                    return false;
-                }
-            }
-            return true;
+            return com.gtnhrts.production.scheduling.policy.BootstrapCompletionPolicy
+                    .canCompleteJobDespiteAuxiliaryBootstrapFailure(failedStageIdx, fluidCellBootstrapStageIndex, completedStages);
         }
     }
 
@@ -6515,12 +6494,10 @@ public final class ProductionJob {
         return Math.sqrt(targetPos.distSq(fromPos));
     }
 
-    /**
-     * 可无头测试的纯 Java 非机器工作站实时就近选择器
-     * （适用于 {@code CRAFTING_STATION}、{@code CAULDRON}、{@code WATER_SOURCE}、{@code TIC_*}）。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.StationSelectionPolicy}。 */
     public static final class StationSelectionPolicy {
-        public static final double TIC_CRAFTING_STATION_PREF_MARGIN = 8.0D;
+        public static final double TIC_CRAFTING_STATION_PREF_MARGIN =
+                com.gtnhrts.production.scheduling.policy.StationSelectionPolicy.TIC_CRAFTING_STATION_PREF_MARGIN;
 
         private StationSelectionPolicy() {}
 
@@ -6529,157 +6506,29 @@ public final class ProductionJob {
                                                                   BlockPos3 feet,
                                                                   BlockPos3 openCraftingPos,
                                                                   Set<BlockPos3> occupiedPositions) {
-            if (stage == null) return null;
-            if (stage.recipe.isCraftingRecipe()) {
-                // 1. 若屏幕上已经打开了工作站 GUI，立即就地复用（0 走位、0 重新开窗）。
-                if (openCraftingPos != null
-                        && (occupiedPositions == null || !occupiedPositions.contains(openCraftingPos))) {
-                    if (candidates != null) {
-                        for (WorldStation cand : candidates) {
-                            if (cand != null && cand.type == StationType.CRAFTING_STATION
-                                    && openCraftingPos.equals(cand.pos)
-                                    && cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                                return cand;
-                            }
-                        }
-                    }
-                    if (stage.station != null && openCraftingPos.equals(stage.station.pos)) {
-                        return stage.station;
-                    }
-                }
-                // 2. 纯 2x2 背包手搓配方且当前未打开工作站 -> 保持为 null（0 走位随身合成）
-                if (stage.station == null) {
-                    return null;
-                }
-                // 3. 选取距玩家当前脚下最近的可用工作台，仅当匠魂工作站距最近普通工作台 <= 8m 时优先选匠魂工作站。
-                WorldStation bestAny = null;
-                double bestAnyDist = Double.MAX_VALUE;
-                WorldStation bestTic = null;
-                double bestTicDist = Double.MAX_VALUE;
-                if (candidates != null) {
-                    for (WorldStation cand : candidates) {
-                        if (cand == null || cand.type != StationType.CRAFTING_STATION) continue;
-                        if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
-                        if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                                stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                            continue;
-                        }
-                        if (cand.isWirelessCraftingStation()) return cand;
-                        double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
-                        if (d < bestAnyDist - 1.0E-6D
-                                || (Math.abs(d - bestAnyDist) <= 1.0E-6D
-                                        && cand.isTinkersCraftingStation()
-                                        && (bestAny == null || !bestAny.isTinkersCraftingStation()))) {
-                            bestAny = cand;
-                            bestAnyDist = d;
-                        }
-                        if (cand.isTinkersCraftingStation() && d < bestTicDist - 1.0E-6D) {
-                            bestTic = cand;
-                            bestTicDist = d;
-                        }
-                    }
-                }
-                if (bestTic != null && bestAny != null
-                        && bestTicDist <= bestAnyDist + TIC_CRAFTING_STATION_PREF_MARGIN + 1.0E-6D) {
-                    return bestTic;
-                }
-                if (bestAny != null) {
-                    return bestAny;
-                }
-                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
-            }
-
-            if (stage.station == null) return null;
-            RecipeStep.Kind kind = stage.recipe.kind;
-            // 匠魂冶炼炉控制器的流体状态及自动化产线（ProductionLine）均与各自特定控制器/产线强绑定
-            if (kind == RecipeStep.Kind.TIC_SMELTERY_MELT
-                    || kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY
-                    // A mold supplied by a specific table cannot be moved to a nearer empty table.
-                    || (kind == RecipeStep.Kind.TIC_CASTING_TABLE && !stage.recipe.supplied().isEmpty())
-                    || kind == RecipeStep.Kind.CHISEL
-                    || stage.recipe.isProductionLineRecipe()) {
-                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
-            }
-
-            boolean isCasting = (kind == RecipeStep.Kind.TIC_CASTING_TABLE
-                    || kind == RecipeStep.Kind.TIC_CASTING_BASIN);
-            BlockPos3 reqSmeltery = isCasting ? stage.station.getLinkedSmelteryPos() : null;
-
-            WorldStation best = null;
-            double bestDist = Double.MAX_VALUE;
-            if (candidates != null) {
-                for (WorldStation cand : candidates) {
-                    if (cand == null) continue;
-                    if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
-                    if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
-                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
-                        continue;
-                    }
-                    if (isCasting && !Objects.equals(cand.getLinkedSmelteryPos(), reqSmeltery)) {
-                        continue;
-                    }
-                    double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
-                    if (d < bestDist - 1.0E-6D) {
-                        bestDist = d;
-                        best = cand;
-                    }
-                }
-            }
-            if (best != null) return best;
-            return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
+            return com.gtnhrts.production.scheduling.policy.StationSelectionPolicy
+                    .selectNearestNonMachineStation(candidates, stage, feet, openCraftingPos, occupiedPositions);
         }
 
-        /**
-         * 校验候选并行机器站点 {@code candidate} 在机器类型、电压/炉温/超净间、编程电路、固体输入槽、副产物输出槽位下标
-         * （{@code primaryOutputSlotIndex < getItemOutputSlots()}）及多方块输入/输出仓室上是否完全具备运行 {@code stage} 的物理资格（零 Minecraft 类依赖）。
-         */
         public static boolean canPeerStationExecuteStage(WorldStation candidate, ProductionPlan.PlannedStage stage) {
-            if (candidate == null || stage == null || stage.recipe == null) {
-                return false;
-            }
-            RecipeStep recipe = stage.recipe;
-            if (!candidate.supportsMachine(recipe.machineId, recipe.minTier, recipe.requiredHeat, recipe.requiresCleanroom)) {
-                return false;
-            }
-            if (!candidate.supportsCircuit(recipe.requiredCircuit)) {
-                return false;
-            }
-            if (stage.station != null && !stage.station.setup.equals(candidate.setup)) return false;
-            return StageMetrics.machineSlots(stage).fits(candidate, recipe);
+            return com.gtnhrts.production.scheduling.policy.StationSelectionPolicy
+                    .canPeerStationExecuteStage(candidate, stage);
         }
     }
 
-    /**
-     * 正在合成空单元时，仍需收取制造单元的原料，否则上下游会互相等待。
-     * 固体、前置工序和容器充足的流体可以先收取。所有机器长期空闲时允许解除等待。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy}。 */
     public static final class CollectEligibilityPolicy {
         private CollectEligibilityPolicy() {}
 
-        /** 判断涉液运行态机器当前是否具备前往访问（补料、收取固体或按现有空单元排液）的资格。 */
-        public static boolean canVisitForCollect(boolean needsTopUp,
-                                                 boolean isBootstrapStage,
-                                                 boolean primaryOutputIsFluid,
-                                                 int remainingPrimaryFluidMb,
-                                                 int totalEmptyUfc,
-                                                 int totalEmptyStdCells,
-                                                 boolean isOutputThousandMultiple,
-                                                 boolean ufcBootstrapPending,
+        public static boolean canVisitForCollect(boolean needsTopUp, boolean isBootstrapStage,
+                                                 boolean primaryOutputIsFluid, int remainingPrimaryFluidMb,
+                                                 int totalEmptyUfc, int totalEmptyStdCells,
+                                                 boolean isOutputThousandMultiple, boolean ufcBootstrapPending,
                                                  boolean forceUnblockIdleDeadlock) {
-            if (needsTopUp || isBootstrapStage || !primaryOutputIsFluid || forceUnblockIdleDeadlock) {
-                return true;
-            }
-            long effectiveEmpty = Math.max(0L, totalEmptyUfc)
-                    + (isOutputThousandMultiple ? Math.max(0, totalEmptyStdCells) : 0);
-            if (effectiveEmpty <= 0) {
-                return false;
-            }
-            int cellsNeededToFinish = 1 + (Math.max(1, remainingPrimaryFluidMb) - 1) / 1000;
-            if (effectiveEmpty >= cellsNeededToFinish) {
-                return true;
-            }
-            return !ufcBootstrapPending;
+            return com.gtnhrts.production.scheduling.policy.CollectEligibilityPolicy.canVisitForCollect(
+                    needsTopUp, isBootstrapStage, primaryOutputIsFluid, remainingPrimaryFluidMb,
+                    totalEmptyUfc, totalEmptyStdCells, isOutputThousandMultiple, ufcBootstrapPending,
+                    forceUnblockIdleDeadlock);
         }
     }
 
@@ -7073,45 +6922,22 @@ public final class ProductionJob {
         }
     }
 
-    /**
-     * 为待排液的工序保留空容器，避免取出后立即被存回箱子。
-     * 满桶不可堆叠，只有目标流体可装桶时才允许用少量桶替代流体单元。
-     */
+    /** 转发至独立纯调度策略包 {@link com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy}。 */
     public static final class EmptyDrainContainerPolicy {
-        /** 缺少流体单元而回退使用满桶不可堆叠的铁桶/粘土桶排液时的单次安全数量上限。 */
-        public static final int MAX_SAFE_BUCKET_DRAIN_FALLBACK = 2;
+        public static final int MAX_SAFE_BUCKET_DRAIN_FALLBACK =
+                com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.MAX_SAFE_BUCKET_DRAIN_FALLBACK;
 
         private EmptyDrainContainerPolicy() {}
 
-        /** 计算在保证背包留有周转余量且目标流体确实支持桶装的前提下，单趟允许兜底提取的空铁桶/粘土桶上限。 */
-        public static int computeSafeBucketDrainCap(int remainingCellNeed,
-                                                    int freeMainInvSlots,
-                                                    boolean bucketCanAcceptStageFluid) {
-            if (!bucketCanAcceptStageFluid || remainingCellNeed <= 0) {
-                return 0;
-            }
-            int safeByFreeSlots = Math.max(0, freeMainInvSlots - 3);
-            return Math.min(MAX_SAFE_BUCKET_DRAIN_FALLBACK, Math.min(remainingCellNeed, safeByFreeSlots));
+        public static int computeSafeBucketDrainCap(int remainingCellNeed, int freeMainInvSlots, boolean bucketCanAcceptStageFluid) {
+            return com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.computeSafeBucketDrainCap(
+                    remainingCellNeed, freeMainInvSlots, bucketCanAcceptStageFluid);
         }
 
-        /** 生成与当前及并行涉液工序提取策略严格对称的空排液容器保护键集合，防止刚取出的空单元/空桶被下一 tick 误当杂物卸回箱子。 */
-        public static Set<ItemKey> computeProtectedDrainContainerKeys(boolean hasFluidWork,
-                                                                      ItemKey ufcKey,
-                                                                      boolean allowStandardCells,
-                                                                      boolean allowBuckets) {
-            if (!hasFluidWork) {
-                return Collections.emptySet();
-            }
-            Set<ItemKey> keep = new LinkedHashSet<>(4);
-            keep.add(ufcKey != null ? ufcKey : ItemKey.of("IC2:itemFluidCell", 0, "Universal Fluid Cell"));
-            if (allowStandardCells) {
-                keep.add(ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell"));
-            }
-            if (allowBuckets) {
-                keep.add(ItemKey.of("minecraft:bucket", 0, "Bucket"));
-                keep.add(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket"));
-            }
-            return keep;
+        public static Set<ItemKey> computeProtectedDrainContainerKeys(boolean hasFluidWork, ItemKey ufcKey,
+                                                                      boolean allowStandardCells, boolean allowBuckets) {
+            return com.gtnhrts.production.scheduling.policy.EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(
+                    hasFluidWork, ufcKey, allowStandardCells, allowBuckets);
         }
     }
 }

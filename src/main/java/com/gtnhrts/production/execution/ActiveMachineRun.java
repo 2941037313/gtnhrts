@@ -14,6 +14,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.scheduling.MachineTimingModel;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.EnderIoMachine;
@@ -110,6 +111,8 @@ public final class ActiveMachineRun {
     private long controllerStoppedAt = -1;
     private long firstOutputDue = -1;
     private long steamWaveEnd = -1;
+    private long steamWaveDeadline = -1;
+    private boolean saturatesOutputSlot;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -757,13 +760,20 @@ public final class ActiveMachineRun {
                         + (stalled ? 100 : 1200) * factor));
     }
 
-    /** 蒸汽研磨和压缩用控制器状态等候。绑定外部输入输出的产线仍由各自的收货协议调度。 */
+    /** 蒸汽单方块/多方块（研磨、压缩、锻造锤、合金炉、提取机、蒸汽熔炉）使用确定性节拍与控制器状态等候。 */
     boolean isSteamProcess() {
-        if (boundLine != null || assignedStation == null || stage == null || stage.recipe.producesFluid()) return false;
-        String map = stage.recipe.machineId;
-        if (!"gt.recipe.macerator".equals(map) && !"gt.recipe.compressor".equals(map)) return false;
-        return assignedStation.isBronzeSteam() || assignedStation.isHighPressureSteam()
-                || assignedStation.isSteamMultiblock();
+        if (assignedStation == null || stage == null) return false;
+        return MachineTimingModel.isDeterministicSteamMachine(
+                stage.recipe.machineId,
+                stage.recipe.producesFluid(),
+                boundLine != null,
+                assignedStation.isBronzeSteam(),
+                assignedStation.isHighPressureSteam(),
+                assignedStation.isSteamMultiblock());
+    }
+
+    public boolean willSaturateOutputSlot() {
+        return saturatesOutputSlot;
     }
 
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
@@ -772,14 +782,18 @@ public final class ActiveMachineRun {
         if (!loadedOnce || !isSteamProcess()) return;
         int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
-        int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
-        int batches = fed - collectedOutput / perBatch;
-        if (assignedStation.type == StationType.GT_SINGLEBLOCK) {
-            batches = Math.min(batches, Math.max(1, 64 / perBatch));
-        }
-        int controllers = Math.max(1, controllerCount());
-        long rounds = (Math.max(0L, batches) + controllers - 1) / controllers;
-        steamWaveEnd = now + rounds * WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        int perBatchTicks = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        MachineTimingModel.WaveSchedule schedule = MachineTimingModel.computeSteamWaveSchedule(
+                now,
+                fed,
+                collectedOutput,
+                stage.recipe.primaryOutputCount,
+                assignedStation.type == StationType.GT_SINGLEBLOCK,
+                controllerCount(),
+                perBatchTicks);
+        saturatesOutputSlot = schedule.willSaturateOutputSlot();
+        steamWaveEnd = schedule.waveEndTick();
+        steamWaveDeadline = schedule.activeDeadlineTick();
     }
 
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */
@@ -804,9 +818,11 @@ public final class ActiveMachineRun {
     }
 
     private long outputCheckAt() {
-        // 蒸汽机在连续加工中无需每 5～15 秒重开窗口。停机、同组有机器先停、槽满仍可提前收取。
+        // 蒸汽机在连续加工中无需每 5～15 秒重开窗口；输出槽将满 64 时提前 12 tick 预掏空，末波按停机信号或兜底死线收取。
         if (steamWaveEnd >= 0 && activeControllers > 0 && controllerStoppedAt <= lastVisitTick) {
-            return steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
+            return steamWaveDeadline >= 0
+                    ? steamWaveDeadline
+                    : steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
         }
         return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
     }

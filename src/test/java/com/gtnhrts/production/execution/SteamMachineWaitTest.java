@@ -79,4 +79,26 @@ class SteamMachineWaitTest {
         assertEquals(0, run.estimateRemainingTicks(2248));
         assertTrue(run.prioritizeOutputVisit(2308));
     }
+
+    @Test void steamForgeHammerAvoids15SecondPollingAndPreEmptiesBefore64OutputSlotSaturates() {
+        var recipe = new RecipeStep("gt.recipe.hammer", RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
+                1, -1, 16,
+                List.of(IngredientSpec.consumed(IRON, 3)), List.of(), false,
+                ItemKey.of("test:wrought_ingot"), 2, List.of());
+        var station = WorldStation.gtMachine(new BlockPos3(5, 65, 0), "gt.recipe.hammer",
+                "Bronze Forge Hammer", 1, 102, -1).withExtraTag("gt:steam_bronze");
+        // 128 批 * 2 = 256 个产出 > 64 单槽上限；青铜蒸汽每批耗时 16 * 2 = 32 tick；32 批 (64 个) 耗时 1024 tick
+        var stage = new ProductionPlan.PlannedStage(0, recipe, station, 128, 256,
+                Map.of(IRON, 384), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+
+        assertTrue(run.isSteamProcess());
+        start(run, 0, 100);
+        assertTrue(run.willSaturateOutputSlot());
+        // 15 秒 (300 tick) 时绝不盲目重开 GUI 轮询
+        assertFalse(run.prioritizeOutputVisit(400));
+        // 满 64 格时刻为 100 + 1024 = 1124，提前 12 tick（1112）准时触发预掏空
+        assertFalse(run.prioritizeOutputVisit(1111));
+        assertTrue(run.prioritizeOutputVisit(1112));
+    }
 }
