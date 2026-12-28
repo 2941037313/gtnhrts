@@ -6,6 +6,7 @@ import com.gtnhrts.rts.api.nav.InputOwner;
 import com.gtnhrts.rts.api.ui.UiInputEvent;
 import com.gtnhrts.rts.api.ui.UiInputKind;
 import com.gtnhrts.rts.api.ui.UiInputReply;
+import com.gtnhrts.rts.api.ui.UiResult;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -32,13 +33,13 @@ final class BuildConfirmationTickTest {
         assertTrue(f.shell.dialogs().isConfirmed(dialog));
         assertEquals(0, f.bus.calls, "Enter resolves the dialog; page-owned actions submit after tick");
 
-        f.shell.tick(11L);
+        assertTrue(f.shell.tick(11L), "confirmed delete submits and reports visible change");
         assertEquals(1, f.bus.calls);
         assertEquals("build.blueprint", f.bus.last.name());
         assertEquals(Map.of("action", "delete", "blueprintId", "bp-1"), f.bus.last.args());
         assertEquals(dialog, f.bus.lastAttrs.get("confirmToken"));
         assertEquals("", f.page.lastConfirmationId());
-        f.shell.tick(12L);
+        assertFalse(f.shell.tick(12L), "no repeated change after the one-shot confirmation was consumed");
         assertEquals(1, f.bus.calls, "the one-shot confirmation is consumed only once");
     }
 
@@ -55,16 +56,33 @@ final class BuildConfirmationTickTest {
         assertTrue(f.shell.dialogs().isCancelled(first));
         assertTrue(f.page.actions().hasPendingConfirmation("build.blueprint:delete:bp-2"),
                 "input layer must not consume or submit on the page's behalf");
-        f.shell.tick(21L);
+        assertTrue(f.shell.tick(21L), "cancel cleanup reports visible change to clear the pending confirmation");
         assertEquals(0, f.bus.calls);
         assertEquals(0, f.page.actions().pendingConfirmationCount());
         assertEquals("", f.page.lastConfirmationId());
-        f.shell.tick(22L);
+        assertFalse(f.shell.tick(22L));
         assertEquals(0, f.bus.calls);
         f.page.activate("build:blueprint-action:delete:bp-2");
         String second = f.page.lastConfirmationId();
         assertFalse(second.isEmpty());
         assertNotEquals(first, second, "after cancellation a fresh delete request can open a new dialog");
         assertTrue(f.shell.dialogs().isOpen(second));
+    }
+
+    @Test
+    void completedBuildCommandRefreshedByTickReportsChangedAndFailure() {
+        BlueprintLibraryTest.Fx f = new BlueprintLibraryTest.Fx(BlueprintLibraryTest::sampleData);
+        f.scene(1280, 720);
+        UiResult pending = f.page.actions().blueprintSelect("bp-1");
+        assertTrue(pending.pending());
+        assertTrue(f.page.actions().pendingCount() > 0);
+        f.bridge.acceptResult(new UiResult(pending.requestId(), false, "RTS-UI-001", "rts.ui.build.test.denied",
+                false, null, Map.of()));
+        assertTrue(f.bridge.tick(5L).isEmpty());
+        assertTrue(f.shell.tick(5L), "a result observed by refresh must request a redraw");
+        assertEquals("RTS-UI-001", f.page.actions().failureCode());
+        assertEquals("rts.ui.build.test.denied", f.page.actions().failureMessageKey());
+        assertEquals(0, f.page.actions().pendingCount());
+        assertFalse(f.shell.tick(6L), "an unchanged refreshed snapshot does not fake changed");
     }
 }

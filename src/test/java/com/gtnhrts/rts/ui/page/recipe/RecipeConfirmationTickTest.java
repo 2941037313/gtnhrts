@@ -110,7 +110,7 @@ final class RecipeConfirmationTickTest {
         assertTrue(fx.shell.dialogs().isConfirmed(dialog));
         assertEquals(0, fx.bus.calls, "the input layer marks confirmation only");
 
-        fx.shell.tick(31L);
+        assertTrue(fx.shell.tick(31L), "confirmed order submission reports visible change");
         assertEquals(1, fx.bus.calls);
         assertEquals(RecipeActions.ORDER, fx.bus.last.name());
         assertEquals("recipe.order", fx.bus.last.name());
@@ -119,7 +119,7 @@ final class RecipeConfirmationTickTest {
         assertEquals(dialog, fx.bus.lastAttrs.get("confirmToken"));
         assertEquals(CommandOrigin.PLAYER_UI, fx.bus.last.origin());
         assertFalse(fx.recipe.actions.awaitingOrderConfirmation());
-        fx.shell.tick(32L);
+        assertFalse(fx.shell.tick(32L), "the one-shot order is not reported as changed again");
         assertEquals(1, fx.bus.calls, "the confirmed order is consumed exactly once");
     }
 
@@ -133,10 +133,10 @@ final class RecipeConfirmationTickTest {
         UiInputReply escape = fx.runtime.onInput(keyDown(1, '\u001b'));
         assertTrue(escape.handled());
         assertTrue(fx.shell.dialogs().isCancelled(dialog));
-        fx.shell.tick(41L);
+        assertTrue(fx.shell.tick(41L), "cancel cleanup reports visible change to clear pending order");
         assertEquals(0, fx.bus.calls);
         assertFalse(fx.recipe.actions.awaitingOrderConfirmation());
-        fx.shell.tick(42L);
+        assertFalse(fx.shell.tick(42L));
         assertEquals(0, fx.bus.calls);
     }
 
@@ -151,11 +151,11 @@ final class RecipeConfirmationTickTest {
         };
         fx.recipe.page.selectTab(RecipeTabs.SEARCH);
         fx.recipe.searchView.applyDraft("iron", 0L, fx.recipe.state);
-        fx.shell.tick(3L);
+        assertFalse(fx.shell.tick(3L));
         assertEquals(List.of(), queries, "still within the 4-tick debounce window");
-        fx.shell.tick(4L);
+        assertTrue(fx.shell.tick(4L), "debounced search query reports page-local change");
         assertEquals(List.of("iron"), queries, "the host tick issues one search when due");
-        fx.shell.tick(5L);
+        assertFalse(fx.shell.tick(5L));
         assertEquals(List.of("iron"), queries, "later ticks do not reissue the same query");
     }
 }
