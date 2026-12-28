@@ -6,12 +6,69 @@ import com.gtnhrts.rts.api.diag.DiagnosticSink;
 import com.gtnhrts.rts.api.migrate.*;
 import com.gtnhrts.rts.automation.migrate.QueueImporter;
 import com.gtnhrts.rts.core.migrate.legacy.LegacyQueueCodec;
+import com.gtnhrts.rts.core.migrate.*;
+import com.gtnhrts.rts.core.scope.*;
+import com.gtnhrts.rts.core.store.*;
+import java.time.*;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class LegacyQueueImportTest {
+    @Test void realP143FrameworkDryRunApplyRollbackUsesOnlyImportContextPut(@TempDir Path dir) throws Exception {
+        Path source = dir.resolve("legacy");
+        Files.createDirectories(source);
+        Path old = source.resolve("queue.json");
+        Files.writeString(old, "[{\"id\":\"q1\",\"target\":\"test:iron\",\"count\":4,\"state\":\"RUNNING\",\"confirmedDone\":2}]");
+        byte[] before = Files.readAllBytes(old);
+        DiagnosticSink sink = new DiagnosticSink() { public void emit(com.gtnhrts.rts.api.diag.DiagnosticEvent e) { } };
+        KindRegistry kinds = new KindRegistry();
+        kinds.register(new KindSpec("migrate-legacy", Set.of(com.gtnhrts.rts.api.data.ScopeKind.SOLO,
+                com.gtnhrts.rts.api.data.ScopeKind.MULTIPLAYER, com.gtnhrts.rts.api.data.ScopeKind.PLAYER,
+                com.gtnhrts.rts.api.data.ScopeKind.GLOBAL), false, FailurePolicy.QUARANTINE, "migrate", false,
+                8L * 1024L * 1024L, 1));
+        DataStoreImpl store = new DataStoreImpl(DataRoot.of(dir.resolve("game")), kinds, new NioStoreFileOps(),
+                Clock.fixed(Instant.parse("2026-12-28T13:00:00Z"), ZoneOffset.UTC), sink, "p144-it");
+        ImportRegistry registry = new ImportRegistry();
+        assertTrue(registry.register(new QueueImporter()));
+        BackupStore backups = new BackupStore(dir.resolve("backups"), new NioStoreFileOps());
+        ImportFramework framework = new ImportFramework(new NioStoreFileOps(), store, registry, backups, sink,
+                Clock.fixed(Instant.parse("2026-12-28T13:00:00Z"), ZoneOffset.UTC));
+        ScopeId target = ScopeId.solo("World");
+        framework.registerScope(target);
+        framework.discover(source);
+        EnumMap<ImportKind, ImportKindPolicy> policies = new EnumMap<>(ImportKind.class);
+        policies.put(ImportKind.QUEUE, ImportKindPolicy.IMPORT);
+        ImportDecision dry = new ImportDecision("p144-real", ImportMode.DRY_RUN, policies, ConflictPolicy.SKIP,
+                ScopeKey.of(target).value(), null, false);
+        ImportReport dryReport = framework.dryRun("p144-real", dry);
+        assertTrue(dryReport.applyAllowed(), dryReport.diagnostics().toString());
+        assertEquals(1, dryReport.records().get(ImportKind.QUEUE));
+        assertEquals(1, dryReport.accepted().get(ImportKind.QUEUE));
+        DataKey key = new DataKey(target, DataKey.NO_DIMENSION, "migrate-legacy", "queue-0-1");
+        assertTrue(store.handle(key, new LegacyQueueCodec.ManifestCodec()).currentChecksum().isEmpty(), "dry-run writes nothing");
+        ImportDecision apply = new ImportDecision("p144-real", ImportMode.APPLY, policies, ConflictPolicy.SKIP,
+                ScopeKey.of(target).value(), dryReport.dryRunDigest(), true);
+        ImportReport applied = framework.apply(apply);
+        assertTrue(applied.applyAllowed());
+        LegacyQueueCodec.Manifest manifest = store.handle(key, new LegacyQueueCodec.ManifestCodec()).load().orElseThrow();
+        assertTrue(manifest.lines().get(0).contains("WAITING_MANUAL"));
+        assertTrue(manifest.lines().get(0).contains("running=false"));
+        assertEquals(1, manifest.lines().size());
+        assertArrayEquals(before, Files.readAllBytes(old));
+        ImportReport rolled = framework.rollback("p144-real");
+        assertTrue(rolled.applyAllowed());
+        assertTrue(store.handle(key, new LegacyQueueCodec.ManifestCodec()).load().isEmpty(), "rollback removes only new key");
+        assertArrayEquals(before, Files.readAllBytes(old));
+        framework.discover(source);
+        ImportReport dryAgain = framework.dryRun("p144-again", new ImportDecision("p144-again", ImportMode.DRY_RUN,
+                policies, ConflictPolicy.SKIP, ScopeKey.of(target).value(), null, false));
+        ImportDecision applyAgain = new ImportDecision("p144-again", ImportMode.APPLY, policies, ConflictPolicy.SKIP,
+                ScopeKey.of(target).value(), dryAgain.dryRunDigest(), true);
+        assertTrue(framework.apply(applyAgain).applyAllowed(), "repeat after rollback is idempotent");
+        assertTrue(store.handle(key, new LegacyQueueCodec.ManifestCodec()).load().isPresent());
+    }
     @Test void runningBecomesWaitingManualUnknownRejectedAndDryRunWritesNothing(@TempDir Path dir) throws Exception {
         Path source = dir.resolve("queue.json");
         Files.writeString(source, "[{\"id\":\"q1\",\"target\":\"test:iron\",\"title\":\"Iron\",\"count\":4,\"state\":\"RUNNING\",\"confirmedDone\":2,\"orderIndex\":0},{\"id\":\"q2\",\"target\":\"unknown:item\",\"count\":1}]");
