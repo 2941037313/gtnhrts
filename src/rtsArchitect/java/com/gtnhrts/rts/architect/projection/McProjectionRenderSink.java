@@ -4,6 +4,7 @@ import com.gtnhrts.rts.api.blueprint.Face;
 import com.gtnhrts.rts.api.diag.*;
 import java.util.*;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.entity.RenderManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GLContext;
 
@@ -36,7 +37,8 @@ public final class McProjectionRenderSink implements ProjectionRenderSink {
                 | GL11.GL_CURRENT_BIT);
         GL11.glPushMatrix();
         try {
-            GL11.glTranslated(-camera.eye().x(), -camera.eye().y(), -camera.eye().z());
+            // The floored eye is for coarse culling only. Match the interpolated entity render origin.
+            GL11.glTranslated(-RenderManager.renderPosX, -RenderManager.renderPosY, -RenderManager.renderPosZ);
             GL11.glDisable(GL11.GL_TEXTURE_2D);
             GL11.glDisable(GL11.GL_LIGHTING);
             GL11.glDisable(GL11.GL_CULL_FACE);

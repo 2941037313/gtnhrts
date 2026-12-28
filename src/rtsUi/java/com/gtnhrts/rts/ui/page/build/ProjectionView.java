@@ -3,7 +3,10 @@ package com.gtnhrts.rts.ui.page.build;
 import com.gtnhrts.rts.api.ui.Rect;
 import com.gtnhrts.rts.ui.core.theme.ThemeKeys;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
+import com.gtnhrts.rts.ui.kit.hit.HitRegion;
+import com.gtnhrts.rts.ui.kit.text.TextAlign;
 import com.gtnhrts.rts.ui.kit.text.TextMeasurer;
+import com.gtnhrts.rts.ui.kit.text.TextStyle;
 import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
 import java.util.ArrayList;
 import java.util.List;
@@ -95,6 +98,41 @@ public final class ProjectionView {
                 BlueprintLibraryView.drawKey(canvas, area, y, reason, theme, text, scale, ThemeKeys.TEXT_MUTED);
             }
             y += 8.0d;
+        }
+    }
+    /** A preview lists total block or structural slot counts, not an inventory balance or a work order. */
+    static void renderPreview(Canvas2D canvas, Rect area, List<Projection> projections, ThemeStyle theme,
+            TextMeasurer text, List<HitRegion> hits, int scroll, boolean readOnly) {
+        double scale = Math.max(.5, theme.metric(ThemeKeys.FONT_SCALE));
+        if (projections.isEmpty()) {
+            canvas.drawText("rts.ui.build.preview.empty", area,
+                    TextStyle.of(scale, theme.argb(ThemeKeys.TEXT_MUTED), false, TextAlign.CENTER));
+            return;
+        }
+        Projection preview = projections.get(0);
+        double width = Math.floor(area.w() / 2);
+        int index = 0;
+        for (String action : List.of("rotate", "stop")) {
+            Rect cell = new Rect(area.x() + index++ * width, area.y(), width - 4, 24);
+            canvas.fillRoundRect(cell, theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
+            canvas.drawText("rts.ui.build.preview." + action, cell, TextStyle.of(scale,
+                    theme.argb(readOnly ? ThemeKeys.TEXT_MUTED : ThemeKeys.ACCENT), false, TextAlign.CENTER));
+            if (!readOnly) hits.add(new HitRegion("build:preview:" + action + ":" + preview.projectionId(), cell, area, 2, true));
+        }
+        double y = area.y() + 28, pitch = Math.max(14, text.lineHeight(scale) + 3);
+        BlueprintLibraryView.drawKey(canvas, area, y, preview.labelKey(), theme, text, scale, ThemeKeys.TEXT);
+        for (String line : preview.reasonKeys()) {
+            y += pitch;
+            BlueprintLibraryView.drawKey(canvas, area, y, line, theme, text, scale, ThemeKeys.TEXT_MUTED);
+        }
+        y += pitch;
+        int rows = Math.max(0, (int) ((area.y() + area.h() - y) / pitch));
+        int start = Math.min(scroll, Math.max(0, preview.materials().size() - rows));
+        for (int i = start; i < Math.min(start + rows, preview.materials().size()); i++) {
+            Material material = preview.materials().get(i);
+            BlueprintLibraryView.drawKey(canvas, area, y, material.materialKey() + " × " + material.required(),
+                    theme, text, scale, ThemeKeys.TEXT);
+            y += pitch;
         }
     }
     static void requireId(String value, String name) {

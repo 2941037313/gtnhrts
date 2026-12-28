@@ -51,7 +51,8 @@ public final class TasksListView {
         c.drawText(label, new Rect(r.x() + 2, r.y(), r.w() - 4, r.h()),
                 TextStyle.of(t.metric(FONT_SCALE), t.argb(selected ? ACCENT : TEXT_MUTED), false, TextAlign.CENTER));
     }
-    static void render(Canvas2D c, Rect area, TasksPage.TasksData data, TasksViewState state, ThemeStyle t, List<HitRegion> out) {
+    static void render(Canvas2D c, Rect area, TasksPage.TasksData data, TasksViewState state, ThemeStyle t, List<HitRegion> out,
+            boolean recipeShortcuts) {
         List<TaskView> tasks = filtered(data, state);
         boolean history = history(state), issues = "ISSUES".equals(state.filter("status"));
         String heading = history ? "allHistory" : issues ? "issues" : "queue";
@@ -72,11 +73,14 @@ public final class TasksListView {
                 double width = area.w() / keys.length;
                 Rect cell = new Rect(area.x() + i * width, area.y() + area.h() - 24, width - 3, 23);
                 c.fillRoundRect(cell, t.argb(BG_PANEL_ALT), 5);
-                button(c, t, cell, "rts.ui.tasks." + keys[i], false);
+                boolean linked = recipeShortcuts && !history && i < 2;
+                button(c, t, cell, "rts.ui.tasks." + keys[i], linked);
+                if (linked) out.add(new HitRegion("tasks:" + keys[i], cell, area, 2, true));
             }
         }
         if (tasks.isEmpty()) {
-            empty(c, t, body, history ? "rts.ui.tasks.empty.history" : "rts.ui.tasks.empty.noTasks", !issues && !history);
+            empty(c, t, body, history ? "rts.ui.tasks.empty.history" : "rts.ui.tasks.empty.noTasks", !issues && !history,
+                    recipeShortcuts ? out : null);
             return;
         }
         int count = visibleRows(body, t), first = Math.min(state.taskScroll(), Math.max(0, tasks.size() - count));
@@ -97,7 +101,7 @@ public final class TasksListView {
         button(c, t, all, "rts.ui.tasks.allHistory", true);
         out.add(new HitRegion("tasks:filter:HISTORY", all, area, 2, true));
         Rect body = new Rect(area.x(), area.y() + 28, area.w(), Math.max(0, area.h() - 28));
-        if (past.isEmpty()) empty(c, t, body, "rts.ui.tasks.empty.history", false);
+        if (past.isEmpty()) empty(c, t, body, "rts.ui.tasks.empty.history", false, null);
         for (int i = 0; i < Math.min(past.size(), visibleRows(body, t)); i++) {
             row(c, t, body, i, past.get(past.size() - i - 1), false, out);
         }
@@ -107,7 +111,7 @@ public final class TasksListView {
         c.drawText("rts.ui.tasks." + key + "  " + count, new Rect(a.x() + 24, a.y(), a.w() - reserved - 26, 23),
                 TextStyle.of(t.metric(FONT_SCALE), t.argb(TEXT), false, TextAlign.LEFT));
     }
-    private static void empty(Canvas2D c, ThemeStyle t, Rect r, String label, boolean choose) {
+    private static void empty(Canvas2D c, ThemeStyle t, Rect r, String label, boolean choose, List<HitRegion> shortcuts) {
         double middle = r.y() + r.h() / 2;
         if (r.h() >= 80) c.drawIcon(choose ? "QUEUE_ADD" : "CLOCK", new Rect(r.x() + r.w() / 2 - 11, middle - 38, 22, 22), t.argb(TEXT_MUTED));
         button(c, t, new Rect(r.x(), middle - 12, r.w(), 22), label, false);
@@ -115,7 +119,8 @@ public final class TasksListView {
             double width = Math.min(150, r.w());
             Rect cell = new Rect(r.x() + (r.w() - width) / 2, middle + 14, width, 23);
             c.fillRoundRect(cell, t.argb(BG_PANEL_ALT), 5);
-            button(c, t, cell, "rts.ui.tasks.choose", false);
+            button(c, t, cell, "rts.ui.tasks.choose", shortcuts != null);
+            if (shortcuts != null) shortcuts.add(new HitRegion("tasks:patterns", cell, r, 2, true));
         }
     }
     private static void row(Canvas2D c, ThemeStyle t, Rect area, int index, TaskView task, boolean selected, List<HitRegion> out) {

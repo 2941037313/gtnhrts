@@ -67,10 +67,11 @@ public final class McUiHost implements UiHost {
     }
     @Override public synchronized boolean isScreenOpen() { return screenOpen; }
     @Override public synchronized void capturePointer(boolean on) {
+        // Page switches and modal changes release logical drags. Vanilla's ungrab also
+        // warps the OS cursor to the center; only Minecraft should change world focus.
         pointer.capture(on);
-        try { Minecraft mc = Minecraft.getMinecraft(); if (mc != null && mc.mouseHelper != null) { if (on) mc.mouseHelper.grabMouseCursor(); else mc.mouseHelper.ungrabMouseCursor(); } }
-        catch (RuntimeException failure) { inputError("pointerCapture"); }
     }
+    boolean modalOpen() { return services.runtime().layers().topInteractive().isPresent(); }
     @Override public synchronized void setTextInput(boolean on, int x, int y, int w, int h) {
         textFocus = on; textX = x; textY = y; textWidth = Math.max(0, w); textHeight = Math.max(0, h); requestRender();
     }
@@ -114,8 +115,7 @@ public final class McUiHost implements UiHost {
         if (!screenOpen) return;
         screenOpen = false; textFocus = false; pointer.resetTransient(); ime.reset(); throttle.invalidate();
         tick = 0L; lastRevision = -1L;
-        try { Minecraft mc = Minecraft.getMinecraft(); if (mc != null && mc.mouseHelper != null) mc.mouseHelper.ungrabMouseCursor(); }
-        catch (RuntimeException | LinkageError ignored) { }
+        services.runtime().inputRouter().onScreenClosed();
         try { services.runtime().flush(); } catch (RuntimeException failure) { sceneError("flushFailed"); }
     }
     public synchronized void onFocusLost() { try { routeInput(input.focusLost()); } catch (RuntimeException failure) { inputError("focusLost"); } pointer.resetTransient(); ime.reset(); textFocus = false; }
@@ -127,7 +127,8 @@ public final class McUiHost implements UiHost {
             boolean dirty = throttle.beginFrame(Math.max(0L, tick));
             if (dirty) {
                 try {
-                    DrawList built = scene.buildScene(new HostSceneBuilder.RenderFrame(current, services.theme(), services.text(), services.runtime().revisionNumber()));
+                    DrawList built = scene.buildScene(new HostSceneBuilder.RenderFrame(current, services.theme(), services.text(),
+                            services.runtime().revisionNumber(), screen == null ? null : screen.bounds().window()));
                     if (built != null) { lastFrame = built; sceneErrorReported = false; }
                     else sceneError("sceneNull");
                 } catch (RuntimeException failure) { sceneError("sceneBuildFailed"); }

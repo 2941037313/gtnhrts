@@ -35,6 +35,11 @@ public final class TasksPage implements CommanderPage {
     @FunctionalInterface public interface TasksReadOnlySource { TasksData read(); }
     public static final TasksReadOnlySource EMPTY_SOURCE = TasksData::empty;
     private final TasksReadOnlySource source;
+    private Runnable openPatterns, openSearch;
+    public void recipeShortcuts(Runnable patterns, Runnable search) {
+        openPatterns = Objects.requireNonNull(patterns);
+        openSearch = Objects.requireNonNull(search);
+    }
     private final boolean locateAvailable;
     private CommanderPageContext context;
     private TasksViewState state = TasksViewState.restore("");
@@ -122,7 +127,7 @@ public final class TasksPage implements CommanderPage {
             canvas.fillRoundRect(layout.primary(), theme.argb(ThemeKeys.BG_PANEL), 8);
             Rect inner = inset(layout.primary(), 8);
             switch (state.tab()) {
-                case TASKS -> TasksListView.render(canvas, inner, data, state, theme, out);
+                case TASKS -> TasksListView.render(canvas, inner, data, state, theme, out, openPatterns != null);
                 case QUEUE -> {
                     TasksQueueView.render(canvas, inner, data, state, theme, text);
                     addPrimaryRegions(out, inner, data, theme);
@@ -214,6 +219,8 @@ public final class TasksPage implements CommanderPage {
     public void activate(String regionId) {
         if (regionId == null || context == null || actions == null || stateReadOnly) return;
         if (regionId.equals("tasks:back")) { closeDetail(); return; }
+        if (regionId.equals("tasks:patterns") && openPatterns != null) { openPatterns.run(); return; }
+        if (regionId.equals("tasks:quick") && openSearch != null) { openSearch.run(); return; }
         if (regionId.startsWith("tasks:filter:")) {
             state.setTab(TasksTabs.TASKS);
             state.selectTask("");

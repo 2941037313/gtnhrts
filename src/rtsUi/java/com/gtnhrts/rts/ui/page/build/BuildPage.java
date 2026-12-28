@@ -33,7 +33,10 @@ public final class BuildPage implements CommanderPage {
         public static BuildData empty() { return new BuildData(List.of(), List.of(), List.of(), List.of(),
                 MmGuideView.Guide.absent()); }
     }
-    @FunctionalInterface public interface BuildSource { BuildData read(); }
+    @FunctionalInterface public interface BuildSource {
+        BuildData read();
+        default boolean previewEnabled() { return false; }
+    }
     public static final BuildSource EMPTY_SOURCE = BuildData::empty;
     private final BuildSource source;
     private final boolean blueprintCommands;
@@ -45,6 +48,7 @@ public final class BuildPage implements CommanderPage {
     private List<HitRegion> regions = List.of();
     private String lastConfirmationId = "", renderFailureCode = "";
     private boolean stateReadOnly;
+    private int materialScroll;
 
     public BuildPage() { this(EMPTY_SOURCE); }
     public BuildPage(BuildSource source) { this(source, true); }
@@ -65,7 +69,7 @@ public final class BuildPage implements CommanderPage {
         stateReadOnly = state.corrupted();
         actions = new BuildActions(this, context);
         input = new BuildInputConsumer(this);
-        lastConfirmationId = ""; renderFailureCode = ""; regions = List.of();
+        lastConfirmationId = ""; renderFailureCode = ""; regions = List.of(); materialScroll = 0;
     }
     @Override public void dispose() {
         if (input != null) input.reset();
@@ -136,13 +140,18 @@ public final class BuildPage implements CommanderPage {
                         detail = below(detail, 24);
                     }
                     BlueprintDetailView.render(canvas, detail, BlueprintLibraryView.selected(data.blueprints(), state),
-                            theme, frame.text(), hits, blueprintCommands && !stateReadOnly);
+                            theme, frame.text(), hits, blueprintCommands && !stateReadOnly, source.previewEnabled() && !stateReadOnly);
                 }
             }
             case PROJECTION -> {
-                Rect body = tools(canvas, primary, theme, "start", "ae", "multiblock", "rotate", "clearProjection");
-                if (data.projections().isEmpty()) empty(canvas, body, theme, "PROJECTION", "projection");
-                else ProjectionView.render(canvas, body, data.projections(), state, theme, frame.text());
+                if (source.previewEnabled()) {
+                    ProjectionView.renderPreview(canvas, primary, data.projections(), theme, frame.text(), hits,
+                            materialScroll, stateReadOnly);
+                } else {
+                    Rect body = tools(canvas, primary, theme, "start", "ae", "multiblock", "rotate", "clearProjection");
+                    if (data.projections().isEmpty()) empty(canvas, body, theme, "PROJECTION", "projection");
+                    else ProjectionView.render(canvas, body, data.projections(), state, theme, frame.text());
+                }
             }
             case DEMOLITION -> {
                 Rect body = tools(canvas, primary, theme, "startDemo", "target", "break", "clearDemo");
@@ -229,6 +238,12 @@ public final class BuildPage implements CommanderPage {
         return changed;
     }
     public void scrollBy(int delta) {
+        if (!stateReadOnly && state.tab() == BuildTabs.PROJECTION && source.previewEnabled()) {
+            var projections = currentData().projections();
+            if (!projections.isEmpty()) materialScroll = Math.max(0,
+                    Math.min(projections.get(0).materials().size() - 1, materialScroll + delta));
+            return;
+        }
         if (stateReadOnly || state.tab() != BuildTabs.BLUEPRINTS) return;
         state.scrollBy(delta); persistState();
     }
@@ -258,6 +273,26 @@ public final class BuildPage implements CommanderPage {
             state.selectBlueprint(regionId.substring("build:blueprint-row:".length()));
             if (layout != null && !layout.wide()) state.setDetailLayer(true);
             persistState(); return;
+        }
+        if (source.previewEnabled() && regionId.startsWith("build:preview:")) {
+            BuildData data = currentData();
+            if (state.tab() == BuildTabs.BLUEPRINTS) {
+                var selected = BlueprintLibraryView.selected(data.blueprints(), state);
+                if (selected == null || selected.empty() || !regionId.equals("build:preview:start:" + selected.blueprintId())) return;
+                var result = actions.projectStart(selected.blueprintId(), "", "crosshair");
+                if (result != null && result.ok() && !result.pending()) {
+                    materialScroll = 0;
+                    state.setTab(BuildTabs.PROJECTION);
+                    state.setDetailLayer(false);
+                    persistState();
+                }
+            } else if (state.tab() == BuildTabs.PROJECTION && !data.projections().isEmpty()) {
+                var active = data.projections().get(0);
+                if (regionId.equals("build:preview:stop:" + active.projectionId())) actions.projectStop(active.projectionId());
+                if (regionId.equals("build:preview:rotate:" + active.projectionId()))
+                    actions.projectStart(active.blueprintId(), active.projectionId(), "rotate");
+            }
+            return;
         }
         if (blueprintCommands && regionId.startsWith("build:blueprint-action:")) {
             String rest = regionId.substring("build:blueprint-action:".length());

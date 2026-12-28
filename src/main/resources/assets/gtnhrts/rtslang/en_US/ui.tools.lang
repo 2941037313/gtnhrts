@@ -1,0 +1,16 @@
+rts.ui.tools.world=Nearby block map
+rts.ui.tools.exploration=Exposed ores
+rts.ui.tools.refresh=Rescan
+rts.ui.tools.origin=Player
+rts.ui.tools.map=North up · Radius 5 · Click to cycle
+rts.ui.tools.partial=Partial scan; planning disabled
+rts.ui.tools.noOre=No recognized exposed ore
+rts.ui.tools.empty=No exposed blocks found
+rts.ui.tools.target=Target
+rts.ui.tools.plan=Preview approach
+rts.ui.tools.preview=Preview only. No movement or mining.
+rts.ui.tools.stand=Stand / steps
+rts.ui.tools.noPath=No route planned
+rts.ui.tools.failed=Cannot read the world. Try rescanning.
+rts.ui.tools.changed=Target changed. Select again.
+rts.ui.tools.unavailable=Route planner unavailable

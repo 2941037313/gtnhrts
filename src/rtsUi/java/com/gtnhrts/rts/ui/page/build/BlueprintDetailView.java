@@ -24,10 +24,10 @@ public final class BlueprintDetailView {
     private BlueprintDetailView() { }
     public static void render(Canvas2D canvas, Rect area, BlueprintLibraryView.Entry entry, BuildViewState state,
             ThemeStyle theme, TextMeasurer text) {
-        render(canvas, area, entry, theme, text, new ArrayList<>(), true);
+        render(canvas, area, entry, theme, text, new ArrayList<>(), true, false);
     }
     static void render(Canvas2D canvas, Rect area, BlueprintLibraryView.Entry entry, ThemeStyle theme, TextMeasurer text,
-            List<HitRegion> hits, boolean commands) {
+            List<HitRegion> hits, boolean commands, boolean preview) {
         if (area.w() <= 0.0d || area.h() <= 0.0d) return;
         double scale = Math.max(0.5d, theme.metric(ThemeKeys.FONT_SCALE));
         if (entry == null) {
@@ -37,7 +37,8 @@ public final class BlueprintDetailView {
         }
         List<String> lines = new ArrayList<>(List.of(entry.titleKey(), BlueprintLibraryView.dimensions(entry)));
         if (!entry.tags().isEmpty()) lines.add(String.join(" · ", entry.tags().stream().sorted().toList()));
-        if (commands) {
+        if (preview && !entry.empty()) lines.add("rts.ui.build.preview.anchorHint");
+        if (commands || preview) {
             lines.add("rts.ui.build.blueprint.anchors " + entry.anchors());
             lines.add("rts.ui.build.blueprint.roles " + entry.roles());
         }
@@ -51,6 +52,13 @@ public final class BlueprintDetailView {
             y += h;
         }
         for (ActionButton button : buttons(area, entry, theme)) {
+            if (preview && !entry.empty() && button.action().equals("select")) {
+                canvas.fillRoundRect(button.bounds(), theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
+                canvas.drawText("rts.ui.build.preview.start", button.bounds(),
+                        TextStyle.of(scale, theme.argb(ThemeKeys.ACCENT), false, TextAlign.CENTER));
+                hits.add(new HitRegion("build:preview:start:" + entry.blueprintId(), button.bounds(), area, 2, true));
+                continue;
+            }
             boolean enabled = commands && button.enabled();
             canvas.fillRoundRect(button.bounds(), theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
             String key = commands ? button.labelKey() : "rts.ui.build.tool." + button.action();

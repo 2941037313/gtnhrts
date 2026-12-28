@@ -1,0 +1,16 @@
+rts.ui.tools.world=附近方块地图
+rts.ui.tools.exploration=探索外露矿石
+rts.ui.tools.refresh=重新查询
+rts.ui.tools.origin=玩家
+rts.ui.tools.map=上北，半径 5 格 · 点格切换目标
+rts.ui.tools.partial=部分方块未知，暂不能规划
+rts.ui.tools.noOre=未发现可识别的外露矿石
+rts.ui.tools.empty=未发现外露方块
+rts.ui.tools.target=目标
+rts.ui.tools.plan=预览接近路线
+rts.ui.tools.preview=只读预览，不会移动或挖掘
+rts.ui.tools.stand=站位 / 步数
+rts.ui.tools.noPath=未能规划路线
+rts.ui.tools.failed=无法读取当前世界，请稍后重新查询
+rts.ui.tools.changed=目标已变化，请重新选择
+rts.ui.tools.unavailable=导航规划不可用

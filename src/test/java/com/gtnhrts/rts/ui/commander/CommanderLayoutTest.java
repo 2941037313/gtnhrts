@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.gtnhrts.rts.api.ui.PageId;
 import com.gtnhrts.rts.api.ui.Rect;
+import com.gtnhrts.rts.ui.host.ContainerBounds;
+import com.gtnhrts.rts.ui.host.HostViewport;
 import com.gtnhrts.rts.ui.kit.canvas.Canvas2D;
 import com.gtnhrts.rts.ui.kit.layout.Viewport;
 import java.util.ArrayList;
@@ -44,6 +46,24 @@ final class CommanderLayoutTest {
                 assertTrue(l.tabs().size() >= 1 && l.tabs().size() <= 3); assertEquals(3, l.pagerCount()); assertEquals(2, l.pagerIndex());
                 for (CommanderLayout.Tab t : l.tabs()) inside(t.bounds(), s[0], s[1]); assertTrue(l.tabs().get(l.tabs().size() - 1).page().equals(new PageId("rts.demo.e7")));
             } else { assertEquals(8, l.tabs().size()); assertEquals(1, l.pagerCount()); }
+        }
+    }
+    @Test
+    void nativeContainerAndVirtualWindowAgreeAtEveryScale() {
+        for (int[] screen : new int[][]{{854, 480, 2}, {1280, 720, 3}, {1920, 1080, 4}, {2560, 1440, 2}, {3840, 2160, 6}}) {
+            int scale = screen[2], width = (screen[0] + scale - 1) / scale, height = (screen[1] + scale - 1) / scale;
+            var viewport = Viewport.of(screen[0], screen[1], scale, HostViewport.commanderDpr(screen[0], screen[1], scale));
+            var dock = ContainerBounds.fit(viewport, width, height, true);
+            assertEquals(width, 2 * dock.left() + dock.width());
+            assertEquals(height, 2 * dock.top() + dock.height());
+            assertEquals(24, dock.top());
+            assertTrue(dock.left() >= 44);
+            var layout = CommanderLayout.compute(viewport, pages(6), new PageId("home"), 0, 1, false, dock.window());
+            assertEquals(dock.window().x(), layout.window().x());
+            assertEquals(dock.window().h(), layout.window().h(), .001);
+            assertEquals(dock.width(), layout.window().w() * width / viewport.uiWidth(), .001);
+            assertTrue(layout.content().w() > 480);
+            assertTrue(ContainerBounds.fit(viewport, width, height, false).width() >= dock.width());
         }
     }
     @Test

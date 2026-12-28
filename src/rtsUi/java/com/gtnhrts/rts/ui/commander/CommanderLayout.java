@@ -23,13 +23,20 @@ public final class CommanderLayout {
         return compute(viewport, pages, current, requestedPager, fontScale, false);
     }
     static Layout compute(Viewport viewport, List<CommanderPage> pages, PageId current, int requestedPager, double fontScale, boolean expanded) {
+        return compute(viewport, pages, current, requestedPager, fontScale, expanded, null);
+    }
+    static Layout compute(Viewport viewport, List<CommanderPage> pages, PageId current, int requestedPager,
+            double fontScale, boolean expanded, Rect window) {
         Objects.requireNonNull(viewport); Objects.requireNonNull(pages);
         double w = Breakpoints.clampWidth(viewport.uiWidth()), h = Breakpoints.clampHeight(viewport.uiHeight());
         double scale = Double.isFinite(fontScale) && fontScale > 0.0d ? Math.min(2.0d, Math.max(0.75d, fontScale)) : 1.0d;
         // 0.2.0.5 CommanderFrame: symmetric window, equal top/bottom strips and a vertical tool shelf.
         double margin = h < 340 ? 8 : 16;
-        double width = Math.min(1180, w - 2 * margin), height = h - 2 * margin;
-        double x = Math.floor((w - width) / 2), bar = height < 340 ? 28 : height < 510 ? 36 : height < 650 ? 42 : 46;
+        double width = window == null ? Math.min(1180, w - 2 * margin) : window.w();
+        double height = window == null ? h - 2 * margin : window.h();
+        double x = window == null ? Math.floor((w - width) / 2) : window.x();
+        if (window != null) margin = window.y();
+        double bar = height < 340 ? 28 : height < 510 ? 36 : height < 650 ? 42 : 46;
         double rail = expanded ? Math.min(132, width / 4) : width >= 740 ? 54 : width >= 470 ? 44 : 34;
         Rect header = new Rect(x, margin, width, bar);
         Rect footer = new Rect(x, margin + height - bar, width, bar);
@@ -43,7 +50,7 @@ public final class CommanderLayout {
         List<CommanderPage> visible = paged ? NarrowWindowPager.visiblePage(pages, pager) : pages;
         List<PageId> destinations = new ArrayList<>();
         if (shelf) {
-            for (String id : List.of("home", "inventory", "patterns", "tree", "storage", ToolsPage.ID.value())) {
+            for (String id : List.of("home", "rts.ui.inventory", "rts.recipe.patterns", "rts.recipe.tree", "storage", ToolsPage.ID.value())) {
                 destinations.add(new PageId(id));
             }
         }
@@ -56,7 +63,7 @@ public final class CommanderLayout {
         for (int i = 0; i < destinations.size(); i++) {
             PageId id = destinations.get(i);
             var page = visible.stream().filter(p -> p.page().equals(id)).findFirst().orElse(null);
-            String label = page == null ? "rts.ui.commander." + id.value() : page.titleKey();
+            String label = page == null ? "rts.ui.commander." + id.value().substring(id.value().lastIndexOf('.') + 1) : page.titleKey();
             tabs.add(new Tab(page == null ? -1 : pages.indexOf(page), id, label,
                     new Rect(x + inset, strip.y() + arrow + pitch * i, rail - 2 * inset, pitch)));
         }

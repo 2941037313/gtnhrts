@@ -44,6 +44,10 @@ public final class RecipePage implements CommanderPage {
     }
 
     public RecipePage(RecipeSearchView.SearchPort search) {
+        this(search, null);
+    }
+
+    public RecipePage(RecipeSearchView.SearchPort search, RecipeBrowser browser) {
         this(new RecipeViewState(), new RecipeActions(command -> null, new RecipeActions.ConfirmSink() {
             @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) {
                 throw new IllegalStateException("no host confirm sink");
@@ -53,7 +57,7 @@ public final class RecipePage implements CommanderPage {
             }
         }), new RecipeTreeView(() -> null), new RecipeSearchView(search),
                 new RecipePreviewView(plan -> null), new RecipeFavoritesView(() -> null));
-        terminal = new RecipeTerminal();
+        terminal = new RecipeTerminal(browser);
         inputConsumer.terminal(terminal);
         selectTab(RecipeTabs.SEARCH);
     }
@@ -148,6 +152,7 @@ public final class RecipePage implements CommanderPage {
 
     public boolean tick(long now) {
         boolean issued = inputConsumer.tick(now);
+        if (terminal != null) issued |= terminal.tick();
         if (actions.awaitingOrderConfirmation()) {
             RecipeActions.Outcome outcome = actions.takeOrderConfirmation(state);
             if (outcome.submitted()) return true;
@@ -161,6 +166,7 @@ public final class RecipePage implements CommanderPage {
 
     public void selectTab(RecipeTabs tab) {
         if (terminal != null && tab != RecipeTabs.SEARCH) return;
+        if (terminal != null) terminal.open(PAGE);
         state.setTab(tab);
         if (state.activeTab() == RecipeTabs.SEARCH) {
             long now = tick.getAsLong();
@@ -177,12 +183,35 @@ public final class RecipePage implements CommanderPage {
         return inputConsumer;
     }
 
+    public CommanderPage patternsPage() { return entry(RecipeTerminal.PATTERNS, "rts.ui.recipe.tab.patterns", 31); }
+    public CommanderPage treePage() { return entry(RecipeTerminal.TREE, "rts.ui.recipe.tab.tree", 32); }
+
+    // Share selection, search draft and debounce with the main page. Only that page owns disposal.
+    private CommanderPage entry(PageId id, String title, int order) {
+        Objects.requireNonNull(terminal, "recipe terminal");
+        return new CommanderPage() {
+            @Override public PageId page() { return id; }
+            @Override public String titleKey() { return title; }
+            @Override public int order() { return order; }
+            @Override public void attach(CommanderPageContext context) { }
+            @Override public RecipeInputConsumer input() { return inputConsumer; }
+            @Override public boolean tick(long now) { return RecipePage.this.tick(now); }
+            @Override public void render(Canvas2D canvas, PageFrame frame) { renderTerminal(canvas, frame, id); }
+        };
+    }
+
+    private void renderTerminal(Canvas2D canvas, PageFrame frame, PageId id) {
+        if (context != null) terminal.session(context.snapshot().session());
+        terminal.open(id);
+        terminal.render(canvas, frame, searchView);
+    }
+
     @Override
     public void render(Canvas2D canvas, PageFrame frame) {
         Objects.requireNonNull(canvas, "canvas");
         Objects.requireNonNull(frame, "frame");
         if (terminal != null) {
-            terminal.render(canvas, frame, searchView);
+            renderTerminal(canvas, frame, PAGE);
             return;
         }
         refresh();

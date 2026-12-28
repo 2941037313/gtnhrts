@@ -154,7 +154,7 @@ tasks.register<Test>("r2Test") {
     useJUnitPlatform()
     filter {
         includeTestsMatching("com.gtnhrts.rts.*")
-        includeTestsMatching("com.gtnhrts.forge.ui.RegistrationTest")
+        includeTestsMatching("com.gtnhrts.forge.ui.*")
     }
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(17)

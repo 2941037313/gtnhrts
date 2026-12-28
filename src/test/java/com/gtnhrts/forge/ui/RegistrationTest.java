@@ -100,8 +100,17 @@ final class RegistrationTest {
         };
         shell.attach(new HostServices(ui, bridge, theme, metrics, e -> {}), ui.state());
         assertTrue(shell.offerScreenEntry(new UiInputEvent(UiInputKind.KEY_DOWN, 48, 'b', 0, 0, -1, 0, 0, false, "")));
-        assertEquals(List.of("home", "tasks", "recipe", "storage", "build", "settings", "rts.ui.tools"),
+        assertEquals(List.of("home", "tasks", "recipe", "storage", "build", "settings", "rts.ui.inventory",
+                        "rts.ui.tools", "rts.recipe.patterns", "rts.recipe.tree"),
                 shell.registry().visiblePages().stream().map(p -> p.page().value()).toList());
+        var viewport = Viewport.of(1920, 1080, 3, .5);
+        var dock = ContainerBounds.fit(viewport, 640, 360, true);
+        for (String route : List.of("rts.ui.inventory", "rts.recipe.patterns", "rts.recipe.tree", "rts.ui.tools", "home")) {
+            assertFalse(shell.buildScene(new HostSceneBuilder.RenderFrame(viewport, theme, metrics, ui.revisionNumber(), dock.window())).isEmpty());
+            click(shell, ui, "tab:" + route);
+            assertEquals(route, shell.navigation().current().value());
+            assertFalse(ui.inputRouter().pointerCaptured());
+        }
         for (var page : shell.registry().visiblePages()) {
             shell.navigation().open(page.page());
             assertEquals(page.page(), shell.navigation().current());
@@ -123,6 +132,11 @@ final class RegistrationTest {
         var tasks = (TasksPage) shell.registry().find(TasksPage.PAGE).orElseThrow();
         assertEquals(1, tasks.currentData().tasks().size());
         var taskId = tasks.currentData().tasks().get(0).id();
+        shell.navigation().open(CommanderNavigation.HOME);
+        shell.buildScene(new HostSceneBuilder.RenderFrame(viewport, theme, metrics, ui.revisionNumber(), dock.window()));
+        click(shell, ui, "task:" + taskId.canonical());
+        assertEquals(TasksPage.PAGE, shell.navigation().current());
+        assertEquals(taskId.canonical(), tasks.viewState().selectedTaskId());
         var args = Map.of("taskId", taskId.canonical());
         assertFalse(bus.execute(new RtsCommand(new CommandId(UUID.randomUUID()), "task.cancel", args,
                 CommandOrigin.PLAYER_UI, "ui")).accepted());
@@ -136,6 +150,10 @@ final class RegistrationTest {
         assertTrue(shell.dialogs().confirm(tasks.lastConfirmationId()));
         assertTrue(shell.tick(1));
         assertEquals(TaskState.CANCELLED, automation.find(taskId).orElseThrow().state());
+        shell.navigation().open(CommanderNavigation.HOME);
+        shell.buildScene(new HostSceneBuilder.RenderFrame(viewport, theme, metrics, ui.revisionNumber(), dock.window()));
+        click(shell, ui, "past:" + taskId.canonical());
+        assertEquals("HISTORY", tasks.viewState().filter("status"));
         assertTrue(shell.commandBar().submitText("stop"));
         assertEquals(ControlOwner.STOPPED, services.require(PlayerControl.class).owner());
         automation.deactivate();
@@ -143,5 +161,13 @@ final class RegistrationTest {
         shell.dispose();
         registry.stopAll();
         assertTrue(services.find(TaskService.class).isEmpty());
+    }
+
+    private static void click(CommanderShell shell, UiRuntime ui, String id) {
+        var rect = shell.lastHits().regions().stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow().bounds();
+        for (var kind : List.of(UiInputKind.MOUSE_DOWN, UiInputKind.MOUSE_UP)) {
+            assertTrue(ui.onInput(new UiInputEvent(kind, 0, '\0', (int) (rect.x() + rect.w() / 2),
+                    (int) (rect.y() + rect.h() / 2), 0, 0, 0, false, "")).handled(), id);
+        }
     }
 }

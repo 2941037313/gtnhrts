@@ -29,9 +29,9 @@ public final class CommanderTabStrip {
             boolean over = k.target(tab.pageIndex() < 0 ? null : "tab:" + key, r, tab.titleKey());
             String icon = switch (key) {
                 case "home" -> "HOME";
-                case "inventory" -> "STORAGE";
-                case "patterns" -> "PATTERN";
-                case "tree" -> "TREE";
+                case "rts.ui.inventory" -> "STORAGE";
+                case "rts.recipe.patterns" -> "PATTERN";
+                case "rts.recipe.tree" -> "TREE";
                 case "storage" -> "WORKAREA";
                 case "rts.ui.tools" -> "TOOLBOX";
                 case "tasks" -> "TASK";

@@ -45,7 +45,7 @@ final class SettingsBrowser implements InputConsumer {
     private record Row(String label, String value, String color) {}
     private final SettingsPage page;
     private int tab, railFirst, first, railCount, capacity, rowCount;
-    private Rect rail, search, clear, list, themeButton;
+    private Rect rail, search, clear, list, themeButton, neiButton;
     private double pitch;
     private String query = "";
     private boolean focused;
@@ -53,7 +53,7 @@ final class SettingsBrowser implements InputConsumer {
     SettingsBrowser(SettingsPage page) { this.page = page; }
     static List<String> tabs() { return TABS; }
     int activeTab() { return tab; }
-    void reset() { focused = false; query = ""; first = railFirst = tab = 0; rail = search = clear = list = themeButton = null; }
+    void reset() { focused = false; query = ""; first = railFirst = tab = 0; rail = search = clear = list = themeButton = neiButton = null; }
     void select(int index) {
         tab = clamp(index, TABS.size() - 1);
         railFirst = Math.min(tab, Math.max(railFirst, tab + 1 - Math.max(1, railCount)));
@@ -104,7 +104,7 @@ final class SettingsBrowser implements InputConsumer {
                 .toLowerCase(Locale.ROOT).contains(filter);
     }
     void render(Canvas2D c, PageFrame f) {
-        themeButton = null;
+        themeButton = neiButton = null;
         Rect b = f.bounds();
         if (b.w() < 120 || b.h() < 90) { rail = search = clear = list = null; return; }
         double rw = Math.min(148, Math.floor(b.w() * .26));
@@ -152,6 +152,10 @@ final class SettingsBrowser implements InputConsumer {
                 };
                 c.strokeRoundRect(value, f.theme().argb(ACCENT), 1, 5);
                 label(c, f, value, KEY + "palette." + palette, ACCENT, TextAlign.CENTER);
+            } else if (page.hasNei() && row.label().equals(ORIGINAL + "nei_sidebars")) {
+                neiButton = value;
+                c.strokeRoundRect(value, f.theme().argb(ACCENT), 1, 5);
+                label(c, f, value, KEY + (page.neiVisible() ? "status.ENABLED" : "status.DISABLED"), ACCENT, TextAlign.CENTER);
             } else label(c, f, value, row.value(), row.color(), TextAlign.CENTER);
             c.fillRect(new Rect(x + 4, top + pitch - 1, width - 11, 1), f.theme().argb(BORDER));
         }
@@ -201,6 +205,7 @@ final class SettingsBrowser implements InputConsumer {
         if (e.kind() == UiInputKind.MOUSE_DOWN && e.button() == 0) {
             focused = inside(search, e);
             if (inside(themeButton, e)) { page.cycleTheme(); return true; }
+            if (inside(neiButton, e)) { page.toggleNei(); return true; }
             if (inside(clear, e)) { query = ""; first = 0; }
             else if (inside(rail, e)) {
                 double offset = e.mouseY() - rail.y() - 6;

@@ -14,7 +14,11 @@ import java.util.ServiceLoader;
 
 /** P108 scene seam. No scene implementation is shipped by P107; discovery is unique or unavailable. */
 public interface HostSceneBuilder {
-    record RenderFrame(Viewport viewport, ThemeStyle theme, TextMeasurer text, long snapshotRevision) {
+    record RenderFrame(Viewport viewport, ThemeStyle theme, TextMeasurer text, long snapshotRevision,
+            com.gtnhrts.rts.api.ui.Rect window) {
+        public RenderFrame(Viewport viewport, ThemeStyle theme, TextMeasurer text, long snapshotRevision) {
+            this(viewport, theme, text, snapshotRevision, null);
+        }
         public RenderFrame { Objects.requireNonNull(viewport); Objects.requireNonNull(theme); Objects.requireNonNull(text); if (snapshotRevision < 0) throw new IllegalArgumentException("snapshotRevision must be >= 0"); }
     }
     void attach(HostServices services, UiState state);

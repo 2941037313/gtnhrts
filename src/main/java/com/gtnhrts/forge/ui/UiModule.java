@@ -7,7 +7,6 @@ import com.gtnhrts.rts.api.module.*;
 import com.gtnhrts.rts.api.nav.ControlOwner;
 import com.gtnhrts.rts.api.nav.PlayerControl;
 import com.gtnhrts.rts.api.ui.*;
-import com.gtnhrts.rts.architect.blueprint.library.BlueprintLibraryService;
 import com.gtnhrts.rts.autocore.search.*;
 import com.gtnhrts.rts.automation.AutomationRuntime;
 import com.gtnhrts.rts.automation.search.MinecraftRegistrySearchSource;
@@ -26,7 +25,6 @@ import com.gtnhrts.rts.ui.core.runtime.UiRuntimeConfig;
 import com.gtnhrts.rts.ui.core.theme.DefaultThemes;
 import com.gtnhrts.rts.ui.host.*;
 import com.gtnhrts.rts.ui.kit.theme.ThemeStyle;
-import com.gtnhrts.rts.ui.page.build.BlueprintLibraryView;
 import com.gtnhrts.rts.ui.page.build.BuildPage;
 import com.gtnhrts.rts.ui.page.build.BuildTabs;
 import com.gtnhrts.rts.ui.page.recipe.*;
@@ -34,7 +32,6 @@ import com.gtnhrts.rts.ui.page.settings.*;
 import com.gtnhrts.rts.ui.page.storage.*;
 import com.gtnhrts.rts.ui.page.tasks.TasksPage;
 import cpw.mods.fml.client.registry.ClientRegistry;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -46,7 +43,7 @@ import org.lwjgl.input.Keyboard;
 /** Register during discovery, attach after Minecraft's font and the module status table are ready. */
 @RtsModuleType(id = "ui", version = UiModule.VERSION, defaultEnabled = true, requires = {"core"})
 public final class UiModule implements RtsModule {
-    public static final String VERSION = "0.2.0.3";
+    public static final String VERSION = "0.2.0.4";
     private static final SessionView MENU = new SessionView("global", 0, false, new UUID(0, 0), "", false, 0);
     private RtsContext context;
     private UiRuntime runtime;
@@ -56,7 +53,7 @@ public final class UiModule implements RtsModule {
     private KeyBinding commander, build, pause;
     private SearchIndexRuntime search;
     private boolean indexed;
-    private BuildPage.BuildData library = BuildPage.BuildData.empty();
+    private BlueprintUiBridge library;
 
     @Override public ModuleDescriptor descriptor() {
         return new ModuleDescriptor(new ModuleId("ui"), VERSION, ModuleSide.CLIENT, false, true,
@@ -76,14 +73,20 @@ public final class UiModule implements RtsModule {
         var text = services.require(TextService.class);
         runtime = new UiRuntime(UiRuntimeConfig.standard(), MENU, null, diagnostics);
         var commands = new HostCommandBridge(runtime, services.require(CommandBus.class), diagnostics,
-                Set.of("rts2.stop", "rts2.status", "rts2.survey", "task.pause", "task.resume", "task.cancel"));
+                Set.of("rts2.stop", "rts2.status", "rts2.survey", "task.pause", "task.resume", "task.cancel", "build.project"));
         var host = new HostServices(runtime, commands, ThemeStyle.of(DefaultThemes.commander(true)),
                 new McTextMeasurer(font), diagnostics, label -> translate(text, label));
         if (!(HostSceneBuilder.loadUnique(UiModule.class.getClassLoader(), diagnostics) instanceof CommanderShell provider)) {
             throw new IllegalStateException("Expected a unique Commander scene");
         }
         shell = provider;
-        registerPages(shell, modules, this::search, () -> library);
+        library = new BlueprintUiBridge(services);
+        registerPages(shell, modules, this::search, library);
+        if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+            shell.neiToggle(NeiDock::toggle);
+            shell.registry().find(SettingsPage.PAGE).map(SettingsPage.class::cast).orElseThrow()
+                    .neiControls(NeiDock::visible, NeiDock::toggle);
+        }
         backend = new McUiBackend(host, shell, font, diagnostics);
         if (!backend.available()) throw new IllegalStateException("Commander backend unavailable");
         shell.registry().find(RecipePage.PAGE).map(RecipePage.class::cast).orElseThrow().selectTab(RecipeTabs.SEARCH);
@@ -132,13 +135,21 @@ public final class UiModule implements RtsModule {
                 new ModuleListView(modules.descriptors(), modules.statuses(), id -> services.find(TaskService.class)
                         .map(s -> !s.list(TaskFilter.all()).isEmpty()).orElse(false), Set.of()),
                 new DiagnosticsExportView(new Redactor()));
-        var recipes = new RecipePage(search);
+        var recipes = new RecipePage(search, new RecipeUiBridge());
+        var patterns = recipes.patternsPage();
+        tasks.recipeShortcuts(() -> shell.navigation().open(patterns.page()), () -> {
+            recipes.selectTab(RecipeTabs.SEARCH);
+            shell.navigation().open(RecipePage.PAGE);
+        });
         var build = new BuildPage(library, false);
         shell.shortcuts(() -> recipes.selectTab(RecipeTabs.SEARCH), () -> build.activate("build:tab:" + BuildTabs.BLUEPRINTS.id),
-                () -> { tasks.closeDetail(); tasks.activate("tasks:filter:"); },
-                () -> services.find(TaskService.class).map(s -> (int) s.list(TaskFilter.all()).stream()
-                        .filter(task -> !task.state().isTerminal()).count()).orElse(0));
-        for (CommanderPage page : List.of(tasks, recipes, new StoragePage(catalog), build, settings, new ToolsPage())) {
+                (history, id) -> {
+                    tasks.closeDetail();
+                    tasks.activate(history ? "tasks:filter:HISTORY" : "tasks:filter:");
+                    if (!id.isEmpty()) { tasks.activate("tasks:row:" + id); tasks.openSelected(); }
+                }, () -> services.find(TaskService.class).map(s -> s.list(TaskFilter.all())).orElse(List.of()));
+        for (CommanderPage page : List.of(tasks, recipes, patterns, recipes.treePage(),
+                new InventoryPage(new InventoryUiBridge()), new StoragePage(catalog), build, settings, ToolsUiBridge.create(modules))) {
             if (!shell.register(page)) throw new IllegalStateException("Duplicate page " + page.page().value());
         }
         for (String verb : List.of("status", "stop", "survey")) {
@@ -176,26 +187,8 @@ public final class UiModule implements RtsModule {
         runtime.updateSession(new SessionView(session.worldKey(), session.dimension(), session.inWorld(),
                 session.playerId(), session.playerName(), auto, session.sessionGeneration()));
         if (!indexed) indexRegistries();
-        try {
-            library = context.services().find(BlueprintLibraryService.class).map(UiModule::readLibrary)
-                    .orElseGet(BuildPage.BuildData::empty);
-        } catch (RuntimeException unreadable) {
-            library = BuildPage.BuildData.empty();
-        }
+        library.refresh();
         backend.host().openScreen(shell.navigation().current());
-    }
-
-    private static BuildPage.BuildData readLibrary(BlueprintLibraryService service) {
-        var entries = new ArrayList<BlueprintLibraryView.Entry>();
-        for (var asset : service.view().activeAssets()) {
-            var meta = asset.meta();
-            var result = service.readCurrent(meta.assetId());
-            var size = result.ok() ? result.value().size() : null;
-            entries.add(new BlueprintLibraryView.Entry(meta.assetId(), meta.name().isBlank() ? meta.assetId() : meta.name(),
-                    size == null ? 0 : size.x(), size == null ? 0 : size.y(), size == null ? 0 : size.z(),
-                    size == null ? 0 : 1, 0, result.messageKey(), result.ok(), Set.copyOf(meta.tags())));
-        }
-        return new BuildPage.BuildData(entries, List.of(), List.of(), List.of(), null);
     }
 
     private void indexRegistries() {
@@ -231,7 +224,7 @@ public final class UiModule implements RtsModule {
         if (bootstrap == null) return;
         backend.host().closeScreen();
         runtime.updateSession(MENU);
-        library = BuildPage.BuildData.empty();
+        library.reset();
         shell.dialogs().closeAll();
         shell.entry().remember(CommanderNavigation.HOME);
     }

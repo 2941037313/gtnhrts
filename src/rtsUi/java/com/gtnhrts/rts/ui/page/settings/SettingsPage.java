@@ -18,6 +18,15 @@ public final class SettingsPage implements CommanderPage {
     private final ConfigEditorModel config; private final ModuleListView modules; private final DiagnosticsExportView export;
     private CommanderPageContext context; private String lastFeedbackKey = "";
     private final SettingsBrowser browser = new SettingsBrowser(this);
+    private Runnable toggleNei;
+    private java.util.function.BooleanSupplier neiVisible;
+    public void neiControls(java.util.function.BooleanSupplier visible, Runnable toggle) {
+        neiVisible = Objects.requireNonNull(visible);
+        toggleNei = Objects.requireNonNull(toggle);
+    }
+    boolean hasNei() { return toggleNei != null; }
+    boolean neiVisible() { return hasNei() && neiVisible.getAsBoolean(); }
+    void toggleNei() { if (hasNei()) toggleNei.run(); }
     public SettingsPage(ConfigEditorModel config, ModuleListView modules, DiagnosticsExportView export) {
         this.config = Objects.requireNonNull(config); this.modules = Objects.requireNonNull(modules); this.export = Objects.requireNonNull(export);
     }

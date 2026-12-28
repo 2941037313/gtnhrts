@@ -118,6 +118,30 @@ final class HostTickHotfixTest {
     }
 
     @Test
+    void pageSwitchReleasesOnlyLogicalCaptureAndKeepsTheSameHitUnderThePointer() {
+        Fixture fx = new Fixture();
+        CommanderShell shell = new CommanderShell();
+        shell.register(new CountingPage("tasks"));
+        McUiHost host = new McUiBackend(fx.services, shell, font(), fx.events::add).host();
+        host.updateViewport(1280, 720, 2, .5);
+        var frame = new HostSceneBuilder.RenderFrame(host.viewport().viewport(), fx.theme, TEXT, fx.runtime.revisionNumber());
+        shell.buildScene(frame);
+        Rect tab = shell.lastHits().regions().stream().filter(r -> r.id().equals("tab:tasks")).findFirst().orElseThrow().bounds();
+        double x = tab.x() + 8, y = tab.y() + 8;
+        host.routeInput(host.input().mouseMove(x, y, 0));
+        host.capturePointer(true);
+        host.routeInput(host.input().mouseDown(x, y, 0, 0));
+        var release = host.routeInput(host.input().mouseUp(x, y, 0, 0));
+        assertTrue(release.releasePointer());
+        assertFalse(host.pointer().captured());
+        assertEquals("tasks", shell.navigation().current().value());
+        shell.buildScene(frame);
+        assertEquals("tab:tasks", shell.hitRegionAt(x, y).orElseThrow());
+        assertEquals("tab:tasks", shell.hoverRegion());
+        assertTrue(net.minecraft.client.gui.inventory.GuiContainer.class.isAssignableFrom(com.gtnhrts.rts.ui.host.McUiScreen.class));
+    }
+
+    @Test
     void backendTickDrivesRealCommandBridgeIncomingAcceptanceAndClientTickTimeout() {
         Fixture fx = new Fixture();
         Scene scene = new Scene();

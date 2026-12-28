@@ -31,7 +31,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.IntSupplier;
+import com.gtnhrts.rts.api.core.TaskView;
+import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /**
  * Unique P107 HostSceneBuilder provider. It holds only per-instance state and exposes no global
@@ -52,14 +55,17 @@ public final class CommanderShell implements HostSceneBuilder {
     private String hoverRegion = "", pressedRegion = "";
     private double pointerX = -1, pointerY = -1;
     private boolean expandedRail;
-    private Runnable focusSearch = () -> {}, showLibrary = () -> {}, showTasks = () -> {};
-    private IntSupplier activeTasks = () -> 0;
+    private Runnable focusSearch = () -> {}, showLibrary = () -> {}, toggleNei;
+    private BiConsumer<Boolean, String> showTasks = (history, id) -> {};
+    private Supplier<List<TaskView>> tasks = List::of;
     private int taskCount;
-    public void shortcuts(Runnable search, Runnable library, Runnable allTasks, IntSupplier tasks) {
+    public void neiToggle(Runnable toggle) { toggleNei = toggle; }
+    public void shortcuts(Runnable search, Runnable library, BiConsumer<Boolean, String> allTasks, Supplier<List<TaskView>> tasks) {
         focusSearch = Objects.requireNonNull(search);
         showLibrary = Objects.requireNonNull(library);
         showTasks = Objects.requireNonNull(allTasks);
-        activeTasks = Objects.requireNonNull(tasks);
+        this.tasks = Objects.requireNonNull(tasks);
+        registry.find(CommanderNavigation.HOME).map(HomePage.class::cast).orElseThrow().source(tasks);
     }
     public CommanderShell() { }
     public CommanderPageRegistry registry() { return registry; }
@@ -139,6 +145,11 @@ public final class CommanderShell implements HostSceneBuilder {
     }
     public synchronized UiInputReply handlePageInput(InputOwner owner, UiInputEvent event, Object context) {
         if (!attached || event == null) return world();
+        if (event.kind() == UiInputKind.FOCUS_LOST) {
+            hoverRegion = pressedRegion = "";
+            pointerX = pointerY = -1;
+            rememberCommandDraft();
+        }
         if (commandBar != null && commandBar.focused() && commandBar.handleEvent(event)) {
             if (!commandBar.focused()) releaseCommandLayer();
             return new UiInputReply(true, owner, true, true, false, false, false);
@@ -181,7 +192,9 @@ public final class CommanderShell implements HostSceneBuilder {
     }
     private void activateRegion(String region) {
         if (!region.equals("commandBar")) rememberCommandDraft();
+        if (registry.find(navigation.current()).orElse(null) instanceof ShelfPage page && page.activate(region)) return;
         switch (region) {
+            case "nei" -> { if (toggleNei != null) toggleNei.run(); return; }
             case "menu" -> { expandedRail = !expandedRail; return; }
             case "back" -> { navigation.back(); return; }
             case "forward" -> { navigation.forward(); return; }
@@ -192,14 +205,19 @@ public final class CommanderShell implements HostSceneBuilder {
             }
             case "survey" -> {
                 if (CommanderNavigation.HOME.equals(navigation.current()) && commandBar.submitShortcut("survey")) {
-                    showTasks.run();
+                    showTasks.accept(false, "");
                     navigation.open(new PageId("tasks"));
                 }
                 return;
             }
-            case "allTasks" -> { showTasks.run(); navigation.open(new PageId("tasks")); return; }
+            case "allTasks" -> { showTasks.accept(false, ""); navigation.open(new PageId("tasks")); return; }
             case "search" -> { focusSearch.run(); navigation.open(new PageId("recipe")); return; }
             case "blueprints" -> { showLibrary.run(); navigation.open(new PageId("build")); return; }
+        }
+        if (region.startsWith("task:") || region.startsWith("past:")) {
+            showTasks.accept(region.startsWith("past:"), region.substring(5));
+            navigation.open(new PageId("tasks"));
+            return;
         }
         if (region.startsWith("tab:")) {
             PageId target = new PageId(region.substring(4));
@@ -284,7 +302,7 @@ public final class CommanderShell implements HostSceneBuilder {
             Optional<CommanderPage> page = registry.find(current);
             boolean changed = page.isPresent() && page.get().tick(Math.max(0L, clientTick));
             if (clientTick % 10 == 0) {
-                int count = activeTasks.getAsInt();
+                int count = (int) tasks.get().stream().filter(task -> !task.state().isTerminal()).count();
                 changed |= count != taskCount;
                 taskCount = count;
             }
@@ -304,7 +322,7 @@ public final class CommanderShell implements HostSceneBuilder {
         try {
             Viewport viewport = frame.viewport(); double fontScale = frame.theme().metric(ThemeKeys.FONT_SCALE);
             java.util.List<CommanderPage> pages = registry.visiblePages(); PageId current = navigation.current(); if (current == null) current = CommanderNavigation.HOME;
-            CommanderLayout.Layout layout = CommanderLayout.compute(viewport, pages, current, view.pagerIndex(), fontScale, expandedRail);
+            CommanderLayout.Layout layout = CommanderLayout.compute(viewport, pages, current, view.pagerIndex(), fontScale, expandedRail, frame.window());
             lastLayout = layout;
             view.metrics(viewport.uiWidth(), viewport.uiHeight(), layout.mode()); view.pagerIndex(layout.pagerIndex()); view.current(current); entry.remember(current);
             Canvas2D canvas = new Canvas2D(viewport.uiWidth(), viewport.uiHeight());
@@ -313,7 +331,7 @@ public final class CommanderShell implements HostSceneBuilder {
             canvas.fillRoundRect(layout.window(), k.ink(ThemeKeys.BG_SCREEN), 12);
             canvas.strokeRoundRect(layout.window(), k.ink(ThemeKeys.BORDER), 1, 12);
             CommanderHeader.render(k, layout.header(), navigation.canBack(), navigation.canForward(),
-                    registry.contains(new PageId("recipe")), registry.contains(new PageId("settings")));
+                    registry.contains(new PageId("recipe")), registry.contains(new PageId("settings")), toggleNei != null);
             CommanderTabStrip.render(k, layout, current);
             Optional<CommanderPage> selected = registry.find(current); CommanderPage.PageFrame pf = new CommanderPage.PageFrame(layout.content(), frame.theme(), frame.text(), runtime.revisionNumber());
             if (selected.isPresent()) {
