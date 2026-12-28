@@ -327,6 +327,52 @@ class AStarPathFinderTest {
         assertTrue(recovery.snapshot(241).isEmpty());
     }
 
+    @Test void slippedStairReplansFromActualFeetThroughTheOtherLanding() {
+        var feet = new BlockPos3(6, 66, 90);
+        var next = new BlockPos3(7, 68, 90);
+        var world = new MockWorld(65) {
+            @Override public boolean isLoaded(int x, int z) { return x >= 5 && x <= 8 && z >= 88 && z <= 92; }
+        };
+        world.fill(7, 66, 89, 7, 66, 91, Cell.SOLID);
+        world.set(7, 67, 90, Cell.SOLID);
+        var goal = new Goals.VisibleStand(new BlockPos3(8, 68, 90), java.util.Set.of(next));
+        var route = new AStarPathFinder(feet, goal, world).calculate(500, 800).orElseThrow();
+        var from = route.positions.get(route.length() - 2);
+        assertEquals(67, from.y);
+        var recovery = new PathRecovery();
+        recovery.rememberFailedWalk(feet, from, next, 10);
+        var costs = recovery.snapshot(11);
+        long target = AStarPathFinder.packNodeKey(7, 68, 90);
+        assertTrue(costs.get(AStarPathFinder.packNodeKey(6, 66, 90)).containsKey(target));
+        assertEquals(Double.POSITIVE_INFINITY, costs.get(AStarPathFinder.packNodeKey(from.x, from.y, from.z)).get(target));
+        var retry = new AStarPathFinder(feet, goal, world).calculate(500, 800, costs).orElseThrow();
+        assertEquals(next, retry.dest());
+        assertNotEquals(from, retry.positions.get(retry.length() - 2));
+        for (int i = 1; i < retry.length(); i++)
+            assertTrue(retry.positions.get(i).y <= retry.positions.get(i - 1).y + 1);
+    }
+
+    @Test void aSecondWalkingFailureTemporarilyClosesEvenTheOnlyForwardEdge() {
+        var world = new MockWorld(63) {
+            @Override public boolean isLoaded(int x, int z) { return z == 0 && x >= 0 && x <= 16; }
+            @Override public boolean isPlainFloor(int x, int y, int z) { return isLoaded(x, z) && y == 64; }
+        };
+        var start = new BlockPos3(0, 64, 0);
+        var end = start.offset(16, 0, 0);
+        var from = start.offset(2, 0, 0);
+        var to = from.offset(1, 0, 0);
+        var recovery = new PathRecovery();
+        recovery.rememberFailedWalk(from, from, to, 1);
+        assertTrue(new AStarPathFinder(start, Goals.block(end), world)
+                .calculate(500, 800, recovery.snapshot(2), true).isPresent());
+        recovery.rememberFailedWalk(from, from, to, 3);
+        assertTrue(new AStarPathFinder(start, Goals.block(end), world)
+                .calculate(500, 800, recovery.snapshot(4), true).isEmpty());
+        assertTrue(new AStarPathFinder(end, Goals.block(start), world)
+                .calculate(500, 800, recovery.snapshot(4), true).isPresent());
+        assertTrue(recovery.snapshot(243).isEmpty());
+    }
+
     @Test
     void resetsRetryBudgetOnlyAfterWalkingAwayFromTheStall() {
         PathRecovery recovery = new PathRecovery();

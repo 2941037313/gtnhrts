@@ -220,7 +220,11 @@ public final class AStarPathFinder {
                 }
 
                 long hash = packNodeKey(res.x, res.y, res.z);
-                if (outgoingCosts != null) actionCost += outgoingCosts.getOrDefault(hash, 0.0);
+                if (outgoingCosts != null) {
+                    double penalty = outgoingCosts.getOrDefault(hash, 0.0);
+                    if (!Double.isFinite(penalty)) continue;
+                    actionCost += penalty;
+                }
                 PathNode neighbor = nodes.get(res.x, res.y, res.z, hash, current.airborne || launches);
                 if (relax(openSet, current, neighbor, move, actionCost)) {
                     for (int i = 0; i < coeffs.length; i++) {

@@ -156,15 +156,24 @@ public final class PathExecutor {
     }
 
     /** 上下台阶到位的这一刻就可执行下一步，不清空输入后原地等一刻。 */
-    void advanceLanding(BlockPos3 feet, double feetY, boolean swimming) {
+    void advanceLanding(BlockPos3 feet, double feetY, boolean swimming, boolean grounded) {
         if (!isOnStairStep()) return;
         MoveType move = path.moves.get(index);
+        // 跳到台阶上方不代表站稳。提前推进会在滑落后从低两格的位置追下一阶。
+        if (move.dy > 0 && !grounded && !swimming) return;
         BlockPos3 dst = path.positions.get(index + 1);
         if (!StairMovement.atLanding(feet,dst,move.dx,move.dz)
                 || move.dy < 0 && !swimming && feetY - dst.y >= .5) return;
         index++;
         ticksOnStep = breakTicksOnStep = 0;
         finished = index >= path.moves.size();
+    }
+
+    boolean lostStairSupport(BlockPos3 feet) {
+        if (!isOnStairStep() || path.moves.get(index).dy <= 0 || feet.y >= path.positions.get(index).y)
+            return false;
+        failed = blockedWalkingStep = true;
+        return true;
     }
 
     public int getIndex() {
@@ -337,7 +346,7 @@ public final class PathExecutor {
             }
         }
 
-        advanceLanding(feet,feetY,player.isInWater());
+        advanceLanding(feet, feetY, player.isInWater(), grounded || player.isOnLadder());
         if (finished) {
             input.clearLookTarget();
             return;
@@ -354,8 +363,7 @@ public final class PathExecutor {
             stairWalkTicks = 0;
             stairPlacementTicks = 0;
         }
-        if (stair && move.dy > 0 && feet.y < src.y) {
-            failed = true;
+        if (lostStairSupport(feet)) {
             input.clearLookTarget();
             return;
         }
@@ -438,7 +446,8 @@ public final class PathExecutor {
 
         ticksOnStep++;
         if (ticksOnStep > STEP_TIMEOUT_TICKS) {
-            blockedWalkingStep = walkProgress.wasWalking(index, tickNumber);
+            blockedWalkingStep = walkProgress.wasWalking(index, tickNumber)
+                    || !allowFlight && (move.dx != 0 || move.dz != 0);
             failed = true;
             input.clearLookTarget();
             return;
@@ -513,7 +522,7 @@ public final class PathExecutor {
                 if (worldView != null ? !worldView.canWalkOn(floor.x, floor.y, floor.z)
                         : block.getMaterial().isReplaceable() || !block.getMaterial().blocksMovement()) {
                     if (!allowPlace || !tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
-                        failed = true;
+                        failed = blockedWalkingStep = true;
                     }
                     return;
                 }

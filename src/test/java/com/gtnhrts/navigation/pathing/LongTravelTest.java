@@ -159,6 +159,23 @@ class LongTravelTest {
         simulateStraight(FLIGHT,.02,.18);
     }
 
+    @Test void aJumpOverTheFirstStairDoesNotCommitTheSecondAscentUntilSupported() {
+        var low = new BlockPos3(6, 66, 90);
+        var middle = low.offset(0, 1, -1);
+        var upper = middle.offset(1, 1, 0);
+        var path = new PathResult(List.of(low, middle, upper),
+                List.of(MoveType.ASCEND_NORTH, MoveType.ASCEND_EAST), Goals.block(upper), true, 3, 0);
+        var walk = new PathExecutor(path, false, false, false);
+        walk.advanceLanding(middle, 67.18, false, false);
+        assertEquals(0, walk.getIndex());
+        assertFalse(walk.lostStairSupport(low));
+        walk.advanceLanding(middle, 67, false, true);
+        assertEquals(1, walk.getIndex());
+        assertTrue(walk.lostStairSupport(low));
+        assertTrue(walk.hasBlockedWalkingStep());
+        assertTrue(walk.isFailed());
+    }
+
     @Test void steppingOntoTheLandingImmediatelyExposesTheNextMove() {
         var upper = START.offset(1,1,0);
         var level = upper.offset(1,0,0);
@@ -167,16 +184,16 @@ class LongTravelTest {
                 List.of(MoveType.ASCEND_EAST,MoveType.TRAVERSE_EAST,MoveType.DESCEND_EAST),
                 Goals.block(bottom),true,4,0);
         var walk = new PathExecutor(path,false,false);
-        walk.advanceLanding(START,START.y,false);
+        walk.advanceLanding(START,START.y,false,true);
         assertEquals(0,walk.getIndex());
-        walk.advanceLanding(upper,upper.y,false);
+        walk.advanceLanding(upper,upper.y,false,true);
         assertFalse(walk.isFinished());
         assertEquals(MoveType.TRAVERSE_EAST,path.moves.get(walk.getIndex()));
         var down = new PathExecutor(new PathResult(List.of(level,bottom),List.of(MoveType.DESCEND_EAST),
                 Goals.block(bottom),true,2,0),false,false);
-        down.advanceLanding(bottom,bottom.y+.6,false);
+        down.advanceLanding(bottom,bottom.y+.6,false,true);
         assertFalse(down.isFinished());
-        down.advanceLanding(bottom,bottom.y+.1,false);
+        down.advanceLanding(bottom,bottom.y+.1,false,true);
         assertTrue(down.isFinished());
     }
 

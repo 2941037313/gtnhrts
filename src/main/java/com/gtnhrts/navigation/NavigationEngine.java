@@ -502,7 +502,10 @@ public final class NavigationEngine {
                 }
             } else if (exec.isFailed()) {
                 FailureLog.event("路径执行受阻 feet=" + feet + " waypoint=" + exec.getIndex()
-                        + "/" + exec.getPath().length() + " next=" + getNextWaypoint());
+                        + "/" + exec.getPath().length() + " next=" + getNextWaypoint()
+                        + " from=" + exec.getPath().positions.get(exec.getIndex())
+                        + " grounded=" + InputOverrideHandler.grounded(mc.thePlayer)
+                        + " flight=" + flightRoute + " blocked=" + exec.hasBlockedWalkingStep());
                 currentExecutor = null;
                 input.stopAll(mc);
                 if (exec.hasBlockedWalkingStep() && exec.getIndex() < exec.getPath().moves.size()) {
@@ -510,7 +513,8 @@ public final class NavigationEngine {
                     BlockPos3 from = exec.getPath().positions.get(index);
                     BlockPos3 to = exec.getPath().positions.get(index + 1);
                     if (flightRoute && from.y == to.y) recovery.rememberBlockedAirspace(to, clientTick);
-                    else recovery.rememberBlockedStep(from, to, clientTick);
+                    else if (flightRoute) recovery.rememberBlockedStep(from, to, clientTick);
+                    else recovery.rememberFailedWalk(feet, from, to, clientTick);
                 }
                 if (recovery.exhaustedRetries(feet)) {
                     if (exec.getPath().reachedGoal) lastEndpoint = exec.getPath().dest();
