@@ -36,6 +36,10 @@ public final class StorageReturnPolicy {
         return false;
     }
 
+    static boolean allowedDestination(boolean loanToOriginalSource, boolean supported, boolean automationBuffer) {
+        return supported && (loanToOriginalSource || !automationBuffer);
+    }
+
     /** Never move material already present before the receipt, even if a tool broke or an earlier extra was consumed. */
     static int available(int confirmed, int inBag, int protectedCount, int inSlot, int protectedInSlot) {
         return Math.max(0, Math.min(confirmed, Math.min(inBag - protectedCount, inSlot - protectedInSlot)));

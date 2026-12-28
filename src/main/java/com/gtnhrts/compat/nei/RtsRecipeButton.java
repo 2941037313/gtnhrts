@@ -14,6 +14,7 @@ import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
+import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.world.EnderIoMachine;
 import codechicken.nei.PositionedStack;
 import codechicken.nei.recipe.FurnaceRecipeHandler;
@@ -40,7 +41,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * NEI 配方卡片上的「+」按钮：点击打开合成预览；在合成树选配方模式下显示勾号。
+ * NEI 配方卡片上的「+」按钮打开合成树草稿。在合成树选配方模式下显示勾号。
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
     private static final int BUTTON_ID_OFFSET = 320;
@@ -189,9 +190,17 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         String pin = selectPin(ref, machineId, key, null, false);
         if (pin == null) return;
         int count = quickCount(key, stack);
-        // The + button always opens a preview. Only the dedicated craft hotkey may submit immediately.
-        if (fromHotkey && count > 0) quickCraft(key, stack, count, pin);
+        if (!fromHotkey) {
+            var draft = cardDraft(key, stack, pin, count);
+            var screen = openRtsRecipeTreeScreen(Minecraft.getMinecraft());
+            if (screen != null) screen.openPatternTree(draft);
+        } else if (count > 0) quickCraft(key, stack, count, pin);
         else StandaloneQuantityPickerOverlay.get().open(key, stack, pin, count);
+    }
+
+    static ProductionQueue.QueueEntry cardDraft(ItemKey key, ItemStack stack, String pin, int count) {
+        int amount = count > 0 ? count : LiquidOverlays.QuantityMath.defaultQuantity(key.isFluid() || key.isSmelteryFluid());
+        return new ProductionQueue.QueueEntry(key, stack, amount, pin);
     }
 
     static int quickCount(ItemKey key, ItemStack stack) {
@@ -283,7 +292,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } else {
             ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
-            String title = tr("gui.gtnhrts.nei_btn.add_title", "Craft preview");
+            String title = tr("gui.gtnhrts.nei_btn.add_title", "Crafting tree");
             if (key != null) {
                 title += " · " + key.displayName;
             } else {
@@ -293,8 +302,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             boolean fluid = key != null && (key.isFluid() || key.isSmelteryFluid());
             currenttip.add("\u00a7b" + title);
             currenttip.add("\u00a77" + (fluid
-                    ? RtsI18n.zhEn("左键预览 · Shift 预填 1 桶 · Ctrl 预填 16 桶",
-                            "Click to preview · Shift fills 1 bucket · Ctrl fills 16 buckets")
+                    ? RtsI18n.zhEn("左键打开合成树 · Shift 预填 1 桶 · Ctrl 预填 16 桶",
+                            "Open crafting tree · Shift fills 1 bucket · Ctrl fills 16 buckets")
                     : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
         }
         return currenttip;

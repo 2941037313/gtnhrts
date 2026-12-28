@@ -61,15 +61,21 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
         if (!MultiblockTransfers.sameWindow(link, mc.getNetHandler(), container,
                 HeadlessContainerHelper.getOpenServerContainer(mc), number, container.windowId,
                 HeadlessContainerHelper.isPlayerOwnedWindow(mc)) || !matchesTile()) return false;
-        for (var entry : parts.entrySet()) {
-            var p = entry.getKey();
-            if (!entry.getValue().unchanged(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return false;
-        }
+        if (!sameParts(mc)) return false;
         if (port == null) return members.stream().anyMatch(member -> member.pos.equals(pos));
         return MultiblockTransfers.verifiedOwners(members, pos, port, member -> switch (port) {
             case INPUT_BUS, OUTPUT_BUS -> GtMachineInspector.liveItemBus(mc.theWorld, member, pos, port == Port.INPUT_BUS);
             case INPUT_HATCH, OUTPUT_HATCH -> GtMachineInspector.liveFluidHatch(mc.theWorld, member, pos, port == Port.INPUT_HATCH);
         });
+    }
+
+    boolean sameParts(Minecraft mc) {
+        if (link != mc.getNetHandler()) return false;
+        for (var entry : parts.entrySet()) {
+            var p = entry.getKey();
+            if (!entry.getValue().unchanged(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return false;
+        }
+        return true;
     }
 
     private boolean matchesTile() {

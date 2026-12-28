@@ -18,7 +18,7 @@ class RecipeMenuTest {
 
     @Test void machineGridDoesNotHideEitherSectionOrOverflowThePreviewAtAnyDensity() {
         for (var density : UiDensity.values()) {
-            int pitch = density.station + 8, row = pitch + RecipeMenuRow.QUANTITY_HEIGHT;
+            int pitch = density.station + 8, row = pitch + RecipeMenuRow.QUANTITY_HEIGHT + RecipeMenuRow.TIME_HEIGHT;
             for (int width : new int[]{149, 212, 413}) {
                 int columns = Math.max(1, width / pitch);
                 for (int height : new int[]{91, 150, 316}) {
@@ -27,7 +27,7 @@ class RecipeMenuTest {
                     assertEquals(23 + row, both.availableHeight());
                     assertEquals(23 + row * 2, both.missingHeight());
                     assertEquals(46 + row * 3, both.height());
-                    assertTrue(both.detail() + 23 + row <= height);
+                    assertTrue(both.detail() == 0 || both.detail() + 23 + row <= height);
                     assertTrue(both.rows() <= 3);
                     var absent = RecipeChoiceGrid.fit(width, height, pitch, density.slot, 0, 1, 2);
                     assertEquals(0, absent.availableHeight());
@@ -38,6 +38,40 @@ class RecipeMenuTest {
                 }
             }
         }
+    }
+
+    @Test void fourIngotsBeforeEightThenShorterRuntimeAtTheSameDemand() {
+        var stock = new RecipeStock(Map.of(stone, 56, hammer, 1));
+        var eight = method(stock, 1, 5);
+        var fourSlow = method(stock, 2, 100);
+        var fourFast = method(stock, 2, 40);
+        assertEquals("56/4", fourFast.recipe.bill().preview().quantity());
+        assertEquals(4, fourFast.recipe.bill().consumption());
+        assertEquals("0:08", fourFast.recipe.duration());
+        assertEquals(List.of(fourFast, fourSlow, eight),
+                RecipeChoiceGrid.ordered(List.of(eight, fourSlow, fourFast)));
+    }
+
+    @Test void detailStripShowsMaterialNameAndQuantityEvenWithThirteenMatchedRecipes() {
+        var ingot = ItemKey.of("test:ingot", 0, "充能合金锭");
+        var rod = ItemKey.of("test:rod", 0, "充能合金杆");
+        var lathe = new RecipeStep("lathe", RecipeStep.Kind.GT_MACHINE, "lathe", 1, -1, 272,
+                List.of(IngredientSpec.consumed(ingot, 1)), List.of(), false, rod, 1, List.of());
+        var row = RecipeMenuRow.compare(lathe, RecipeMenuRow.Equipment.MATCHED, null, new RecipeStock(Map.of(ingot, 56)), 8);
+        assertEquals("充能合金锭", row.inputs().get(0).label());
+        assertEquals("56/8", row.inputs().get(0).material().quantity());
+        for (var density : UiDensity.values()) {
+            var layout = RecipeChoiceGrid.fit(378, 220, density.station + 8, density.slot, 13, 0, 1);
+            assertEquals(1, layout.rows());
+            assertTrue(layout.detail() + 23 + layout.rowPitch() <= 220);
+        }
+    }
+
+    private LiquidWidgets.MenuOption method(RecipeStock stock, int output, int ticks) {
+        var recipe = new RecipeStep("method" + ticks, RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe", 0, -1, ticks,
+                step.inputs, List.of(), false, gravel, output, List.of());
+        var row = RecipeMenuRow.compare(recipe, RecipeMenuRow.Equipment.MATCHED, null, stock, 8);
+        return LiquidWidgets.MenuOption.recipe(row, false, () -> {});
     }
 
     @Test void stockForNineGarnetsMeansFiveMissingAndTwoOfFiveOreInStock() {

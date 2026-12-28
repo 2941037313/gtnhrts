@@ -67,6 +67,19 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void sharedFeedAndFinalReceiptDoNotRequireTwoMoreTripsAroundTheFurnaces() {
+        var run = pair(12, furnace(2, OTHER));
+        assertFalse(run.parallel.feedAlreadyVerified(0, run.stage));
+        assertTrue(run.parallel.feedAlreadyVerified(1, run.stage));
+        run.loadedOnce = true;
+        run.collectedOutput = 5;
+        run.confirmCollectedBuses(Set.of(SHARED));
+        run.collectedOutput = 12;
+        assertEquals(Set.of(SHARED, OTHER), run.pendingOutputBuses().keySet());
+        run.confirmCollectedBuses(Set.of(SHARED, OTHER));
+        assertTrue(run.pendingOutputBuses().isEmpty());
+    }
+
     @Test void initiallyEmptyBusDoesNotAuthorizeMoreThanThePhysicalBatchYield() {
         var run = pair(16, furnace(2, OTHER));
         assertFalse(run.canCollectWholeStack(SHARED, 36));

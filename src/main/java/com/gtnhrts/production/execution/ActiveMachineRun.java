@@ -135,6 +135,39 @@ public final class ActiveMachineRun {
     public MachineProcessAction.CastingSwitch castingSwitch;
     /** 只在控量大单元的实际投液回执到达后设置。 */
     public boolean meteredCast;
+    private int extraFluidBatches;
+    public boolean extraFluidReported;
+
+    public int expectedHarvest() {
+        return (int) Math.min(Integer.MAX_VALUE, (long) stage.expectedOutputCount
+                + (long) extraFluidBatches * primaryPerBatch());
+    }
+
+    public int extraFluidBatches() { return extraFluidBatches; }
+
+    /** 只核销这一只普通单元中实际已开始加工的尾数，后续必须收齐对应产物。 */
+    public boolean finishCellAt(int remaining) {
+        if (borrowedFluid == null || !FluidDelivery.ordinaryCellRecipe(stage, ItemKey.fluid(borrowedFluid))) return false;
+        var delivery = FluidDelivery.forInput(stage, borrowedFluid);
+        int extra = delivery.extraBatches(borrowedMb, remaining);
+        if (extra < 0) return false;
+        if (extra > 0) {
+            extraFluidBatches += extra;
+            reduceOutstandingFluid(extra * delivery.perBatch());
+        }
+        return true;
+    }
+
+    /** 无法分装时只放行末只普通单元。小于一批的余量仍在输入槽，后续按实测值抵扣。 */
+    public int useLastCell() {
+        if (borrowedFluid == null) return 0;
+        int per = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
+        if (per <= 0 || !finishCellAt(borrowedMb % per))
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("无法核对末只单元的装量");
+        int left = borrowedMb;
+        if (left > 0) reduceOutstandingFluid(left);
+        return left;
+    }
     boolean extraCastConfirmed;
     /** The SAG mill can still be grinding after a bonus roll satisfies the order. */
     public boolean sagSettled;
@@ -368,6 +401,15 @@ public final class ActiveMachineRun {
 
     public void confirmOutputBusEmpty(BlockPos3 bus) {
         if (pendingOutputBuses().containsKey(bus)) clearedOutputs.add(bus);
+    }
+
+    /** 仅在本次收货已实收整批、没有未收副产物时复用本轮空槽读数。投料前的空槽不能作为完工回执。 */
+    public void confirmCollectedBuses(java.util.Set<BlockPos3> emptyThisVisit) {
+        if (!loadedOnce || !isComplete() || stage.recipe.primaryOutput.isFluid()
+                || collectedOutput < maximumOutput(primaryPerBatch())
+                || expectedSolidByproducts().entrySet().stream()
+                .anyMatch(e -> receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue())) return;
+        for (BlockPos3 bus : emptyThisVisit) confirmOutputBusEmpty(bus);
     }
     public MultiblockBatch parallel;
     /** 其他独立派发的工序仍需相同液体时，本次不能提前把它们的份额倒入当前机器。 */
@@ -694,7 +736,7 @@ public final class ActiveMachineRun {
 
     /** 产量达标只表示可以停止投料。收回本轮模具和尾料后，调度器才能释放机器。 */
     public boolean isComplete() {
-        return collectedOutput >= stage.expectedOutputCount;
+        return collectedOutput >= expectedHarvest();
     }
 
     public boolean isDirectSolidifier() {

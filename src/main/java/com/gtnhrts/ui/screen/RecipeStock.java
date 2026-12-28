@@ -26,6 +26,13 @@ final class RecipeStock {
     }
 
     record Bill(List<Material> inputs, int batches, Supply supply) {
+        /** 按满足当前需求的完整批数累计，借用的模具、工具和编程电路不消耗。 */
+        long consumption() {
+            long total = 0;
+            for (var item : inputs) if (!item.spec.nonConsumed) total += item.needed;
+            return total;
+        }
+
         /** 优先展示缺少的消耗品，模具、电路不能挤掉要找的矿石或流体。 */
         Material preview() {
             Material fallback = null;

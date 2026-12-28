@@ -236,7 +236,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 16, false));
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 64, false));
         assertEquals(64000, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, true));
-        assertEquals("左键预览 · Shift 预填 1 个 · Ctrl 预填 1 组",
+        assertEquals("左键打开合成树 · Shift 预填 1 个 · Ctrl 预填 1 组",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");

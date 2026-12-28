@@ -295,6 +295,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private Phase phase = Phase.INIT;
     private int verifiedControllers, controllerWait;
+    private boolean reopenedController;
+    private final java.util.Set<BlockPos3> emptyThisCollection = new java.util.LinkedHashSet<>();
     private long controllerSince;
     private boolean maintenanceAttempted;
     private boolean finalByproductCheck;
@@ -521,6 +523,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return invalidPort("手动绑定的控制器或仓室未加载或已更换，请检查工作区");
         }
         if (window != null && !window.valid(mc)) {
+            // 只读窗口可能被服务端关闭或重建。没有任何投料请求时可以重新绑定同一方块，不能重放点击。
+            if (phase == Phase.VERIFY_CONTROLLER && !reopenedController && window.sameParts(mc)
+                    && !hasPendingTransfer() && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                    && mc.thePlayer.inventory.getItemStack() == null) {
+                reopenedController = true;
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) HeadlessContainerHelper.closeServerContainerSafely(mc);
+                window = null;
+                phase = Phase.INIT;
+                return Status.RUNNING;
+            }
             return invalidPort("多方块窗口、控制器或仓室已变化，请核对");
         }
         if (window == null && HeadlessContainerHelper.isServerContainerOpen(mc)
@@ -582,6 +594,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if ((!run.loadedOnce && mode != Mode.COLLECT_OR_TOPUP)
                         || (stage.recipe.isTreeFarm() && !run.catalystsToLoad.isEmpty())) {
                     var members = run.parallel == null ? List.of(station) : run.parallel.members;
+                    while (!maintenanceAttempted && verifiedControllers < members.size() && !stage.recipe.isTreeFarm()
+                            && !com.gtnhrts.production.recipe.RecipeStep.requiresControllerItem(stage.recipe.machineId)) {
+                        boolean covered = run.parallel != null && run.parallel.feedAlreadyVerified(verifiedControllers, stage);
+                        if (!BlastFurnaceCheck.canReuse(mc, members.get(verifiedControllers), covered)) break;
+                        verifiedControllers++;
+                        reopenedController = false;
+                    }
                     if (verifiedControllers < members.size()) {
                         controllerWait = 0;
                         controllerSince = System.nanoTime();
@@ -674,6 +693,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
                 verifiedControllers++;
+                reopenedController = false;
                 maintenanceAttempted = false;
                 // 主机核对完直接关闭，不让收发料的点击队列在控制器窗口上运行。
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -1499,9 +1519,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
                         if (!ItemKeyAdapter.stackMatches(outSt, stage.recipe.primaryOutput)) continue;
-                        if (!outSlot.canTakeStack(mc.thePlayer)
-                                || !com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, outSt)) {
-                            failureReason = "输出物品不可取或需要防热、防寒装备 " + outSt.getDisplayName() + " @" + activeHatchPos;
+                        if (!outSlot.canTakeStack(mc.thePlayer)) {
+                            failureReason = "输出槽不允许取出 " + outSt.getDisplayName() + " @" + activeHatchPos;
+                            return Status.FAILED;
+                        }
+                        if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, outSt)) {
+                            failureReason = (HotItemSafetyHelper.isCryogenicStack(outSt) ? "缺少防寒装备 " : "缺少隔热防护 ")
+                                    + outSt.getDisplayName() + " @" + activeHatchPos;
                             return Status.FAILED;
                         }
                         Slot dst = findFreeSlotForStack(slots.playerSlots, outSt);
@@ -1521,6 +1545,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         pendingBus.receipt().dispatch(mc, open, clicker);
                         return Status.RUNNING;
                     }
+                }
+                if (slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack)) {
+                    emptyThisCollection.add(activeHatchPos);
+                    run.confirmCollectedBuses(emptyThisCollection);
                 }
                 if ((!run.isComplete() || finalByproductCheck) && outputBusIdx + 1 < activeOutputBuses.size()) {
                     outputBusIdx++;
@@ -1908,6 +1936,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private void beginOutputCollection(Minecraft mc) {
+        emptyThisCollection.clear();
         outputCollectionStartedThisVisit = true;
         outputBusIdx = 0;
         outputHatchIdx = 0;

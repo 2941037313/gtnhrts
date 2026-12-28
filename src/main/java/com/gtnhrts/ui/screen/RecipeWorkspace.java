@@ -107,7 +107,7 @@ final class RecipeWorkspace {
             pending = live == null && host.patternTree.pending();
         } else {
             var tasks = TaskManager.get();
-            var job = tasks.getActiveJob();
+            var job = tasks.jobFor(row);
             if (row != null && job != null && tasks.isExecutingEntry(row) && (row.target.equals(job.getPlan().target)
                     || row.displayTarget().equals(job.getPlan().target))) {
                 // A background check of other queue entries must never replace the executing plan or its clock.
@@ -343,11 +343,19 @@ final class RecipeWorkspace {
             space = space.before(96);
         }
         if (savePattern != null && space.w() >= 120) {
-            int saveW = space.w() >= 250 ? 94 : 33;
+            int saveW = space.w() >= 280 ? 94 : 33;
             k.button(space.right(saveW), saveW > 40 ? zhEn("保存样板", "Save pattern") : "", Icon.SAVE, Style.OUTLINE,
                     zhEn("保存根节点和本次改过的节点为样板", "Save the root and modified nodes as patterns"),
                     savePattern);
             space = space.before(saveW + 6);
+            int editW = space.w() >= 180 ? 92 : 33;
+            String label = zhEn("编辑样板", "Edit pattern");
+            k.button(space.right(editW), editW > 40 ? label : "", Icon.EDIT, Style.OUTLINE, label, () -> {
+                if (current == null || current.order != v.order || current.plan == null) return;
+                commit(true);
+                host.editTreePattern(current);
+            });
+            space = space.before(editW + 6);
         }
         if (!v.locked && !v.diagnostic && !v.pending) {
             if (space.w() < 440) {

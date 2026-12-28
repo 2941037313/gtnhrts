@@ -516,7 +516,7 @@ public final class InputOverrideHandler {
                     boolean supported = isStandableTile(world, sx, sy, sz);
                     if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy + FlightMotion.HEIGHT_OFFSET;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     // 验证从该候选站位眼部出发能否无遮挡且不误碰途经液体地直接命中 requiredSide
                     if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
@@ -542,7 +542,8 @@ public final class InputOverrideHandler {
                     boolean hasHorizFace = prefX != 0 || prefZ != 0;
                     double score = MobilityMath.scoreVantageCandidate(
                             candPos, target, playerFeet, exits, prefX, prefZ, hasHorizFace, null, false);
-                    if (!supported) score += 6.0;
+                    score += MobilityMath.flightVantageAdjustment(candPos, target, playerFeet, supported,
+                            RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT);
                     if (score < bestScore) {
                         bestScore = score;
                         bestPos = candPos;
@@ -606,7 +607,7 @@ public final class InputOverrideHandler {
                     boolean supported = isStandableTile(world, sx, sy, sz);
                     if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy + FlightMotion.HEIGHT_OFFSET;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     if (findReachableBlockHitFrom(world, eye, target, reach) == null) continue;
 
@@ -640,7 +641,8 @@ public final class InputOverrideHandler {
                             nextTargetHint,
                             sharedLosToNext
                     );
-                    if (!supported) score += 6.0;
+                    score += MobilityMath.flightVantageAdjustment(candPos, target, playerFeet, supported,
+                            RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT);
                     scored.add(new Object[]{score, candPos});
                 }
             }
@@ -675,9 +677,12 @@ public final class InputOverrideHandler {
 
     /** 仅用于可飞行的交互候选。不得把无底板的格子当作步行、种田或游泳的着陆点。 */
     public static boolean isFlightVantage(net.minecraft.world.World world, int x, int y, int z) {
+        return safeFlightFloor(world, x, y, z) && world.isAirBlock(x, y, z) && world.isAirBlock(x, y + 1, z);
+    }
+
+    public static boolean safeFlightFloor(net.minecraft.world.World world, int x, int y, int z) {
         if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)
                 || !NavigationEngine.get().permitsFlight(x,y,z)) return false;
-        if (!world.isAirBlock(x, y, z) || !world.isAirBlock(x, y + 1, z)) return false;
         var floor = world.getBlock(x, y - 1, z);
         if (isDangerousStandBlock(floor) || floor instanceof net.minecraft.block.BlockFence
                 || floor instanceof net.minecraft.block.BlockWall || floor instanceof net.minecraft.block.BlockFenceGate)

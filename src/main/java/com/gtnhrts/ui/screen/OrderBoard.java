@@ -84,11 +84,16 @@ final class OrderBoard {
         var keys = new ArrayList<RowKey>(orders.size());
         for (var item : orders) {
             var row = ProductionQueue.get().findByEntryId(item.entryId);
-            boolean executing = tasks.isExecutingEntry(row);
+            boolean executing = tasks.foreground(row);
             if (executing) active = item;
             var plan = item.lastPlan;
             boolean stale = plan != null && !plan.success && (crafting.showingPreviousSnapshot() || crafting.showPreviewLoading(plan));
+            var background = executing ? null : tasks.jobFor(row);
             var state = state(executing, tasks.isQuantityLocked(row), job, report, stale ? null : plan);
+            if (!tasks.heldReason(item.entryId).isBlank()) state = problem(plan);
+            else if (background != null) state = job != null && job.isPausedOrSuspended() ? State.PAUSED
+                    : background.taskReport().alert() || background.getRunningMachineCount() == 0 ? State.WAIT : State.RUN;
+            else if (tasks.plannedForQueue(item.entryId)) state = State.QUEUED;
             if (!executing && (plan == null || !plan.success) && state != State.PAUSED
                     && ServerUtilitiesClaims.checkingStations()) state = State.WAIT;
             states.put(item.entryId, state);
@@ -146,11 +151,13 @@ final class OrderBoard {
     }
 
     private ProductionTimeline time(QueueEntrySnapshot item, ProductionPlan plan) {
-        var running = tasks.getActiveJob();
-        return (item == null || active(item)) && running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
+        var running = item == null ? tasks.getActiveJob() : tasks.jobFor(ProductionQueue.get().findByEntryId(item.entryId));
+        return running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
     }
 
     private ProductionPlan timedPlan(QueueEntrySnapshot item) {
+        var running = tasks.jobFor(ProductionQueue.get().findByEntryId(item.entryId));
+        if (running != null) return running.getPlan();
         boolean live = active(item) && job != null && job.active;
         var plan = live ? job.plan : item.lastPlan;
         if (plan == null || !plan.success || plan.stages.isEmpty()) return null;
@@ -207,13 +214,20 @@ final class OrderBoard {
         strong(product(item), start, 0, w - start - 5, half, 13, p.ink);
         RtsIcons.draw(state.icon, start + 6, half + (h - half) / 2d, 12, ink);
         String description = state.label();
+        var background = tasks.jobFor(ProductionQueue.get().findByEntryId(item.entryId));
+        if (background != null && !active(item) && state != State.PAUSED) {
+            var progress = background.taskReport();
+            description += " · " + (progress.alert() ? progress.reason() : background.getCurrentStepText());
+        }
         if (state == State.QUEUED) {
             var plan = timedPlan(item);
             if (plan != null) description += " · " + OrderTiming.estimate(time(item, plan), false)
                     + " · " + OrderTiming.machine(plan.stages.get(0));
         }
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);
+        String reason = tasks.heldReason(item.entryId);
         if (over) k.tooltip(product(item) + " " + amount + "\n" + description + timingTip(item)
+                + (reason.isBlank() ? "" : "\n" + reason)
                 + zhEn("\n左键查看合成树 · 右键管理任务", "\nLeft-click for the crafting tree · Right-click to manage"));
     }
 

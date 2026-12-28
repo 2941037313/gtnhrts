@@ -35,6 +35,19 @@ class CursorProtectionTest {
         assertThrows(ClickReceipts.Hold.class, () -> shift.cursorReady(new ItemStack(item, 32)));
     }
 
+    @Test void ae2EmptyCellsMayArriveWithOrWithoutAnEmptyTag() {
+        var plain = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        var tagged = plain.copy();
+        tagged.setTagCompound(new NBTTagCompound());
+        tagged.stackSize = 7;
+        var seven = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(plain, 7, 7, true);
+        assertTrue(seven.cursorReady(tagged));
+        var one = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(tagged, 1, 1, true);
+        assertTrue(one.cursorReady(plain));
+        tagged.getTagCompound().setString("FluidName", "oil");
+        assertThrows(ClickReceipts.Hold.class, () -> seven.cursorReady(tagged));
+    }
+
     @Test void aDrainedCellWithAnEmptyTagGoesBackToAFreeSlotBeforeMerging() {
         var held = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
         held.setTagCompound(new NBTTagCompound());

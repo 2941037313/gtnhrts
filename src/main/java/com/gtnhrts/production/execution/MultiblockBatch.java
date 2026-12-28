@@ -47,6 +47,21 @@ public final class MultiblockBatch {
                 && new LinkedHashSet<>(first.inputHatches).equals(new LinkedHashSet<>(other.inputHatches));
     }
 
+    /** 一次投料可被这两台中的任意一台完整接收。独立的用料仓室不能借用另一台的检查结果。 */
+    public boolean feedAlreadyVerified(int index, ProductionPlan.PlannedStage stage) {
+        WorldStation next = members.get(index);
+        if (index == 0 || !next.isBlastFurnace() || !canSplitInputs(stage)) return false;
+        boolean liquids = stage.consumedInputs.keySet().stream().anyMatch(ItemKey::isFluid);
+        for (int i = 0; i < index; ++i) {
+            WorldStation checked = members.get(i);
+            if (checked.isBlastFurnace() && !next.inputBuses.isEmpty()
+                    && checked.inputBuses.containsAll(next.inputBuses)
+                    && (!liquids || !next.inputHatches.isEmpty() && checked.inputHatches.containsAll(next.inputHatches)))
+                return true;
+        }
+        return false;
+    }
+
     MultiblockBatch(ProductionPlan.PlannedStage stage, List<WorldStation> machines) {
         if (machines.isEmpty() || machines.stream().map(m -> m.pos).distinct().count() != machines.size())
             throw new IllegalArgumentException("批次中控制器重复或缺失");

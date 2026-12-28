@@ -172,7 +172,7 @@ public final class PutItemAction implements IExecutionStep {
 
     public boolean attemptedReturn() { return attemptedReturn; }
     public boolean hasPendingReturn() {
-        return returnValid != null && (awaitingMoveVerify || !clicker.isIdle() || drawer != null && drawer.pending());
+        return tankClick != null || returnValid != null && (awaitingMoveVerify || !clicker.isIdle() || drawer != null && drawer.pending());
     }
 
     private int exactCount(ItemStack stack) {
@@ -201,6 +201,7 @@ public final class PutItemAction implements IExecutionStep {
     }
     private final ItemKey itemKey;
     private int remainingCount;
+    private GtTankClick tankClick;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.WALK_AND_OPEN;
@@ -340,6 +341,19 @@ public final class PutItemAction implements IExecutionStep {
                     }
                     aeFluid = null;
                     phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
+                if (tankClick != null) {
+                    int stored = tankClick.advance(mc, open,
+                            mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z), clicker);
+                    if (stored == 0) return Status.RUNNING;
+                    if (stored < 0) phase = Phase.CLOSING;
+                    else {
+                        movedTotal += tankClick.cellCount();
+                        remainingCount -= tankClick.cellCount();
+                        com.gtnhrts.world.StationRegistry.get().recordOpenStorageContainer(targetPos, open);
+                    }
+                    tankClick = null;
                     return Status.RUNNING;
                 }
                 // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器 -> 实测核验）
@@ -537,6 +551,13 @@ public final class PutItemAction implements IExecutionStep {
                     GtnhRtsMod.LOG.warn("[PutItem] {}", failureReason);
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
+                }
+                if (returnValid == null && terminalSlot < 0 && UnifiedStorageBridge.isGtDigitalTank(targetTe)
+                        && com.gtnhrts.compat.GtStorageTank.matchesWindow(open, targetTe)
+                        && ItemKeyAdapter.getContainedFluid(sample) != null) {
+                    tankClick = GtTankClick.put(mc, clicker, open, targetTe,
+                            ContainerSlotAdapter.inspect(open, null, targetTe), src, remainingCount);
+                    if (tankClick != null) return Status.RUNNING;
                 }
                 Slot dst = pickBestDestSlot(destSlots, sample, targetTe, rejectedDestSlotNumbers);
                 if (dst == null && returnValid != null) {

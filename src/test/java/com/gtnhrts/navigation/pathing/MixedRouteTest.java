@@ -53,6 +53,37 @@ class MixedRouteTest {
         assertEquals(START,down.dest());
     }
 
+    @Test void flightUsesTheAirLegAlreadyCalculatedForTakeoffAndAvoidsTheLowDoorLintel() {
+        var direct = route(new Floor(),FLIGHT,false,true,START,END);
+        assertEquals(START.offset(0,1,0),direct.afterTakeoff.start());
+        assertEquals(END,direct.afterTakeoff.dest());
+        assertNotNull(direct.afterTakeoff.cruise);
+        assertEquals(direct.afterTakeoff.moves.size()+1,direct.afterTakeoff.positions.size());
+        var room = new Floor() {
+            @Override protected boolean solid(int x,int y,int z) {
+                return super.solid(x,y,z) || x == 20 && y >= 89 && y < 96;
+            }
+        };
+        var toMachine = route(room,FLIGHT,false,true,START,END);
+        assertEquals(TAKE_OFF,toMachine.transition);
+        var air = toMachine.afterTakeoff;
+        assertNotNull(air);
+        assertEquals(air.moves.size()+1,air.positions.size());
+        assertTrue(air.positions.stream().noneMatch(p -> p.x == 20 && p.y == 87));
+    }
+
+    @Test void preferFlightPicksAnEyeLevelHoverBesideTheFurnaceBeforeTheStairs() {
+        var bus = START.offset(9,3,0);
+        var air = bus.offset(-1,-1,0);
+        var stairs = bus.offset(-1,-3,0);
+        var hover = MobilityMath.scoreVantageCandidate(air,bus,START,4,0,0,false,null,false)
+                + MobilityMath.flightVantageAdjustment(air,bus,START,false,true);
+        var ground = MobilityMath.scoreVantageCandidate(stairs,bus,START,4,0,0,false,null,false)
+                + MobilityMath.flightVantageAdjustment(stairs,bus,START,true,true);
+        assertTrue(hover + 18 < ground);
+        assertEquals(6,MobilityMath.flightVantageAdjustment(air,bus,START,false,false));
+    }
+
     @Test void smartTravelComparesTheEquippedGroundAndAirSpeeds() {
         var slowJet = new Floor() {
             @Override public double flightSpeedMultiplier() { return .5; }
@@ -76,6 +107,9 @@ class MixedRouteTest {
         var walk = route(floor,SMART,false,true,START,END,a,b);
         assertEquals(TAKE_OFF,walk.transition);
         assertEquals(7,walk.dest().x);
+        assertEquals(walk.dest().offset(0,1,0),walk.afterTakeoff.start());
+        assertEquals(LAND,walk.afterTakeoff.transition);
+        assertEquals(32,walk.afterTakeoff.dest().x);
         assertFalse(walk.reachedGoal);
         assertTrue(walk.positions.stream().allMatch(p -> p.y == START.y));
         var flight = route(floor,SMART,true,true,walk.dest().offset(0,1,0),END,a,b);

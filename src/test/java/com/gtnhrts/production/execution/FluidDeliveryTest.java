@@ -25,6 +25,35 @@ class FluidDeliveryTest {
         return new PlannedStage(0, step, machine, batches, batches, Map.of(RUBBER, batches * 18), List.of(mold), Set.of());
     }
 
+    @Test void distilleryTakesTheLastCellAndAccountsForOnlyTheBatchesItActuallyConsumes() {
+        var machine = WorldStation.gtMachine(A, "gt.recipe.distillery", "Distillery", 3, 1, -1);
+        var oil = ItemKey.fluid("oil");
+        var step = new RecipeStep("oil_gas", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, 4, 30,
+                List.of(IngredientSpec.consumed(oil, 50)), null, false, ItemKey.fluid("gas_sulfuricgas"), 60, List.of());
+        var stage = new PlannedStage(0, step, machine, 107, 6420, Map.of(oil, 5350), List.of(), Set.of());
+        assertTrue(FluidDelivery.ordinaryCellRecipe(stage, oil));
+        var delivery = FluidDelivery.forInput(stage, "oil");
+        assertTrue(delivery.ordinaryTail(350, 1000));
+        assertTrue(delivery.ordinaryTail(900, 1000));
+        assertFalse(delivery.ordinaryTail(350, 64000));
+        assertFalse(FluidDelivery.ordinaryCellRecipe(stage(1), RUBBER));
+        for (int extra : List.of(0, 1, 13)) {
+            var run = new ActiveMachineRun(stage, 0);
+            run.confirmFluidInput(A, oil, 5000, null, false, -1);
+            run.confirmFluidInput(A, oil, 1000, null, false, -1);
+            assertEquals(650, run.borrowedMb);
+            assertFalse(run.finishCellAt(601));
+            if (extra == 13) assertEquals(0, run.useLastCell());
+            else assertTrue(run.finishCellAt(650 - extra * 50));
+            assertEquals(650 - extra * 50, run.borrowedMb);
+            assertEquals(6420 + extra * 60, run.expectedHarvest());
+            run.collectedOutput = 6420;
+            assertEquals(extra == 0, run.isComplete());
+            run.collectedOutput += extra * 60;
+            assertTrue(run.isComplete());
+        }
+    }
+
     @Test void pouringRequiresASafeUseForTheRemainderAndCannotStartAnExtraBatch() {
         var quote = FluidDelivery.forInput(stage(1), RUBBER.getFluidName());
         assertFalse(quote.solidLimited());

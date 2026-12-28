@@ -155,7 +155,7 @@ final class ProductionHotbar {
                 // 空位临时装入的材料放回主背包；归还从合成格返回主背包的原工具。
                 if (original[slot] == null && inv[slot] != null && inv[i] == null
                         || original[slot] != null && original[slot].getMaxStackSize() == 1
-                        && !sameItem(inv[slot], original[slot]) && sameItem(inv[i], original[slot])) {
+                        && !sameAfterCraft(inv[slot], original[slot]) && sameAfterCraft(inv[i], original[slot])) {
                     main = i;
                     break;
                 }
@@ -176,5 +176,15 @@ final class ProductionHotbar {
 
     private static boolean sameItem(ItemStack a, ItemStack b) {
         return a != null && b != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    static boolean sameAfterCraft(ItemStack current, ItemStack original) {
+        if (sameItem(current, original)) return true;
+        if (current == null || original == null || !current.isItemEqual(original)
+                || !original.hasTagCompound() || !original.getTagCompound().hasKey("GT.ToolStats")) return false;
+        var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(original);
+        return key != null && java.util.Objects.equals(
+                OrderStorageReturns.identityTags(key, current.getTagCompound()),
+                OrderStorageReturns.identityTags(key, original.getTagCompound()));
     }
 }

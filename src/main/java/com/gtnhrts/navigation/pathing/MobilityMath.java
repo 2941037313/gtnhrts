@@ -388,10 +388,16 @@ public final class MobilityMath {
         return horizSpeed <= 0.10D && hitDistSq <= lowSpeedReach * lowSpeedReach;
     }
 
-    /**
-     * 供 {@code InputOverrideHandler.findLineOfSightStandCandidates} 使用的纯 Java 站位评分器，
-     * 大幅奖励无需再迈步即可同时触及 {@code target} 与 {@code nextTargetHint} 的共享视线“甜点”站位！
-     */
+    /** 仅影响已通过交互射线检查的候选位置。 */
+    public static double flightVantageAdjustment(BlockPos3 candidate, BlockPos3 target, BlockPos3 feet,
+                                                 boolean supported, boolean preferFlight) {
+        if (supported) return 0;
+        if (!preferFlight) return 6;
+        // 飞行时以视线高度对准仓室。抵消沿地面选点的楼层代价，同时保留下一站可见性的奖励。
+        return -Math.abs(candidate.y - feet.y) * 5.0 - 24.0 + 3.0 * Math.abs(candidate.y + 1 - target.y);
+    }
+
+    /** 奖励无需再迈步即可同时触及目标和下一站的共享视线位置。 */
     public static double scoreVantageCandidate(BlockPos3 cand,
                                                BlockPos3 target,
                                                BlockPos3 playerFeet,

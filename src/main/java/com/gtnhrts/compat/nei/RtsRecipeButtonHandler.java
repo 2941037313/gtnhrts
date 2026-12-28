@@ -22,7 +22,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 /**
- * 在 NEI 配方卡片旁加入“＋”打开合成预览。从合成树进入选方时改为勾选当前做法。
+ * 在 NEI 配方卡片旁加入“＋”打开合成树。从合成树进入选方时改为勾选当前做法。
  *
  * <p>此外，每当玩家离开 {@link GuiRecipe}（按 Esc、返回世界或切到非配方界面），或在 NEI 内跳转到
  * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
@@ -58,9 +58,9 @@ public final class RtsRecipeButtonHandler {
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键预览 · Shift 预填 1 个 · Ctrl 预填 1 组";
+                "左键打开合成树 · Shift 预填 1 个 · Ctrl 预填 1 组";
         public static final String TOOLTIP_HINT_EN =
-                "Click to preview · Shift fills 1 item · Ctrl fills 1 stack";
+                "Open crafting tree · Shift fills 1 item · Ctrl fills 1 stack";
 
         private ButtonPolicy() {}
 

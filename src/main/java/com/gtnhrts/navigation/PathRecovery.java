@@ -50,6 +50,13 @@ final class PathRecovery {
         return ++failures >= 3;
     }
 
+    /** 同一格的顶梁会挡住正面和两个斜向入口。保持上下层代价不变，优先从下方或上方绕过。 */
+    void rememberBlockedAirspace(BlockPos3 to, long tick) {
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+            if (x != 0 || z != 0) rememberBlockedStep(to.offset(x,0,z), to, tick);
+        }
+    }
+
     void rememberBlockedStep(BlockPos3 from, BlockPos3 to, long tick) {
         long source = AStarPathFinder.packNodeKey(from.x, from.y, from.z);
         long target = AStarPathFinder.packNodeKey(to.x, to.y, to.z);

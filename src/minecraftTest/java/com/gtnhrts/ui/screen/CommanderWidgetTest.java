@@ -418,6 +418,16 @@ class CommanderWidgetTest {
                 assertEquals(37, queue.getSelectedEntry().getCount());
                 assertEquals(pin, queue.getSelectedEntry().getPinnedRecipeOverride());
                 assertTrue(editor.inline());
+                var tree = new ProductionQueue.QueueEntry(product, null, 13, pin);
+                var input = ItemKey.of("test:ingot");
+                tree.setRoutePin(input, "test:child");
+                editor.editTree(tree, pin);
+                Mockito.when(api.enqueueOnly(Mockito.any(), Mockito.eq(true))).thenAnswer(call ->
+                        queue.enqueueDraft(call.getArgument(0), true) >= 0);
+                click(screen, x, y);
+                assertEquals(3, queue.size());
+                assertEquals(13, queue.getSelectedEntry().getCount());
+                assertTrue(queue.getSelectedEntry().hasRoutePin(input));
                 Mockito.verify(host, Mockito.never()).openQuantityPicker(Mockito.any(), Mockito.any(), Mockito.any());
                 Mockito.verify(api, Mockito.never()).enqueueDraftOrStart(Mockito.any());
             } finally { close(screen); }

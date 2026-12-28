@@ -30,6 +30,11 @@ final class CraftResultPickup {
     final int limit;
     private int outstanding;
     private boolean shiftRecorded;
+    private List<Slot> outputSlots;
+
+    void reserveToolSlots(java.util.Collection<Slot> origins) {
+        if (!origins.isEmpty()) outputSlots = players.stream().filter(s -> !origins.contains(s)).toList();
+    }
 
     /** Take the baseline before dispatch, including before AE2's native CRAFT_ITEM packet. */
     CraftResultPickup(List<Slot> players, ItemStack output, List<Slot> grid, CraftGridBatch batch,
@@ -189,7 +194,8 @@ final class CraftResultPickup {
                 && cursor.stackSize % output.stackSize == 0) return null;
         if (!same(cursor, output) || cursor.stackSize != outstanding)
             throw new ClickReceipts.Hold("合成取物后光标物品或数量变化，请核对持物");
-        List<Slot> targets = destinations(players, cursor);
+        List<Slot> targets = destinations(outputSlots == null ? players : outputSlots, cursor);
+        if (targets.isEmpty() && outputSlots != null) targets = destinations(players, cursor);
         if (targets.isEmpty()) throw new ClickReceipts.Hold("合成取物后背包空间变化，请核对持物");
         if (!accountedFor()) return null;
         Slot slot = targets.get(0);

@@ -1,0 +1,160 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.compat.GtStorageTank;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.fluids.FluidStack;
+
+/** 点击 GT 储罐的液面。整组和单个都只点一次，按实际容器转换和背包液量结算。 */
+final class GtTankClick {
+    private final Container window;
+    private final TileEntity tile;
+    private final FluidSlotSyncHandler tank;
+    private final MachineTransfer.Fluid receipt;
+    private final Slot source;
+    private final int unit;
+    private boolean pickup;
+    private int wait;
+    private int afterOriginal;
+
+    static FluidSlotSyncHandler tank(Container open, String fluid, boolean pour) {
+        for (var slot : FluidGuiHelper.findFluidHandlers(open)) {
+            if (slot.getFluidTank() == null || (pour ? !slot.canFillSlot() : !slot.canDrainSlot())) continue;
+            FluidStack stored = slot.getValue();
+            if (stored == null || stored.amount <= 0) {
+                if (pour) return slot;
+            } else if (stored.getFluid() != null && fluid.equalsIgnoreCase(stored.getFluid().getName())) return slot;
+        }
+        return null;
+    }
+
+    static int cells(int available, int room, int unit, int need, int stored, boolean exact) {
+        if (unit <= 0 || need <= 0 || stored <= 0) return 0;
+        int wanted = exact ? need / unit : 1 + (need - 1) / unit;
+        return Math.max(0, Math.min(Math.min(available, room), Math.min(wanted, stored / unit)));
+    }
+
+    static GtTankClick take(Minecraft mc, GuiClickDriver driver, Container open, TileEntity tile,
+                            ContainerSlotAdapter slots, Slot src, FluidSlotSyncHandler tank, int available,
+                            int need, boolean exact) {
+        var fluid = tank.getValue();
+        var fit = FluidGuiHelper.drainFit(slots, src, fluid);
+        if (fit.source() == null || !FluidGuiHelper.canDrainInto(tank, src.getStack())) return null;
+        int n = cells(available, fit.room(), fit.unitMb(), need, fluid.amount, exact);
+        if (n == 0) return null;
+        return new GtTankClick(mc, driver, open, tile, slots, src, tank, fluid, fit.filled(), fit.unitMb(), n);
+    }
+
+    static GtTankClick put(Minecraft mc, GuiClickDriver driver, Container open, TileEntity tile,
+                           ContainerSlotAdapter slots, Slot src, int maxCells) {
+        var fluid = ItemKeyAdapter.getContainedFluid(src.getStack());
+        if (fluid == null || fluid.amount <= 0 || fluid.getFluid() == null) return null;
+        String name = fluid.getFluid().getName();
+        var tank = tank(open, name, true);
+        if (!FluidGuiHelper.canPourFrom(tank, src.getStack(), name)) return null;
+        int space = tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount();
+        int n = Math.min(Math.min(maxCells, src.getStack().stackSize), space / fluid.amount);
+        if (n <= 0 || n < src.getStack().stackSize && FluidGuiHelper.countFreePlayerSlots(slots) == 0) return null;
+        return new GtTankClick(mc, driver, open, tile, slots, src, tank, fluid, null, fluid.amount, n);
+    }
+
+    private GtTankClick(Minecraft mc, GuiClickDriver driver, Container open, TileEntity tile,
+                        ContainerSlotAdapter slots, Slot src, FluidSlotSyncHandler tank,
+                        FluidStack fluid, ItemStack filled, int unit, int cells) {
+        this.window = open;
+        this.tile = tile;
+        this.tank = tank;
+        this.unit = unit;
+        var sample = src.getStack().copy();
+        Slot pickupSlot = src;
+        if (cells > 1 && cells < sample.stackSize) {
+            // 在背包中先拆出准确的一组，避免把几十个空单元逐个送进机器等灌装。
+            for (var slot : slots.playerSlots) {
+                if (slot != src && !slot.getHasStack() && slot.isItemValid(sample) && slot.getSlotStackLimit() >= cells) {
+                    pickupSlot = slot;
+                    break;
+                }
+            }
+            if (pickupSlot == src) cells = 1;
+            else sample.stackSize = cells;
+        }
+        source = pickupSlot;
+        var input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
+        receipt = new MachineTransfer.Fluid(mc, open, tank, sample, fluid, input, filled,
+                unit, cells, cells == sample.stackSize, false, false);
+        receipt.standingSupply = true;
+        if (source != src) driver.enqueueStorageMove(open, src, source, cells);
+    }
+
+    int cellCount() { return receipt.before.original() - afterOriginal; }
+
+    /** 返回 0 表示等待，-1 表示点击前液位已变，正数为已收到的升数。 */
+    int advance(Minecraft mc, Container open, TileEntity current, GuiClickDriver driver) {
+        if (open != window || tile == null || tile != current || tile.isInvalid() || !GtStorageTank.matchesWindow(open, current)
+                || receipt.reopen(open) != tank || !receipt.sameFluid(tank))
+            throw new ClickReceipts.Hold("储罐或液面已变化，请核对手中容器");
+        if (!driver.isIdle()) {
+            driver.tick(mc);
+            return 0;
+        }
+        if (!pickup) {
+            if (!source.canTakeStack(mc.thePlayer) || !ClickPrediction.same(source.getStack(), receipt.source)
+                    || mc.thePlayer.inventory.getItemStack() != null)
+                throw new ClickReceipts.Hold("储罐取放前容器已变化");
+            driver.enqueueLeftClick(open, source.slotNumber);
+            pickup = true;
+            return 0;
+        }
+        if (receipt.sent == 0 && !receipt.returningCursor) {
+            var held = mc.thePlayer.inventory.getItemStack();
+            if (!ClickPrediction.same(receipt.source, held) || !receipt.before.equals(receipt.read(mc))) {
+                if (++wait < 40) return 0;
+                throw new ClickReceipts.Hold("储罐容器未到光标，请核对背包");
+            }
+            boolean pour = receipt.input != null;
+            int level = tank.getFluidTank().getFluidAmount();
+            boolean ready = pour ? FluidGuiHelper.canPourFrom(tank, held, receipt.name)
+                    && receipt.tankCapacity - level >= (long) unit * receipt.limit
+                    : FluidGuiHelper.canDrainInto(tank, held) && level >= (long) unit * receipt.limit
+                    && (unit >= receipt.maxPerCell || level == receipt.tankBefore);
+            if (ready) {
+                receipt.sent = receipt.limit;
+                if (!FluidGuiHelper.clickFluidSlot(tank, receipt.batch))
+                    throw new ClickReceipts.Hold("未能点击储罐液面");
+                wait = 0;
+                return 0;
+            }
+            receipt.returningCursor = true;
+        }
+        if (!receipt.returningCursor) {
+            if (receipt.received(mc, tank, true) <= 0) {
+                if (++wait < 60) return 0;
+                throw new ClickReceipts.Hold("储罐点击后未确认容器转换，请核对背包");
+            }
+            receipt.returningCursor = true;
+        }
+        if (!driver.ensureCursorEmpty(mc, open)) {
+            driver.tick(mc);
+            return 0;
+        }
+        if (receipt.sent == 0) return -1;
+        int amount = receipt.received(mc, tank, false);
+        if (amount <= 0 || amount != receipt.witnessed) {
+            if (++wait < 60) return 0;
+            throw new ClickReceipts.Hold("储罐操作后未确认容器归位，请核对背包");
+        }
+        afterOriginal = receipt.read(mc).original();
+        return amount;
+    }
+}

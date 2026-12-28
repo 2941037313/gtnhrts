@@ -2317,6 +2317,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
         terminal.importPattern(key, pin);
     }
 
+    void editTreePattern(RecipeWorkspace.View view) {
+        var order = view.order();
+        var root = view.plan().rootTree;
+        if (order == null || root == null || TaskManager.get().isExecutingEntry(order)) return;
+        String pin = ProductionQueue.lookupPinnedValue(ProductionQueue.get().getEffectivePinnedRecipes(order), order.target);
+        if (root.recipe != null) {
+            if (pin == null || pin.isBlank()) pin = PinnedRecipeSpec.encodeIndexedChoice(root.recipe.physical());
+            String chosen = PinnedRecipeSpec.patternFromTree(root, pin);
+            if (chosen != null) pin = chosen;
+        }
+        focusRecipe();
+        terminal.patterns().editTree(order, pin);
+        refreshView();
+    }
+
     public boolean terminalKey(int code) {
         if (code != Keyboard.KEY_R && code != Keyboard.KEY_U) return false;
         if (closing || visitingNei || ui.isPopupOpen() || ui.hasFocusedInput() || NeiBridge.isAnyTextFieldFocused()

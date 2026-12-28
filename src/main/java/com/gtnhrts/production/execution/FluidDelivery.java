@@ -34,6 +34,28 @@ public record FluidDelivery(int perBatch, boolean solidLimited) {
         return transfer <= need || safeRemainder && independent;
     }
 
+    /** 只给独立单机的单一流体输入收尾。固定配方和实际单元决定上限，整只量子缸不享受这个例外。 */
+    public static boolean ordinaryCellRecipe(ProductionPlan.PlannedStage stage, ItemKey input) {
+        return stage.station != null && stage.station.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK
+                && stage.recipe.kind == com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE
+                && stage.recipe.primaryOutput.isFluid() && stage.recipe.primaryOutputCount > 0
+                && stage.recipe.outputChance == 10000 && !stage.recipe.hasChancedInputs()
+                && stage.consumedInputs.size() == 1 && stage.consumedInputs.containsKey(input)
+                && input.isFluid() && !stage.recipe.piped(input.getFluidName())
+                && forInput(stage, input.getFluidName()).perBatch > 0;
+    }
+
+    public boolean ordinaryTail(int need, int amount) {
+        return need > 0 && perBatch > 0 && amount > need && amount <= 1000 && amount - need >= perBatch;
+    }
+
+    /** 单元多出的部分还可以再开几批。只能核销整批且不超过本次多倒的量。 */
+    public int extraBatches(int surplus, int remaining) {
+        int used = surplus - remaining;
+        return perBatch <= 0 || surplus < 0 || surplus > 1000 || remaining < 0 || used < 0
+                || used % perBatch != 0 ? -1 : used / perBatch;
+    }
+
     /**
      * 非管道供液的输入槽开局已有少量残液时，若配方受固体原料限产（绝不会超产）且原有残液严格小于本工序总需求
      * （必然会被本工序消耗干净），就允许超量倒入并在完工后精确抽回本次多倒的余液，避免把普通残液误判为外部供液管道。

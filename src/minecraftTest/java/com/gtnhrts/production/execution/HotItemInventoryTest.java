@@ -10,6 +10,22 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class HotItemInventoryTest {
+    public static final class Armor {
+        static final Armor worn = new Armor();
+        public float fireResistance;
+        public static Armor get(net.minecraft.entity.player.EntityPlayer player) { return worn; }
+    }
+
+    @Test void honorTheArmorHandlersActualFireImmunityThreshold() throws ReflectiveOperationException {
+        var protection = new HotItemSafetyHelper.ArmorFireResistance(Armor.class);
+        Armor.worn.fireResistance = 0.99f;
+        assertEquals(false, protection.protects(null));
+        Armor.worn.fireResistance = 1f;
+        assertEquals(true, protection.protects(null));
+        Armor.worn.fireResistance = 0f;
+        assertEquals(false, protection.protects(null));
+    }
+
     @Test
     void scanPreservesSlotNumbersAndExcludesBackhandAndEmptyStacks() {
         ItemStack[] inventory = new ItemStack[37];

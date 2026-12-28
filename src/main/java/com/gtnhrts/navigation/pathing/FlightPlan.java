@@ -80,9 +80,16 @@ public final class FlightPlan {
         Boolean cached = clearance.get(key);
         if (cached != null) return cached;
         boolean result = !restricted(x,y,z) && world.isLoaded(x,z) && clearBody(world,x,y,z)
+                && headroom(x,y,z)
                 && !nearHazard(world,x,y,z);
         clearance.put(key, result);
         return result;
+    }
+
+    /** 头顶只有两格时不能按普通巡航高度硬撞。下层有空间就从下层通过，真正的窄道另行对中。 */
+    private boolean headroom(int x, int y, int z) {
+        if (world.bodyHeight() + FlightMotion.HEIGHT_OFFSET < 2.0 || world.canWalkThrough(x,y+2,z)) return true;
+        return !world.canWalkThrough(x,y-1,z) && world.holdsAltitude() && FlightPassage.hasRoom(2,world.bodyHeight());
     }
 
     static boolean clearBody(IWorldView world, int x, int y, int z) {
@@ -106,7 +113,7 @@ public final class FlightPlan {
 
     /** 只有上下成对的管线允许在直线航段对准后穿越。侧向、转弯、起降仍保留安全间距。 */
     int straightClearance(int x, int y, int z) {
-        if (clear(x,y,z)) return 4;
+        if (clear(x,y,z)) return world.canWalkThrough(x,y+2,z) ? 4 : 2;
         // 安全飞行只走常规净空。上下各留一层的检查与 A*、起降和转弯共用。
         if (!allowNarrowPassages) return 0;
         if (y < 1 || y > 253 || restricted(x,y,z) || !world.isLoaded(x,z)) return 0;

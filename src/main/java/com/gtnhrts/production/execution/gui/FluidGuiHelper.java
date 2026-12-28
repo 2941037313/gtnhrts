@@ -434,6 +434,7 @@ public final class FluidGuiHelper {
         public final int maxPourableCount;
 
         public final boolean watchMold;
+        public final boolean finishCell, canReturnCell;
 
         public final boolean keepSharedRemainder;
 
@@ -446,10 +447,17 @@ public final class FluidGuiHelper {
         }
 
         private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold, boolean keepSharedRemainder) {
+            this(slot, maxPourableCount, watchMold, keepSharedRemainder, false, false);
+        }
+
+        private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold, boolean keepSharedRemainder,
+                                  boolean finishCell, boolean canReturnCell) {
             this.slot = slot;
             this.maxPourableCount = maxPourableCount;
             this.watchMold = watchMold;
             this.keepSharedRemainder = keepSharedRemainder;
+            this.finishCell = finishCell;
+            this.canReturnCell = canReturnCell;
         }
     }
 
@@ -602,6 +610,7 @@ public final class FluidGuiHelper {
         FluidDelivery delivery = run == null ? null : FluidDelivery.forInput(run.stage, fluidName);
         SelectedFluidSlot best = null;
         SelectedFluidSlot metered = null;
+        SelectedFluidSlot tail = null;
         int smallestCell = Integer.MAX_VALUE;
         // Pouring a partial cell first can leave a tail that the next whole cell cannot safely cover.
         boolean preferWhole = privateInput && run != null && run.isDirectSolidifier()
@@ -668,6 +677,15 @@ public final class FluidGuiHelper {
                                         remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer));
                         boolean safe = tank.canDrainSlot() && (keepPrivate || recoverable || keepShared);
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
+                            if (privateInput && run.parallel == null && run.boundLine == null && !bulk
+                                    && transfer == fs.amount && delivery.ordinaryTail(needMb, transfer)
+                                    && run.canOwnInputRemainder(fluidName)
+                                    && FluidDelivery.ordinaryCellRecipe(run.stage, ItemKeyAdapter.fromFluid(fs))) {
+                                boolean canReturn = tank.canDrainSlot() && (recoverable || canRecover(slots, st, fs,
+                                        transfer, transfer - needMb, reservedSolidItems, tank));
+                                if (tail == null || canReturn && !tail.canReturnCell)
+                                    tail = new SelectedFluidSlot(s, 1, false, false, true, canReturn);
+                            }
                             // 大单元可能额外开工。限于有准确液位、可核实模具和回收容器的独立固化器。
                             // 在实际投液前再次确认工作开关或取模条件。
                             if (privateInput && !delivery.withinBatch(needMb, transfer) && tank.canDrainSlot()
@@ -701,7 +719,7 @@ public final class FluidGuiHelper {
             }
         }
         if (whole != null) return whole;
-        return metered != null ? metered : best;
+        return metered != null ? metered : best != null ? best : tail;
     }
 
     private static boolean fitsOriginalCell(ItemStack source, FluidStack held, int surplus) {

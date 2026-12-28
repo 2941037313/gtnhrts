@@ -36,6 +36,38 @@ final class CraftPlanning {
         return demand.hasNewSource(before, now) || !demand.same(before, now);
     }
 
+    static CompletableFuture<List<QueueWorkPlan.Work>> submitQueue(long serial, List<QueueWorkPlan.Order> orders,
+                        Map<ItemKey, Integer> stock, List<WorldStation> stations, ItemKey cell, BlockPos3 feet,
+                        List<?> context) {
+        var result = new CompletableFuture<List<QueueWorkPlan.Work>>();
+        boolean submitted = ClientWarmupManager.runWorldAsync("production-plan:" + serial, () -> {
+            try {
+                var plans = QueueWorkPlan.plan(orders, stock, (order, available) -> {
+                    if (result.isCancelled()) throw new java.util.concurrent.CancellationException();
+                    var key = QueuePlanCache.orderKey(context, order.target(), order.count(), order.pins(), available);
+                    var cached = QueuePlanCache.get(key);
+                    if (cached != null) return cached;
+                    var plan = ProductionPlanner.planWithPreview(order.target(), order.count(), true, available,
+                            stations, InGameRecipeSource.get(), order.pins(), cell, feet, null, result::isCancelled);
+                    if (!result.isCancelled()) QueuePlanCache.remember(key, plan);
+                    return plan;
+                });
+                result.complete(plans);
+            } catch (Throwable error) {
+                result.completeExceptionally(error);
+            }
+        });
+        if (!submitted) result.completeExceptionally(new IllegalStateException("Planner worker unavailable"));
+        return result;
+    }
+
+    static boolean staleQueue(List<QueueWorkPlan.Work> plans, Map<ItemKey, Integer> before,
+                              Map<ItemKey, Integer> after, ItemKey cell) {
+        if (ItemKey.sameObservedStock(before, after)) return false;
+        var needed = new PlanStock(plans.stream().map(QueueWorkPlan.Work::original).toList(), cell);
+        return needed.hasNewSource(before, after) || !needed.same(before, after);
+    }
+
     static CompletableFuture<ProductionPlan> submit(long serial, ItemKey target, int quantity, boolean projection,
                                                     Map<ItemKey, Integer> stock, List<WorldStation> stations,
                                                     Map<String, String> pins, ItemKey cell, BlockPos3 feet,

@@ -632,8 +632,14 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     private boolean takeOrMakeRoom(Minecraft mc, Container open, ContainerSlotAdapter slots, Slot source) {
         if (source == null || !source.getHasStack()) return false;
-        if (!source.canTakeStack(mc.thePlayer) || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, source.getStack())) {
-            failureReason = RtsI18n.zhEn("回收槽位不可取，或缺少防热、防寒装备", "Blocked slot or missing thermal protection") + " @" + currentPos;
+        if (!source.canTakeStack(mc.thePlayer)) {
+            failureReason = RtsI18n.zhEn("回收槽位不允许取出", "Blocked recovery slot") + " @" + currentPos;
+            return true;
+        }
+        if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, source.getStack())) {
+            failureReason = (HotItemSafetyHelper.isCryogenicStack(source.getStack())
+                    ? RtsI18n.zhEn("缺少防寒装备", "Missing frost protection")
+                    : RtsI18n.zhEn("缺少隔热防护", "Missing heat protection")) + " @" + currentPos;
             return true;
         }
         if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {

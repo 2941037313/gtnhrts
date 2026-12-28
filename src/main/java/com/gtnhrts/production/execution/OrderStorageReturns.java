@@ -128,8 +128,8 @@ final class OrderStorageReturns {
             return id == null ? this : new Source(pos, partner, tile, other, link, new WeakReference<>(id), null);
         }
 
-        boolean valid(Minecraft mc) {
-            if (!permitted(mc, pos)) return false;
+        boolean valid(Minecraft mc, boolean returningLoan) {
+            if (!permitted(mc, pos, returningLoan)) return false;
             // Compare the live grid when the original window exposed one, never a cached alias.
             if (grid != null) {
                 var open = HeadlessContainerHelper.getOpenServerContainer(mc);
@@ -148,15 +148,17 @@ final class OrderStorageReturns {
         }
     }
 
-    private static boolean permitted(Minecraft mc, BlockPos3 pos) {
+    private static boolean permitted(Minecraft mc, BlockPos3 pos, boolean returningLoan) {
         var registry = StationRegistry.get();
         if (pos == null || WorldStation.isVirtualBackpackPos(pos)
                 || !registry.acceptsTerminalDeposit(pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return false;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
         var tile = Source.tileAt(mc, pos);
-        return tile != null && !tile.isInvalid()
-                && (FunctionalDrawer.isDrawer(tile) || !UnifiedStorageBridge.isRestrictedNonDepositTile(tile))
-                && !registry.isAutomationBufferStorage(mc.theWorld, pos);
+        if (tile == null || tile.isInvalid()) return false;
+        // 贴在挤压机旁的木桶也可能是玩家存放模头的地方。只允许有实取回执的借件原路归还。
+        return StorageReturnPolicy.allowedDestination(returningLoan,
+                FunctionalDrawer.isDrawer(tile) || !UnifiedStorageBridge.isRestrictedNonDepositTile(tile),
+                registry.isAutomationBufferStorage(mc.theWorld, pos));
     }
 
     private static final class Receipt {
@@ -209,6 +211,21 @@ final class OrderStorageReturns {
         personal = inventory(mc);
     }
 
+    int personalCount(ItemKey key) {
+        if (personal == null) return 0;
+        int count = 0;
+        for (var entry : personal.entrySet())
+            if (entry.getKey().key.matches(key)) count += entry.getValue().total;
+        return count;
+    }
+
+    boolean personalTool(net.minecraft.inventory.Slot slot) {
+        int index = slot.getSlotIndex();
+        if (personal == null || index < 0 || index >= 36) return true;
+        Counts own = personal.get(Kind.of(slot.getStack()));
+        return own != null && own.slots[index] > 0;
+    }
+
     static boolean reusable(ProductionPlan plan, ItemKey key) {
         return plan.stages.stream().anyMatch(stage -> stage.requiredTools.stream().anyMatch(key::matches)
                 || stage.recipe.inputs.stream().anyMatch(spec -> spec.nonConsumed && !spec.isProgrammedCircuit && spec.accepts(key)));
@@ -224,6 +241,7 @@ final class OrderStorageReturns {
 
     void begin(IExecutionStep step, ProductionPlan plan, int stageIndex) {
         if (step instanceof MachineProcessAction machine) machine.withToolLoans(mounted);
+        if (step instanceof CraftStationAction craft) craft.withPersonalTools(this::personalTool);
         before = null;
         collecting = null;
         priorExtras = null;
@@ -324,14 +342,14 @@ final class OrderStorageReturns {
 
     private static BlockPos3 selectDestination(Minecraft mc, Receipt item, ItemStack stack, int amount) {
         if (item.borrowedFrom != null)
-            return item.borrowedFrom.valid(mc) ? item.borrowedFrom.pos : null;
+            return item.borrowedFrom.valid(mc, true) ? item.borrowedFrom.pos : null;
         var registry = StationRegistry.get();
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         var known = registry.getStorageContentsSnapshot();
         var choices = new ArrayList<DepositCandidate>();
         for (var device : registry.getStationsOfType(StationType.STORAGE)) {
             BlockPos3 pos = device.pos;
-            if (item.refused.contains(pos) || device.naturalWater || !permitted(mc, pos)) continue;
+            if (item.refused.contains(pos) || device.naturalWater || !permitted(mc, pos, false)) continue;
             var tile = Source.tileAt(mc, pos);
             if (FunctionalDrawer.isDrawer(tile)) {
                 var batch = stack.copy();
@@ -355,7 +373,7 @@ final class OrderStorageReturns {
         return new DepositCandidate(pos, slots, matching > 0 ? 1 : 0);
     }
 
-    PutItemAction next(Minecraft mc, ItemKey target) {
+    PutItemAction next(Minecraft mc, ItemKey target, Map<ItemKey,Integer> otherDemand) {
         pending = null;
         if (receipts.isEmpty()) return null;
         var bag = inventory(mc);
@@ -365,6 +383,8 @@ final class OrderStorageReturns {
             Counts counts = bag.get(item.kind);
             Counts own = personal.getOrDefault(item.kind, item.before);
             int keep = Math.max(item.before.total, own.total);
+            if (item.borrowedFrom == null && !otherDemand.isEmpty())
+                keep = Math.max(keep, StorageCapacity.countMatching(otherDemand,item.kind.key));
             if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= keep
                     || item.kind.key.matches(target) || !item.enabled()) {
                 receipts.remove(receipts.size() - 1);
@@ -392,7 +412,7 @@ final class OrderStorageReturns {
                 // Reserve before dispatch. An interrupted click is never dispatched a second time by a replan.
                 item.remaining -= amount;
                 return PutItemAction.orderReturn(selected, item.kind.key, stack, slot, amount,
-                        () -> currentWorld() && item.enabled() && source.valid(mc));
+                        () -> currentWorld() && item.enabled() && source.valid(mc, item.borrowedFrom != null));
             }
             skipped++;
             receipts.remove(receipts.size() - 1);

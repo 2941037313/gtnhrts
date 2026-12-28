@@ -1146,9 +1146,12 @@ public final class UnifiedStorageBridge {
     /** A confirmed cursor stack is independent of any unrelated gains in the inventory. */
     public record Ae2Transfer(ItemStack sample, int packets, int maxItems, boolean cursor) {
         public boolean cursorReady(ItemStack held) {
-            if (!cursor || held == null || held.stackSize <= 0 || held.stackSize > maxItems
-                    || !sample.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(sample, held))
-                throw new ClickReceipts.Hold("AE2 取料时光标物品或数量不符，请核对背包和终端");
+            // IC2 读取空单元时会生成 {}，AE 原型和实际光标可能只差这个空标签。
+            // 与窗口回执共用相同的比对，装液、命名、充电等有效标签仍须完全一致。
+            if (!cursor || held == null || !ClickPrediction.sameKind(sample, held))
+                throw new ClickReceipts.Hold("AE2 取料时光标物品与请求不符，请核对背包和终端");
+            if (held.stackSize <= 0 || held.stackSize > maxItems)
+                throw new ClickReceipts.Hold("AE2 取料时光标有 " + held.stackSize + " 个，预计最多 " + maxItems + " 个");
             // SPLIT is one action and can legitimately return less than half a stack.
             // Several queued singles produce intermediate cursor updates. Wait for the last.
             return packets == 1 || held.stackSize == maxItems;

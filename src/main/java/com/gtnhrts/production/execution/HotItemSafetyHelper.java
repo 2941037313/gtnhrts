@@ -33,6 +33,37 @@ public final class HotItemSafetyHelper {
     private static Object enumHazardFrost;
     private static Method mBaublesGetBaubles;
 
+    /** GT 的热锭伤害带 fire 标记。龙之进化按当前穿戴装备的总抗火值取消该伤害，无尽散件也可生效。 */
+    static final class ArmorFireResistance {
+        private static final ArmorFireResistance DE = resolve();
+        private final Method summary;
+        private final java.lang.reflect.Field resistance;
+
+        ArmorFireResistance(Class<?> type) throws ReflectiveOperationException {
+            summary = type.getMethod("get", EntityPlayer.class);
+            resistance = type.getField("fireResistance");
+        }
+
+        private static ArmorFireResistance resolve() {
+            try {
+                return new ArmorFireResistance(Class.forName(
+                        "com.brandon3055.draconicevolution.common.items.armor.ArmorSummary", false,
+                        HotItemSafetyHelper.class.getClassLoader()));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+
+        boolean protects(EntityPlayer player) {
+            try {
+                Object equipped = summary.invoke(null, player);
+                return equipped != null && resistance.getFloat(equipped) >= 1f;
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+                return false;
+            }
+        }
+    }
+
     /**
      * 可无头测试的纯 Java 高温隔热与深冷防冻伤保护策略。
      * <ul>
@@ -547,7 +578,7 @@ public final class HotItemSafetyHelper {
         try {
             fireRes = player.isPotionActive(Potion.fireResistance);
         } catch (Throwable ignored) {}
-        if (fireImmune || fireRes) {
+        if (fireImmune || fireRes || ArmorFireResistance.DE != null && ArmorFireResistance.DE.protects(player)) {
             return true;
         }
 

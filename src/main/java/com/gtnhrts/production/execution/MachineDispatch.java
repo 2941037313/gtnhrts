@@ -35,6 +35,18 @@ final class MachineDispatch {
     private final Map<WorldStation, Set<BlockPos3>> destinations = new java.util.IdentityHashMap<>();
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
+    private List<ActiveMachineRun> peers = List.of();
+
+    void queueMachines(List<ActiveMachineRun> peers) {
+        this.peers = peers;
+    }
+
+    Iterable<ActiveMachineRun> allRuns() {
+        if (peers.isEmpty()) return runningStages.values();
+        var all = new java.util.ArrayList<>(runningStages.values());
+        all.addAll(peers);
+        return all;
+    }
 
     MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
         this.plan = plan;
@@ -79,7 +91,7 @@ final class MachineDispatch {
     private boolean sharedOutputSafe(BlockPos3 box, BlockPos3 partner, RecipeStep recipe) {
         boolean found = false;
         var exclusive = new HashSet<BlockPos3>();
-        for (var run : runningStages.values()) {
+        for (var run : allRuns()) {
             MachinePorts.reserveExclusive(run, exclusive);
             if (exclusive.contains(box) || exclusive.contains(partner)) return false;
             if (run.usesExternalOutput() && outputOnly(run.boundLine, box, partner)) {
@@ -426,7 +438,7 @@ final class MachineDispatch {
 
     Set<BlockPos3> reservedRunPorts() {
         Set<BlockPos3> ports = new HashSet<>();
-        for (ActiveMachineRun run : runningStages.values()) MachinePorts.reserve(run, ports);
+        for (ActiveMachineRun run : allRuns()) MachinePorts.reserve(run, ports);
         return ports;
     }
 
@@ -446,7 +458,7 @@ final class MachineDispatch {
 
     boolean isOccupied(BlockPos3 pos) {
         if (pos == null) return false;
-        for (ActiveMachineRun r : runningStages.values()) {
+        for (ActiveMachineRun r : allRuns()) {
             if (r.parallel != null && r.parallel.members.stream().anyMatch(m -> m.pos.equals(pos))) return true;
             if (r.assignedStation != null && pos.equals(r.assignedStation.pos)) {
                 return true;

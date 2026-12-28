@@ -403,6 +403,7 @@ final class MachineTransfer {
         boolean returningCursor;
         boolean standingSupply;
         boolean watchMold;
+        boolean finishCell, canReturnCell;
         boolean reclaimingRemainder;
         TankReturn topUp;
         boolean keepSharedRemainder;
@@ -441,12 +442,13 @@ final class MachineTransfer {
 
         int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
                          boolean privateInput, long remainingUnreservedInventoryMb) {
-            boolean keep = !watchMold && privateInput && tile != null && drainable;
+            boolean keep = !watchMold && !finishCell && privateInput && tile != null && drainable;
             var receipt = run.confirmFluidInput(port, input, amount, empty, keep,
                     keepSharedRemainder ? remainingUnreservedInventoryMb : -1L);
-            if (receipt.retained() > 0) {
+            int retained = finishCell && run.castingSwitch == null ? run.useLastCell() : receipt.retained();
+            if (retained > 0) {
                 FluidStack rest = fluid.copy();
-                rest.amount = receipt.retained();
+                rest.amount = retained;
                 ItemStack carrier = carrierAfterPour(amount);
                 remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>())
                         .put(tankIndex, new Remainder(rest, tankCapacity, carrier));

@@ -67,6 +67,20 @@ class StorageRouteScenarioTest {
         assertEquals(16, MachineRecoveryHarvestAction.received(16, 0, 4, 20));
     }
 
+    @Test void digitalTankSurfaceUsesTheActualFilledCellAndNeverRoundsDirectOrdersUp() {
+        assertEquals(22, GtTankClick.cells(64, 64, 1000, 21900, 256000, false));
+        assertEquals(21, GtTankClick.cells(64, 64, 1000, 21900, 256000, true));
+        assertEquals(5, GtTankClick.cells(64, 64, 144, 720, 544824, true));
+        assertEquals(1, GtTankClick.cells(1, 1, 64000, 64000, 256000, false));
+        assertEquals(0, GtTankClick.cells(1, 1, 64000, 350, 256000, true));
+        assertEquals(3, GtTankClick.cells(64, 3, 1000, 5000, 256000, false));
+        for (int filled = 1; filled < 22; filled++)
+            assertTrue(StorageFetchAction.waitForTankBatch(22 - filled, filled, 22, 64, 0));
+        assertFalse(StorageFetchAction.waitForTankBatch(0, 22, 22, 64, 0));
+        assertFalse(StorageFetchAction.waitForTankBatch(15, 1, 16, 1, 0));
+        assertFalse(StorageFetchAction.waitForTankBatch(4, 18, 22, 64, 12));
+    }
+
     @Test void tankPickupNeedsExactDeliveryAndMustNotPullExtraCells() {
         assertFalse(StorageFetchAction.fitsTankRequest(16, 1000, 1000));
         assertTrue(StorageFetchAction.fitsTankRequest(1, 1000, 1000));

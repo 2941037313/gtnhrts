@@ -75,7 +75,10 @@ public final class FlightMotion {
                                         double acceleration, boolean allowSprint) {
         double distance = Math.hypot(dx, dz);
         double speed = Math.hypot(vx, vz);
-        if (centered(dx, dz, vx, vz)) return new Horizontal(0, 0, false);
+        if (centered(dx, dz, vx, vz) || speed < .08
+                && Math.hypot(dx - vx / (1 - AIR_DRAG), dz - vz / (1 - AIR_DRAG)) < .14) {
+            return new Horizontal(0, 0, false);
+        }
 
         // 估计松开加速、持续后退所需的距离。背包额外的正向推力不能算作反向制动力。
         double a = Math.max(0.001, acceleration * 0.98);

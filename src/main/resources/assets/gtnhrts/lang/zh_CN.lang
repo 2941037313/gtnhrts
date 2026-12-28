@@ -94,8 +94,8 @@ gui.gtnhrts.notice.hold_item=请先在手中拿取目标物品
 gui.gtnhrts.notice.planner_imported=已从 GTNH 规划器导入 %d 个目标
 gui.gtnhrts.notice.planner_empty=当前 GTNH 规划器标签页未找到最终产物
 
-gui.gtnhrts.nei_btn.add_title=合成预览
-gui.gtnhrts.nei_btn.add_desc=左键预览 · Shift 预填 1 个 · Ctrl 预填 1 组
+gui.gtnhrts.nei_btn.add_title=合成树
+gui.gtnhrts.nei_btn.add_desc=左键打开合成树 · Shift 预填 1 个 · Ctrl 预填 1 组
 gui.gtnhrts.nei_btn.select_title=使用这个做法
 gui.gtnhrts.nei_btn.select_desc=点击选定机器和配方并返回
 gui.gtnhrts.nei_btn.select_mismatch=此做法不产出当前目标物品

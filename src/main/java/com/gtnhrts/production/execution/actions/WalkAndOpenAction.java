@@ -543,8 +543,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private void walkTo(Goal goal) {
         walkingGoal = goal;
         phase = Phase.WALKING;
-        if (inspection) NavigationEngine.get().setGoalAndPath(goal, false, false);
-        else NavigationEngine.get().setGoalAndPath(goal);
+        boolean hover = com.gtnhrts.RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT;
+        NavigationEngine.get().setGoalAndPath(goal, !inspection && com.gtnhrts.RtsConfig.allowPathBreakBlocks,
+                !inspection && com.gtnhrts.RtsConfig.allowPathPlaceBlocks, true, !hover
+                        && com.gtnhrts.RtsConfig.movementStrategy.canTakeOff());
     }
 
     private boolean tryAnotherApproach(Minecraft mc, BlockPos3 attempted, boolean noPath) {

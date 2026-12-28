@@ -25,6 +25,8 @@ import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -385,11 +387,14 @@ public final class StorageFetchAction implements IExecutionStep {
         if (meltReceipt != null) meltReceipt.accept(key, count);
     }
     private int digitalTankWaitTicks;
+    private int lastFillingCount;
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     private ItemStack tankInput;
     private int tankInputBefore;
     private boolean returningTankInput;
     private TankPickup tankPickup;
+    private GtTankClick tankClick;
+    private ItemKey tankClickKey;
 
     record TankPickup(ItemKey key, int before, int amount, int cells) {
         boolean matches(int now) { return (long) now - before == amount; }
@@ -398,6 +403,11 @@ public final class StorageFetchAction implements IExecutionStep {
     static boolean fitsTankRequest(int cells, int volume, int need) {
         // A single carrier may return surplus after the run. Never take extra full carriers as a side effect.
         return cells > 0 && volume > 0 && need > 0 && (long) (cells - 1) * volume < need;
+    }
+
+    // GT 每 tick 灌一件。堆叠还在长时拿取会把服务端追加的单元误报为实收不符。
+    static boolean waitForTankBatch(int input, int output, int sent, int stackLimit, int unchanged) {
+        return sent > 0 && output < sent && output < stackLimit && unchanged < (input > 0 ? 12 : 3);
     }
     /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
     private boolean stoppedByInventorySpace;
@@ -411,6 +421,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private final Map<ItemKey, Integer> portions = new LinkedHashMap<>();
     private int hatchCapacity;
     private final Map<ItemKey, com.gtnhrts.production.execution.FluidDelivery> deliveries = new LinkedHashMap<>();
+    private final java.util.Set<ItemKey> ordinaryCells = new java.util.HashSet<>();
     private final Map<ItemKey, ProductionLine.PortBinding> externalInputs = new LinkedHashMap<>();
     private boolean rejectedPortion;
     private boolean directFetch;
@@ -453,7 +464,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return unconfirmed || requestTable != null && requestTable.hasPendingTransfer()
                 || pendingWithdrawal != null || bulk != null || drawerLastKey != null || ae2LastKey != null || ae2Fluid != null
                 || fluidDrawer != null && fluidDrawer.pending()
-                || lastSolidKey != null || tankPickup != null || tankInput != null || clicker.hasQueuedOps();
+                || lastSolidKey != null || tankClick != null || tankPickup != null || tankInput != null || clicker.hasQueuedOps();
     }
 
     public void pauseSplit() {
@@ -601,6 +612,8 @@ public final class StorageFetchAction implements IExecutionStep {
                 continue;
             }
             int portion = group == null ? entry.getValue() : group.portion(key);
+            if (group == null && line == null && com.gtnhrts.production.execution.FluidDelivery.ordinaryCellRecipe(stage, key))
+                ordinaryCells.add(key);
             if (!bounded || portion < entry.getValue()) portions.put(key, Math.min(portion, entry.getValue()));
             if (portion >= entry.getValue() || group != null && group.canShareFeed(key)) {
                 deliveries.put(key, com.gtnhrts.production.execution.FluidDelivery.forInput(stage, key.getFluidName()));
@@ -622,6 +635,8 @@ public final class StorageFetchAction implements IExecutionStep {
         int limit = Math.min(need, portions.get(key));
         int click = hatchCapacity > 0 ? Math.min(liquid.amount, hatchCapacity) : liquid.amount;
         var delivery = deliveries.get(key);
+        if (delivery != null && ordinaryCells.contains(key) && !ItemKeyAdapter.isBulkFluidCarrier(stack)
+                && liquid.amount == click && delivery.ordinaryTail(need, click)) return true;
         if (delivery != null ? delivery.withinBatch(need, click) : click > 0 && click <= limit && portions.get(key) % click == 0)
             return true;
         rejectedPortion = true;
@@ -772,7 +787,7 @@ public final class StorageFetchAction implements IExecutionStep {
         BlockPos3 feet = directFetch ? InputOverrideHandler.getPlayerFeet(mc.thePlayer) : null;
         for (Map.Entry<ItemKey, Integer> request : remainingToTake.entrySet()) {
             if (request.getValue() > 0 && !readable(mc, feet, request.getKey())) {
-                if (ae2Fluid != null || fluidDrawer != null && fluidDrawer.pending())
+                if (tankClick != null || ae2Fluid != null || fluidDrawer != null && fluidDrawer.pending())
                     return unknown(RtsI18n.zhEn("流体取料中权限已变化，请核对容器", "Fluid access changed. Check the container"));
                 failureReason = "禁止从受保护的容器取出 " + request.getKey().displayName + " @" + chestPos;
                 if (directFetch && requestTable == null && !hasPendingTransfer()) return unavailable(failureReason);
@@ -1318,7 +1333,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (open == null || open != fetchWindow) {
                     if (ae2Fluid != null) return unknown(RtsI18n.zhEn("ME 流体取料中窗口已变化，请核对容器",
                             "ME window changed during withdrawal. Check the container"));
-                    if (tankPickup != null || tankInput != null) return unknown("储罐操作中窗口改变，请核对容器");
+                    if (tankClick != null || tankPickup != null || tankInput != null) return unknown("储罐操作中窗口改变，请核对容器");
                     if (ae2LastKey != null || UnifiedStorageBridge.isAe2MonitorableContainer(fetchWindow)) {
                         return resumeInterruptedTerminal(ae2LastKey == null ? 0 : countInPlayerMainInv(mc, ae2LastKey),
                                 open == null && mc.thePlayer.inventory.getItemStack() == null);
@@ -1388,6 +1403,23 @@ public final class StorageFetchAction implements IExecutionStep {
                         || !GtItemHolder.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), holderSide))) {
                     failureReason = "槽位扩展窗口与目标机器或朝向不符 @" + chestPos;
                     return Status.FAILED;
+                }
+                if (tankClick != null) {
+                    if (!readable(mc, feet, tankClickKey)) return unknown("储罐已不可读取，请核对容器");
+                    int gained = tankClick.advance(mc, open,
+                            mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), clicker);
+                    if (gained == 0) return Status.RUNNING;
+                    if (gained > 0) {
+                        fetchedAnything = true;
+                        totalFetchedCount += tankClick.cellCount();
+                        remainingToTake.put(tankClickKey, Math.max(0, remainingUnits(tankClickKey) - gained));
+                        com.gtnhrts.FailureLog.event("点击储罐液面取出 " + tankClick.cellCount() + " 件 "
+                                + tankClickKey.displayName + " " + gained + " L @" + chestPos);
+                    }
+                    tankClick = null;
+                    tankClickKey = null;
+                    digitalTankWaitTicks = 0;
+                    return Status.RUNNING;
                 }
                 if (ae2Fluid != null) {
                     if (!ae2Fluid.tick(mc, chestPos, repository, clicker)) return Status.RUNNING;
@@ -1618,14 +1650,23 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (++digitalTankWaitTicks < 40) return Status.RUNNING;
                         return unknown("储罐投入后未确认输出或空容器返还");
                     }
-                    if (inSlot.getHasStack() && (tankInput == null || !tankInput.isItemEqual(inSlot.getStack())
-                            || !ItemStack.areItemStackTagsEqual(tankInput, inSlot.getStack())
+                    if (inSlot.getHasStack() && (tankInput == null || !ClickPrediction.sameKind(tankInput, inSlot.getStack())
                             || inSlot.getStack().stackSize > tankInput.stackSize))
                         return unknown("储罐输入槽有非本次投入的物品，请先核对");
                     if (outSlot.getHasStack()) {
                         if (lineTank != null && tankInput == null)
                             return unknown("产线储罐输出槽有旧容器，请核对后继续");
                         ItemStack filled = outSlot.getStack();
+                        if (tankInput != null) {
+                            if (filled.stackSize != lastFillingCount) {
+                                lastFillingCount = filled.stackSize;
+                                digitalTankWaitTicks = 0;
+                            }
+                            if (waitForTankBatch(inSlot.getHasStack() ? inSlot.getStack().stackSize : 0,
+                                    filled.stackSize, tankInput.stackSize,
+                                    Math.min(outSlot.getSlotStackLimit(), filled.getMaxStackSize()), digitalTankWaitTicks++))
+                                return Status.RUNNING;
+                        }
                         ItemKey fluid = remainingToTake.keySet().stream().filter(k -> k.isFluid()
                                 && ItemKeyAdapter.stackMatches(filled, k)).findFirst().orElse(null);
                         if (fluid == null) {
@@ -1657,7 +1698,19 @@ public final class StorageFetchAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                         tankPickup = new TankPickup(fluid, before, content.amount * filled.stackSize, filled.stackSize);
-                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                        // 分级储罐的 Shift 路由可能把容器送回灌装槽。指定实际背包落点，到账后才记为已取。
+                        int cells = filled.stackSize;
+                        for (var slot : slots.playerSlots) {
+                            if (playerSlotRoom(slot, filled) >= cells) {
+                                dest = slot;
+                                break;
+                            }
+                        }
+                        if (playerSlotRoom(dest, filled) >= cells)
+                            clicker.enqueueMoveExact(open, outSlot, dest, cells);
+                        else clicker.enqueueStorageShift(open, outSlot.slotNumber);
+                        clicker.tick(mc);
+                        lastFillingCount = 0;
                         digitalTankWaitTicks = 0;
                         return Status.RUNNING;
                     }
@@ -1688,8 +1741,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    net.minecraftforge.fluids.FluidStack tankFs =
-                            UnifiedStorageBridge.readGtDigitalTank(te);
+                    var surface = GtTankClick.tank(open, nextFluidKey.getFluidName(), false);
+                    FluidStack tankFs = surface == null ? UnifiedStorageBridge.readGtDigitalTank(te) : surface.getValue();
                     boolean wrongFluid = tankFs != null && tankFs.getFluid() != null && tankFs.amount > 0
                             && !tankFs.getFluid().getName().equalsIgnoreCase(nextFluidKey.getFluidName());
                     if (!inSlot.getHasStack() && directFetch && (tankFs == null || tankFs.amount <= 0)
@@ -1705,7 +1758,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (inSlot.getHasStack()) {
                         if (returningTankInput) return unknown("未能确认空容器退回背包，请核对储罐");
                         digitalTankWaitTicks++;
-                        if (wrongFluid || digitalTankWaitTicks >= 12) {
+                        if (wrongFluid || digitalTankWaitTicks >= 40) {
                             clicker.enqueueShiftClick(open, inSlot.slotNumber);
                             digitalTankWaitTicks = 0;
                             returningTankInput = true;
@@ -1723,8 +1776,20 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    int cellsNeeded = directFetch || externalInputs.containsKey(nextFluidKey) || ItemKeyAdapter.isBulkFluidCarrier(emptyContainerSlot.getStack())
-                            ? 1 : Math.max(1, 1 + (nextFluidNeed - 1) / 1000);
+                    int desired = Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed));
+                    boolean exact = directFetch || externalInputs.containsKey(nextFluidKey);
+                    if (surface != null && tankInput == null) {
+                        tankClick = GtTankClick.take(mc, clicker, open, te, slots, emptyContainerSlot, surface,
+                                availableEmptyCount, desired, exact);
+                        if (tankClick != null) {
+                            tankClickKey = nextFluidKey;
+                            return Status.RUNNING;
+                        }
+                    }
+                    // 旧窗口无可点击液面。按实际单件装量灌装，熔融材料的固定单元可能只装 144 L。
+                    var fit = FluidGuiHelper.drainFit(slots, emptyContainerSlot, available);
+                    int cellsNeeded = exact || ItemKeyAdapter.isBulkFluidCarrier(emptyContainerSlot.getStack())
+                            ? 1 : 1 + (desired - 1) / (fit.unitMb() > 0 ? fit.unitMb() : 1000);
                     if (directFetch && emptyContainerSlot.getStack().stackSize > 1 && countEmptyPlayerSlots(slots) == 0) {
                         stoppedByInventorySpace = true;
                         phase = Phase.CLOSING;

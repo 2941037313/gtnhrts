@@ -278,11 +278,29 @@ public final class AStarPathFinder {
         List<MoveType> moves = new ArrayList<>();
         PathResult.Transition transition = PathResult.Transition.NONE;
         PathNode cur = endNode;
+        PathNode launch = null, landing = null;
+        boolean complete = reachedGoal;
         for (PathNode node = endNode; node.previous != null; node = node.previous) {
             if (node.airborne == node.previous.airborne) continue;
             cur = node.previous;
+            if (node.airborne) launch = node;
+            else landing = node.previous;
             transition = node.airborne ? PathResult.Transition.TAKE_OFF : PathResult.Transition.LAND;
             reachedGoal = false;
+        }
+        PathResult air = null;
+        if (transition == PathResult.Transition.TAKE_OFF) {
+            List<BlockPos3> segment = new ArrayList<>();
+            List<MoveType> actions = new ArrayList<>();
+            for (PathNode p = landing == null ? endNode : landing; ; p = p.previous) {
+                segment.add(new BlockPos3(p.x,p.y,p.z));
+                if (p == launch) break;
+                actions.add(p.moveFromPrevious);
+            }
+            Collections.reverse(segment);
+            Collections.reverse(actions);
+            air = new PathResult(segment, actions, goal, complete && landing == null, numNodes, elapsedMs,
+                    landing == null ? PathResult.Transition.NONE : PathResult.Transition.LAND);
         }
         while (cur != null) {
             positions.add(new BlockPos3(cur.x, cur.y, cur.z));
@@ -295,6 +313,6 @@ public final class AStarPathFinder {
         Collections.reverse(moves);
         var straight = flight != null && !flight.airborne && walkArea == null
                 ? DirectPath.groundLeg(world, positions) : null;
-        return new PathResult(positions, moves, goal, reachedGoal, numNodes, elapsedMs, transition, straight);
+        return new PathResult(positions, moves, goal, reachedGoal, numNodes, elapsedMs, transition, straight, air);
     }
 }

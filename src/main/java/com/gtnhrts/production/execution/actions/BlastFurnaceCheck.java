@@ -35,6 +35,7 @@ final class BlastFurnaceCheck {
         if (!StorageAccessConfig.get().isPublicStationPermitted(station, feet))
             return fail(StationDiagnostics.restriction(station, StorageAccessConfig.get(), feet));
         if (wait == 0) {
+            if (canReuse(mc, station, false)) return Status.DONE;
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return fail(walk.getFailureReason());
             if (status != Status.DONE) return status;
@@ -69,6 +70,27 @@ final class BlastFurnaceCheck {
     private Status fail(String reason) {
         failure = reason + zhEn("，未投料 @", ", no input sent @") + station.pos;
         return Status.FAILED;
+    }
+
+    // GT 的开关随方块事件同步，结构/维护读数随当前控制器实例失效。没有已核对的进料路径时仍需读一次窗口。
+    static boolean canReuse(Minecraft mc, WorldStation planned, boolean coveredFeed) {
+        var p = planned.pos;
+        if (!mc.theWorld.blockExists(p.x, p.y, p.z)) return false;
+        var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+        if (!(tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)
+                || tile.isInvalid() || !gt.isAllowedToWork() || gt.getMetaTileID() != planned.metaTileId) return false;
+        Integer errors = GtMachineInspector.controllerErrors(mc.theWorld, p, System.nanoTime() - 300_000_000_000L);
+        if (errors == null ? !coveredFeed : errors != 0) return false;
+        var live = GtMachineInspector.inspectTileEntity(mc.theWorld, tile, p);
+        if (live == null || live.inspectionFailed()
+                || !StationDiagnostics.restriction(live, StorageAccessConfig.get(),
+                InputOverrideHandler.getPlayerFeet(mc.thePlayer)).isEmpty()) return false;
+        if (planned.blast != null) {
+            return planned.sameBlastHardware(live) && !live.blast.blocked() && !Boolean.FALSE.equals(live.blast.formed());
+        }
+        return errors != null && planned.machineId.equals(live.machineId)
+                && planned.inputBuses.equals(live.inputBuses) && planned.outputBuses.equals(live.outputBuses)
+                && planned.inputHatches.equals(live.inputHatches) && planned.outputHatches.equals(live.outputHatches);
     }
 
     /** 直投和外置进料共用。新旧快照允许从未同步变为已成型，但硬件能力必须一致。 */

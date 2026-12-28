@@ -169,6 +169,7 @@ final class PatternEditor {
             return;
         }
         creating = false;
+        fromTree = null;
         editing = saved;
         target = item;
         treeCommit = onTreeApply;
@@ -211,6 +212,16 @@ final class PatternEditor {
 
     private enum Destination { SAVE, QUEUE, TREE }
 
+    private ProductionQueue.QueueEntry fromTree;
+
+    void editTree(ProductionQueue.QueueEntry entry, String pin) {
+        load(entry.target, pin);
+        if (!inline() || !entry.target.equals(target)) return;
+        fromTree = entry.previewWithCount(entry.getCount());
+        String amount = Integer.toString(entry.getCount());
+        orderAmount.commitEdit(new LiquidWidgets.TextEditPolicy.EditState(amount, amount.length(), true));
+    }
+
     private void submit(Destination destination) {
         if (draft == null || revision != InGameRecipeSource.get().getIndexRevision()) {
             toast.accept(zhEn("请重新选择做法", "Choose a method again"));
@@ -234,11 +245,14 @@ final class PatternEditor {
                 ui.setFocusedInputId(orderAmount.id);
                 return;
             }
-            var order = new ProductionQueue.QueueEntry(target, ItemKeyAdapter.toStack(draft.output()), quantity.amount(), selected);
+            var order = fromTree != null && target.equals(fromTree.target)
+                    ? fromTree.previewWithCount(quantity.amount())
+                    : new ProductionQueue.QueueEntry(target, ItemKeyAdapter.toStack(draft.output()), quantity.amount(), selected);
+            if (fromTree != null) order.selectRecipe(target, selected);
             if (destination == Destination.TREE) {
                 clear();
                 host.openPatternTree(order);
-            } else if (CraftingUiApi.get().enqueueOnly(order, false)) {
+            } else if (CraftingUiApi.get().enqueueOnly(order, fromTree != null)) {
                 ui.setFocusedInputId(null);
                 toast.accept(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(draft.output())
                         + " " + HomeStatus.count(order.target, order.getCount()));
@@ -496,6 +510,7 @@ final class PatternEditor {
     }
 
     void clear() {
+        fromTree = null;
         if (orderAmount.id.equals(ui.getFocusedInputId())) ui.setFocusedInputId(null);
         if (targetSearch.id.equals(ui.getFocusedInputId())) ui.setFocusedInputId(null);
         if (materialSearch.id.equals(ui.getFocusedInputId())) ui.setFocusedInputId(null);

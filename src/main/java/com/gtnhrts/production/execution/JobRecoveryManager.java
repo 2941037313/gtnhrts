@@ -171,6 +171,7 @@ public final class JobRecoveryManager {
         public final String entryId;
         public final int baselineInvCount;
         public final boolean queueMode;
+        private final boolean sharedInventory;
         public final List<BlockPos3> inFlightMachines;
         public final long savedAtMs;
         /** null 仅供兼容没有保存钉选的旧快照；空表表示本单启动时未钉选。 */
@@ -222,14 +223,15 @@ public final class JobRecoveryManager {
                                  int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
                     confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries, balances,
-                    new OrderStorageReturns());
+                    new OrderStorageReturns(), false);
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
                                  Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId,
                                  int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances,
-                                 OrderStorageReturns returns) {
+                                 OrderStorageReturns returns, boolean sharedInventory) {
+            this.sharedInventory = sharedInventory;
             this.returns = returns;
             this.fluidBalances = List.copyOf(balances);
             // A player can lower and then raise the total while the last fed batch is coming out.
@@ -266,10 +268,18 @@ public final class JobRecoveryManager {
                     Collections.emptyMap(), committedRecipes);
         }
 
+        /** 并行订单共用背包，只有本单的产物回执才能增加交付进度。 */
+        RecoverySnapshot sharingInventory() {
+            if (sharedInventory) return this;
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
+                    savedAtMs, recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput,
+                    pendingDeliveries, fluidBalances, returns, true);
+        }
+
         public RecoverySnapshot bind(String id) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
                     savedAtMs, recipePins, confirmedRecipes, committedRecipes, id, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         RecoverySnapshot withPreviousOutput(int received) {
@@ -277,7 +287,7 @@ public final class JobRecoveryManager {
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
             return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
@@ -289,7 +299,7 @@ public final class JobRecoveryManager {
                                             Map<String, String> confirmed) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
                     recipePins, confirmed, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
@@ -299,7 +309,7 @@ public final class JobRecoveryManager {
         RecoverySnapshot forEntry(int requested, Map<String, String> pins, Map<String, String> committed) {
             return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     pins, confirmedRecipes, committed, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
@@ -350,26 +360,26 @@ public final class JobRecoveryManager {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId,
                     (int) Math.max(confirmedOutput, Math.min(Integer.MAX_VALUE, received)),
-                    deliveries, balances(runs), returns);
+                    deliveries, balances(runs), returns, sharedInventory);
         }
 
         RecoverySnapshot withFluidBalances(List<FluidBalance> current) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    current, returns);
+                    current, returns, sharedInventory);
         }
 
         RecoverySnapshot withReturns(OrderStorageReturns live) {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, live);
+                    fluidBalances, live, sharedInventory);
         }
 
         RecoverySnapshot withDeliveries(List<Delivery> pending) {
             if (pending.equals(pendingDeliveries)) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pending,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         /** A paused job may be checkpointed again after its player has already started
@@ -395,14 +405,14 @@ public final class JobRecoveryManager {
             }
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, delivered, List.of(),
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory);
         }
 
         RecoverySnapshot receivedTarget(int quantity) {
             if (quantity <= 0) return this;
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, add(confirmedOutput, quantity),
-                    pendingDeliveries, fluidBalances, returns);
+                    pendingDeliveries, fluidBalances, returns, sharedInventory);
         }
 
         RecoverySnapshot afterHarvest(int inventory) {
@@ -414,12 +424,13 @@ public final class JobRecoveryManager {
             return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, List.of(), savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId,
                     Math.max(delivered, originalCount - computeRemaining(inventory)),
-                    List.of(), List.of(), returns);
+                    List.of(), List.of(), returns, sharedInventory);
         }
 
         /** 现场实收与已确认进度可能是同一批产物，不能相加。 */
         public int computeRemaining(int currentInvCount) {
-            int produced = Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
+            int produced = sharedInventory ? confirmedOutput
+                    : Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
             return Math.max(0, originalCount - produced);
         }
 
@@ -440,7 +451,8 @@ public final class JobRecoveryManager {
                     && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
                     && fluidBalances.equals(previous.fluidBalances)
                     && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
-                    && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
+                    && queueMode == previous.queueMode && sharedInventory == previous.sharedInventory
+                    && inFlightMachines.equals(previous.inFlightMachines)
                     && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes)
                     && committedRecipes.equals(previous.committedRecipes);
         }
@@ -452,6 +464,8 @@ public final class JobRecoveryManager {
     private boolean diskCheckedForKey;
     private boolean snapshotSavedToDisk;
     private File lastSnapshotFile;
+    private final Map<String, RecoverySnapshot> parked = new LinkedHashMap<>();
+    private File parkedWorld;
 
     private JobRecoveryManager() {}
 
@@ -466,6 +480,8 @@ public final class JobRecoveryManager {
         this.diskCheckedForKey = false;
         this.snapshotSavedToDisk = false;
         this.lastSnapshotFile = null;
+        parked.clear();
+        parkedWorld = null;
     }
 
     private static int add(int a, int b) {
@@ -527,6 +543,44 @@ public final class JobRecoveryManager {
         snapshotSavedToDisk = f != null && tryWriteSnapshot(f, snap);
     }
 
+    /** 主文件仍供旧版本和“继续合成”使用。让出角色时把这单单独落盘，不覆盖其他在途订单。 */
+    static File orderFile(File world, String id) {
+        if (world == null || id == null || !id.matches("[a-zA-Z0-9_-]{1,100}")) return null;
+        return new File(world.getParentFile(), world.getName() + ".order-" + id);
+    }
+
+    private void bindParked(File world) {
+        if (Objects.equals(world, parkedWorld)) return;
+        parked.clear();
+        parkedWorld = world;
+        if (world == null) return;
+        var files = world.getParentFile().listFiles((dir, name) -> name.startsWith(world.getName() + ".order-"));
+        if (files == null) return;
+        for (var file : files) {
+            var snapshot = readSnapshot(file);
+            if (snapshot != null && file.equals(orderFile(world, snapshot.entryId))) parked.put(snapshot.entryId, snapshot);
+        }
+    }
+
+    void saveParked(Minecraft mc, RecoverySnapshot snapshot) {
+        var world = resolveFile(mc, true);
+        var file = orderFile(world, snapshot.entryId);
+        if (file == null) return;
+        bindParked(world);
+        if (snapshot.hasSameProgress(parked.get(snapshot.entryId))) return;
+        if (tryWriteSnapshot(file, snapshot)) parked.put(snapshot.entryId, snapshot);
+    }
+
+    RecoverySnapshot loadForOrder(Minecraft mc, String id) {
+        var latest = load(mc);
+        if (id == null) return latest;
+        bindParked(resolveFile(mc, false));
+        var own = parked.get(id);
+        if (latest != null && id.equals(latest.entryId) && (own == null || latest.savedAtMs >= own.savedAtMs))
+            return latest;
+        return own;
+    }
+
     public RecoverySnapshot load(Minecraft mc) {
         String key = resolveWorldDimKey(mc);
         if (key == null) return null;
@@ -537,6 +591,12 @@ public final class JobRecoveryManager {
         File f = resolveFile(mc, false);
         lastSnapshotFile = f;
         RecoverySnapshot loaded = (f != null && f.isFile()) ? readSnapshot(f) : null;
+        bindParked(f);
+        if (loaded != null) {
+            var moreRecent = parked.get(loaded.entryId);
+            if (moreRecent != null && moreRecent.savedAtMs > loaded.savedAtMs) loaded = moreRecent;
+        } else loaded = parked.values().stream()
+                .max(java.util.Comparator.comparingLong(s -> s.savedAtMs)).orElse(null);
         this.checkedWorldDimKey = key;
         this.diskCheckedForKey = true;
         this.memorySnapshot = loaded;
@@ -562,7 +622,7 @@ public final class JobRecoveryManager {
             snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
                     snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
                     snapshot.confirmedRecipes, snapshot.committedRecipes, snapshot.entryId, snapshot.confirmedOutput,
-                    pending, snapshot.fluidBalances, snapshot.returns)
+                    pending, snapshot.fluidBalances, snapshot.returns, snapshot.sharedInventory)
                     .preserveDeliveries(memorySnapshot);
         }
         if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
@@ -573,6 +633,13 @@ public final class JobRecoveryManager {
     }
 
     public void clear(Minecraft mc) {
+        bindParked(resolveFile(mc, false));
+        for (var id : parked.keySet()) orderFile(parkedWorld, id).delete();
+        parked.clear();
+        clearLatest(mc);
+    }
+
+    private void clearLatest(Minecraft mc) {
         String key = resolveWorldDimKey(mc);
         this.memorySnapshot = null;
         this.snapshotSavedToDisk = false;
@@ -595,16 +662,24 @@ public final class JobRecoveryManager {
         RecoverySnapshot snap = load(mc);
         if (snap != null && snap.target != null
                 && (snap.target.matches(cancelledTarget) || cancelledTarget.matches(snap.target))) {
-            clear(mc);
-            return true;
+            return clearForOrder(mc, snap.entryId, cancelledTarget);
         }
         return false;
     }
 
     boolean clearForOrder(Minecraft mc, String entryId, ItemKey target) {
         RecoverySnapshot saved = load(mc);
-        if (saved == null || !saved.matchesOrder(entryId, target)) return false;
-        clear(mc);
+        bindParked(resolveFile(mc, false));
+        var old = parked.get(entryId);
+        boolean removed = old != null && old.matchesOrder(entryId, target);
+        if (removed) {
+            orderFile(parkedWorld, entryId).delete();
+            parked.remove(entryId);
+        }
+        if (saved == null || !saved.matchesOrder(entryId, target)) return removed;
+        clearLatest(mc);
+        parked.values().stream().max(java.util.Comparator.comparingLong(s -> s.savedAtMs))
+                .ifPresent(other -> saveSnapshotDirect(mc, other));
         return true;
     }
 
@@ -764,6 +839,7 @@ public final class JobRecoveryManager {
         p.setProperty("displayName", snap.target.displayName);
         p.setProperty("originalCount", Integer.toString(snap.originalCount));
         p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
+        if (snap.sharedInventory) p.setProperty("sharedInventory", "true");
         p.setProperty("queueMode", Boolean.toString(snap.queueMode));
         p.setProperty("confirmedOutput", Integer.toString(snap.confirmedOutput));
         p.setProperty("fluidCount", Integer.toString(snap.fluidBalances.size()));
@@ -903,7 +979,8 @@ public final class JobRecoveryManager {
             }
             return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
                     Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, committed,
-                    p.getProperty("entryId"), done, deliveries, balances);
+                    p.getProperty("entryId"), done, deliveries, balances, new OrderStorageReturns(),
+                    Boolean.parseBoolean(p.getProperty("sharedInventory", "false")));
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

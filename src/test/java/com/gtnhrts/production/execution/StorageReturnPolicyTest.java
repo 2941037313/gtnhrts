@@ -21,6 +21,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StorageReturnPolicyTest {
     @Test
+    void barrelBesideExtruderAcceptsItsOwnBorrowedDieButNotUnrelatedLeftovers() {
+        assertTrue(StorageReturnPolicy.allowedDestination(true, true, true));
+        assertFalse(StorageReturnPolicy.allowedDestination(false, true, true));
+        assertFalse(StorageReturnPolicy.allowedDestination(true, false, true));
+        assertTrue(StorageReturnPolicy.allowedDestination(false, true, false));
+    }
+
+    @Test
     void fullChestMustHaveRoomForTheWholeReceiptBeforeAClick(@TempDir Path dir) {
         var cfg = StorageAccessConfig.createIsolatedForTest(dir.resolve("return.properties").toFile());
         var full = new BlockPos3(10, 64, 0);

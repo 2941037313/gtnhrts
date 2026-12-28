@@ -307,6 +307,30 @@ class CraftStationReceiptTest {
         assertThrows(ClickReceipts.Hold.class, () -> begin(action));
     }
 
+    @Test void useWarehouseToolThenAttachedChestBeforeThePlayersToolAndReturnToOrigin() {
+        var action = stage(table, 1, 0);
+        action.withPersonalTools(slot -> slot == first);
+        var hammer = new HammerItem();
+        first.putStack(worn(hammer, 1));
+        var spec = IngredientSpec.tool(List.of(ItemKeyAdapter.fromStack(first.getStack())), "hammer");
+        assertSame(first, action.findPlayerSlotForSpec(slots, spec));
+        var chest = new Slot(inventory, 11, 0, 0);
+        chest.putStack(worn(hammer, 3));
+        slots.storageSlots.add(chest);
+        assertSame(chest, action.findPlayerSlotForSpec(slots, spec));
+        second.putStack(worn(hammer, 100));
+        assertSame(second, action.findPlayerSlotForSpec(slots, spec));
+        var used = worn(hammer, 99);
+        second.putStack(null);
+        assertEquals(List.of(second), CraftStationAction.returnSlots(slots, second, used));
+        first.putStack(null);
+        assertEquals(List.of(first), CraftStationAction.returnSlots(slots, first, used));
+        first.putStack(output);
+        assertEquals(slots.playerSlots, CraftStationAction.returnSlots(slots, first, used));
+        chest.putStack(null);
+        assertEquals(List.of(chest), CraftStationAction.returnSlots(slots, chest, used));
+    }
+
     @Test void finishWornToolBeforeFreshOneAndRejectInsufficientCharge() {
         var hammer = new HammerItem();
         first.putStack(worn(hammer, 100));

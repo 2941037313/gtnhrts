@@ -278,7 +278,6 @@ public final class NavigationEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
-        currentExecutor = null;
         input.stopAll(mc);
         takeoffStartTick = player.ticksExisted;
         lastLaunch = InputOverrideHandler.getPlayerFeet(player);
@@ -413,9 +412,16 @@ public final class NavigationEngine {
             takeoffTicks = 0;
             takeoffFailed = !flying;
             flightRoute = flying;
-            input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
-            return;
+            // 原地起飞已包含在这次搜索中。正常抵达就接着飞，不松键等第二次异步寻路。
+            exec = flying && exec != null ? exec.afterTakeoff(feet) : null;
+            currentExecutor = exec;
+            if (exec == null) {
+                input.stopAll(mc);
+                startPathCalculation(mc, feet, activeGoal);
+                return;
+            }
+            state = State.PATHING;
+            input.clearAllKeys();
         }
         Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
         if (flightRoute != flying) {
@@ -476,10 +482,12 @@ public final class NavigationEngine {
                         + "/" + exec.getPath().length() + " next=" + getNextWaypoint());
                 currentExecutor = null;
                 input.stopAll(mc);
-                if (exec.hasBlockedWalkingStep()) {
+                if (exec.hasBlockedWalkingStep() && exec.getIndex() < exec.getPath().moves.size()) {
                     int index = exec.getIndex();
-                    recovery.rememberBlockedStep(exec.getPath().positions.get(index),
-                            exec.getPath().positions.get(index + 1), clientTick);
+                    BlockPos3 from = exec.getPath().positions.get(index);
+                    BlockPos3 to = exec.getPath().positions.get(index + 1);
+                    if (flightRoute && from.y == to.y) recovery.rememberBlockedAirspace(to, clientTick);
+                    else recovery.rememberBlockedStep(from, to, clientTick);
                 }
                 if (recovery.exhaustedRetries(feet)) {
                     if (exec.getPath().reachedGoal) lastEndpoint = exec.getPath().dest();

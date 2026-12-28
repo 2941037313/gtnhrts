@@ -84,14 +84,24 @@ final class StageSupplies {
         return missing;
     }
 
+    /** 随身扳手可以兜底，但不能抵掉从仓库借一把的请求。已经借到或刚做出的工具优先复用。 */
+    static boolean preferBorrowed(ProductionPlan.PlannedStage stage, ItemKey tool, int carried, int personal) {
+        return carried > 0 && carried <= personal && !stage.consumedInputs.containsKey(tool)
+                && GtCraftTools.reusableSlot(stage.recipe, tool);
+    }
+
     /** 只收窄本次取料的候选副本。单仓耐久都不够时允许按原路线跨仓补齐。 */
     static void preferUsableTools(Map<BlockPos3, Map<ItemKey, Integer>> sources, Map<ItemKey, Integer> missing,
                                   ProductionPlan.PlannedStage stage) {
         if (stage == null || stage.requiredTools.isEmpty()
                 || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) return;
         for (ItemKey tool : stage.requiredTools) {
-            if (GtCraftTools.reusableSlot(stage.recipe, tool)) continue;
             if (!missing.containsKey(tool) || stage.consumedInputs.containsKey(tool)) continue;
+            if (GtCraftTools.reusableSlot(stage.recipe, tool)) {
+                for (var items : sources.values()) items.keySet().removeIf(key ->
+                        key.remainingCraftUses == 0 && key.matches(tool) && !stage.consumedInputs.containsKey(key));
+                continue;
+            }
             boolean knownFit = sources.values().stream().anyMatch(items -> items.entrySet().stream()
                     .anyMatch(entry -> entry.getValue() > 0 && entry.getKey().matches(tool)
                             && entry.getKey().remainingCraftUses >= stage.batches));

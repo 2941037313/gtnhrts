@@ -47,6 +47,7 @@ public final class PathExecutor {
     private double lastFlightY = Double.NaN;
     private int steadyTicks;
     private boolean passageAligned;
+    private int collidedInFlight;
     private boolean blockedWalkingStep;
     private int breakTicksOnStep;
     private final FallingBlockWait fallingBlocks = new FallingBlockWait();
@@ -160,6 +161,12 @@ public final class PathExecutor {
         return blockedWalkingStep;
     }
 
+    public PathExecutor afterTakeoff(BlockPos3 feet) {
+        PathResult air = path.afterTakeoff;
+        if (air == null || !air.start().equals(feet)) return null;
+        return new PathExecutor(air, allowBreak, allowPlace, true, worldView, exactDestination);
+    }
+
     public boolean hasReachedGoal(BlockPos3 feet) {
         return hasReachedGoal(worldView, feet);
     }
@@ -248,8 +255,7 @@ public final class PathExecutor {
         }
         if (airborne) {
             FlightPath.Clearance space = (x, y, z) -> (walkArea == null || !walkArea.contains(x, y, z))
-                    && InputOverrideHandler.isFlightVantage(mc.theWorld, x, y, z)
-                    && (feetY <= y + 0.201 || mc.theWorld.isAirBlock(x, y + 2, z));
+                    && flightSpace(mc, x, y, z, feetY - feet.y);
             flightEnd = FlightPath.target(path, index, horizSpeed, space);
             int reached = FlightPath.progress(path, index, flightEnd, player.posX, feet.y, player.posZ,
                     player.motionX, player.motionZ);
@@ -381,7 +387,9 @@ public final class PathExecutor {
             return;
         }
 
-        if (airborne && flightProgress.stuck(index, Math.sqrt(distDstSq))) {
+        if (airborne && move.dy == 0 && player.isCollidedHorizontally) collidedInFlight++;
+        else collidedInFlight = 0;
+        if (airborne && (collidedInFlight >= 4 || flightProgress.stuck(index, Math.sqrt(distDstSq)))) {
             failed = blockedWalkingStep = true;
             input.clearLookTarget();
             return;
@@ -614,6 +622,26 @@ public final class PathExecutor {
         input.setGroundMovement((float) Math.toDegrees(Math.atan2(-dx,dz)), forward, RtsConfig.allowSprint);
     }
 
+    /** 超净间虚灵玻璃等按实际玩家碰撞判断，不能仅凭方块名推断能否穿过。 */
+    private static boolean flightSpace(Minecraft mc, int x, int y, int z, double offset) {
+        var world = mc.theWorld;
+        var player = mc.thePlayer;
+        double height = player.boundingBox.maxY - player.boundingBox.minY;
+        if (!InputOverrideHandler.safeFlightFloor(world, x, y, z)) return false;
+        boolean glass = false;
+        for (int layer = 0; layer < Math.max(2, Math.ceil(offset + height)); layer++) {
+            if (world.isAirBlock(x, y + layer, z)) continue;
+            var block = world.getBlock(x, y + layer, z);
+            String name = block == null ? null : block.getUnlocalizedName();
+            if (name == null || !name.toLowerCase(java.util.Locale.ROOT).contains("etherealglass")) return false;
+            glass = true;
+        }
+        if (!glass) return true;
+        var box = player.boundingBox.getOffsetBoundingBox(x + .5 - player.posX,
+                y + offset - player.boundingBox.minY, z + .5 - player.posZ);
+        return world.getCollidingBoundingBoxes(player, box).isEmpty();
+    }
+
     /** 用真实航向操纵直达段。格点只用于进度、碰撞复查和显示，不在正交/斜向交替处刹车。 */
     private void cruise(Minecraft mc, EntityPlayerSP player, InputOverrideHandler input,
                         GtnhMobilityInspector.MobilityProfile mob, BlockPos3 feet) {
@@ -661,7 +689,8 @@ public final class PathExecutor {
         int end = Math.min(line.last(), next + 2 + (int) (speed * 4));
         for (int i = next; i <= end; i++) {
             var p = path.positions.get(i);
-            if (!InputOverrideHandler.isFlightVantage(mc.theWorld,p.x,p.y,p.z)
+            double offset = passage == null ? FlightMotion.HEIGHT_OFFSET : passage.middle(body) - level;
+            if (!flightSpace(mc,p.x,p.y,p.z,offset)
                     || passage != null && !passage.tight() && !mc.theWorld.isAirBlock(p.x,p.y+2,p.z)) {
                 failed = blockedWalkingStep = true;
                 input.clearLookTarget();

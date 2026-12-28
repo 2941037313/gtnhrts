@@ -154,19 +154,19 @@ final class DirectPath {
         }
         if (!vertical(plan, goal, points, moves, dest.y)) return null;
         long elapsed = System.currentTimeMillis() - startTime;
-        if (!plan.airborne) {
-            return new PathResult(List.of(start), List.of(), goal, false, points.size(), elapsed,
-                    PathResult.Transition.TAKE_OFF);
-        }
+        int skip = plan.airborne ? 0 : 1;
         Cruise cruise = null;
         if (length > 0) {
             int last = first + length;
             boolean rise = openColumnRange(plan,points,first,Math.min(first + 2 * first + 2,last),start.y);
             boolean descent = openColumnRange(plan,points,Math.max(first,last - 2),last,dest.y);
             var passage = gap < 4 ? new FlightPassage(y, y + gap) : null;
-            cruise = new Cruise(first,last,rise,descent,passage);
+            cruise = new Cruise(first - skip,last - skip,rise,descent,passage);
         }
-        return new PathResult(points,moves,goal,true,points.size(),elapsed, PathResult.Transition.NONE,cruise);
+        PathResult air = new PathResult(points.subList(skip,points.size()), moves.subList(skip,moves.size()),
+                goal,true,points.size(),elapsed, PathResult.Transition.NONE,cruise);
+        return plan.airborne ? air : new PathResult(List.of(start), List.of(), goal, false, points.size(), elapsed,
+                PathResult.Transition.TAKE_OFF, null, air);
     }
 
     private static boolean openColumnRange(FlightPlan plan, List<BlockPos3> points, int first, int last, int low) {

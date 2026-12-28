@@ -25,11 +25,58 @@ final class JobReservations {
     private final ProductionPlan plan;
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
+    private Map<ItemKey, Integer> earlierOrders = Map.of();
+    private Map<ItemKey, Integer> otherOrders = Map.of();
 
     JobReservations(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
         this.plan = plan;
         this.completedStages = completedStages;
         this.runningStages = runningStages;
+    }
+
+    void queueStock(Map<ItemKey, Integer> earlier, Map<ItemKey, Integer> others) {
+        earlierOrders = earlier;
+        otherOrders = others;
+    }
+
+    /** 只扣尚未投料的净需求。合批产物在真实收货前不能算进现货，也不重复预留已投进去的粉和气体。 */
+    Map<ItemKey, Integer> outstanding() {
+        Map<ItemKey, Integer> need = new LinkedHashMap<>(), future = new LinkedHashMap<>();
+        for (var stage : plan.stages) {
+            if (completedStages[stage.stageIndex]) continue;
+            var run = runningStages.get(stage.stageIndex);
+            if (run == null) stage.consumedInputs.forEach((k,n) -> allocate(need,future,k,n));
+            else {
+                run.remainingItemsToLoad.forEach((k,n) -> allocate(need,future,k,n));
+                run.remainingFluidsToLoad.forEach((k,n) -> allocate(need,future,k,n));
+            }
+            int left = stage.expectedOutputCount - (run == null ? 0 : run.collectedOutput);
+            if (left > 0) future.merge(stage.recipe.primaryOutput,left,StageSupplies::add);
+            if (stage.recipe.outputChance == 10000) for (var extra : stage.actualExtraOutputs()) {
+                int count = extra.count - (run == null ? 0 : run.receivedByproducts.getOrDefault(extra.item,0));
+                if (count > 0) future.merge(extra.item,count,StageSupplies::add);
+            }
+        }
+        allocate(need,future,plan.target,plan.targetCount);
+        return need;
+    }
+
+    private static void allocate(Map<ItemKey,Integer> need, Map<ItemKey,Integer> future, ItemKey key, int n) {
+        if (n <= 0 || key == null) return;
+        if (!key.isFluid() && !key.isSmelteryFluid()) {
+            hold(need,future,key,n);
+            return;
+        }
+        int used = Math.min(n, future.getOrDefault(key,0));
+        if (used > 0) future.put(key, future.get(key) - used);
+        if (n > used) need.merge(key,n-used,StageSupplies::add);
+    }
+
+    Map<ItemKey,Integer> afterEarlierOrders(Map<ItemKey,Integer> stock) {
+        if (earlierOrders.isEmpty()) return stock;
+        var available = new LinkedHashMap<>(stock);
+        com.gtnhrts.production.recipe.ProductionQueue.deductBaseResources(available,earlierOrders);
+        return available;
     }
 
     /** 只重用本单已完成的单把工具配方。不能消耗后续工序预留的原料或临时换用其他材质。 */
@@ -116,6 +163,7 @@ final class JobReservations {
                 }
             }
         }
+        otherOrders.forEach((k,n) -> reserved.merge(k,n,StageSupplies::add));
         return reserved;
     }
 
@@ -176,6 +224,9 @@ final class JobReservations {
     /** 箱子里已留足的物品无需随身携带。数量不足时，差额必须保留在背包里。 */
     Map<ItemKey, Integer> playerReservationsExcluding(int excludeStageIdx) {
         Map<ItemKey, Integer> globalRes = solidReservationsExcluding(excludeStageIdx);
+        otherOrders.forEach((k,n) -> {
+            if (!k.isFluid() && !k.isSmelteryFluid()) globalRes.merge(k,n,StageSupplies::add);
+        });
         if (globalRes.isEmpty()) {
             return globalRes;
         }
@@ -244,11 +295,11 @@ final class JobReservations {
      */
     Map<ItemKey, Integer> availableStock(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
-        return excludeReservedFluids(StationRegistry.get().collectAvailableStock(mc.thePlayer));
+        return excludeReservedFluids(afterEarlierOrders(StationRegistry.get().collectAvailableStock(mc.thePlayer)));
     }
 
     Map<ItemKey, Integer> stockAfterReturn(Minecraft mc, BlockPos3 origin) {
-        return excludeReservedFluids(StationRegistry.get().estimateStockAt(mc.thePlayer, origin));
+        return excludeReservedFluids(afterEarlierOrders(StationRegistry.get().estimateStockAt(mc.thePlayer, origin)));
     }
 
     private Map<ItemKey, Integer> excludeReservedFluids(Map<ItemKey, Integer> rawTotal) {

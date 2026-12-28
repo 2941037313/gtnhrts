@@ -81,6 +81,7 @@ public final class FluidDisposeAction implements IExecutionStep {
     private WalkAndOpenAction tankWalk;
     private final GuiClickDriver tankClicks = new GuiClickDriver();
     private Container tankWindow;
+    private GtTankClick tankClick;
     private ItemStack insertedCell;
     private int emptyBefore;
     private int tankWait;
@@ -136,7 +137,7 @@ public final class FluidDisposeAction implements IExecutionStep {
         return step;
     }
 
-    boolean pendingLineClick() { return insertedCell != null || verifyingClick || tankClicks.hasQueuedOps(); }
+    boolean pendingLineClick() { return tankClick != null || insertedCell != null || verifyingClick || tankClicks.hasQueuedOps(); }
 
     private boolean canFillTank(net.minecraft.tileentity.TileEntity tile, FluidStack contents) {
         return feedLine != null || wasteSource != null ? UnifiedStorageBridge.canReturnFluid(tile, contents, true)
@@ -401,6 +402,17 @@ public final class FluidDisposeAction implements IExecutionStep {
         }
         if (tankWindow == null || tankWindow != HeadlessContainerHelper.getOpenServerContainer(mc)
                 || !GtStorageTank.matchesWindow(tankWindow, tile)) return tankFailed("废液罐窗口不匹配");
+        if (tankClick != null) {
+            int stored = tankClick.advance(mc, tankWindow, tile, tankClicks);
+            if (stored == 0) return Status.RUNNING;
+            if (stored < 0 || stored != (long) tankClick.cellCount() * pendingCellMb)
+                return tankFailed("储罐容量已变化，请核对回存量");
+            emptiedCount += tankClick.cellCount();
+            debitReturned(tankClick.cellCount());
+            com.gtnhrts.world.StationRegistry.get().recordOpenStorageContainer(trashStation.pos, tankWindow);
+            tankClick = null;
+            tankWait = 0;
+        }
         if (!tankClicks.isIdle() || !tankClicks.ensureCursorEmpty(mc, tankWindow)) {
             tankClicks.tick(mc);
             return Status.RUNNING;
@@ -445,8 +457,11 @@ public final class FluidDisposeAction implements IExecutionStep {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 return Status.DONE;
             }
+            pendingCellMb = contentsOf(src.getStack()).amount;
+            tankClick = GtTankClick.put(mc, tankClicks, tankWindow, tile, slots, src,
+                    feedLine != null ? 1 : expectedCells - emptiedCount);
+            if (tankClick != null) return Status.RUNNING;
             insertedCell = src.getStack().copy();
-            pendingCellMb = contentsOf(insertedCell).amount;
             emptyBefore = countReturnedCells(slots);
             tankClicks.enqueueMoveExact(tankWindow, src, in, 1);
             return Status.RUNNING;
