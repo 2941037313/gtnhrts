@@ -1,6 +1,6 @@
 # P073 · 生产任务驱动 — 交接（PARTIAL neutral core，未达全量验收）
 
-- 状态：**BLOCKED · PARTIAL_NEUTRAL_CORE · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE**；不得按 P073 全量 DONE 记账。分支/worktree `pkg/P073-production-driver` @ `.agents/worktrees/P073-production-driver`，基线 `rewrite-v2 @ aea64713`（含 P065/P066/P067/P068/P070/P071/P072/P078 等）；提交见 git log/最终回执，未 push/合入。
+- 状态：**BLOCKED · PARTIAL_NEUTRAL_CORE · BLOCKED_MC_TEST_HARNESS · NEED_SHARED_CHANGE**；不得按 P073 全量 DONE 记账。分支/worktree `pkg/P073-production-driver` @ `.agents/worktrees/P073-production-driver`，创建基线 `aea64713`，已无冲突 rebase 至最终验证主线 `3b2d16cb`（含 P126；P073相关基座P065/P066/P067/P068/P070/P071/P072/P078等仍齐）；提交 `1de0c1a1`，未 push/合入。
 - 执行者：豆沙。按 P073 §3 精确写集共 **26 新增文件 + 交接**：纯 `autocore.production.driver` 11（package-info/DriverState/DriverTickPlan/StageSequencer/BatchAllocator/MachineRunCoordinator/CollectionCoordinator/PauseResumePolicy/RecoveryPlanner/ReplanTrigger/DriverCancelPolicy）；automation `automation.production.driver` 6（package-info/ProductionDriverImpl/DriverWiring/DriverPersistence/DriverMachinePort/DriverEvidenceSink）；纯测4（ProductionDriverStateTest4/StageBatchSequencerTest4/ReplanTriggerTest5/PauseRecoveryTest5=18 @Test）；r2测2（MachineDriverContractTest4/ProductionDriverRecoveryTest4=8 @Test）；en_US/zh_CN `automation.production.driver.lang` 各10同键；handoff。无修改 api.*/C02/C03/C04/C05/P018/P021/P064-P072/P078/build/CI/旧码/他包。
 
 ## 1. 已落盘且可测的 neutral 子集
@@ -16,7 +16,7 @@
 - 纯定向：`rtsPureTest --tests "com.gtnhrts.rts.test.autocore.production.driver.*" --offline`：18/18 PASSED（State4/StageBatch4/Replan5/PauseRecovery5）。
 - r2定向：`r2Test --tests "com.gtnhrts.rts.automation.production.driver.*" --offline`：8/8 PASSED（Machine4/Recovery4；真实C05/C04类型+fake PlanService/MachinePort/Persistence/OrderSource/Lifecycle/ticker）。
   - happy path：PLANNING preview/submit一次→PENDING READY dispatch→advance8阶段→collect CONFIRMED5→P065 opened/executing/progress5/completed5→COMPLETED、persist2 receipt ref；预算耗尽preview不submit不派发不报缺料；wait不派发、advance null不完成且attention后零重试；UNCONFIRMED collect不计progress/completed/只collect一次；pause/resume不重submit/collect仅一次；cancel保留MachineRun leftover/NOTICE；restart持久化仅有意图→RECOVERING/027→第二次真实preview/submit新代PlanId、fresh runId、旧run不advance、完成一次collect；回调绑定拒绝→032?030 attention无completed。
-- 整树验证（基线 `aea64713` 同步源码至可写ASCII镜像，`r2Check --offline --no-daemon --console=plain`）：**BUILD SUCCESSFUL in 2m26s exit0**；`rtsPureTest` **328 suites / 1398 tests / 0 fail/error/skip**，`r2Test` **277 suites / 1295 / 0/0/0**，合计 **2693 PASSED / 0 FAILED**（基线2667+本分支26：纯18+r2 8），P016 ArchUnit/语言/源规则全绿；**绿色测试只证明上述 neutral 子集可测，不证明 P073 全量完成**；未实机/未打包。
+- 整树验证（rebase `3b2d16cb` 后同步源码至可写ASCII镜像，`r2Check --offline --no-daemon --console=plain`）：**BUILD SUCCESSFUL in 2m25s exit0**；`rtsPureTest` **328 suites / 1398 tests / 0 fail/error/skip**，`r2Test` **283 suites / 1328 / 0/0/0**，合计 **2726 PASSED / 0 FAILED**（相对含P126的main基线2700+本分支26：纯18+r2 8），P016 ArchUnit/语言/源规则全绿；**绿色测试只证明上述 neutral 子集可测，不证明 P073 全量完成**；未实机/未打包。
 
 ## 3. 必须披露的未达项/阻塞（相对 P073 全文）
 **这不是 C05 P073 全量 driver；本分支仅交付可测试的 neutral 单阶段顺序子集，以下均为实缺，请山楂裁定继续补全或按 BLOCKED 部分归档：**
