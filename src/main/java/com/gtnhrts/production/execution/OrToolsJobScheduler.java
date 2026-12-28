@@ -121,7 +121,7 @@ public final class OrToolsJobScheduler implements IJobScheduler {
             }
         }
 
-        // 2. GTNH 特殊边缘状态（空流体单元自举、粘性多箱锁定、匠魂炉补投、工作台复用）直接由本地调度器处理
+        // 2. GTNH 特殊边缘状态（空流体单元自举、粘性多箱锁定、匠魂炉补投）直接由本地调度器处理
         if (shouldDelegateEdgeCase(snapshot)) {
             return fallback.decide(snapshot);
         }
@@ -313,9 +313,20 @@ public final class OrToolsJobScheduler implements IJobScheduler {
                 if (pv.stage().station != null && pv.freeStation() == null) return null;
                 WorldStation ws = pv.freeStation() != null ? pv.freeStation() : pv.stage().station;
                 boolean reuse = snapshot.openCraftingStationPos() != null
-                        && ws != null && snapshot.openCraftingStationPos().equals(ws.pos);
+                        && ((ws != null && snapshot.openCraftingStationPos().equals(ws.pos))
+                                || pv.openCraftingGridCandidate());
+                String rule = reuse ? "REUSE_OPEN_GRID" : "ORTOOLS_CRAFT";
                 return new DispatchIntent.CraftStage(
-                        sid, ws, reuse, null, DecisionTrace.simple(sid, "ORTOOLS_CRAFT"));
+                        sid, ws, reuse, null, DecisionTrace.simple(sid, rule));
+            }
+            case "DEPOSIT" -> {
+                BlockPos3 chest = op.chestPos() != null ? op.chestPos() : snapshot.depositChestPos();
+                if (chest == null || snapshot.depositableBagSlots() <= 0) return null;
+                int targetFree = Math.min(12, snapshot.freeBagSlots() + snapshot.depositableBagSlots());
+                if (snapshot.freeBagSlots() >= targetFree) return null;
+                return new DispatchIntent.DepositBag(
+                        chest, Set.of(), targetFree, DispatchIntent.DepositMode.OVERFLOW,
+                        DecisionTrace.simple(-1, "ORTOOLS_DEPOSIT"));
             }
             case "FETCH" -> {
                 if (op.chestPos() != null && !op.items().isEmpty()
@@ -365,11 +376,6 @@ public final class OrToolsJobScheduler implements IJobScheduler {
         if (snapshot.cellBootstrapPending()) return true;
         if (snapshot.stickyFetchStageIndex() >= 0) return true;
         if (snapshot.readySmelteryTopUpStageIndex() >= 0) return true;
-        if (snapshot.openCraftingStationPos() != null) {
-            for (SchedulingSnapshot.PendingStageView p : snapshot.pendingStages()) {
-                if (p.openCraftingGridCandidate()) return true;
-            }
-        }
         return false;
     }
 
@@ -381,6 +387,15 @@ public final class OrToolsJobScheduler implements IJobScheduler {
         root.put("maxConcurrentMachines", snapshot.maxConcurrentMachines());
         if (snapshot.playerFeet() != null) {
             root.put("playerPos", new int[]{snapshot.playerFeet().x, snapshot.playerFeet().y, snapshot.playerFeet().z});
+        }
+        if (snapshot.openCraftingStationPos() != null) {
+            BlockPos3 p = snapshot.openCraftingStationPos();
+            root.put("openCraftingStationPos", new int[]{p.x, p.y, p.z});
+        }
+        if (snapshot.depositChestPos() != null && snapshot.depositableBagSlots() > 0) {
+            BlockPos3 p = snapshot.depositChestPos();
+            root.put("depositChestPos", new int[]{p.x, p.y, p.z});
+            root.put("depositableBagSlots", snapshot.depositableBagSlots());
         }
 
         Set<Integer> runningOrPending = new HashSet<>();

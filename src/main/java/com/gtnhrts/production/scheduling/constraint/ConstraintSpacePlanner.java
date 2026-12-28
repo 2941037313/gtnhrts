@@ -183,7 +183,10 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                         }
                     } else {
                         for (PlannedAction afterAction : legalAfterWait) {
-                            PlanningState afterState = waitedState.apply(afterAction, snapshot);
+                            // 收货动作在机器运行空档内可边走边等，直接从 node.state 推演避免把等待期与步行时间串行叠加
+                            PlanningState base = (afterAction instanceof PlannedAction.CollectMachine)
+                                    ? node.state : waitedState;
+                            PlanningState afterState = base.apply(afterAction, snapshot);
                             boolean waitedFirst = node.depth == 0 || node.waitedFirst;
                             PlannedAction firstAction = waitedFirst ? null : node.firstImmediateAction;
                             double s = evaluate(afterState, snapshot, waitedFirst);
@@ -227,9 +230,9 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
 
             WorldStation station = resolveStation(snapshot, stage);
             if (stage.recipe.isCraftingRecipe()) {
-                boolean reuseOpen = snapshot.openCraftingStationPos() != null
-                        && station != null
-                        && snapshot.openCraftingStationPos().equals(station.pos);
+                boolean reuseOpen = state.openCraftingPos != null
+                        && ((station != null && state.openCraftingPos.equals(station.pos))
+                                || (state.currentTick == snapshot.jobTick() && isOpenCraftingGridCandidate(snapshot, idx)));
                 PlannedAction.CraftAtStation craft = new PlannedAction.CraftAtStation(idx, station, reuseOpen);
                 if (isActionLegal(state, craft, snapshot)) {
                     candidates.add(craft);
@@ -298,6 +301,20 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
         }
 
+        // 4. 主动卸货腾槽候选：当背包空槽吃紧且快照存在已核验的安全可写箱与可卸非订单杂物时，
+        // 将 DepositToChest 纳入状态空间，使 Beam Search 可连贯规划出 “先卸货腾槽 -> 再取货/收货/合成” 多步链路
+        if (snapshot.depositChestPos() != null && state.depositableBagSlots > 0 && state.freeBagSlots <= 8) {
+            int targetFree = Math.min(12, state.freeBagSlots + state.depositableBagSlots);
+            int expectedFreed = Math.min(state.depositableBagSlots, Math.max(0, targetFree - state.freeBagSlots));
+            if (expectedFreed > 0) {
+                PlannedAction.DepositToChest deposit = new PlannedAction.DepositToChest(
+                        snapshot.depositChestPos(), targetFree, expectedFreed);
+                if (isActionLegal(state, deposit, snapshot)) {
+                    candidates.add(deposit);
+                }
+            }
+        }
+
         return candidates;
     }
 
@@ -362,12 +379,19 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 ready += PlanningState.INTERACTION_OVERHEAD_TICKS;
             }
             WorldStation ws = resolveStation(snapshot, stage);
+            if (ready == now && ws != null && ws.pos != null
+                    && !(stage.recipe.isCraftingRecipe() && ws.pos.equals(state.openCraftingPos))) {
+                ready += state.travelTicksTo(ws.pos);
+            }
             long dur;
             if (stage.runsIndependently()) {
                 long machTicks = Math.max(1L, WorldStation.estimateDurationTicksOn(ws, stage.recipe, stage.batches));
                 dur = machTicks + 2L * PlanningState.INTERACTION_OVERHEAD_TICKS;
             } else {
-                dur = 2L * PlanningState.INTERACTION_OVERHEAD_TICKS;
+                boolean openReuse = stage.recipe.isCraftingRecipe() && ws != null && ws.pos != null
+                        && ws.pos.equals(state.openCraftingPos);
+                dur = openReuse ? (PlanningState.INTERACTION_OVERHEAD_TICKS / 2L)
+                        : (2L * PlanningState.INTERACTION_OVERHEAD_TICKS);
             }
             estStart[i] = ready;
             estFinish[i] = ready + dur;
@@ -546,9 +570,13 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
         if (snapshot.cellBootstrapPending()) return true;
         if (snapshot.stickyFetchStageIndex() >= 0) return true;
         if (snapshot.readySmelteryTopUpStageIndex() >= 0) return true;
-        if (snapshot.openCraftingStationPos() != null) {
-            for (SchedulingSnapshot.PendingStageView p : snapshot.pendingStages()) {
-                if (p.openCraftingGridCandidate()) return true;
+        return false;
+    }
+
+    private static boolean isOpenCraftingGridCandidate(SchedulingSnapshot snapshot, int stageIndex) {
+        for (SchedulingSnapshot.PendingStageView v : snapshot.pendingStages()) {
+            if (v.stageIndex() == stageIndex && v.openCraftingGridCandidate()) {
+                return true;
             }
         }
         return false;

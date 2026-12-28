@@ -429,6 +429,10 @@ public final class StorageDepositAction implements IExecutionStep {
         return chestPos;
     }
 
+    public int getTargetFreeSlots() {
+        return targetFreeSlots;
+    }
+
     public int getDepositedCount() {
         return depositedCount;
     }

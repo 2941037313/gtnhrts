@@ -336,7 +336,158 @@ class ConstraintSpacePlannerTest {
         assertEquals(1, PlanningState.countMatching(sim.bagStock, BOILER));
     }
 
+    @Test
+    void plannerNativelyReusesOpenCraftingGridAndYieldsToLongBottleneckMachine() {
+        RecipeStep craftA = new RecipeStep(
+                "craft_open", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(IngredientSpec.consumed(WROUGHT_PLATE, 2)), List.of(), false,
+                COPPER_PLATE, 1, List.of());
+        RecipeStep craftB = new RecipeStep(
+                "craft_far", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(IngredientSpec.consumed(IRON_NUGGET, 2)), List.of(), false,
+                WROUGHT_INGOT, 1, List.of());
+        RecipeStep longSmelt = new RecipeStep(
+                "long_smelt", RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 2000,
+                List.of(IngredientSpec.consumed(IRON_NUGGET, 2)), List.of(), false,
+                BOILER, 1, List.of());
+
+        BlockPos3 openTablePos = new BlockPos3(0, 64, 0);
+        BlockPos3 farTablePos = new BlockPos3(14, 64, 0);
+        BlockPos3 furnacePos = new BlockPos3(10, 64, 0);
+        WorldStation openTable = WorldStation.craftingStation(openTablePos, "Open Table");
+        WorldStation farTable = WorldStation.craftingStation(farTablePos, "Far Table");
+        WorldStation furnace = WorldStation.vanillaFurnace(furnacePos);
+
+        // 哨兵兜底：断言绝不退回 HeuristicJobScheduler，完全由 ConstraintSpacePlanner 原生决策
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
+                StandardConstraints.defaults(),
+                snap -> { throw new AssertionError("REUSE_OPEN_GRID 应由约束规划器原生决策，不应委托兜底"); },
+                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
+                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+
+        // 场景 A：工作台已打开且有手头就绪合成 vs 远处另一张工作台的同类合成 -> 必须零走位复用已开工作台
+        ProductionPlan.PlannedStage sOpen = new ProductionPlan.PlannedStage(
+                0, craftA, openTable, 1, 1, Map.of(WROUGHT_PLATE, 2), List.of());
+        ProductionPlan.PlannedStage sFar = new ProductionPlan.PlannedStage(
+                1, craftB, farTable, 1, 1, Map.of(IRON_NUGGET, 2), List.of());
+        ProductionPlan planTwoCrafts = ProductionPlan.ok(BOILER, 1, List.of(sOpen, sFar), Map.of(), Map.of(), null);
+
+        PlanningState stateOpen = new PlanningState(
+                0L, openTablePos, 20, Map.of(WROUGHT_PLATE, 2, IRON_NUGGET, 2), Map.of(),
+                Set.of(), Map.of(), 0, openTablePos, 0);
+        DispatchIntent intentA = planner.decide(toSnapshot(planTwoCrafts, stateOpen, null));
+        DispatchIntent.CraftStage craftIntent = assertInstanceOf(DispatchIntent.CraftStage.class, intentA);
+        assertEquals(0, craftIntent.stageIndex());
+        assertTrue(craftIntent.reuseOpenWindow(), "应标记复用已打开工作台窗口");
+        assertEquals("REUSE_OPEN_GRID", craftIntent.trace().selectedRule());
+
+        // 场景 B：工作台已打开有短合成 vs 2000t 长瓶颈熔炉就绪 -> 为最小化全局 makespan，应先开机再回来合成
+        ProductionPlan.PlannedStage sLong = new ProductionPlan.PlannedStage(
+                1, longSmelt, furnace, 1, 1, Map.of(IRON_NUGGET, 2), List.of());
+        ProductionPlan planWithBottleneck = ProductionPlan.ok(BOILER, 1, List.of(sOpen, sLong), Map.of(), Map.of(), null);
+
+        DispatchIntent intentB = planner.decide(toSnapshot(planWithBottleneck, stateOpen, null));
+        DispatchIntent.VisitMachine loadIntent = assertInstanceOf(DispatchIntent.VisitMachine.class, intentB);
+        assertEquals(1, loadIntent.stageIndex(), "面对 2000t 瓶颈机时应让路先启动瓶颈机以缩短总完工时间");
+        assertEquals(DispatchIntent.VisitMode.LOAD, loadIntent.mode());
+        assertEquals("CONSTRAINT_LOAD", loadIntent.trace().selectedRule());
+    }
+
+    @Test
+    void plannerNativelyPlansDepositToChestBeforeTightFetchAndFullBagCollect() {
+        RecipeStep craft = new RecipeStep(
+                "craft_multi_slot", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 20,
+                List.of(
+                        IngredientSpec.consumed(WROUGHT_PLATE, 4),
+                        IngredientSpec.consumed(COPPER_PLATE, 4),
+                        IngredientSpec.nonConsumedCatalyst(HAMMER_TOOL)),
+                List.of(), false, BOILER, 1, List.of());
+
+        BlockPos3 depositChest = new BlockPos3(3, 64, 0);
+        BlockPos3 supplyChest = new BlockPos3(8, 64, 0);
+        BlockPos3 tablePos = new BlockPos3(10, 64, 0);
+        WorldStation table = WorldStation.craftingStation(tablePos, "Crafting Table");
+
+        ProductionPlan.PlannedStage s0 = new ProductionPlan.PlannedStage(
+                0, craft, table, 1, 1, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 4), List.of(HAMMER_TOOL));
+        ProductionPlan plan = ProductionPlan.ok(BOILER, 1, List.of(s0), Map.of(), Map.of(), null);
+
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
+                StandardConstraints.defaults(),
+                snap -> { throw new AssertionError("DepositToChest 应由约束规划器原生规划，不应委托兜底"); },
+                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
+                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+
+        // 场景 A：背包仅剩 1 空槽、但有 6 格可卸杂物，取货需占 3 槽（触发 BAG_SLOT_BUDGET 拦截）
+        // 规划器应连贯规划：DepositBag (CONSTRAINT_DEPOSIT) -> FetchSupplies (CONSTRAINT_FETCH) -> CraftStage (CONSTRAINT_CRAFT)
+        PlanningState sim = new PlanningState(
+                0L, new BlockPos3(0, 64, 0), 1, Map.of(),
+                Map.of(supplyChest, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 4, HAMMER_TOOL, 1)),
+                Set.of(), Map.of(), 0, null, 6);
+
+        List<String> rules = new ArrayList<>();
+        for (int step = 0; step < 6 && sim.completedStages.isEmpty(); step++) {
+            SchedulingSnapshot snap = toSnapshot(plan, sim, depositChest);
+            DispatchIntent intent = planner.decide(snap);
+            rules.add(intent.trace().selectedRule());
+            if (intent instanceof DispatchIntent.DepositBag dep) {
+                assertEquals(depositChest, dep.storagePos());
+                assertEquals(7, dep.targetFreeSlots());
+                sim = sim.apply(new PlannedAction.DepositToChest(
+                        dep.storagePos(), dep.targetFreeSlots(),
+                        Math.max(1, dep.targetFreeSlots() - sim.freeBagSlots)), snap);
+            } else if (intent instanceof DispatchIntent.FetchSupplies fetch) {
+                sim = sim.apply(new PlannedAction.FetchFromChest(
+                        fetch.storagePos(), fetch.itemsToTake(), fetch.primaryStageIndex(), fetch.prepareAhead()), snap);
+            } else if (intent instanceof DispatchIntent.CraftStage craftIntent) {
+                sim = sim.apply(new PlannedAction.CraftAtStation(
+                        craftIntent.stageIndex(), craftIntent.station(), craftIntent.reuseOpenWindow()), snap);
+            } else {
+                fail("Unexpected intent: " + intent);
+            }
+        }
+        assertEquals(List.of("CONSTRAINT_DEPOSIT", "CONSTRAINT_FETCH", "CONSTRAINT_CRAFT"), rules);
+        assertEquals(1, PlanningState.countMatching(sim.bagStock, BOILER));
+
+        // 场景 B：空槽充足（6 空槽，取 3 槽后仍剩 3 >= 1）时，绝不应多此一举先卸货
+        PlanningState spacious = new PlanningState(
+                0L, new BlockPos3(0, 64, 0), 6, Map.of(),
+                Map.of(supplyChest, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 4, HAMMER_TOOL, 1)),
+                Set.of(), Map.of(), 0, null, 4);
+        DispatchIntent directFetch = planner.decide(toSnapshot(plan, spacious, depositChest));
+        assertInstanceOf(DispatchIntent.FetchSupplies.class, directFetch, "空槽足够时不应无谓插入卸货动作");
+        assertEquals("CONSTRAINT_FETCH", directFetch.trace().selectedRule());
+
+        // 场景 C：0 空槽且运行中机器已完工待收，存在可卸杂物箱 -> 先卸货腾槽再收货
+        RecipeStep smelt = new RecipeStep(
+                "smelt_done", RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 40,
+                List.of(IngredientSpec.consumed(IRON_NUGGET, 2)), List.of(), false,
+                WROUGHT_INGOT, 2, List.of());
+        WorldStation furnace = WorldStation.vanillaFurnace(new BlockPos3(6, 64, 0));
+        ProductionPlan.PlannedStage sSmelt = new ProductionPlan.PlannedStage(
+                0, smelt, furnace, 1, 2, Map.of(IRON_NUGGET, 2), List.of());
+        ProductionPlan smeltPlan = ProductionPlan.ok(WROUGHT_INGOT, 2, List.of(sSmelt), Map.of(), Map.of(), null);
+        PlanningState.ActiveMachine doneRun = new PlanningState.ActiveMachine(
+                0, furnace, furnace.pos, 0L, false, false, true, 0, 2);
+        PlanningState fullBagState = new PlanningState(
+                100L, new BlockPos3(0, 64, 0), 0, Map.of(), Map.of(),
+                Set.of(), Map.of(0, doneRun), 1, null, 5);
+        SchedulingSnapshot fullSnap = toSnapshot(smeltPlan, fullBagState, depositChest);
+        DispatchIntent firstStep = planner.decide(fullSnap);
+        DispatchIntent.DepositBag depBeforeCollect = assertInstanceOf(DispatchIntent.DepositBag.class, firstStep);
+        assertEquals("CONSTRAINT_DEPOSIT", depBeforeCollect.trace().selectedRule());
+        PlanningState afterDep = fullBagState.apply(new PlannedAction.DepositToChest(
+                depBeforeCollect.storagePos(), depBeforeCollect.targetFreeSlots(), 5), fullSnap);
+        DispatchIntent secondStep = planner.decide(toSnapshot(smeltPlan, afterDep, depositChest));
+        DispatchIntent.VisitMachine collectStep = assertInstanceOf(DispatchIntent.VisitMachine.class, secondStep);
+        assertEquals(DispatchIntent.VisitMode.COLLECT, collectStep.mode());
+    }
+
     private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state) {
+        return toSnapshot(plan, state, null);
+    }
+
+    private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state, BlockPos3 depositChestPos) {
         List<SchedulingSnapshot.RunningMachineView> running = new ArrayList<>();
         for (PlanningState.ActiveMachine m : state.runningMachines.values()) {
             boolean due = m.isDueAt(state.currentTick);
@@ -373,16 +524,19 @@ class ConstraintSpacePlannerTest {
                     missing.putIfAbsent(tool, 1);
                 }
             }
+            boolean openCandidate = state.openCraftingPos != null && s.recipe.isCraftingRecipe()
+                    && depsDone && inBag && s.station != null && state.openCraftingPos.equals(s.station.pos);
             pending.add(new SchedulingSnapshot.PendingStageView(
                     s.stageIndex, s, depsDone, true, s.station, 1, inBag, false, true, false, "",
                     missing, s.recipe.durationTicks, plan.getCriticalPathTicks(s.stageIndex),
                     s.runsIndependently() ? s.recipe.durationTicks : 0L,
-                    0, 0, false, plan.dependencyLayer(s.stageIndex), 0.0D, false));
+                    0, 0, false, plan.dependencyLayer(s.stageIndex), 0.0D, openCandidate));
         }
 
         return new SchedulingSnapshot(
                 plan, state.currentTick, state.playerPos, state.freeBagSlots, state.runningMachineCount,
-                8, false, false, 0, 0, null, -1, -1, null, true,
-                state.bagStock, state.bagStock, state.chestStocks, running, pending);
+                8, false, false, 0, 0, state.openCraftingPos, -1, -1, null, true,
+                state.bagStock, state.bagStock, state.chestStocks, running, pending,
+                depositChestPos, state.depositableBagSlots);
     }
 }

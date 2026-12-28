@@ -10,9 +10,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * 约束状态空间规划器使用的 4 种统一原子动作契约（纯 Java 零副作用）。
+ * 约束状态空间规划器使用的 5 种统一原子动作契约（纯 Java 零副作用）。
  *
  * <p>规划搜索出的任意合法动作都可以无损翻译为标准 {@link DispatchIntent} 交给执行层落地。
  */
@@ -110,6 +111,35 @@ public sealed interface PlannedAction {
         @Override
         public DispatchIntent toDispatchIntent(BlockPos3 nextTargetHint, DecisionTrace trace) {
             return new DispatchIntent.CraftStage(stageIndex, station, reuseOpenGrid, nextTargetHint, trace);
+        }
+    }
+
+    /** 动作 5：背包空槽吃紧时主动前往安全可写箱卸下非订单杂物/多余容器，为后续多箱取料或机器收货腾出空位。 */
+    record DepositToChest(
+            BlockPos3 chestPos,
+            int targetFreeSlots,
+            int expectedFreedSlots
+    ) implements PlannedAction {
+        public DepositToChest {
+            Objects.requireNonNull(chestPos, "chestPos");
+            targetFreeSlots = Math.max(1, targetFreeSlots);
+            expectedFreedSlots = Math.max(0, expectedFreedSlots);
+        }
+
+        @Override
+        public int stageIndex() {
+            return -1;
+        }
+
+        @Override
+        public String ruleTag() {
+            return "CONSTRAINT_DEPOSIT";
+        }
+
+        @Override
+        public DispatchIntent toDispatchIntent(BlockPos3 nextTargetHint, DecisionTrace trace) {
+            return new DispatchIntent.DepositBag(
+                    chestPos, Set.of(), targetFreeSlots, DispatchIntent.DepositMode.OVERFLOW, trace);
         }
     }
 }

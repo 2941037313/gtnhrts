@@ -151,7 +151,7 @@ public final class StandardConstraints {
         }
     };
 
-    /** 约束 5：取货新增的背包槽位不得突破安全空槽底线，避免拼单或提前备料挤占机器收货格子。 */
+    /** 约束 5：取货新增的背包槽位不得突破安全空槽底线，避免拼单或提前备料挤占机器收货格子；满包且存在可安全卸货箱时先卸货腾槽。 */
     public static final SchedulingConstraint BAG_SLOT_BUDGET = new SchedulingConstraint() {
         @Override
         public String name() {
@@ -166,6 +166,17 @@ public final class StandardConstraints {
                         : REGULAR_FETCH_MIN_SPARE_SLOTS;
                 int addedSlots = PlanningState.estimateAddedSlots(snapshot.plan(), state.bagStock, fetch.itemsToTake());
                 return state.freeBagSlots - addedSlots >= minSpare;
+            }
+            if (action instanceof PlannedAction.DepositToChest deposit) {
+                return deposit.chestPos() != null
+                        && state.depositableBagSlots > 0
+                        && deposit.expectedFreedSlots() > 0
+                        && state.freeBagSlots < deposit.targetFreeSlots();
+            }
+            if (action instanceof PlannedAction.CollectMachine) {
+                if (state.freeBagSlots == 0 && state.depositableBagSlots > 0 && snapshot.depositChestPos() != null) {
+                    return false;
+                }
             }
             return true;
         }

@@ -38,8 +38,38 @@ public record SchedulingSnapshot(
         Map<ItemKey, Integer> totalAvailableStock,
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnapshots,
         List<RunningMachineView> runningMachines,
-        List<PendingStageView> pendingStages
+        List<PendingStageView> pendingStages,
+        BlockPos3 depositChestPos,
+        int depositableBagSlots
 ) {
+    /** 兼容旧版 20 参构造（无主动卸货预览箱信息时默认不开启规划期主动卸货）。 */
+    public SchedulingSnapshot(
+            ProductionPlan plan,
+            long jobTick,
+            BlockPos3 playerFeet,
+            int freeBagSlots,
+            int runningMachineCount,
+            int maxConcurrentMachines,
+            boolean pauseNewDispatches,
+            boolean cellBootstrapPending,
+            int emptyUniversalCells,
+            int cellTarget,
+            BlockPos3 openCraftingStationPos,
+            int stickyFetchStageIndex,
+            int readySmelteryTopUpStageIndex,
+            BlockPos3 readySmelteryTopUpPos,
+            boolean allowPrepareAhead,
+            Map<ItemKey, Integer> playerStock,
+            Map<ItemKey, Integer> totalAvailableStock,
+            Map<BlockPos3, Map<ItemKey, Integer>> storageSnapshots,
+            List<RunningMachineView> runningMachines,
+            List<PendingStageView> pendingStages) {
+        this(plan, jobTick, playerFeet, freeBagSlots, runningMachineCount, maxConcurrentMachines,
+                pauseNewDispatches, cellBootstrapPending, emptyUniversalCells, cellTarget,
+                openCraftingStationPos, stickyFetchStageIndex, readySmelteryTopUpStageIndex,
+                readySmelteryTopUpPos, allowPrepareAhead, playerStock, totalAvailableStock,
+                storageSnapshots, runningMachines, pendingStages, null, 0);
+    }
     /** 运行中机器的只读调度视图（含输出满 64 堵死预腾空时刻、重探退让标志与本波预计完工时刻）。 */
     public record RunningMachineView(
             int stageIndex,
@@ -135,6 +165,7 @@ public record SchedulingSnapshot(
         }
         runningMachines = runningMachines == null ? List.of() : List.copyOf(runningMachines);
         pendingStages = pendingStages == null ? List.of() : List.copyOf(pendingStages);
+        depositableBagSlots = Math.max(0, depositableBagSlots);
     }
 
     private static Map<ItemKey, Integer> copyMap(Map<ItemKey, Integer> src) {

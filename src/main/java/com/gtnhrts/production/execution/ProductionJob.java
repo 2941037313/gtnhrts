@@ -2426,6 +2426,11 @@ public final class ProductionJob {
 
             @Override
             public void executeDeposit(StorageDepositAction deposit) {
+                if (snapCtx.previewDeposit != null && deposit != null
+                        && Objects.equals(snapCtx.previewDeposit.getChestPos(), deposit.getChestPos())) {
+                    startStep(snapCtx.previewDeposit, -1, false, false, snapCtx.previewDeposit.getChestPos());
+                    return;
+                }
                 if (deposit != null) {
                     startStep(deposit, -1, false, false, deposit.getChestPos());
                 }
@@ -5613,7 +5618,8 @@ public final class ProductionJob {
     private record SnapshotContext(
             SchedulingSnapshot snapshot,
             Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap,
-            Map<ItemKey, Integer> globalSolidReserve
+            Map<ItemKey, Integer> globalSolidReserve,
+            StorageDepositAction previewDeposit
     ) {}
 
     /**
@@ -5700,7 +5706,7 @@ public final class ProductionJob {
                     pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                     openCraftingStationPos, stickyFetchStageIdx, -1, null, false,
                     Map.of(), Map.of(), Map.of(), runningResult.views, List.of());
-            return new SnapshotContext(snap, Map.of(), Map.of());
+            return new SnapshotContext(snap, Map.of(), Map.of(), null);
         }
 
         boolean canDispatch = !pauseNewDispatches && runningCount < MAX_CONCURRENT_MACHINES;
@@ -5784,12 +5790,45 @@ public final class ProductionJob {
             }
         }
 
+        StorageDepositAction previewDeposit = null;
+        BlockPos3 depositChestPos = null;
+        int depositableBagSlots = 0;
+        if (usesUnifiedPlanner() && !pauseNewDispatches && freeSlots <= 8
+                && jobTick - lastDepositZeroTick >= 100L) {
+            Map<ItemKey, Integer> upcomingKeep = collectUpcomingOrderKeepMap();
+            previewDeposit = createStorageDepositIfNeeded(
+                    mc, null, upcomingKeep, Math.min(12, freeSlots + 6));
+            if (previewDeposit != null && previewDeposit.getChestPos() != null) {
+                depositChestPos = previewDeposit.getChestPos();
+                depositableBagSlots = Math.max(1, previewDeposit.getTargetFreeSlots() - freeSlots);
+            }
+        }
+
         SchedulingSnapshot snap = new SchedulingSnapshot(
                 plan, jobTick, feet, freeSlots, runningCount, MAX_CONCURRENT_MACHINES,
                 pauseNewDispatches, cellBootstrapPending(), emptyUfc, ufcTarget,
                 openCraftingStationPos, stickyFetchStageIdx, readySmelteryIdx, readySmelteryPos,
-                allowPrepareAhead, playerInv, playerInv, chestSnap, runningResult.views, pendingViews);
-        return new SnapshotContext(snap, rawChestSnap, globalSolidReserve);
+                allowPrepareAhead, playerInv, playerInv, chestSnap, runningResult.views, pendingViews,
+                depositChestPos, depositableBagSlots);
+        return new SnapshotContext(snap, rawChestSnap, globalSolidReserve, previewDeposit);
+    }
+
+    /** 汇总全部未完成工序的原料与工具键，供规划期主动卸货预检使用（确保只卸非订单杂物/多余容器，不引发取存乒乓）。 */
+    private Map<ItemKey, Integer> collectUpcomingOrderKeepMap() {
+        Map<ItemKey, Integer> keep = new LinkedHashMap<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage ps = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> e : ps.consumedInputs.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    keep.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+            for (ItemKey tool : ps.requiredTools) {
+                if (tool != null) keep.putIfAbsent(tool, 1);
+            }
+        }
+        return keep;
     }
 
     private boolean tryReturnForSupplies(Minecraft mc) {

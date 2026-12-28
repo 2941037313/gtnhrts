@@ -50,6 +50,10 @@ public final class PlanningState {
     public final Set<Integer> completedStages;
     public final Map<Integer, ActiveMachine> runningMachines;
     public final int runningMachineCount;
+    /** 当前已打开且可直接复用的工作台坐标（离开工作台执行其他交互后自动置空）。 */
+    public final BlockPos3 openCraftingPos;
+    /** 当前背包中可安全卸入预检箱的非订单杂物/多余容器格数。 */
+    public final int depositableBagSlots;
 
     public PlanningState(long currentTick,
                          BlockPos3 playerPos,
@@ -59,6 +63,20 @@ public final class PlanningState {
                          Set<Integer> completedStages,
                          Map<Integer, ActiveMachine> runningMachines,
                          int runningMachineCount) {
+        this(currentTick, playerPos, freeBagSlots, bagStock, chestStocks,
+                completedStages, runningMachines, runningMachineCount, null, 0);
+    }
+
+    public PlanningState(long currentTick,
+                         BlockPos3 playerPos,
+                         int freeBagSlots,
+                         Map<ItemKey, Integer> bagStock,
+                         Map<BlockPos3, Map<ItemKey, Integer>> chestStocks,
+                         Set<Integer> completedStages,
+                         Map<Integer, ActiveMachine> runningMachines,
+                         int runningMachineCount,
+                         BlockPos3 openCraftingPos,
+                         int depositableBagSlots) {
         this.currentTick = currentTick;
         this.playerPos = playerPos;
         this.freeBagSlots = Math.max(0, freeBagSlots);
@@ -67,6 +85,8 @@ public final class PlanningState {
         this.completedStages = Collections.unmodifiableSet(new LinkedHashSet<>(completedStages));
         this.runningMachines = Collections.unmodifiableMap(new LinkedHashMap<>(runningMachines));
         this.runningMachineCount = Math.max(0, runningMachineCount);
+        this.openCraftingPos = openCraftingPos;
+        this.depositableBagSlots = Math.max(0, depositableBagSlots);
     }
 
     /** 从只读 {@link SchedulingSnapshot} 构建规划搜索的初始状态。 */
@@ -104,7 +124,9 @@ public final class PlanningState {
                 snapshot.storageSnapshots(),
                 completed,
                 running,
-                snapshot.runningMachineCount());
+                snapshot.runningMachineCount(),
+                snapshot.openCraftingStationPos(),
+                snapshot.depositableBagSlots());
     }
 
     /** 计算从当前位置走到目标坐标的估算耗时（tick）。 */
@@ -143,7 +165,8 @@ public final class PlanningState {
         if (targetTick <= currentTick) return this;
         return new PlanningState(
                 targetTick, playerPos, freeBagSlots, bagStock, chestStocks,
-                completedStages, runningMachines, runningMachineCount);
+                completedStages, runningMachines, runningMachineCount,
+                openCraftingPos, depositableBagSlots);
     }
 
     /** 按纯状态转移语义模拟执行一步已通过全部约束校验的 {@link PlannedAction}。 */
@@ -168,7 +191,18 @@ public final class PlanningState {
             }
             return new PlanningState(
                     arriveTick, fetch.chestPos(), Math.max(0, freeBagSlots - addedSlots),
-                    nextBag, nextChests, completedStages, runningMachines, runningMachineCount);
+                    nextBag, nextChests, completedStages, runningMachines, runningMachineCount,
+                    null, depositableBagSlots);
+        }
+        if (action instanceof PlannedAction.DepositToChest deposit) {
+            long arriveTick = currentTick + travelTicksTo(deposit.chestPos()) + INTERACTION_OVERHEAD_TICKS;
+            int freed = Math.min(depositableBagSlots, Math.max(1, deposit.expectedFreedSlots()));
+            int nextFree = Math.min(36, Math.min(deposit.targetFreeSlots(), freeBagSlots + freed));
+            int actualFreed = Math.max(0, nextFree - freeBagSlots);
+            return new PlanningState(
+                    arriveTick, deposit.chestPos(), nextFree,
+                    bagStock, chestStocks, completedStages, runningMachines, runningMachineCount,
+                    null, Math.max(0, depositableBagSlots - actualFreed));
         }
         if (action instanceof PlannedAction.LoadMachine load) {
             ProductionPlan.PlannedStage stage = snapshot.plan().stages.get(load.stageIndex());
@@ -192,7 +226,8 @@ public final class PlanningState {
 
             return new PlanningState(
                     finishLoadTick, pos, Math.min(36, freeBagSlots + freedSlots),
-                    nextBag, chestStocks, completedStages, nextRunning, runningMachineCount + 1);
+                    nextBag, chestStocks, completedStages, nextRunning, runningMachineCount + 1,
+                    null, depositableBagSlots);
         }
         if (action instanceof PlannedAction.CollectMachine collect) {
             ActiveMachine run = runningMachines.get(collect.stageIndex());
@@ -200,8 +235,9 @@ public final class PlanningState {
             BlockPos3 pos = run != null && run.pos() != null
                     ? run.pos()
                     : (collect.station() != null ? collect.station().pos : playerPos);
-            long finishCollectTick = Math.max(currentTick, run != null ? run.readyTick() : currentTick)
-                    + travelTicksTo(pos) + INTERACTION_OVERHEAD_TICKS;
+            long arriveTick = currentTick + travelTicksTo(pos);
+            long finishCollectTick = Math.max(arriveTick, run != null ? run.readyTick() : currentTick)
+                    + INTERACTION_OVERHEAD_TICKS;
 
             Map<ItemKey, Integer> nextBag = new LinkedHashMap<>(bagStock);
             Map<Integer, ActiveMachine> nextRunning = new LinkedHashMap<>(runningMachines);
@@ -248,13 +284,15 @@ public final class PlanningState {
             }
             return new PlanningState(
                     finishCollectTick, pos, Math.max(0, freeBagSlots - 1),
-                    nextBag, chestStocks, nextCompleted, nextRunning, nextRunningCount);
+                    nextBag, chestStocks, nextCompleted, nextRunning, nextRunningCount,
+                    null, depositableBagSlots);
         }
         if (action instanceof PlannedAction.CraftAtStation craft) {
             ProductionPlan.PlannedStage stage = snapshot.plan().stages.get(craft.stageIndex());
             BlockPos3 pos = craft.station() != null ? craft.station().pos : playerPos;
             long travel = craft.reuseOpenGrid() ? 0L : travelTicksTo(pos);
-            long finishCraftTick = currentTick + travel + INTERACTION_OVERHEAD_TICKS;
+            long overhead = craft.reuseOpenGrid() ? (INTERACTION_OVERHEAD_TICKS / 2L) : INTERACTION_OVERHEAD_TICKS;
+            long finishCraftTick = currentTick + travel + overhead;
             Map<ItemKey, Integer> nextBag = new LinkedHashMap<>(bagStock);
             int freedSlots = consumeStageInputs(nextBag, stage);
             if (stage.recipe.primaryOutput != null && stage.expectedOutputCount > 0) {
@@ -263,9 +301,20 @@ public final class PlanningState {
             creditExtraOutputs(nextBag, stage);
             Set<Integer> nextCompleted = new LinkedHashSet<>(completedStages);
             nextCompleted.add(craft.stageIndex());
+            int nextFreeSlots = Math.min(36, Math.max(0, freeBagSlots + freedSlots - 1));
+            if (currentTick == snapshot.jobTick()) {
+                for (SchedulingSnapshot.PendingStageView pv : snapshot.pendingStages()) {
+                    if (pv.stageIndex() == craft.stageIndex() && pv.bucketSlotGrowth() < 0) {
+                        nextFreeSlots = Math.min(36, Math.max(nextFreeSlots, freeBagSlots - pv.bucketSlotGrowth()));
+                        break;
+                    }
+                }
+            }
+            BlockPos3 nextOpenCrafting = craft.station() != null ? craft.station().pos : openCraftingPos;
             return new PlanningState(
-                    finishCraftTick, pos, Math.min(36, Math.max(0, freeBagSlots + freedSlots - 1)),
-                    nextBag, chestStocks, nextCompleted, runningMachines, runningMachineCount);
+                    finishCraftTick, pos, nextFreeSlots,
+                    nextBag, chestStocks, nextCompleted, runningMachines, runningMachineCount,
+                    nextOpenCrafting, depositableBagSlots);
         }
         return this;
     }
