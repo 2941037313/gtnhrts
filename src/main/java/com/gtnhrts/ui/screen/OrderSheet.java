@@ -19,6 +19,7 @@ final class OrderSheet {
         void preset(int amount);
         void editPattern();
         void openTree();
+        void enqueue();
         void submit();
         void retry();
         void savePattern();
@@ -161,7 +162,7 @@ final class OrderSheet {
         if (retry) k.icon(state.right(28), RtsIcons.Icon.REFRESH, zhEn("刷新设备并重新检查", "Refresh and check again"), events::retry);
         b = b.below(state.h() + 4);
         boolean valid = data.amount > 0 && data.error.isEmpty();
-        boolean stacked = !data.editingQueue && b.w() < 320 && b.h() >= 140;
+        boolean stacked = !data.editingQueue && b.w() < 358 && b.h() >= 140;
         int actionHeight = stacked ? 62 : compact ? 30 : 34;
         var actions = b.bottom(actionHeight);
         var table = b.above(actionHeight + 6);
@@ -186,24 +187,21 @@ final class OrderSheet {
         String startTip = !ready ? (!issue.isEmpty() ? issue : outcome)
                 : data.busy ? zhEn("队列已有任务，将自动排到队尾", "Queue busy; appends to the end of the queue")
                 : zhEn("立即开始合成", "Start crafting now");
-        if (stacked) {
-            var topRow = actions.top(28);
-            k.button(topRow.cell(0, 2, 6), zhEn("编辑样板", "Edit pattern"), RtsIcons.Icon.PATTERN, Style.OUTLINE,
-                    zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
-            k.button(topRow.cell(1, 2, 6), zhEn("合成树", "Craft tree"), RtsIcons.Icon.TREE, Style.OUTLINE,
-                    zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
-            k.button(actions.bottom(30), zhEn("开始合成", "Start crafting"), RtsIcons.Icon.PLAY, Style.PRIMARY,
-                    startTip, valid && ready ? events::submit : null);
-        } else {
-            int editW = Math.min(108, Math.max(82, actions.w() * 27 / 100));
-            int treeW = Math.min(96, Math.max(74, actions.w() * 24 / 100));
-            k.button(actions.left(editW), zhEn("编辑样板", "Edit pattern"), RtsIcons.Icon.PATTERN, Style.OUTLINE,
-                    zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
-            k.button(actions.after(editW + 6).left(treeW), zhEn("合成树", "Craft tree"), RtsIcons.Icon.TREE, Style.OUTLINE,
-                    zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
-            k.button(actions.after(editW + treeW + 12), zhEn("开始合成", "Start crafting"), RtsIcons.Icon.PLAY, Style.PRIMARY,
-                    startTip, valid && ready ? events::submit : null);
-        }
+        var edit = stacked ? actions.top(28) : actions.cell(0, 2, 6);
+        var order = stacked ? actions.bottom(30) : actions.cell(1, 2, 6);
+        boolean icons = edit.w() >= 198;
+        k.button(edit.cell(0, 2, 6), zhEn("编辑样板", "Edit pattern"), icons ? RtsIcons.Icon.PATTERN : null, Style.OUTLINE,
+                zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
+        k.button(edit.cell(1, 2, 6), zhEn("合成树", "Craft tree"), icons ? RtsIcons.Icon.TREE : null, Style.OUTLINE,
+                zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
+        queueButton(k, order.cell(0, 2, 6), valid ? events::enqueue : null, data.error);
+        k.button(order.cell(1, 2, 6), zhEn("开始合成", "Start crafting"), icons ? RtsIcons.Icon.PLAY : null, Style.PRIMARY,
+                startTip, valid && ready ? events::submit : null);
+    }
+
+    static void queueButton(CommanderWidgets k, CommanderBounds area, Runnable enqueue, String error) {
+        k.button(area, zhEn("加入队列", "Queue"), area.w() >= 94 ? RtsIcons.Icon.QUEUE_ADD : null, Style.OUTLINE,
+                enqueue == null ? error : zhEn("排到队尾，不启动队列", "Append without starting the queue"), enqueue);
     }
 
     private static void drawSignal(OrderMaterials.Status status, int x, int y, int color) {

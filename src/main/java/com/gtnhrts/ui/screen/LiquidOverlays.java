@@ -620,7 +620,7 @@ public final class LiquidOverlays {
         return evaluatedQuantity;
     }
 
-    private static String quantityError(QuantityExpression.Error error, boolean fluid) {
+    static String quantityError(QuantityExpression.Error error, boolean fluid) {
         return switch (error) {
             case DIVIDE_BY_ZERO -> RtsI18n.zhEn("除数不能为 0", "Cannot divide by zero");
             case FRACTION -> RtsI18n.zhEn("结果必须是整数", "Result must be a whole number");
@@ -732,9 +732,9 @@ public final class LiquidOverlays {
             if (toast != null) toast.accept(RtsI18n.zhEn("合成树 · ", "Crafting tree · ") + name + " " + qtyLabel);
             return;
         }
-        ProductionQueue.get().clearLastDiagnosticPlan();
         String msg;
         if (effectiveAction == QuantityMath.ConfirmAction.START_IMMEDIATELY) {
+            ProductionQueue.get().clearLastDiagnosticPlan();
             boolean wasBusy = TaskManager.get().willAppendOrder();
             UiActionResult res = RtsUiApi.crafting().enqueueOrStart(qtyKey, stack, qty, qtyRecipePin);
             msg = (res != null && res.message != null && !res.message.isEmpty())
@@ -748,9 +748,7 @@ public final class LiquidOverlays {
                         name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
             } catch (Throwable ignored) {}
         } else {
-            int idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, qtyRecipePin);
-            if (idx < 0) return;
-            try { RtsUiApi.crafting().requestQueuePreview(); } catch (Throwable ignored) {}
+            if (!RtsUiApi.crafting().enqueueOnly(new ProductionQueue.QueueEntry(qtyKey, stack, qty, qtyRecipePin), false)) return;
             msg = RtsI18n.zhEn(
                     "已加入队列 · " + name + " " + qtyLabel + (hasPin ? "（已指定做法）" : ""),
                     "Added to queue: " + name + " " + qtyLabel + (hasPin ? " (Recipe Pinned)" : ""));
@@ -869,6 +867,9 @@ public final class LiquidOverlays {
                     }
                     public void openTree() {
                         confirmQuantityPicker(ui, QuantityMath.ConfirmAction.OPEN_RECIPE_TREE, toast);
+                    }
+                    public void enqueue() {
+                        if (editQueueEntryId == null) confirmQuantityPicker(ui, QuantityMath.ConfirmAction.QUEUE_ONLY, toast);
                     }
                     public void submit() {
                         if (editQueueEntryId != null) {

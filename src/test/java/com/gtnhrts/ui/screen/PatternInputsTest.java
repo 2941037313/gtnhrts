@@ -316,8 +316,9 @@ class PatternInputsTest {
         var methods = List.of(step);
         var initial = new PatternInputs(step, methods, PinnedRecipeSpec.encodeIndexedChoice(step));
         assertFalse(initial.allowOres);
-        assertTrue(initial.hasEditableInput());
-        assertEquals(-1, initial.onlyEditableInput(), "Two editable inputs must not preselect the wrong slot");
+        assertTrue(initial.hasEditableInput(List.of(log, otherLog)));
+        assertEquals(-1, initial.resolve(List.of(log, otherLog)).onlyEditableInput(),
+                "Two editable inputs must not preselect the wrong slot");
         assertFalse(initial.editable(2));
         assertNull(initial.chooseItemDirect(0, planks, methods));
         assertNull(initial.chooseItemDirect(0, logs, methods));
@@ -402,6 +403,32 @@ class PatternInputsTest {
             queue.replanAll(Map.of(SMD, 2), stations, k -> BOARD.equals(k) ? methods : List.of());
             assertTrue(order.getLastPlan().success);
         }
+    }
+
+    @Test
+    void mixerDisplaysOnlyRealChoicesAndShowsTheWholeCircuitRequirement() {
+        var glass = ItemKey.of("minecraft:glass");
+        var wildcard = ItemKey.of("minecraft:glass", ItemKey.WILDCARD_META);
+        var mixer = method("mix", MACHINE, 3, consumed(wildcard, 4), CAPS, IngredientSpec.circuit(3));
+        var draft = new PatternInputs(mixer, List.of(mixer), null);
+        var choices = draft.resolve(List.of(glass, glass, wildcard, SMD, BOARD));
+        assertFalse(choices.editable(0));
+        assertTrue(choices.editable(1));
+        assertFalse(choices.editable(2));
+        assertEquals(1, choices.onlyEditableInput());
+        assertTrue(choices.oreAlternatives());
+        assertFalse(choices.editableOutput());
+        assertEquals(2, choices.inputs().get(1).size());
+        var processor = choices.inputs().get(1).get(0);
+        assertEquals("43/2", processor.supply(1, 0, 43).quantity());
+        assertEquals("0/2", processor.supply(1, 0, 0).quantity());
+        assertFalse(processor.supply(1, 1, 0).enough());
+        assertTrue(processor.supply(1, 1, 1).enough());
+        var plain = method("plain", MACHINE, -1, consumed(wildcard, 4));
+        var onlyGlass = new PatternInputs(plain, List.of(plain), null);
+        assertFalse(onlyGlass.hasEditableInput(List.of(glass)));
+        assertFalse(onlyGlass.resolve(List.of(glass)).oreAlternatives());
+        assertTrue(onlyGlass.resolve(List.of(glass, ItemKey.of("minecraft:glass", 1))).editable(0));
     }
 
     @Test

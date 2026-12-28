@@ -530,7 +530,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return generation == ClientWarmupManager.currentSessionGeneration()
                     && revision == queue.manualPinsRevision()
                     && (queue.getEntries().contains(entry) || queue.getLastDiagnosticEntry() == entry
-                        || patternTree.entry() == entry && patternTree.plan() == displayed)
+                        || patternTree.acceptsChoice(entry, displayed, item))
                     && (entry.target.equals(displayed.target) || entry.displayTarget().equals(displayed.target))
                     && entry.getCount() == orderCount
                     && disabled == queue.disabledRecipes() && pins.equals(queue.getEffectivePinnedRecipes(entry));
@@ -538,10 +538,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private boolean checkRecipeChoice(RecipeChoiceContext choice) {
-        if (choice != null && choice.current() && canEditRoute(choice.entry)) return true;
+        boolean current = choice != null && choice.current();
+        if (current && canEditRoute(choice.entry)) return true;
         ui.closePopup();
-        if (choice == null || !choice.current()) {
-            showToast(RtsI18n.zhEn("任务有变化，请重新打开合成树", "Order changed; reopen the recipe tree"));
+        if (!current) {
+            refreshView();
+            showToast(zhEn("订单或用料已更改，请在当前树上重新选择", "Order or inputs changed. Select the item again."));
         }
         return false;
     }
@@ -579,7 +581,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var indexed = CraftingUiApi.get().treeRecipeChoices(item);
         if (editPin != null && !editPin.isBlank() && indexed.recipes().stream()
                 .filter(step -> PinnedRecipeSpec.matchesExactRecipe(step, editPin)).findFirst()
-                .map(step -> new PatternInputs(step, indexed.recipes(), editPin).hasEditableInput()).orElse(false)) {
+                .map(step -> PatternEditor.hasEditableInput(new PatternInputs(step, indexed.recipes(), editPin),
+                        displayed.initialStockSnapshot)).orElse(false)) {
             actions.add(new LiquidWidgets.MenuOption(zhEn("改用料", "Edit inputs"),
                     zhEn("更改制作", "Change the inputs for ") + RecipeLabels.name(item) + zhEn("用的材料", ""),
                     RtsIcons.Icon.PATTERN, false, false, false, () -> {
@@ -589,14 +592,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }));
         }
         if (node != displayed.rootTree && !item.equals(entry.target)) {
-            boolean only = ProductionQueue.stockOnly(choice.pins, item);
-            actions.add(new LiquidWidgets.MenuOption(only ? zhEn("允许补做", "Allow crafting") : zhEn("只用库存", "Stock only"),
-                    only ? zhEn("库存不够时可以制作这个材料", "Craft this material when stock runs out")
-                            : zhEn("取消指定做法，库存不够也不补做", "Clear the chosen method and use only existing stock"),
-                    RtsIcons.Icon.STORAGE, only, false, false, () -> {
+            boolean useStock = ProductionQueue.useStock(choice.pins, item);
+            actions.add(new LiquidWidgets.MenuOption(zhEn("使用库存", "Use stock"),
+                    ProductionQueue.stockOnly(choice.pins, item)
+                            ? zhEn("此订单沿用旧设置，缺货不补做。取消勾选可改为全部制作。",
+                                    "This order uses stock only. Uncheck to make the full amount.")
+                            : zhEn("勾选后只补缺少的数量。取消勾选或手选做法后全部制作。",
+                                    "Use stock and craft the shortfall. Uncheck or choose a recipe to make the full amount."),
+                    RtsIcons.Icon.STORAGE, useStock, false, false, () -> {
                         if (!checkRecipeChoice(choice)) return;
                         ui.closePopup();
-                        choice.entry.setStockOnly(item, !only);
+                        choice.entry.setUseStock(item, !useStock);
                         refreshRoute(choice.entry, false);
                     }));
         }
@@ -718,7 +724,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void applyDiagnosticChoice(RecipeChoiceContext choice, String pin) {
         if (!checkRecipeChoice(choice)) return;
         ui.closePopup();
-        choice.entry.setRoutePin(choice.item, pin);
+        choice.entry.selectRecipe(choice.item, pin);
         refreshRoute(choice.entry, false);
     }
 
@@ -1330,9 +1336,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             savePatternAction = () -> savePattern(rootChoice, null);
         }
         recipes.build(k, recipeCanvas, (x, y, width, height, mx, my) -> {
-            recipeCanvas.options(view.showSteps(), view.locked() || view.pending() || view.stalePlan() ? null
+            boolean waiting = view.stalePlan() && !view.draft();
+            recipeCanvas.options(view.showSteps(), view.locked() || view.pending() || waiting ? null
                     : node -> cycleRecipe(new RecipeChoiceContext(row, plan, node)));
-            Consumer<RecipeTreeNode> pick = view.stalePlan()
+            Consumer<RecipeTreeNode> pick = waiting
                     ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
                     : node -> openRecipeChoices(row, plan, node, mx, my);
             recipeCanvas.draw(mc, row, plan, collapsedTreePaths, treeMissingOnly, x, y, width, height, mx, my,

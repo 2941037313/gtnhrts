@@ -93,6 +93,32 @@ class PatternTreeDraftTest {
         assertEquals(0, queue.size());
     }
 
+    @Test void aMethodMenuSurvivesStationRefreshOnlyForTheSameOrderAndMaterial() {
+        var inputs = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(1, 1, 1, false));
+        var active = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, inputs::get);
+        var piston = ItemKey.of("test:hv_piston");
+        var tree = new RecipeTreeNode(FRAME, 2, 0, 0, null, null, 2, false, true, "",
+                List.of(RecipeTreeNode.missingLeaf(piston, 1, 0, false, "missing")));
+        var opened = ProductionPlan.ok(FRAME, 2, List.of(), Map.of(), Map.of(), tree);
+        active.open(draft);
+        checks.get(0).complete(opened);
+        inputs.set(new PatternTreeDraft.Environment(2, 1, 1, false));
+        active.tick();
+        assertTrue(active.acceptsChoice(draft, opened, piston));
+        assertNull(active.plan(), "A choice is allowed during a refresh, starting is not");
+        checks.get(1).complete(ProductionPlan.ok(FRAME, 2, List.of(), Map.of(), Map.of(), tree));
+        assertNotSame(active.plan(), opened);
+        assertTrue(active.acceptsChoice(draft, opened, piston));
+        assertFalse(active.acceptsChoice(draft, opened, PLATE));
+        assertFalse(active.acceptsChoice(new QueueEntry(FRAME, null, 2), opened, piston));
+        active.count(3);
+        assertFalse(active.acceptsChoice(draft, opened, piston));
+    }
+
     @Test void repeatedStationScansKeepTheTreeWithoutAuthorizingTheOldResult() {
         var env = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(1, 2, 3, false));
         var active = new PatternTreeDraft(queue, row -> {
@@ -130,11 +156,14 @@ class PatternTreeDraftTest {
         var items = new java.util.HashMap<>(Map.of(PLATE, 10, unrelated, 2));
         stock.capture(items);
         items.put(unrelated, 99);
-        assertFalse(stock.changed(plan, items));
-        items.put(PLATE, 4);
-        assertFalse(stock.changed(plan, items));
-        items.put(PLATE, 3);
-        assertTrue(stock.changed(plan, items));
+        // 纯固体库存比较不依赖 Forge 启动器，单跑时也不加载 GT 的通用流体单元。
+        try (var cells = org.mockito.Mockito.mockStatic(com.gtnhrts.production.recipe.ItemKeyAdapter.class)) {
+            assertFalse(stock.changed(plan, items));
+            items.put(PLATE, 4);
+            assertFalse(stock.changed(plan, items));
+            items.put(PLATE, 3);
+            assertTrue(stock.changed(plan, items));
+        }
     }
 
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {

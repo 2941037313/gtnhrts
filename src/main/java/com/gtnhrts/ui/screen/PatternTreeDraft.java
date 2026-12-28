@@ -8,6 +8,7 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import java.util.Map;
@@ -125,6 +126,21 @@ final class PatternTreeDraft {
 
     ProductionPlan plan() {
         return pending() ? null : displayPlan();
+    }
+
+    // 库存或设备更新只替换试算结果。选方只需要这单里仍有该材料，真正开工仍要求最新的成功计划。
+    boolean acceptsChoice(QueueEntry order, ProductionPlan opened, ItemKey item) {
+        if (entry != order || entry == null || opened == null || item == null
+                || !entry.target.equals(opened.target) || entry.getCount() != opened.targetCount) return false;
+        var shown = displayPlan();
+        return shown != null && (shown == opened || entry.target.equals(item) || contains(shown.rootTree, item));
+    }
+
+    private static boolean contains(RecipeTreeNode node, ItemKey item) {
+        if (node == null) return false;
+        if (item.equals(node.item)) return true;
+        for (var child : node.children) if (contains(child, item)) return true;
+        return false;
     }
 
     int confirm(boolean start) {

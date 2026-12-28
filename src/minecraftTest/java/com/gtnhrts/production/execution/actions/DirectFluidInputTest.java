@@ -513,6 +513,91 @@ class DirectFluidInputTest {
                 slots, ItemKey.fluid("water"), 18, Map.of(), solidifier, tank));
     }
 
+    @Test void assemblerUsesTheSamePartlyFilledTankTwiceToGetAllTheSiliconeBack() {
+        var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var player = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(player, new InventoryBasic("chest", false, 27));
+        var tile = org.mockito.Mockito.mock(net.minecraft.tileentity.TileEntity.class);
+        var key = ItemKey.fluid("water");
+        var station = WorldStation.gtMachine(new BlockPos3(20, 66, 82), "gt.recipe.assembler", "assembler", 1, 1, -1);
+        var recipe = new RecipeStep("cable", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 10,
+                List.of(IngredientSpec.consumed(key, 144)), List.of(), false, ItemKey.of("test:cable"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, station, 64, 64, Map.of(key, 9_216), List.of()), 0);
+        var backing = new FluidTank(64_000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        var bulk = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 128_000_000; }
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                int held = getFluid(s) == null ? 0 : getFluid(s).amount;
+                int add = Math.min(f.amount, getCapacity(s) - held);
+                if (commit) {
+                    if (!s.hasTagCompound()) s.setTagCompound(new NBTTagCompound());
+                    s.getTagCompound().setInteger("amount", held + add);
+                }
+                return add;
+            }
+            @Override public FluidStack drain(ItemStack s, int amount, boolean commit) {
+                int held = getFluid(s).amount;
+                if (commit) s.getTagCompound().setInteger("amount", Math.max(0, held - amount));
+                return fluid(Math.min(amount, held));
+            }
+        };
+        var carrier = new ItemStack(bulk);
+        bulk.fill(carrier, fluid(108_432), true);
+        player.setInventorySlotContents(9, carrier);
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+             var adapter = org.mockito.Mockito.mockStatic(ItemKeyAdapter.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+            var pour = new MachineTransfer.Fluid(mc, window, tank, carrier, fluid(108_432), key,
+                    new ItemStack(bulk), 108_432, 1, true, false, true);
+            bulk.drain(carrier, 64_000, true);
+            assertEquals(9_216, pour.confirmInput(run, station.pos, tile, 64_000, null, true));
+            run.collectedOutput = 64;
+            backing.setFluid(fluid(54_784));
+            tank.setValue(fluid(54_784), false, false);
+            assertSame(tank, MachineTransfer.finishedRemainder(run, tile, window));
+            assertFalse(FluidGuiHelper.canDrainInto(tank, carrier));
+            ItemStack second = new ItemStack(bulk);
+            bulk.fill(second, fluid(5_000), true);
+            player.setInventorySlotContents(1, second);
+            var refill = MachineTransfer.returnTank(mc, tile, tank.getValue(), Map.of());
+            assertNotNull(refill);
+            assertEquals(9, refill.inventoryIndex(), "use the original tank, not the first one of the same model");
+            assertEquals(9_216, refill.added());
+            assertEquals(44_432, bulk.getFluid(carrier).amount, "simulation must leave the real tank alone");
+            var first = refill.begin(mc, window, tank, carrier);
+            assertNotNull(first);
+            player.setInventorySlotContents(9, null);
+            player.setItemStack(carrier);
+            first.sent = 1;
+            bulk.drain(carrier, 9_216, true);
+            assertEquals(0, first.received(mc, tank, true), "wait for the matching tank update");
+            backing.setFluid(fluid(64_000));
+            tank.setValue(fluid(64_000), false, false);
+            int added = first.received(mc, tank, true);
+            assertEquals(9_216, added);
+            var drain = first.collectAfterTopUp(mc, window, tank, tile, added);
+            assertNotNull(drain);
+            assertTrue(MachineTransfer.leftByUs(tile, window, tank));
+            assertTrue(FluidGuiHelper.canDrainInto(tank, carrier));
+            assertEquals(35_216, bulk.getFluid(carrier).amount);
+            drain.sent = 1;
+            bulk.fill(carrier, fluid(64_000), true);
+            backing.setFluid(null);
+            tank.setValue(null, false, false);
+            assertEquals(64_000, drain.received(mc, tank, true));
+            player.setItemStack(null);
+            player.setInventorySlotContents(9, carrier);
+            drain.confirmDrain(tile, drain.received(mc, tank, false));
+            assertEquals(99_216, bulk.getFluid(carrier).amount);
+            assertEquals(5_000, bulk.getFluid(second).amount);
+            assertEquals(64_000, run.getPouredInputFluidMb("water"), "the first return click is not another input");
+            assertNull(MachineTransfer.retainedInput(run, tile));
+        }
+    }
+
     @Test void wholeBulkTankRequiresSpareSupplyAndVerifiedRemainderBeforeTheReturnTrip() {
         var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
         mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);

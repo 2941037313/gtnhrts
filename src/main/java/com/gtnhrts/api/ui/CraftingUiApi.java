@@ -1100,6 +1100,16 @@ public final class CraftingUiApi {
         return orderResult(TaskManager.get().enqueueDraftOrStart(draft));
     }
 
+    /** 只追加独立订单，既不唤醒暂停的队列，也不改动当前派工顺序。 */
+    public boolean enqueueOnly(ProductionQueue.QueueEntry draft, boolean manualTree) {
+        var queue = ProductionQueue.get();
+        if (queue.enqueueDraft(draft, manualTree) < 0) return false;
+        queue.clearLastDiagnosticPlan();
+        queue.flushQueue();
+        requestQueuePreview();
+        return true;
+    }
+
     private UiActionResult orderResult(boolean ok) {
         if (!ok) return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
         requestQueuePreview();

@@ -58,6 +58,13 @@ enum SkinSprite {
 
         double u(int edge) { return (x + at(edge, w, side)) / size; }
         double v(int edge) { return (y + at(edge, h, cap)) / size; }
+
+        // GL_NEAREST 下只需避开公共边界。保留整格的边框宽度，避免缩放后采到相邻的蓝色选中角标。
+        private static final double INSET = 1d / 16;
+        double minU() { return (x + INSET) / size; }
+        double maxU() { return (x + w - INSET) / size; }
+        double minV() { return (y + INSET) / size; }
+        double maxV() { return (y + h - INSET) / size; }
     }
 
     void draw(double x, double y, double w, double h) { draw(x, y, w, h, 0xFFFFFFFF); }

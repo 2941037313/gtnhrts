@@ -13,8 +13,30 @@ import java.util.Map;
 
 /** 样板输入草稿。跨配方换料必须切换到完整的索引做法，不能拼装配方。 */
 final class PatternInputs {
-    record Choice(RecipeStep step, ItemKey item, int count) {}
+    record Choice(RecipeStep step, ItemKey item, int count) {
+        RecipeStock.Material supply(int slot, int bag, int stored) {
+            int available = (int) Math.min(Integer.MAX_VALUE, (long) bag + stored);
+            return new RecipeStock.Material(step.inputs.get(slot), item, available, Math.max(1, count));
+        }
+    }
     private record Amount(ItemKey item, int count) {}
+
+    /** 格子、自动进入唯一可选槽和材料列表使用相同的实物候选。 */
+    record Choices(List<List<Choice>> inputs, Map<ItemKey, RecipeStep> outputs, boolean oreAlternatives) {
+        boolean editable(int slot) {
+            return slot >= 0 && slot < inputs.size() && inputs.get(slot).size() > 1;
+        }
+        int onlyEditableInput() {
+            int result = -1;
+            for (int i = 0; i < inputs.size(); i++) {
+                if (!editable(i)) continue;
+                if (result >= 0) return -1;
+                result = i;
+            }
+            return result;
+        }
+        boolean editableOutput() { return outputs.size() > 1; }
+    }
 
     final RecipeStep step;
     final List<RecipeStep> recipes;
@@ -111,20 +133,30 @@ final class PatternInputs {
                 .anyMatch(item -> item != null && item.hasVariantWildcard());
     }
 
-    boolean hasEditableInput() {
-        for (int i = 0; i < options.size(); i++) if (editable(i)) return true;
+    boolean hasEditableInput(Iterable<ItemKey> available) {
+        for (int i = 0; i < options.size(); i++) if (choices(i, available).size() > 1) return true;
         return false;
     }
 
-    /** 只有一种材料可以更换时直接列出候选，多个槽可调时先让玩家点槽。 */
-    int onlyEditableInput() {
-        int result = -1;
+    Choices resolve(Iterable<ItemKey> available) {
+        List<List<Choice>> inputs = new ArrayList<>();
+        boolean ores = false;
         for (int i = 0; i < options.size(); i++) {
-            if (!editable(i)) continue;
-            if (result >= 0) return -1;
-            result = i;
+            var actual = choices(i, available);
+            inputs.add(actual);
+            if (hasOreChoices && actual.size() > 1 && actual.stream()
+                    .filter(c -> c.step == step && !TerminalCatalog.fluid(c.item))
+                    .map(Choice::item).distinct().limit(2).count() > 1) ores = true;
         }
-        return result;
+        Map<ItemKey, RecipeStep> outputs = new LinkedHashMap<>();
+        for (var product : products()) outputs.put(product.primaryOutput, product);
+        outputs.putIfAbsent(output, step);
+        if (!step.primaryOutput.oreTags.isEmpty()) {
+            for (var item : available) {
+                if (PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, item)) outputs.putIfAbsent(item, step);
+            }
+        }
+        return new Choices(inputs, outputs, ores);
     }
 
     // 通配损伤值代表多个真实品种，只有物品种类相同且配方实际接受的品种才可选。
@@ -174,8 +206,6 @@ final class PatternInputs {
         Choice choice = directChoice(slot, direct);
         return choice != null && !choice.item.equals(get(slot));
     }
-
-    boolean hasOtherProducts() { return !otherProducts.isEmpty(); }
 
     /** 只查本配方列出的产物。每个候选必须确实存在于该产物的可用索引中。 */
     List<RecipeStep> products() {

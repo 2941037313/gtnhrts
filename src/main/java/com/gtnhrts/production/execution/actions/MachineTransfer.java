@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
@@ -31,7 +32,8 @@ final class MachineTransfer {
 
     // 只允许在同一台仍加载的设备、同一槽、同一装量上清理本次留下的余液。
     // 它不是库存或访问权限。换机、卸载或液位变化后，仍按原来的占用检查处理。
-    private static final java.util.Map<TileEntity, java.util.Map<Integer, FluidStack>> remainders =
+    private record Remainder(FluidStack fluid, int capacity, ItemStack carrier) {}
+    private static final java.util.Map<TileEntity, java.util.Map<Integer, Remainder>> remainders =
             new java.util.WeakHashMap<>();
 
     static boolean leftByUs(TileEntity tile, Container open, FluidSlotSyncHandler tank) {
@@ -41,7 +43,8 @@ final class MachineTransfer {
         int slot = FluidGuiHelper.findFluidHandlers(open).indexOf(tank);
         var expected = remembered.get(slot);
         var current = tank.getValue();
-        if (expected != null && current != null && expected.amount == current.amount && expected.isFluidEqual(current))
+        if (expected != null && current != null && expected.fluid.amount == current.amount
+                && expected.fluid.isFluidEqual(current))
             return true;
         remembered.remove(slot);
         return false;
@@ -64,7 +67,7 @@ final class MachineTransfer {
         if (tile == null || tile.isInvalid() || !run.isComplete() || run.hasRemainingInputsToLoad()) return null;
         var remembered = remainders.get(tile);
         if (remembered != null) {
-            for (var rest : remembered.values()) if (reclaimable(run, rest)) return rest;
+            for (var rest : remembered.values()) if (reclaimable(run, rest.fluid)) return rest.fluid;
         }
         return null;
     }
@@ -91,9 +94,71 @@ final class MachineTransfer {
         if (remembered == null) return;
         var expected = remembered.get(slot);
         if (expected == null) return;
-        if (!expected.isFluidEqual(before) || expected.amount != before.amount || used >= before.amount)
+        if (!expected.fluid.isFluidEqual(before) || expected.fluid.amount != before.amount || used >= before.amount)
             remembered.remove(slot);
-        else expected.amount -= used;
+        else expected.fluid.amount -= used;
+    }
+
+    /** MUI 双向输入槽未满时先从缸里取液。只在副本上试完两次点击且整槽能装回时才开始。 */
+    record TankReturn(int inventoryIndex, int added, ItemStack intermediate, ItemStack result) {
+        Fluid begin(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack) {
+            FluidStack rest = tank.getValue();
+            FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
+            if (rest == null || held == null || !held.isFluidEqual(rest)
+                    || tank.getFluidTank() == null || tank.getFluidTank().getFluidAmount() != rest.amount
+                    || Math.min(held.amount, tank.getFluidTank().getCapacity() - rest.amount) != added) return null;
+            var move = new Fluid(mc, open, tank, stack, rest, ItemKey.fluid(rest.getFluid().getName()),
+                    intermediate, added, 1, true, true, true);
+            move.topUp = this;
+            move.reclaimingRemainder = true;
+            return move;
+        }
+
+        static TankReturn simulate(int index, ItemStack stack, FluidStack rest, int capacity) {
+            if (stack == null || stack.stackSize != 1 || rest == null || rest.amount <= 0
+                    || capacity <= rest.amount || !ItemKeyAdapter.isBulkFluidCarrier(stack)
+                    || !(stack.getItem() instanceof IFluidContainerItem carrier)) return null;
+            FluidStack held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held == null || !held.isFluidEqual(rest) || held.amount <= 0
+                    || (long) held.amount + rest.amount > ItemKeyAdapter.getContainerCapacity(stack)) return null;
+            int added = Math.min(capacity - rest.amount, held.amount);
+            ItemStack intermediate = stack.copy();
+            try {
+                FluidStack poured = carrier.drain(intermediate, added, true);
+                if (poured == null || !poured.isFluidEqual(rest) || poured.amount != added) return null;
+                FluidStack after = ItemKeyAdapter.getContainedFluid(intermediate);
+                if (after == null ? !ItemKeyAdapter.isEmptyFluidContainer(intermediate) || held.amount != added
+                        : !after.isFluidEqual(rest) || after.amount != held.amount - added) return null;
+                ItemStack result = intermediate.copy();
+                FluidStack full = rest.copy();
+                full.amount += added;
+                if (carrier.fill(result, full, true) != rest.amount + added) return null;
+                FluidStack collected = ItemKeyAdapter.getContainedFluid(result);
+                if (collected == null || !collected.isFluidEqual(rest) || collected.amount != held.amount + rest.amount)
+                    return null;
+                return new TankReturn(index, added, intermediate, result);
+            } catch (RuntimeException | LinkageError unsupported) {
+                return null;
+            }
+        }
+    }
+
+    static TankReturn returnTank(Minecraft mc, TileEntity tile, FluidStack rest, java.util.Map<ItemKey, Integer> reserved) {
+        var slots = remainders.get(tile);
+        if (slots == null || rest == null) return null;
+        for (var saved : slots.values()) {
+            if (saved.carrier == null || saved.fluid.amount != rest.amount || !saved.fluid.isFluidEqual(rest)) continue;
+            var inventory = mc.thePlayer.inventory.mainInventory;
+            var left = new java.util.LinkedHashMap<>(reserved);
+            for (int i = 0; i < ProductionInventory.limit(inventory); i++) {
+                var stack = inventory[i];
+                if (count(stack, saved.carrier) != 1
+                        || ProductionInventory.availableInStack(stack, left) <= 0) continue;
+                var plan = TankReturn.simulate(i, stack, rest, saved.capacity);
+                if (plan != null && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, plan.result)) return plan;
+            }
+        }
+        return null;
     }
 
     enum Kind {
@@ -339,6 +404,7 @@ final class MachineTransfer {
         boolean standingSupply;
         boolean watchMold;
         boolean reclaimingRemainder;
+        TankReturn topUp;
         boolean keepSharedRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
@@ -381,7 +447,9 @@ final class MachineTransfer {
             if (receipt.retained() > 0) {
                 FluidStack rest = fluid.copy();
                 rest.amount = receipt.retained();
-                remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>()).put(tankIndex, rest);
+                ItemStack carrier = carrierAfterPour(amount);
+                remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>())
+                        .put(tankIndex, new Remainder(rest, tankCapacity, carrier));
             } else if (remainders.containsKey(tile)) {
                 remainders.get(tile).remove(tankIndex);
             }
@@ -390,6 +458,40 @@ final class MachineTransfer {
 
         void confirmDrain(TileEntity tile, int amount) {
             if (fillable && input == null) reduceRemainder(tile, tankIndex, fluid, amount);
+        }
+
+        /** 记住投料后的液量和其他标签。背包里可能同时有多只同型号、同流体的缸。 */
+        private ItemStack carrierAfterPour(int amount) {
+            if (source.stackSize != 1 || sourceMb <= amount || !(source.getItem() instanceof IFluidContainerItem carrier)
+                    || !ItemKeyAdapter.isBulkFluidCarrier(source)) return null;
+            ItemStack copy = source.copy();
+            try {
+                var poured = carrier.drain(copy, amount, true);
+                return poured != null && poured.amount == amount && poured.isFluidEqual(fluid) ? copy : null;
+            } catch (RuntimeException | LinkageError unsupported) {
+                return null;
+            }
+        }
+
+        /** 补满是回收的中间动作，不能重复记成生产投料。换窗或归还光标后仍保留实际液位。 */
+        void confirmTopUp(TileEntity tile, int amount) {
+            var slots = remainders.get(tile);
+            var saved = slots == null ? null : slots.get(tankIndex);
+            if (saved == null || saved.fluid.amount != tankBefore || !saved.fluid.isFluidEqual(fluid)
+                    || amount != topUp.added || amount > tankCapacity - tankBefore)
+                throw new ClickReceipts.Hold("回收余液时补入量与原槽不符 " + name);
+            saved.fluid.amount += amount;
+        }
+
+        Fluid collectAfterTopUp(Minecraft mc, Container open, FluidSlotSyncHandler tank, TileEntity tile, int amount) {
+            var cursor = mc.thePlayer.inventory.getItemStack();
+            var full = tank.getValue();
+            if (topUp == null || count(cursor, topUp.intermediate) != 1 || full == null
+                    || full.amount != tankBefore + amount || !full.isFluidEqual(fluid)) return null;
+            var drain = new Fluid(mc, open, tank, cursor, full, null, topUp.result, full.amount, 1, true, true, false);
+            drain.reclaimingRemainder = true;
+            confirmTopUp(tile, amount);
+            return drain;
         }
 
         private static ItemStack emptied(ItemStack source, int mb) {

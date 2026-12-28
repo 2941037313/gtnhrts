@@ -146,7 +146,10 @@ class RecipeMenuTest {
                 List.of(), false, ItemKey.fluid("coolant"), 1250, List.of());
         var row = RecipeMenuRow.of(mix, null);
         assertEquals(2, row.inputs().size());
-        assertEquals("#7", row.inputs().get(0).badge());
+        assertEquals(ItemKey.of("gregtech:gt.integrated_circuit", 7), row.inputs().get(0).key());
+        assertTrue(row.inputs().get(0).badge().isEmpty());
+        assertFalse(row.inputs().get(0).tooltip().contains("#"));
+        assertEquals(ItemKey.of("gregtech:gt.integrated_circuit", 3), RecipeMenuRow.Cell.circuit(3).key());
         assertEquals("1kL", row.inputs().get(1).badge());
         assertEquals("1.2kL", row.output().badge());
         assertTrue(row.output().tooltip().contains("1250 L"));
