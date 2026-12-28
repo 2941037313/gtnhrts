@@ -166,6 +166,24 @@ class PatternTreeDraftTest {
         }
     }
 
+    @Test void successiveAmountsKeepTheDiagramButOnlyTheLastResultCanStart() {
+        tree.open(draft);
+        var initial = ready(FRAME, 2);
+        checks.get(0).complete(initial);
+        tree.count(16);
+        assertSame(initial, tree.displayPlan());
+        assertNull(tree.plan());
+        tree.count(32);
+        assertTrue(checks.get(1).isCancelled());
+        assertSame(initial, tree.displayPlan());
+        assertEquals(-1, tree.confirm(true));
+        assertFalse(tree.acceptsChoice(draft, initial, FRAME));
+        var resolved = ready(FRAME, 32);
+        checks.get(2).complete(resolved);
+        assertSame(resolved, tree.displayPlan());
+        assertSame(resolved, tree.plan());
+    }
+
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {
         tree.open(draft);
         checks.get(0).complete(ready(FRAME, 2));

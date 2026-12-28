@@ -18,9 +18,31 @@ class MultiblockTransfersTest {
     private static final BlockPos3 DRAIN = new BlockPos3(1, 67, 1);
 
     private static WorldStation furnace(int x) {
+        return furnace(x, new BlockPos3(x, 64, 1));
+    }
+
+    private static WorldStation furnace(int x, BlockPos3 hatch) {
         return WorldStation.gtMultiblock(new BlockPos3(x, 64, 0), "gt.recipe.blastfurnace", "EBF",
                 3, 1000, 2801, false, List.of(), List.of(FEED), List.of(new BlockPos3(x, 64, 2)),
-                List.of(new BlockPos3(x, 64, 1)), List.of(DRAIN));
+                List.of(hatch), List.of(DRAIN));
+    }
+
+    @Test void fourFurnacesCanClearOldOxygenOnlyAtAnIdleInputOwnedByThisOrder() {
+        var first = new BlockPos3(-1, 64, 1);
+        var second = new BlockPos3(3, 64, 1);
+        var a = furnace(0, first);
+        var b = furnace(2, first);
+        var c = furnace(4, second);
+        var d = furnace(6, second);
+        var members = List.of(a, b, c, d);
+        var bound = java.util.Set.of(a.pos, b.pos);
+        assertTrue(idleInputOwners(members, first, bound, ignored -> true));
+        assertTrue(idleInputOwners(members, first, bound, m -> m != d));
+        assertFalse(idleInputOwners(members, first, bound, m -> m != b));
+        assertFalse(idleInputOwners(List.of(a, c, d), first, bound, ignored -> true));
+        assertFalse(idleInputOwners(members, DRAIN, bound, ignored -> true));
+        assertTrue(matchedFluid(1000, 1000, 1000, 1000, false, true, false, 0));
+        assertFalse(matchedFluid(1000, 1000, 1000, 0, false, true, false, 0));
     }
 
     @Test void controllerNeverActsAsItsOwnOrAnotherMachinesPort() {

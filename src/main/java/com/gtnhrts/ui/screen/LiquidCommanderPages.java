@@ -236,6 +236,7 @@ final class LiquidCommanderPages {
     LiquidWidgets.TextInput inBeeCustom;
     LiquidWidgets.TextInput inOreSeed;
     LiquidWidgets.TextInput inOreQuery, inOilQuery, inWalkCoords;
+    private final SurfaceOilPage surfaceOilPage = new SurfaceOilPage();
 
     void saveExploration() {
         if (inOreQuery != null && inOilQuery != null) {
@@ -1894,7 +1895,8 @@ final class LiquidCommanderPages {
     private void drawExplorationTabs(LiquidWidgets ui, int x, int y, int w, int mx, int my) {
         String[] labels = {
                 RtsI18n.zhEn("矿脉", "Veins"), RtsI18n.zhEn("油田", "Oil"),
-                RtsI18n.zhEn("坐标寻路", "Coordinates"), RtsI18n.zhEn("结构", "Structures"),
+                RtsI18n.zhEn("坐标寻路", "Coordinates"), RtsI18n.zhEn("地表石油", "Oil pools"),
+                RtsI18n.zhEn("结构", "Structures"),
                 RtsI18n.zhEn("群系", "Biomes"), RtsI18n.zhEn("种子反推", "Seed"),
                 RtsI18n.zhEn("透视设置", "Highlights")
         };
@@ -1950,6 +1952,11 @@ final class LiquidCommanderPages {
         int ty = y + 36;
         int by = ty + 42;
         drawExplorationTabs(ui, x, ty, w, mx, my);
+        if (ExplorationPreferences.SURFACE_OIL.equals(oreTab)) {
+            drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w, mx, my);
+            surfaceOilPage.draw(ui, MiningManager.get().surfaceOil(), x, by, w, y + h - by, mx, my, toast);
+            return;
+        }
         if (ExplorationPreferences.COORDINATES.equals(oreTab)) {
             drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w, mx, my);
             drawCoordinateNavigation(ui, x, by, w, mx, my, toast);
@@ -2102,7 +2109,12 @@ final class LiquidCommanderPages {
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
             }
         } else if ("oil".equals(oreTab)) {
-            ui.drawTextInputWithIcon(inOilQuery, x, by, w - 40, 32, RtsIcons.Icon.SEARCH);
+            int poolButton = w >= 300 ? 102 : 32;
+            ui.drawTextInputWithIcon(inOilQuery, x, by, w - 46 - poolButton, 32, RtsIcons.Icon.SEARCH);
+            if (ui.drawIconTextButton(x + w - 38 - poolButton, by, poolButton, 32, RtsIcons.Icon.FLUID,
+                    poolButton > 32 ? RtsI18n.zhEn("地表石油", "Oil pools") : "", "outline", mx, my,
+                    () -> oreTab = ExplorationPreferences.SURFACE_OIL, null))
+                ui.deferTooltip(RtsI18n.zhEn("直接寻找地表油池，无需种子", "Find surface oil without a seed"), mx, my);
             ui.icon(x + w - 32, by, 32, RtsIcons.Icon.ORESIM, "ghost",
                     RtsI18n.zhEn("种子反推", "Recover seed"), mx, my, () -> oreTab = "cracker");
 
@@ -2532,9 +2544,12 @@ final class LiquidCommanderPages {
                         : RtsI18n.zhEn("中型天然油池", "Medium oil spring");
                 String pos = "X " + spring.x() + "   Y " + spring.y() + "   Z " + spring.z();
                 ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
-                fReg.draw(fReg.trim(size, rowW - 44), rightX + 22, oy + 3, pal.ink);
-                fSub.draw(fSub.trim(pos, rowW - 44), rightX + 22, oy + 17, pal.muted);
-                if (mx >= rightX + 14 && mx < rightX + rowW - 14 && my >= oy && my < oy + rowStep - 3)
+                fReg.draw(fReg.trim(size, rowW - 70), rightX + 22, oy + 3, pal.ink);
+                fSub.draw(fSub.trim(pos, rowW - 70), rightX + 22, oy + 17, pal.muted);
+                ui.icon(rightX + 14 + rowW - 54, oy + 3, 24, RtsIcons.Icon.NAVIGATE, "text",
+                        RtsI18n.zhEn("前往油池岸边", "Go to shore"), mx, my, () ->
+                                toast.accept(MiningManager.get().surfaceOil().visit(new BlockPos3(spring.x(), spring.y(), spring.z()))));
+                if (mx >= rightX + 14 && mx < rightX + rowW - 40 && my >= oy && my < oy + rowStep - 3)
                     ui.deferTooltip(size + " · " + pos, RtsI18n.zhEn("喷口位置可核验小矿或结构候选。完整种子还要核对岩石或群系。",
                             "Oil checks ore or structure candidates. Rocks or biomes verify the full seed."), mx, my);
                 if (!sc.running) ui.icon(rightX + 14 + rowW - 28, oy + 3, 24, RtsIcons.Icon.CLOSE, "text",

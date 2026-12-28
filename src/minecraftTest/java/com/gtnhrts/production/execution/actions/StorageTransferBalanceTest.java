@@ -1,5 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
+import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
+import com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry;
+
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.StationRegistry;
 import java.util.LinkedHashMap;
@@ -17,6 +21,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StorageTransferBalanceTest {
+    @Test void ae2ReturnToleratesOnlyAnEmptyTagAndWaitsForTheNewCount() {
+        var cell = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        var before = new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(cell, 8)), 41);
+        var receipt = new Ae2WindowCache.ExpectedStock(before);
+        var rendered = cell.copy();
+        rendered.setTagCompound(new NBTTagCompound());
+        receipt.change(rendered, 1);
+        assertFalse(receipt.matches(before));
+        assertTrue(receipt.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(cell, 9)), 42)));
+        rendered.getTagCompound().setString("Fluid", "tin");
+        assertFalse(receipt.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(rendered, 9)), 43)));
+        assertEquals(0, MachineTransfer.count(rendered, cell));
+    }
+
     private final InventoryPlayer player = new InventoryPlayer(null);
     private final InventoryBasic chest = new InventoryBasic("storage", false, 27);
     private final ContainerChest window = new ContainerChest(player, chest);

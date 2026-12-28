@@ -115,6 +115,21 @@ public final class MinecraftWorldView implements IWorldView {
         return block instanceof BlockDoor || block instanceof BlockFenceGate;
     }
 
+    /** Extra Utilities 的天域、超凡、深色天域玻璃仅对未潜行的玩家无碰撞。3～5 是反向型。 */
+    public static boolean etherealGlass(Block block) {
+        return block != null && block != Blocks.air && (block.getClass().getName().equals(
+                "com.rwtema.extrautils.block.BlockEtherealStone")
+                || "tile.extrautils:etherealglass".equalsIgnoreCase(block.getUnlocalizedName()));
+    }
+
+    public static boolean uprightPassage(World world, int x, int y, int z) {
+        return etherealGlass(world.getBlock(x,y,z)) && world.getBlockMetadata(x,y,z) < 3;
+    }
+
+    @Override public boolean requiresUpright(int x, int y, int z) {
+        return etherealGlass(getBlock(x,y,z)) && getMeta(x,y,z) < 3;
+    }
+
     private static boolean solidCube(Block block) {
         // 管线、半砖等非完整碰撞箱交给交互时的真实射线判断。
         return block != null && block.getMaterial().blocksMovement() && block.renderAsNormalBlock();
@@ -218,6 +233,7 @@ public final class MinecraftWorldView implements IWorldView {
     public boolean canWalkOn(int x, int y, int z) {
         Block block = getBlock(x, y, z);
         if (block == Blocks.air || block == null) return false;
+        if (etherealGlass(block) && getMeta(x,y,z) < 3) return false;
         if (isDangerous(x, y, z)) return false;
         Material mat = block.getMaterial();
         if (mat == Material.air || mat == Material.water || mat == Material.lava || mat == Material.fire) {
@@ -261,10 +277,7 @@ public final class MinecraftWorldView implements IWorldView {
         if (block instanceof BlockFenceGate) {
             return true;
         }
-        String unloc = block.getUnlocalizedName();
-        if (unloc != null && unloc.toLowerCase().contains("etherealglass")) {
-            return true; // 玩家可直接穿过更多实用设备（ExtraUtils）的虚灵玻璃（标准 GTNH 超净间出入口）
-        }
+        if (etherealGlass(block)) return getMeta(x,y,z) < 3;
         Material mat = block.getMaterial();
         if (!mat.blocksMovement()) {
             return true;

@@ -86,8 +86,10 @@ public final class MiningManager {
     private String seedKey = "";
     private final OreMiningController miner = new OreMiningController(this);
     private final ExplorationRadar radar = new ExplorationRadar(this);
+    private final SurfaceOilNavigation surfaceOil = new SurfaceOilNavigation(this);
 
     public ExplorationRadar radar() { return radar; }
+    public SurfaceOilNavigation surfaceOil() { return surfaceOil; }
 
     private final ConcurrentHashMap<Long, List<PredictedOre>> chunkOreCache = new ConcurrentHashMap<>(256);
     private final ConcurrentHashMap<Long, CachedVeinRoll> veinRollCache = new ConcurrentHashMap<>(256);
@@ -396,6 +398,7 @@ public final class MiningManager {
     }
 
     private synchronized void leaveServer() {
+        surfaceOil.reset();
         radar.reset();
         miner.stop(false);
         seedCracker.cancel();
@@ -414,6 +417,7 @@ public final class MiningManager {
     }
 
     private synchronized void enterDimension(World world, String worldKey, int dimId) {
+        surfaceOil.reset();
         if (!worldKey.equals(currentWorldKey)) {
             leaveServer();
             currentWorldKey = worldKey;
@@ -472,6 +476,7 @@ public final class MiningManager {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            surfaceOil.reset();
             // 传送期间客户端可能临时没有世界或玩家。网络连接仍在时保留尚未保存的矿脉种子。
             if (!currentWorldKey.isEmpty() && (connection == null || !connection.isChannelOpen())) leaveServer();
             return;
@@ -500,6 +505,7 @@ public final class MiningManager {
 
         refreshSurvey();
         radar.tick(mc);
+        surfaceOil.tick(mc);
 
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
         if (hasSeed() && (MiningConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {

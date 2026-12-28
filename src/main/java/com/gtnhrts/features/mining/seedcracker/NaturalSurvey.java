@@ -6,6 +6,7 @@ import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Grain;
 import com.gtnhrts.features.mining.seedcracker.SmallOreSearch.Layer;
 import com.gtnhrts.features.mining.seedcracker.StoneEvidence.Deposit;
 import com.gtnhrts.features.mining.seedcracker.StoneEvidence.Rock;
+import com.gtnhrts.world.BlockPos3;
 import gregtech.api.GregTechAPI;
 import gregtech.common.WorldgenGTOreSmallPieces;
 import gregtech.common.WorldgenStone;
@@ -75,6 +76,8 @@ final class NaturalSurvey {
     int rockCount() { return rocks.size(); }
     boolean supportsOres() { return !layers.isEmpty(); }
     List<OilSpringObs> springs() { return oil.samples(); }
+    List<BlockPos3> surfaceOil() { return oil.destinations(); }
+    Block oilBlock() { return oil.block(); }
 
     boolean removeSpring(OilSpringObs spring) {
         if (!oil.remove(spring)) return false;
@@ -94,10 +97,15 @@ final class NaturalSurvey {
         return ((long) (x >> 4) << 32) | ((z >> 4) & 0xffffffffL);
     }
 
-    boolean observe(World world, Chunk chunk, int cx, int cz) {
-        // 远离原点且岩石样本已满时，仍然采集地表油池。
+    boolean observeOil(World world, Chunk chunk) {
         boolean changed = oil.observe(world, chunk);
         if (changed) prepared = null;
+        return changed;
+    }
+
+    boolean observe(World world, Chunk chunk, int cx, int cz) {
+        // 远离原点且岩石样本已满时，仍然采集地表油池。
+        boolean changed = observeOil(world, chunk);
         boolean ores = supportsOres() && nearOrigin(cx, cz) && grains.size() < MAX_GRAINS;
         boolean stone = !deposits.isEmpty() && rocks.size() < MAX_ROCKS
                 && !rocks.containsKey(chunkKey(cx << 4, cz << 4));
@@ -167,6 +175,7 @@ final class NaturalSurvey {
         data.grains = grains.values().stream().map(g -> new int[]{g.x(), g.y(), g.z(), g.material()}).toList();
         data.rocks = rocks.values().stream().map(r -> new int[]{r.x(), r.y(), r.z(), r.material()}).toList();
         data.oilSprings = oil.samples().stream().map(s -> new int[]{s.x(), s.y(), s.z(), s.large() ? 1 : 0}).toList();
+        data.surfacePools = oil.pools().stream().map(p -> new int[]{p.x, p.y, p.z}).toList();
     }
 
     void restore(SeedScanStore.Data data) {
@@ -182,6 +191,9 @@ final class NaturalSurvey {
                 if (s != null && s.length == 4 && (s[3] == 0 || s[3] == 1)
                         && oil.add(new OilSpringObs(s[0], s[1], s[2], s[3] == 1))) prepared = null;
             }
+        }
+        if (data.surfacePools != null && data.surfacePools.size() <= OilSpringSurvey.LIMIT) {
+            for (int[] p : data.surfacePools) if (p != null && p.length == 3) oil.addPool(p[0], p[1], p[2]);
         }
     }
 }

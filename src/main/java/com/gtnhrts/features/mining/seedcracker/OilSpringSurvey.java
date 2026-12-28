@@ -1,12 +1,14 @@
 package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.OilSpringObs;
+import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.registry.GameRegistry;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,8 +17,20 @@ import java.util.Map;
 final class OilSpringSurvey {
     static final int LIMIT = 256;
     private final Map<Long, OilSpringObs> springs = new LinkedHashMap<>();
+    // 浅油池可用于导航，不能作为生成器样本。只有完整喷口才会进入 springs。
+    private final List<BlockPos3> pools = new ArrayList<>();
+    private long poolRevision;
     private OilSpringEvidence.Rules rules = OilSpringEvidence.GTNH;
     private Block oil;
+
+    Block block() { return oil; }
+    List<BlockPos3> pools() { return List.copyOf(pools); }
+
+    List<BlockPos3> destinations() {
+        var result = new ArrayList<>(pools);
+        for (var s : springs.values()) result.add(new BlockPos3(s.x(), s.y(), s.z()));
+        return List.copyOf(result);
+    }
 
     void identify() {
         oil = GameRegistry.findBlock("BuildCraft|Energy", "blockOil");
@@ -67,8 +81,10 @@ final class OilSpringSurvey {
     }
 
     boolean observe(World world, Chunk chunk) {
-        if (oil == null || springs.size() >= LIMIT) return false;
-        return observe(new LoadedColumns(world, chunk, oil), chunk.xPosition, chunk.zPosition);
+        if (oil == null) return false;
+        long before = poolRevision;
+        return observe(new LoadedColumns(world, chunk, oil), chunk.xPosition, chunk.zPosition)
+                || before != poolRevision;
     }
 
     boolean observe(Columns columns, int cx, int cz) {
@@ -79,12 +95,35 @@ final class OilSpringSurvey {
             for (int dz = -margin; dz < 16 + margin; dz++) {
                 int x = (cx << 4) + dx, z = (cz << 4) + dz;
                 int y = columns.top(x, z);
-                if (y < 42 || y > 254 || !columns.source(x, y, z)) continue;
-                var spring = detect(columns, x, y, z, rules.armDrop());
+                if (y < 1 || y > 254 || !columns.source(x, y, z)) continue;
+                var spring = y >= 42 ? detect(columns, x, y, z, rules.armDrop()) : null;
                 if (spring != null) changed |= add(spring);
+                // 两个相邻的露天源方块即可导航，排除单个散落的油桶和流动油。
+                else if (adjacentSource(columns, x + 1, y, z) || adjacentSource(columns, x, y, z + 1)) {
+                    addPool(x, y, z);
+                }
             }
         }
         return changed;
+    }
+
+    private static boolean adjacentSource(Columns columns, int x, int y, int z) {
+        return columns.top(x, z) == y && columns.source(x, y, z);
+    }
+
+    private static boolean nearby(BlockPos3 point, int x, int z) {
+        long dx = (long) point.x - x, dz = (long) point.z - z;
+        return dx * dx + dz * dz <= 12 * 12;
+    }
+
+    void addPool(int x, int y, int z) {
+        if (y < 1 || y > 254 || Math.abs((long) x) > 30000000 || Math.abs((long) z) > 30000000) return;
+        for (var p : pools) if (nearby(p, x, z)) return;
+        var point = new BlockPos3(x, y, z);
+        for (var s : springs.values()) if (nearby(point, s.x(), s.z())) return;
+        if (pools.size() == LIMIT) pools.remove(0);
+        pools.add(point);
+        poolRevision++;
     }
 
     private static OilSpringObs detect(Columns c, int x, int y, int z, int drop) {
@@ -111,10 +150,15 @@ final class OilSpringSurvey {
     }
 
     boolean add(OilSpringObs spring) {
-        if (spring.y() < 42 || spring.y() > 254 || !rules.possible(spring.x()) || !rules.possible(spring.z())
-                || springs.size() >= LIMIT) return false;
+        if (spring.y() < 42 || spring.y() > 254 || !rules.possible(spring.x()) || !rules.possible(spring.z())) return false;
+        if (springs.size() >= LIMIT) {
+            addPool(spring.x(), spring.y(), spring.z());
+            return false;
+        }
         // 同一个生成区块只能贡献一次，不能用一处大型油柱的多股分流凑足样本。
-        return springs.putIfAbsent(key(spring), spring) == null;
+        if (springs.putIfAbsent(key(spring), spring) != null) return false;
+        pools.removeIf(p -> nearby(p, spring.x(), spring.z()));
+        return true;
     }
 
     boolean remove(OilSpringObs spring) { return spring != null && springs.remove(key(spring), spring); }

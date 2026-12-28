@@ -47,6 +47,7 @@ public final class PathExecutor {
     private double lastFlightY = Double.NaN;
     private int steadyTicks;
     private boolean passageAligned;
+    private boolean descentStarted;
     private int collidedInFlight;
     private boolean blockedWalkingStep;
     private int breakTicksOnStep;
@@ -658,15 +659,14 @@ public final class PathExecutor {
         boolean glass = false;
         for (int layer = 0; layer < Math.max(2, Math.ceil(offset + height)); layer++) {
             if (world.isAirBlock(x, y + layer, z)) continue;
-            var block = world.getBlock(x, y + layer, z);
-            String name = block == null ? null : block.getUnlocalizedName();
-            if (name == null || !name.toLowerCase(java.util.Locale.ROOT).contains("etherealglass")) return false;
+            if (!MinecraftWorldView.uprightPassage(world,x,y+layer,z)) return false;
             glass = true;
         }
         if (!glass) return true;
         var box = player.boundingBox.getOffsetBoundingBox(x + .5 - player.posX,
                 y + offset - player.boundingBox.minY, z + .5 - player.posZ);
-        return world.getCollidingBoundingBoxes(player, box).isEmpty();
+        // 上一刻的下降键在检查时仍会让这面玻璃产生碰撞。进入前会松开潜行。
+        return player.isSneaking() || world.getCollidingBoundingBoxes(player, box).isEmpty();
     }
 
     /** 用真实航向操纵直达段。格点只用于进度、碰撞复查和显示，不在正交/斜向交替处刹车。 */
@@ -678,13 +678,15 @@ public final class PathExecutor {
         double dx = dest.x + .5 - player.posX, dz = dest.z + .5 - player.posZ;
         double distance = Math.hypot(dx,dz);
         double speed = Math.hypot(player.motionX,player.motionZ);
-        boolean descending = line.descentClear() ? distance < .85 && speed < .22
-                : index >= line.last() && FlightMotion.centered(dx,dz,player.motionX,player.motionZ);
-        var passage = descending ? null : line.passage();
+        boolean descending = (line.descentClear() || index >= line.last())
+                && FlightMotion.descending(descentStarted, line.descentClear(), dx,dz,player.motionX,player.motionZ);
+        descentStarted |= descending;
+        var passage = descentStarted ? null : line.passage();
         double base = player.boundingBox.minY;
         double body = player.boundingBox.maxY - base;
-        double dy = passage == null ? (descending ? dest.y : level) + FlightMotion.HEIGHT_OFFSET - base
+        double dy = passage == null ? (descentStarted ? dest.y : level) + FlightMotion.HEIGHT_OFFSET - base
                 : passage.middle(body) - base;
+        if (descentStarted && !descending) dy = 0;
         boolean hover = mob.isHoverMode || mob.isCopterPack;
         double measured = Double.isFinite(lastFlightY) ? base - lastFlightY : player.motionY;
         lastFlightY = base;
@@ -724,11 +726,11 @@ public final class PathExecutor {
             }
         }
         // 非悬停背包会随喷射小幅升降。空旷处持续向前，接近墙或禁飞区则先达到通行高度。
-        boolean rising = !descending && feet.y < level;
+        boolean rising = !descentStarted && feet.y < level;
         if (passage != null && !passageAligned || rising && !line.riseClear()) {
             steerHorizontal(player, input, 0,0,false);
         } else {
-            steerHorizontal(player,input,dx,dz,!descending);
+            steerHorizontal(player,input,dx,dz,!descentStarted);
         }
         if (passage != null && passage.tight() && !nativeFlight && hover) {
             // 悬停背包一次升降可能超过整段可用余量。能稳住就松键，不再尝试微调到正中。
@@ -740,15 +742,15 @@ public final class PathExecutor {
         }
     }
 
-    private static void steerFlight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 dst,
+    private void steerFlight(EntityPlayerSP player, InputOverrideHandler input, BlockPos3 dst,
                                     GtnhMobilityInspector.MobilityProfile mob, boolean vertical) {
         double dx = dst.x + 0.5 - player.posX, dz = dst.z + 0.5 - player.posZ;
         double dy = dst.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
         // 先回到通道高度再水平前进。下降前先收住横向惯性，防止撞上井沿。
         if (!vertical && MobilityMath.computeFeetBlockY(player.boundingBox.minY, false) != dst.y) dx = dz = 0;
-        if (vertical && dy < 0 && !FlightMotion.centered(dx, dz, player.motionX, player.motionZ)) {
-            dy = 0;
-        }
+        descentStarted = vertical && dy < 0
+                && FlightMotion.descending(descentStarted, false, dx, dz, player.motionX, player.motionZ);
+        if (vertical && dy < 0 && !descentStarted) dy = 0;
         steerHorizontal(player, input, dx, dz, !vertical && Math.abs(dy) < 0.55 && !player.isCollidedHorizontally);
         applyLift(player, input, mob, dy, false);
     }
@@ -769,9 +771,21 @@ public final class PathExecutor {
                 || mob.canJetpackFly && Math.abs(player.motionY) < 0.05;
         FlightMotion.Lift lift = player.capabilities.isFlying ? FlightMotion.nativeLift(dy, player.motionY, landing)
                 : FlightMotion.vertical(dy, player.motionY, canDescend, landing);
+        if (lift == FlightMotion.Lift.DESCEND && crossingGlass(player)) lift = FlightMotion.Lift.COAST;
         input.setInput(Input.JUMP, lift == FlightMotion.Lift.ASCEND);
         input.setInput(Input.SNEAK, lift == FlightMotion.Lift.DESCEND);
         if (lift == FlightMotion.Lift.DESCEND) input.setInput(Input.SPRINT, false);
+    }
+
+    /** 按潜行会把超凡玻璃变成实体墙。按玩家当前及下一刻身体范围检查，完全通过后再下降。 */
+    private static boolean crossingGlass(EntityPlayerSP player) {
+        if (player.worldObj == null || player.boundingBox == null) return false;
+        var box = player.boundingBox.addCoord(player.motionX, 0, player.motionZ);
+        for (int x = (int) Math.floor(box.minX); x < box.maxX; x++)
+            for (int z = (int) Math.floor(box.minZ); z < box.maxZ; z++)
+                for (int y = (int) Math.floor(box.minY); y < box.maxY; y++)
+                    if (MinecraftWorldView.uprightPassage(player.worldObj, x, y, z)) return true;
+        return false;
     }
 
     /**
@@ -1096,6 +1110,7 @@ public final class PathExecutor {
                 return true;
             }
             Block b = mc.theWorld.getBlock(p.x, p.y, p.z);
+            if (MinecraftWorldView.etherealGlass(b)) continue;
             boolean blocked = stair && worldView != null ? !worldView.canWalkThrough(p.x, p.y, p.z)
                     : b != null && b != Blocks.air && b.getMaterial().blocksMovement()
                             && !(b instanceof BlockDoor) && !(b instanceof BlockFenceGate);

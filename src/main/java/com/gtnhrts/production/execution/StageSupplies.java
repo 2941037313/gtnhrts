@@ -188,6 +188,8 @@ final class StageSupplies {
         if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
             int wantCells = run.stage.recipe.producesFluid()
                     ? FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true) : 1;
+            if (!needsResidualReclaimCell && !stalledMultiblockWithOutputHatches)
+                wantCells -= FluidContainers.returningCells(mc, pending);
             boolean allowStandardCells = !needsResidualReclaimCell
                     && run.stage.recipe.producesFluid()
                     && (FluidContainers.isStageOutputFluidThousandMultiple(run.stage.recipe)

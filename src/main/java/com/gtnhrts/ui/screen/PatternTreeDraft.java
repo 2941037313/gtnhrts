@@ -69,8 +69,9 @@ final class PatternTreeDraft {
 
     void count(int count) {
         if (entry == null || entry.getCount() == count) return;
+        var previous = displayPlan();
         entry.setCount(count);
-        refresh();
+        refresh(previous);
     }
 
     void refresh() { refresh(null); }
@@ -119,14 +120,19 @@ final class PatternTreeDraft {
 
     ProductionPlan displayPlan() {
         if (entry == null || revision != queue.manualPinsRevision()) return null;
-        if (work != null && work.isCompletedExceptionally()) return null;
-        var plan = work == null || !work.isDone() ? refreshing : work.getNow(null);
+        var latest = currentResult();
+        if (latest != null && (latest.rootTree != null || refreshing == null)) return latest;
+        // 换数量时只保留同一草稿的旧图，让输入框和缩放不随后台任务消失。
+        return refreshing != null && entry.target.equals(refreshing.target) ? refreshing : null;
+    }
+
+    private ProductionPlan currentResult() {
+        if (entry == null || work == null || !work.isDone() || work.isCompletedExceptionally()) return null;
+        var plan = work.getNow(null);
         return plan != null && plan.targetCount == entry.getCount() && entry.target.equals(plan.target) ? plan : null;
     }
 
-    ProductionPlan plan() {
-        return pending() ? null : displayPlan();
-    }
+    ProductionPlan plan() { return pending() ? null : currentResult(); }
 
     // 库存或设备更新只替换试算结果。选方只需要这单里仍有该材料，真正开工仍要求最新的成功计划。
     boolean acceptsChoice(QueueEntry order, ProductionPlan opened, ItemKey item) {

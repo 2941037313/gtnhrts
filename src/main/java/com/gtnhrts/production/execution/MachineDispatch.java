@@ -293,7 +293,11 @@ final class MachineDispatch {
         for (WorldStation stAll : allStations) {
             if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
-            if (isOccupied(stAll.pos)) continue;
+            if (isOccupied(stAll.pos)) {
+                // 其他订单仍在用这台机器时保留等待语义，不把它报成工作站消失。
+                if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
+                continue;
+            }
             if (portConflict(stAll, busyPorts, liveWorld, s.recipe)) waitingPorts.add(stAll.pos);
             if (waitingPorts.contains(stAll.pos) || externallyBusy(stAll, liveWorld)) {
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;

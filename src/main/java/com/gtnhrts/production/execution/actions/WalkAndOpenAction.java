@@ -300,7 +300,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 NavigationEngine.State st = nav.getState();
                 boolean arrived = st == NavigationEngine.State.ARRIVED;
                 // 右键超时后必须先走到新站位，否则原地仍有视线会立即取消新路线。
-                if ((openRetries == 0 || arrived) && !nav.settlingFlight(mc)) {
+                boolean stableReach = !nav.settlingFlight(mc) || !inspection && mc.thePlayer.capabilities.isFlying
+                        && com.gtnhrts.navigation.pathing.FlightMotion.settled(
+                        Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ), mc.thePlayer.motionY)
+                        && walkingGoal.canStopAt(MinecraftWorldView.liveStops(mc.theWorld),
+                        InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+                if ((openRetries == 0 || arrived) && stableReach) {
                     InputOverrideHandler.AimHit hit = findAim(mc);
                     if (hit != null && (arrived || isWithinSafeEarlyCancelMargin(mc, hit))) {
                         if (!arrived) nav.cancel();
@@ -531,13 +536,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
         var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc,targetPos,excludeFeet,nextTargetHint);
         var stops = MinecraftWorldView.liveStops(mc.theWorld);
         var ranked = plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x,p.y,p.z)).toList();
-        return new ApproachCandidates(ranked, inspection ? ranked : plan.primaryCompositeVantages);
+        // 八个高分站位可能全在楼下。将所有能点到机器的站位同时交给寻路器，由可达路线决定在哪层停。
+        return new ApproachCandidates(ranked, ranked);
     }
 
     private Goal approachGoal(List<BlockPos3> positions) {
-        if (inspection) return new Goals.VisibleStand(targetPos, java.util.Set.copyOf(positions));
-        if (positions.size() == 1) return Goals.block(positions.get(0));
-        return Goals.composite(positions.stream().<Goal>map(Goals::block).toList());
+        return new Goals.VisibleStand(targetPos, java.util.Set.copyOf(positions), inspection);
     }
 
     private void walkTo(Goal goal) {

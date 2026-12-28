@@ -41,6 +41,11 @@ public final class FluidGuiHelper {
 
     private FluidGuiHelper() {}
 
+    public static boolean tankFull(FluidSlotSyncHandler slot) {
+        var tank = slot == null ? null : slot.getFluidTank();
+        return tank != null && tank.getCapacity() > 0 && tank.getFluidAmount() >= tank.getCapacity();
+    }
+
     @SuppressWarnings("unchecked")
     public static List<FluidSlotSyncHandler> findFluidHandlers(Container open) {
         if (open == null) return Collections.emptyList();

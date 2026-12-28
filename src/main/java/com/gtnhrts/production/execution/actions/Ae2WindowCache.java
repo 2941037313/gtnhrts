@@ -34,7 +34,10 @@ public final class Ae2WindowCache {
     /** Count the exact ME entries, including tools and tagged cells that share a recipe key. */
     static final class ExpectedStock {
         private record Stack(Item item, int damage, NBTTagCompound tag) {
-            Stack(ItemStack stack) { this(stack.getItem(), stack.getItemDamage(), stack.getTagCompound()); }
+            Stack(ItemStack stack) {
+                this(stack.getItem(), stack.getItemDamage(), stack.hasTagCompound()
+                        && !stack.getTagCompound().hasNoTags() ? stack.getTagCompound() : null);
+            }
         }
         private final Ae2Snapshot baseline;
         private final Map<Stack, Long> items;
@@ -99,6 +102,20 @@ public final class Ae2WindowCache {
         }
         return window == owner && number == window.windowId && pos.equals(target)
                 && java.util.Objects.equals(wireless, link);
+    }
+
+    /** 归仓需要验证目标增量，首个 ME 分包里的零库存不能作基数。匹配完整缓存时无需等待。 */
+    boolean readyForReturn(Minecraft mc, Container window, BlockPos3 pos) {
+        if (!matches(mc, window, pos)) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
+                "归仓时 ME 窗口已更换，请核对背包");
+        var sample = UnifiedStorageBridge.readAe2Snapshot(mc, window);
+        if (sample.available() && StationRegistry.get().matchesObservedAe2(pos, window, sample)) return true;
+        if (sync.ready(++ticks, window, sample)) return true;
+        if (ticks >= Ae2SyncWindow.MAX_TICKS) {
+            invalidate(pos, "RETURN_UNSYNCED");
+            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("ME 库存尚未同步，物品仍在背包");
+        }
+        return false;
     }
 
     /** Do not deposit into a window that has become detached, unpowered or replaced. */

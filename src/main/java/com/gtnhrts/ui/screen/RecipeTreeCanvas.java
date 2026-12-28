@@ -402,7 +402,11 @@ final class RecipeTreeCanvas {
 
         String status;
         int color;
-        if (checking) {
+        if (!running && entry != null && plan != null && plan.targetCount != entry.getCount()) {
+            status = zhEn("更新数量中 · 上次 ", "Updating · Previous ") + plan.targetCount
+                    + (entry.target.isFluid() ? " L" : "");
+            color = pal.muted;
+        } else if (checking) {
             status = zhEn("正在检查…", "Checking…");
             color = pal.muted;
         } else if (plan.success) {

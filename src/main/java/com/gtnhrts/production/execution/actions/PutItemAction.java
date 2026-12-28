@@ -176,8 +176,8 @@ public final class PutItemAction implements IExecutionStep {
     }
 
     private int exactCount(ItemStack stack) {
-        return stack != null && terminalStack.isItemEqual(stack)
-                && ItemStack.areItemStackTagsEqual(terminalStack, stack) ? stack.stackSize : 0;
+        // IC2 查看空单元时可能补上空 NBT。以收料、归仓和点击确认共用的物品判定为准。
+        return MachineTransfer.count(stack, terminalStack);
     }
 
     private long networkCount(UnifiedStorageBridge.Ae2Snapshot snapshot) {
@@ -197,7 +197,12 @@ public final class PutItemAction implements IExecutionStep {
             increase = exactCount(dest.getStack()) - destinationBefore;
         }
         int slotDecrease = terminalStack.stackSize - movedTotal - exactCount(mc.thePlayer.inventory.mainInventory[terminalSlot]);
-        return PutSlotPolicy.confirmedReturn(pendingMoveRequested, decrease, slotDecrease, increase);
+        boolean confirmed = PutSlotPolicy.confirmedReturn(pendingMoveRequested, decrease, slotDecrease, increase);
+        if (!confirmed && pendingMoveSettleTicks == 1) {
+            com.gtnhrts.FailureLog.event("归仓核对 " + itemKey.displayName + " 预期=" + pendingMoveRequested
+                    + " 背包减少=" + decrease + " 原槽减少=" + slotDecrease + " 仓库增加=" + increase);
+        }
+        return confirmed;
     }
     private final ItemKey itemKey;
     private int remainingCount;
@@ -479,9 +484,7 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 Slot src = null;
                 for (Slot ps : playerSlots) {
-                    if (terminalSlot >= 0 && (ps.getSlotIndex() != terminalSlot || !ps.getHasStack()
-                            || !terminalStack.isItemEqual(ps.getStack())
-                            || !ItemStack.areItemStackTagsEqual(terminalStack, ps.getStack()))) continue;
+                    if (terminalSlot >= 0 && (ps.getSlotIndex() != terminalSlot || exactCount(ps.getStack()) == 0)) continue;
                     if (ps.getHasStack() && ItemKeyAdapter.stackMatches(ps.getStack(), itemKey)) {
                         src = ps;
                         break;
@@ -523,6 +526,7 @@ public final class PutItemAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
+                    if (returnValid != null && !network.readyForReturn(mc, open, targetPos)) return Status.RUNNING;
                     if (!network.prepareDeposit(mc, open, targetPos, sample)) return Status.RUNNING;
                     if (returnValid != null) {
                         var before = UnifiedStorageBridge.readAe2Snapshot(mc, open);
@@ -692,6 +696,7 @@ public final class PutItemAction implements IExecutionStep {
 
     /** 统计当前打开容器的玩家背包区域及鼠标光标中与 {@code itemKey} 匹配的物品总件数（用于核验真实转移量，FIX-061）。 */
     private int countMatchingInPlayerAndCursor(Minecraft mc, Container open) {
+        if (returnValid != null) return MachineTransfer.carried(mc.thePlayer.inventory, terminalStack);
         int sum = 0;
         if (open != null && open.inventorySlots != null) {
             for (Object obj : open.inventorySlots) {

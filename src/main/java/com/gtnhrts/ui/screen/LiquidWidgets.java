@@ -119,6 +119,7 @@ public final class LiquidWidgets {
             return imeEnabled && !password;
         }
         public boolean allSelected;
+        public boolean selectAllOnFocus;
         public int caretPos;
         public int lastX, lastY, lastW, lastH;
         public boolean visibleThisFrame;
@@ -1026,12 +1027,13 @@ public final class LiquidWidgets {
         for (TextInput ti : inputs) {
             if (ti.contains(mx, my)) {
                 ti.syncCaret();
+                boolean select = ti.selectAllOnFocus && !ti.id.equals(focusedInputId);
                 setFocusedInputId(ti.id);
                 if (button == 1 || (button == 0 && ti.containsClearButton(mx, my))) {
                     ti.commitEdit(TextEditPolicy.clear());
                     return true;
                 }
-                ti.allSelected = false;
+                ti.allSelected = select;
                 ti.caretPos = ti.value.length();
                 return true;
             }

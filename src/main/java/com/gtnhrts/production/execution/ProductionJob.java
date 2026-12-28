@@ -416,6 +416,26 @@ public final class ProductionJob {
                 + (activeStepIsLoad ? " 投料" : activeStepIsCollect ? " 收货/补料" : "");
     }
     private final InputStall inputStall = new InputStall();
+    private ProductionPlan.PlannedStage unavailableMachine;
+
+    /** 规划后机器列表或材料数量可能已变。只在没有在途投料时核对原机，按当前余量重排一次。 */
+    boolean refreshBlockedMachine(Minecraft mc, int retries) {
+        var stage = unavailableMachine;
+        if (stage == null || retries != 0 || !runningStages.isEmpty() || !activeSmelteryMelts.isEmpty()
+                || activeStep != null || mc.theWorld == null || mc.thePlayer == null) return false;
+        var station = stage.station;
+        var pos = station.pos;
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (dispatch.routeFailed(stage, pos) || !MachineDispatch.isStationRuntimePermitted(station, feet))
+            return false;
+        if (mc.theWorld.blockExists(pos.x, pos.y, pos.z)) {
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (tile != null && !tile.isInvalid() && !GtMachineInspector.isPendingMachine(tile))
+                StationRegistry.get().reinspectMachine(mc.theWorld, pos, feet);
+        }
+        com.gtnhrts.FailureLog.event("重新核对空闲机器和余量 " + station.displayName + " @" + pos);
+        return true;
+    }
 
     public ProductionJob(ProductionPlan plan) {
         this(plan, Collections.emptyMap());
@@ -5022,20 +5042,23 @@ public final class ProductionJob {
                         if (stock > 0) tankFluid = ItemKeyAdapter.toFluidStack(key, stock);
                     }
                     if (tankFluid == null || !tankFluid.getFluid().getName().equalsIgnoreCase(key.getFluidName())) continue;
-                    tankFluidNeedMb = de.getValue();
+                    tankFluidNeedMb = Math.min(de.getValue(), tankFluid.amount);
                     var group = groupForFetch(primaryStageIdx, feet);
                     if (group != null) tankFluidNeedMb = Math.min(tankFluidNeedMb, group.portion(key));
                     break;
                 }
-                if (tankFluidNeedMb > 0 && !FluidContainers.hasCompatibleEmptyFluidContainerInPlayerInv(
-                        mc, tankFluid, isStandaloneTank, tankFluidNeedMb,
-                        reservations.playerReservationsForStage(primaryStage))) {
+                int carrying = tankFluidNeedMb <= 0 ? 0 : FluidContainers.carryVolume(mc, tankFluid,
+                        isStandaloneTank, tankFluidNeedMb, reservations.playerReservationsForStage(primaryStage));
+                if (tankFluidNeedMb > carrying) {
                     StorageFetchAction emptyPreFetch = FluidContainers.tryBuildEmptyContainerPreFetchForTank(
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
-                            tankFluidNeedMb, tankFluid, isStandaloneTank);
+                            tankFluidNeedMb - carrying, tankFluid, isStandaloneTank);
                     if (emptyPreFetch != null) {
                         return emptyPreFetch.forStage(primaryStageIdx);
                     }
+                    // 只有一组单元时，先把手上的液体倒进机器，再用腾出来的空单元续取。
+                    if (carrying == 0 && canStreamCarriedWaveNow(mc, inv, primaryStage,
+                            runningStages.get(primaryStageIdx))) return null;
                 }
             }
         }
@@ -5436,6 +5459,16 @@ public final class ProductionJob {
 
             Map<ItemKey, Integer> chestStock = chestSnap.get(nextChest);
             if (chestStock == null || chestStock.isEmpty()) continue;
+            // 原生流体须先按端口实况补齐周转容器。不能沿用普通箱子的连扫路径直接空手开罐。
+            if (chestStock.keySet().stream().anyMatch(ItemKey::isFluid)) {
+                var tile = WorldStation.isZeroWalkVirtualStorage(nextChest) ? null
+                        : mc.theWorld.getTileEntity(nextChest.x, nextChest.y, nextChest.z);
+                if (tile != null && (UnifiedStorageBridge.isGtDigitalTank(tile)
+                        || UnifiedStorageBridge.isStandaloneFluidTank(tile)
+                        || com.gtnhrts.compat.FunctionalDrawer.tanks(tile) != null)) continue;
+                if (!StationRegistry.get().ae2Fluids(nextChest).isEmpty()
+                        && mandatoryDeficits.keySet().stream().anyMatch(ItemKey::isFluid)) continue;
+            }
 
             Map<ItemKey, Integer> batchList = new LinkedHashMap<>();
             int estimatedUsedSlots = 0;
@@ -5920,6 +5953,14 @@ public final class ProductionJob {
             if (s.station != null && free == null) {
                 noFree = true;
                 diag.append("NO_FREE_STATION(").append(s.station.displayName).append(") ");
+                if (s.station.type == StationType.GT_SINGLEBLOCK && s.recipe.isMachineRecipe()) {
+                    if (unavailableMachine == null) unavailableMachine = s;
+                    var live = StationRegistry.get().getStationAt(s.station.pos);
+                    com.gtnhrts.FailureLog.event("调度核对 " + s.station.displayName + " @" + s.station.pos
+                            + " 设备可见=" + (live != null) + " 兼容=" + StationSelectionPolicy.canPeerStationExecuteStage(live,s)
+                            + " 已占用=" + dispatch.isOccupied(s.station.pos) + " 路线不可达=" + dispatch.routeFailed(s,s.station.pos)
+                            + " 输入需求=" + StageMetrics.machineSlots(s));
+                }
             } else if (free != null && s.recipe.isMachineRecipe() && powerBudget != null) {
                 int candSteamLt = GtMachineInspector.estimateSteamDemandLt(free);
                 int candTierEu = s.recipe.minTier > 0 ? (8 << (2 * Math.min(s.recipe.minTier, 6))) : 0;

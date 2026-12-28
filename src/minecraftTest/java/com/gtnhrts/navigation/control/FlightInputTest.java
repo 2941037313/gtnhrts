@@ -10,6 +10,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Drives Minecraft's MovementInput so the bridge and in-game movement are checked together. */
 class FlightInputTest {
+    @Test void normalCleanroomGlassAllowsUprightPassageButCannotServeAsAFloor() {
+        var glass = org.mockito.Mockito.mock(net.minecraft.block.Block.class);
+        var world = org.mockito.Mockito.mock(net.minecraft.world.World.class);
+        org.mockito.Mockito.when(world.blockExists(0, 64, 0)).thenReturn(true);
+        org.mockito.Mockito.when(world.getBlock(0, 63, 0)).thenReturn(glass);
+        org.mockito.Mockito.when(glass.getMaterial()).thenReturn(net.minecraft.block.material.Material.glass);
+        org.mockito.Mockito.when(glass.getUnlocalizedName()).thenReturn("tile.extrautils:etherealglass");
+        for (int variant = 0; variant < 6; variant++) {
+            org.mockito.Mockito.when(world.getBlockMetadata(0, 63, 0)).thenReturn(variant);
+            assertEquals(variant < 3, com.gtnhrts.navigation.world.MinecraftWorldView.uprightPassage(world,0,63,0));
+            if (variant < 3) assertFalse(InputOverrideHandler.isStandableTile(world,0,64,0));
+        }
+        org.mockito.Mockito.when(glass.getUnlocalizedName()).thenReturn("tile.glass");
+        org.mockito.Mockito.when(world.getBlockMetadata(0, 63, 0)).thenReturn(0);
+        assertFalse(com.gtnhrts.navigation.world.MinecraftWorldView.uprightPassage(world,0,63,0));
+    }
+
     @Test void swimmingHoldsJumpBetweenStepsAndReleasesOnExitOrCancellation() {
         var input = new InputOverrideHandler();
         var movement = new InputOverrideHandler.BotMovementInput(input, new MovementInput());

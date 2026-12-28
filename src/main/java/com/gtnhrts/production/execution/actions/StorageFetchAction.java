@@ -195,13 +195,18 @@ public final class StorageFetchAction implements IExecutionStep {
                                                                          boolean stoppedByInventorySpace,
                                                                          boolean hitWithdrawPacketCap,
                                                                          boolean failed) {
+            return collectStorageExhaustedKeys(remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap, failed, null);
+        }
+
+        static java.util.Set<ItemKey> collectStorageExhaustedKeys(Map<ItemKey, Integer> remainingToTake,
+                boolean stoppedByInventorySpace, boolean hitWithdrawPacketCap, boolean failed, ItemKey waitingForCarriers) {
             if (failed || stoppedByInventorySpace || hitWithdrawPacketCap
                     || remainingToTake == null || remainingToTake.isEmpty()) {
                 return java.util.Collections.emptySet();
             }
             java.util.Set<ItemKey> exhausted = new java.util.LinkedHashSet<>();
             for (Map.Entry<ItemKey, Integer> e : remainingToTake.entrySet()) {
-                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                if (e.getKey() != null && !e.getKey().equals(waitingForCarriers) && e.getValue() != null && e.getValue() > 0) {
                     exhausted.add(e.getKey());
                 }
             }
@@ -412,6 +417,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
     /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
     private boolean stoppedByInventorySpace;
+    private ItemKey waitingForCarriers;
     private boolean storageUnavailable;
     /** [FIX-044]：标记本次取物是否因达到单次访问最大发包预算而提前收尾。 */
     private boolean hitWithdrawPacketCap;
@@ -779,7 +785,7 @@ public final class StorageFetchAction implements IExecutionStep {
     public java.util.Set<ItemKey> getStorageExhaustedKeys() {
         return ZeroProgressExhaustionPolicy.collectStorageExhaustedKeys(
                 remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap,
-                !failureReason.isEmpty() && !storageUnavailable);
+                !failureReason.isEmpty() && !storageUnavailable, waitingForCarriers);
     }
 
     @Override
@@ -1793,7 +1799,10 @@ public final class StorageFetchAction implements IExecutionStep {
                     Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(mc, slots, available,
                             Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)));
                     if (emptyContainerSlot == null) {
-                        if (!fetchedAnything) {
+                        if (fetchedAnything && !wrongFluid && (tankFs == null || tankFs.amount > 0)) {
+                            // 已经装走一部分，罐里还有货。补齐空单元后必须允许再次选中该储罐。
+                            waitingForCarriers = nextFluidKey;
+                        } else if (!fetchedAnything) {
                             storageUnavailable = true;
                             failureReason = "找不到能从储罐 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
                         }

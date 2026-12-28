@@ -66,7 +66,7 @@ public final class FlightPlan {
 
     boolean landingSite(int x, int y, int z) {
         return world.canWalkOn(x,y-1,z) && !world.isDangerous(x,y-1,z) && !world.isFarmland(x,y-1,z)
-                && !world.isDoorway(x,y,z) && !world.isWater(x,y,z)
+                && !world.isDoorway(x,y,z) && !world.isWater(x,y,z) && canDescendInto(x,y,z)
                 && (!mustLand || !nearHazard(world,x,y,z));
     }
 
@@ -144,6 +144,13 @@ public final class FlightPlan {
         return clear(nx,y,nz) && (x == nx || z == nz || clear(nx,y,z) && clear(x,y,nz));
     }
 
+    /** 下降需要潜行。身体离开整面玻璃之后才能按键，不能在穿墙的格子里转为下降。 */
+    boolean canDescendInto(int x, int y, int z) {
+        return !world.requiresUpright(x,y,z) && !world.requiresUpright(x,y+1,z)
+                && !world.requiresUpright(x,y+2,z)
+                && (world.bodyHeight() + FlightMotion.HEIGHT_OFFSET <= 2 || !world.requiresUpright(x,y+3,z));
+    }
+
     private boolean descentSpace(int x, int y, int z) {
         return y > 0 && world.isLoaded(x,z) && clearBody(world,x,y,z) && !nearHazard(world,x,y,z);
     }
@@ -153,14 +160,15 @@ public final class FlightPlan {
         int x = from.x + move.dx, y = from.y + move.dy, z = from.z + move.dz;
         if (mustLand) {
             // 接手已在空中的角色时先原地降落。只有下方被管道、水等阻挡才向旁边找落脚点。
-            if (move == MoveType.FLIGHT_DOWN) return descentSpace(x,y,z) ? 1 : ActionCosts.COST_INF;
-            if (move.dy != 0 || move.dx * move.dz != 0 || descentSpace(from.x,from.y-1,from.z)
+            if (move == MoveType.FLIGHT_DOWN) return descentSpace(x,y,z) && canDescendInto(x,y,z) ? 1 : ActionCosts.COST_INF;
+            if (move.dy != 0 || move.dx * move.dz != 0 || descentSpace(from.x,from.y-1,from.z) && canDescendInto(from.x,from.y-1,from.z)
                     || !descentSpace(x,y,z)) return ActionCosts.COST_INF;
             return 4;
         }
         if (move.dy != 0) {
             if (move != MoveType.FLIGHT_UP && move != MoveType.FLIGHT_DOWN || !clear(x,y,z))
                 return ActionCosts.COST_INF;
+            if (move == MoveType.FLIGHT_DOWN && !canDescendInto(x,y,z)) return ActionCosts.COST_INF;
             return move.dy > 0 ? 2.6 : 2.1;
         }
         if (!corridor(from.x, y, from.z, x, z)) return ActionCosts.COST_INF;

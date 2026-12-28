@@ -86,7 +86,7 @@ final class SeedScanStore {
         List<RadarChunk> radar;
         List<BlockPos3> tables;
         // 旧版没有地质样本，继续读取原来的扫描记录。
-        List<int[]> grains, rocks, oilSprings;
+        List<int[]> grains, rocks, oilSprings, surfacePools;
 
         void validate(int expectedDimension) {
             if (version != 1 || dimension != expectedDimension || structures == null || veins == null

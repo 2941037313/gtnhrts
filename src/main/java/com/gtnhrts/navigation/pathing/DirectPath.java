@@ -210,8 +210,8 @@ final class DirectPath {
         if (length > 0) {
             int last = first + length;
             // 只有上升途中整条走廊均为空才允许同步加速，高速装备可能在爬升完成前横跨整段。
-            boolean rise = first == 0 || openColumnRange(plan,points,first,last,start.y);
-            boolean descent = openColumnRange(plan,points,Math.max(first,last - 2),last,dest.y);
+            boolean rise = first == 0 || openColumnRange(plan,points,first,last,start.y,false);
+            boolean descent = openColumnRange(plan,points,Math.max(first,last - 2),last,dest.y,true);
             var passage = gap < 4 ? new FlightPassage(y, y + gap) : null;
             cruise = new Cruise(first - skip,last - skip,rise,descent,passage);
         }
@@ -221,12 +221,14 @@ final class DirectPath {
                 PathResult.Transition.TAKE_OFF, null, air);
     }
 
-    private static boolean openColumnRange(FlightPlan plan, List<BlockPos3> points, int first, int last, int low) {
+    private static boolean openColumnRange(FlightPlan plan, List<BlockPos3> points, int first, int last, int low,
+                                           boolean descending) {
         for (int i = first; i <= last; i++) {
             var p = points.get(i);
             var prev = points.get(Math.max(first,i-1));
             for (int y = low; y < p.y; y++) {
                 if (!plan.corridor(prev.x,y,prev.z,p.x,p.z)) return false;
+                if (descending && !plan.canDescendInto(p.x,y,p.z)) return false;
             }
         }
         return true;
@@ -237,7 +239,8 @@ final class DirectPath {
         BlockPos3 p = points.get(points.size()-1);
         int step = Integer.compare(targetY,p.y);
         for (int y = p.y; y != targetY; y += step) {
-            if (!goal.allowsStep(y,y+step) || !plan.clear(p.x,y+step,p.z)) return false;
+            if (!goal.allowsStep(y,y+step) || !plan.clear(p.x,y+step,p.z)
+                    || step < 0 && !plan.canDescendInto(p.x,y+step,p.z)) return false;
             points.add(new BlockPos3(p.x,y+step,p.z));
             moves.add(step > 0 ? MoveType.FLIGHT_UP : MoveType.FLIGHT_DOWN);
         }

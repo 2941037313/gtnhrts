@@ -68,7 +68,7 @@ final class MultiblockFluidClick {
     }
 
     /** 0 等待、-1 未发出流体点击且原容器已归位。已发送的点击绝不重发。 */
-    int advance(Minecraft mc, GuiClickDriver clicks) {
+    int advance(Minecraft mc, GuiClickDriver clicks, boolean clearingInput) {
         if (receipt.reopen(window.container()) != tank || !receipt.sameFluid(tank)) throw hold("流体槽位已变化");
         if (!clicks.isIdle()) {
             if (receipt.sent == 0 && !receipt.returningCursor && clicks.hasQueuedOps()
@@ -88,6 +88,10 @@ final class MultiblockFluidClick {
             if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
             if (!ItemStack.areItemStacksEqual(cursor, receipt.source) || !receipt.before.equals(receipt.read(mc)))
                 throw hold("流体容器或背包已变化");
+            if (clearingInput && !pouring() && !window.idleInput(mc)) {
+                receipt.returningCursor = true;
+                return 0;
+            }
             boolean canTransfer = pouring() ? FluidGuiHelper.canPourFrom(tank, cursor, name())
                     : FluidGuiHelper.canDrainInto(tank, cursor);
             // 液位改变后仍须确认整次请求都装得下，尤其是可部分灌装的大罐。

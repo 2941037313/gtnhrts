@@ -9,7 +9,6 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
-import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import net.minecraft.client.gui.GuiScreen;
 
@@ -29,10 +28,41 @@ final class RecipeWorkspace {
     private final NeiPlanExport export = new NeiPlanExport();
     private final WheelHint batchHint = new WheelHint();
     private BatchChange batch;
-    private QueueEntry batchFocus;
+    private LiquidWidgets.TextInput amountInput;
+    private LiquidWidgets inputOwner;
     private Boolean stepsExpanded;
 
-    void blurBatches() { batchFocus = null; }
+    private boolean editingAmount() {
+        return amountInput != null && amountInput.id.equals(inputOwner.getFocusedInputId());
+    }
+
+    void blurBatches() {
+        if (editingAmount()) inputOwner.setFocusedInputId(null);
+    }
+
+    boolean scrollAmount(int x, int y, int wheel) {
+        if (current == null || !editingAmount() || !amountInput.contains(x, y)) return false;
+        adjust(current, wheel);
+        return true;
+    }
+
+    // 在输入未完成时不能让一次点击按上次的有效数量开工。
+    boolean invalidAmountClick(int x, int y) {
+        return editingAmount() && !amountInput.contains(x, y) && rejectInvalidAmount();
+    }
+
+    private boolean rejectInvalidAmount() {
+        if (amountInput == null || current == null || current.order == null) return false;
+        var result = readAmount(current.order);
+        if (result.valid()) return false;
+        host.showToast(LiquidOverlays.quantityError(result.error(), TerminalCatalog.fluid(current.order.target)));
+        amountInput.allSelected = true;
+        return true;
+    }
+
+    private QuantityExpression.Result readAmount(QueueEntry order) {
+        return QuantityExpression.evaluate(amountInput.value, QueueEntry.maxAllowedCount(order.target));
+    }
     private View current;
     private ProductionPlan shortage;
     private QueueEntry shortageRow;
@@ -130,7 +160,7 @@ final class RecipeWorkspace {
         }
         var plan = resolveDisplayPlan(row, preview, live, pending,
                 current == null ? null : current.order, current == null ? null : current.plan);
-        boolean stalePlan = plan != null && (plan != preview && plan != live || draft && host.patternTree.pending());
+        boolean stalePlan = plan != null && (plan != preview && plan != live || draft && host.patternTree.plan() != plan);
         if (current != null && current.order != row) {
             blurBatches();
             batch = null;
@@ -241,7 +271,7 @@ final class RecipeWorkspace {
     }
 
     private void adjust(View v, int direction) {
-        if (v != current && !v.equals(current) || v.locked || v.diagnostic || v.pending || direction == 0) return;
+        if (!v.equals(current) || v.locked || v.diagnostic || direction == 0) return;
         int count = batch == null ? v.count : batch.next;
         boolean fluid = TerminalCatalog.fluid(v.order.target);
         int delta = LiquidOverlays.QuantityMath.adjustment(count, Integer.signum(direction),
@@ -252,8 +282,16 @@ final class RecipeWorkspace {
     }
 
     private void setAmount(View v, int next) {
-        if (!v.equals(current) || v.locked || v.diagnostic || v.pending
-                || next == (batch == null ? v.count : batch.next)) return;
+        if (!v.equals(current) || v.locked || v.diagnostic) return;
+        if (amountInput != null) {
+            amountInput.value = Integer.toString(next);
+            amountInput.syncCaret();
+            amountInput.allSelected = editingAmount();
+        }
+        scheduleAmount(v, next);
+    }
+
+    private void scheduleAmount(View v, int next) {
         batch = next == v.count ? null : new BatchChange(v.order, v.count, next, System.nanoTime() + 180_000_000L);
     }
 
@@ -298,7 +336,7 @@ final class RecipeWorkspace {
                 : zhEn("返回总览", "Back to overview"), back);
         k.icon(header.right(30), Icon.MORE, zhEn("显示和刷新选项", "Display and refresh options"), more);
         var space = header.after(34).before(36);
-        boolean hasSteps = !v.pending && !v.plan.stages.isEmpty();
+        boolean hasSteps = !v.plan.stages.isEmpty();
         if (hasSteps) {
             int width = space.w() < 400 ? 30 : 78;
             String label = v.showSteps ? zhEn("收起步骤", "Hide steps") : zhEn("步骤", "Steps");
@@ -309,9 +347,9 @@ final class RecipeWorkspace {
                     });
             space = space.before(width + 4);
         }
-        if (NeiPlanExport.available() && !v.pending && space.w() >= 340 && hasExport(v.plan)) {
+        if (NeiPlanExport.available() && space.w() >= 340 && hasExport(v.plan)) {
             k.icon(space.right(28), Icon.DOWNLOAD, zhEn("导出到 NEI 书签", "Export to NEI bookmarks"),
-                    () -> exportMenu(k, v.plan));
+                    v.pending || v.stalePlan ? null : () -> exportMenu(k, v.plan));
             space = space.before(32);
         }
         if (v.smaller != 0) {
@@ -357,7 +395,7 @@ final class RecipeWorkspace {
             });
             space = space.before(editW + 6);
         }
-        if (!v.locked && !v.diagnostic && !v.pending) {
+        if (!v.locked && !v.diagnostic) {
             if (space.w() < 440) {
                 header = b.below(35).top(29).left(v.draft ? 610 : 510);
                 b = b.below(33);
@@ -436,25 +474,33 @@ final class RecipeWorkspace {
             }, null);
             b = b.before(width + 6);
         }
-        b = OrderSheet.presets(k, b, fluid, v.count, next -> setAmount(v, next));
+        b = OrderSheet.presets(k, b, v.order.target, v.plan, v.count, next -> setAmount(v, next));
         var value = b.inset(28, 0);
-        var control = k.action(value.w(), value.h(), (w,h,over) -> {
-            boolean focused = batchFocus == v.order;
-            CommanderSkin.inputBox(p, 0, 0, w, h, over, focused);
-            int count = batch == null ? v.count : batch.next;
-            center(HomeStatus.count(v.order.target, count), 1, 0, w - 2, h, 12, p.ink);
-            if (batchHint.visible(over, System.nanoTime())) k.tooltip(focused
-                    ? OrderSheet.stepHint(fluid)
-                    : zhEn("点击数量后可用滚轮调整", "Click quantity to enable scrolling"));
-        }, mouse -> {
-            if (mouse == 0 && v.equals(current)) batchFocus = v.order;
+        inputOwner = k.ui;
+        amountInput = k.ui.registerInput("tree_order_amount", Integer.toString(v.count),
+                fluid ? zhEn("输入升数", "Liters") : zhEn("输入数量", "Quantity"), QuantityExpression.MAX_LENGTH);
+        amountInput.imeEnabled = false;
+        amountInput.selectAllOnFocus = true;
+        amountInput.onChange = () -> {
+            if (current == null || v.order != current.order || current.locked || current.diagnostic) return;
+            var result = readAmount(v.order);
+            if (result.valid()) scheduleAmount(current, result.amount());
+            else batch = null;
+        };
+        amountInput.onEscape = () -> batch = null;
+        amountInput.onEnter = () -> {
+            if (rejectInvalidAmount()) return;
+            commit();
+            blurBatches();
+        };
+        k.content(fluid ? value.before(15) : value, (x,y,w,h,mx,my) -> {
+            if (!editingAmount()) amountInput.value = Integer.toString(batch == null ? v.count : batch.next);
+            k.ui.drawTextInput(null, amountInput, x, y, w, h);
+            if (batchHint.visible(amountInput.contains(mx, my), System.nanoTime()))
+                k.tooltip(fluid ? zhEn("直接输入升数 · 快捷键按配方批数换算", "Type liters · Presets use recipe batches")
+                        : zhEn("输入数量或用滚轮调整", "Type or scroll to adjust"));
         });
-        control.onMouseScrolled((dir, amount) -> {
-            if (batchFocus == v.order && !k.ui.isPopupOpen())
-                adjust(v, dir == com.cleanroommc.modularui.api.UpOrDown.UP ? 1 : -1);
-            return true;
-        });
-        k.root.child(control.pos(value.x(), value.y()));
+        if (fluid) k.paint(value.right(15), (w,h,over) -> center("L", 0, 0, w, h, 12, p.muted));
         String stepHint = OrderSheet.stepHint(fluid);
         k.icon(b.left(27), Icon.MINUS, zhEn("减少数量 · ", "Decrease quantity · ") + stepHint, () -> adjust(v, -1));
         k.icon(b.right(27), Icon.PLUS, zhEn("增加数量 · ", "Increase quantity · ") + stepHint, () -> adjust(v, 1));

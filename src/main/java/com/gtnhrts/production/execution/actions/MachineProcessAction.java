@@ -1665,7 +1665,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             if (mode == Mode.COLLECT_OR_TOPUP
                                     || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || pouredAtLeastOneBatch))) {
                                 if (mode == Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
-                                    run.lastFluidLoadStoppedByTankFull = true;
+                                    run.lastFluidLoadStoppedByTankFull = FluidGuiHelper.tankFull(tank);
                                 }
                                 continue;
                             }
@@ -3290,8 +3290,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
                 if (fluid.input != null) {
                     fluidTankFullThisPass = true;
-                    run.lastFluidLoadStoppedByTankFull = fluidTank.getFluidTank() != null
-                            && fluidTank.getFluidTank().getFluidAmount() >= fluidTank.getFluidTank().getCapacity();
+                    run.lastFluidLoadStoppedByTankFull = FluidGuiHelper.tankFull(fluidTank);
                 } else {
                     drainZeroAttempts++;
                     checkingPreviousDrain = false;

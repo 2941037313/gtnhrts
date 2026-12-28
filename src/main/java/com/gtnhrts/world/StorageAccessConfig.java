@@ -364,6 +364,10 @@ public final class StorageAccessConfig {
         return owners == null ? 0 : owners.size() - (owners.contains(controller) ? 1 : 0);
     }
 
+    public synchronized Set<BlockPos3> boundControllers(BlockPos3 port) {
+        return Set.copyOf(portOwners.getOrDefault(port, java.util.Collections.emptySet()));
+    }
+
     synchronized boolean ownedByOther(BlockPos3 controller, BlockPos3 port) {
         Set<BlockPos3> owners = portOwners.get(port);
         return owners != null && !owners.contains(controller);

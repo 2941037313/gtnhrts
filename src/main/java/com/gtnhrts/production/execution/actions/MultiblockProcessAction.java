@@ -362,6 +362,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private int fullByproductHatchMb;
     private boolean hatchFullThisPass;
     private int hatchCleanAttempts;
+    private String blockedInputFluid;
     private int maintAttempts;
     private int maintWaitTicks;
     private boolean maintPathStarted;
@@ -1172,13 +1173,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         && FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName()) == null) {
                     boolean blockedByQueuedFluid = false;
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
+                        if (!fh.canFillSlot()) continue;
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0
                                 && !cur.getFluid().getName().equalsIgnoreCase(fluidKey.getFluidName())) {
-                            if ((RtsConfig.avoidBusyMachines && !MachineTransfer.leftByUs(window.tile(), open, fh))
-                                    || sharedPort(Port.INPUT_HATCH)
-                                    || window.ownerActive(mc) || isFluidNeededByQueue(cur.getFluid().getName())) {
+                            if (!fh.canDrainSlot() || !window.idleInput(mc) || isFluidNeededByQueue(cur.getFluid().getName())) {
                                 blockedByQueuedFluid = true;
+                                blockedInputFluid = cur.getLocalizedName();
                                 continue;
                             }
                             FluidGuiHelper.DrainFit emptyCell = FluidGuiHelper.preferSafeContainer(mc,
@@ -1250,14 +1251,14 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             closeAndThen(Phase.DONE_OR_FAIL);
                             return Status.RUNNING;
                         }
-                        // [FIX-034]：支持不可堆叠流体桶的多波次流式补液；若补料访问零装填则标记流体仓已满以便拉长下次重访间隔
+                        // 用完了随身容器应立即续取，只有实际满仓才延后补料。
                         int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
                         int singleBatchFluid = Math.max(1, initialFluidNeed / Math.max(1, stage.batches));
                         boolean pouredAtLeastOneBatch = (initialFluidNeed - req.getValue()) >= singleBatchFluid;
                         if (mode == Mode.COLLECT_OR_TOPUP
                                 || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || pouredAtLeastOneBatch))) {
                             if (mode == Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
-                                run.lastFluidLoadStoppedByTankFull = true;
+                                run.lastFluidLoadStoppedByTankFull = FluidGuiHelper.tankFull(tank);
                             }
                         } else {
                             failureReason = "Missing fluid for multiblock: " + needMb + "L " + fluidKey.displayName;
@@ -1287,6 +1288,14 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 boolean overflowedToNextHatch = hatchFullThisPass && req.getValue() > 0
                         && fluidHatchOverflowOffset + 1 < activeInputHatches.size();
                 if (hatchFullThisPass && !overflowedToNextHatch && req.getValue() > 0) {
+                    if (blockedInputFluid != null && req.getValue().equals(stage.consumedInputs.get(fluidKey))
+                            && !run.isWorkingInWorld(mc)) {
+                        // 一滴都未投，去输出仓等不到成品。明确指出冲突，留住原机已投的固体。
+                        failureReason = RtsI18n.zhEn("输入仓仍有 ", "Input hatch still holds ") + blockedInputFluid
+                                + RtsI18n.zhEn("，没有空闲可用的仓注入 ", ". No idle hatch for ") + fluidKey.displayName;
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return Status.RUNNING;
+                    }
                     run.lastFluidLoadStoppedByTankFull = true;
                 }
                 hatchFullThisPass = false;
@@ -1299,6 +1308,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 }
 
                 fluidLoadIdx++;
+                blockedInputFluid = null;
                 fluidHatchOverflowOffset = 0;
                 if (fluidLoadIdx < fluidLoadQueue.size()) {
                     // 四重 / 九重多流体输入仓优化：若下一项待注入流体指向当前正打开的同一个输入仓，
@@ -1971,6 +1981,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private Phase afterOutputBuses(Minecraft mc) {
         if (finalByproductCheck) return Phase.WAIT_PROCESSING;
+        // 固体配方还缺本轮首批液体时不可能产出。先投好对应输入仓，再处理可能的副产物堵塞。
+        if (!stage.recipe.producesFluid() && run.remainingFluidsToLoad.entrySet().stream().anyMatch(e ->
+                e.getValue() > 0 && e.getValue().equals(stage.consumedInputs.get(e.getKey()))))
+            return Phase.WAIT_PROCESSING;
         boolean ctrlActiveAfterBus = run.isWorkingInWorld(mc);
         if (stage.recipe.primaryOutput.isFluid() && !activeOutputHatches.isEmpty()) return Phase.IN_OUTPUT_HATCH;
         boolean alsoFluid = MultiblockTopUpCollectPolicy.shouldCheckOutputHatchesAfterOutputBus(
@@ -2267,6 +2281,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private boolean isFluidNeededByQueue(String fluidName) {
         if (fluidName == null) return false;
         if (stage.recipe.piped(fluidName)) return true;
+        for (var key : stage.consumedInputs.keySet())
+            if (key.isFluid() && fluidName.equalsIgnoreCase(key.getFluidName())) return true;
         for (Map.Entry<ItemKey, Integer> e : fluidLoadQueue) {
             if (e.getKey() != null && e.getKey().isFluid() && fluidName.equalsIgnoreCase(e.getKey().getFluidName())) {
                 return true;
@@ -2414,7 +2430,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private boolean advancePendingFluidClick(Minecraft mc, Container open) {
         if (pendingFluid == null) return false;
         if (open != window.container()) throw hold("流体窗口已更换");
-        int amount = pendingFluid.advance(mc, clicker);
+        int amount = pendingFluid.advance(mc, clicker, phase == Phase.IN_INPUT_HATCH);
         if (amount == 0) return true;
         if (amount < 0) {
             pendingFluid = null;
@@ -2438,6 +2454,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     amount, name, activeHatchPos, credited, remaining);
         } else {
             drainedAnyFluidThisVisit = true;
+            if (phase == Phase.IN_INPUT_HATCH) {
+                // 只有空单元实收与仓内减量一致才能继续，同一仓超过四单元也要接完。
+                hatchCleanAttempts = 0;
+                com.gtnhrts.FailureLog.event("输入仓腾空 " + name + " " + amount + " L @" + activeHatchPos);
+            }
             if (phase == Phase.IN_OUTPUT_HATCH) {
                 if (sharedPort(Port.OUTPUT_HATCH) && amount > outputFluidLimit(name))
                     throw hold("共用仓实收流体超过本批配额 " + name);

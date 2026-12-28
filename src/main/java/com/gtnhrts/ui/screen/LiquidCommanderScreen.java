@@ -1343,14 +1343,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
             savePatternAction = () -> savePattern(rootChoice, null);
         }
         recipes.build(k, recipeCanvas, (x, y, width, height, mx, my) -> {
-            boolean waiting = view.stalePlan() && !view.draft();
+            boolean waiting = view.stalePlan() && (!view.draft() || view.count() != plan.targetCount);
             recipeCanvas.options(view.showSteps(), view.locked() || view.pending() || waiting ? null
                     : node -> cycleRecipe(new RecipeChoiceContext(row, plan, node)));
             Consumer<RecipeTreeNode> pick = waiting
                     ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
                     : node -> openRecipeChoices(row, plan, node, mx, my);
             recipeCanvas.draw(mc, row, plan, collapsedTreePaths, treeMissingOnly, x, y, width, height, mx, my,
-                    view.pending(), pick, pick);
+                    view.pending() && !view.stalePlan(), pick, pick);
         }, this::leaveTree, () -> recipeActions(view), start, savePatternAction);
     }
 
@@ -1743,7 +1743,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (out.size() >= 2) break;
             if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, ql)) {
                 String detail = r == Route.ORESIM && GlobalSearchPolicy.coordinates(ql)
-                        ? zhEn("坐标寻路", "Navigate to coordinates") : zhEn("打开页面", "Open page");
+                        ? zhEn("坐标寻路", "Navigate to coordinates") : r == Route.ORESIM && GlobalSearchPolicy.surfaceOil(ql)
+                        ? zhEn("地表石油", "Surface oil") : zhEn("打开页面", "Open page");
                 out.add(new OmniHit(zhEn("页面", "Page"), "accent", r.label(), detail, () -> openSearchPage(r, ql)));
             }
         }
@@ -1824,7 +1825,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void openSearchPage(Route page, String query) {
         openPage(page);
-        if (page == Route.ORESIM && GlobalSearchPolicy.coordinates(query)) {
+        if (page == Route.ORESIM && GlobalSearchPolicy.surfaceOil(query)) {
+            openOreSimSubTab(ExplorationPreferences.SURFACE_OIL);
+        } else if (page == Route.ORESIM && GlobalSearchPolicy.coordinates(query)) {
             openOreSimSubTab(ExplorationPreferences.COORDINATES);
             ui.setFocusedInputId(extraPages.inWalkCoords.id);
         } else if (page == Route.WORLD && (query.contains("扳手") || query.contains("wrench"))) {
@@ -2862,6 +2865,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         private GlobalSearchPolicy() {}
 
+        static boolean surfaceOil(String q) {
+            return switch (q) {
+                case "地表石油", "地表油池", "石油", "石油流体", "石油流體", "油池", "天然油池", "向外找油", "找油",
+                        "surface oil", "oil pool", "oil pools", "find oil" -> true;
+                default -> false;
+            };
+        }
+
         static boolean coordinates(String q) {
             return switch (q) {
                 case "坐标", "座标", "座標", "坐標", "目标坐标", "前往坐标", "坐标寻路", "坐标导航", "寻路", "导航",
@@ -2877,7 +2888,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (q.isEmpty()) return false;
             // QUEUE is the historical enum name of the tree. Only Overview owns the queue now.
             if ("合成".equals(q)) return "CRAFTING".equals(routeName);
-            if (coordinates(q)) return "ORESIM".equals(routeName);
+            if (coordinates(q) || surfaceOil(q)) return "ORESIM".equals(routeName);
             if ("crafting queue".equals(q)) return "HOME".equals(routeName);
             if (routeName != null && !"QUEUE".equals(routeName) && routeName.toLowerCase(Locale.ROOT).contains(q)) return true;
             if (routeLabel != null && (routeLabel.toLowerCase(Locale.ROOT).contains(q)
@@ -2973,7 +2984,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) {
-        recipes.blurBatches();
         if (isModalOpen()) {
             handleModalMouseClicked(mouseX, mouseY, button);
             return;
@@ -3017,6 +3027,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             travel(button == 3 ? -1 : 1);
             return;
         }
+        if (inTree() && recipes.invalidAmountClick(vmx, vmy)) return;
         if (ui.handleMouseClicked(vmx, vmy, button)
                 || (!overlays.isOpen() && !ui.isPopupOpen() && commander.press(vmx, vmy, button))) {
             NeiBridge.clearNeiTextFocus();
@@ -3084,7 +3095,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             } else if (terminal.patterns().hasModal()) {
                 if (!ui.handleMouseWheel(vmx, vmy, wheel)) terminal.patterns().modalScroll(vmx, vmy, wheel);
             } else {
-                if (!ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy) && recipeCanvas.wheel(vmx, vmy, wheel)) return;
+                if (!ui.isPopupOpen() && !ui.isOverSearchOverlay(vmx, vmy)
+                        && (inTree() && recipes.scrollAmount(vmx, vmy, wheel) || recipeCanvas.wheel(vmx, vmy, wheel))) return;
                 if (!ui.handleMouseWheel(vmx, vmy, wheel) && !ui.isPopupOpen() && !commander.wheel(vmx, vmy, wheel)
                         && isPointInRtsPanel(mcMx, mcMy)) {
                     stageScroll = Math.max(0, stageScroll + LiquidWidgets.computeWheelRowDelta(wheel, isShiftKeyDown()));

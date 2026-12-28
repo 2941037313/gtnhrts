@@ -40,6 +40,43 @@ class MixedRouteTest {
         return path;
     }
 
+    @Test void walkAndFlyThroughUprightGlassButOnlyDescendAfterClearingIt() {
+        var world = new Floor() {
+            @Override public boolean requiresUpright(int x, int y, int z) {
+                return x == 4 && z == 0 && y >= 86 && y <= 89;
+            }
+            @Override protected boolean solid(int x, int y, int z) {
+                return super.solid(x, y, z) || x == 4 && !requiresUpright(x, y, z);
+            }
+        };
+        var plan = new FlightPlan(world, START.up(1), MovementStrategy.FLIGHT, FlightSafety.SAFE,
+                true, true, List.of(), null);
+        assertTrue(plan.clear(4, 87, 0));
+        assertFalse(plan.canDescendInto(4, 86, 0));
+        assertTrue(plan.canDescendInto(5, 86, 0));
+        var beyond = START.offset(6, 0, 0);
+        var walk = route(world, MovementStrategy.WALK, false, false, START, beyond);
+        assertTrue(walk.reachedGoal);
+        assertTrue(walk.positions.contains(START.offset(4,0,0)));
+        var air = route(world, MovementStrategy.FLIGHT, true, true, START.up(1), beyond);
+        assertTrue(air.reachedGoal);
+        for (int i = 0; i < air.moves.size(); i++)
+            if (air.moves.get(i) == MoveType.FLIGHT_DOWN) assertNotEquals(4, air.positions.get(i).x);
+    }
+
+    @Test void accessibleUpperMachinePositionIsUsableEvenWhenTheEightPreferredPositionsAreBelowTheFloor() {
+        var world = new Floor();
+        var options = new java.util.LinkedHashSet<BlockPos3>();
+        for (int i = 0; i < 8; i++) options.add(new BlockPos3(10 + i % 3, 83, i / 3));
+        var upper = new BlockPos3(10, 86, 0);
+        options.add(upper);
+        var goal = new Goals.VisibleStand(upper.offset(1, -1, 0), options, false);
+        var path = new AStarPathFinder(START, goal, world, null, null)
+                .calculate(1000, 1500, Map.of(), true).orElseThrow();
+        assertTrue(path.reachedGoal);
+        assertEquals(upper, path.dest());
+    }
+
     @Test void strategiesConsiderShortTripsHeightAndAvailableEquipment() {
         var floor = new Floor();
         assertEquals(NONE,route(floor,SMART,false,true,START,START.offset(5,0,0)).transition);

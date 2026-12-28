@@ -44,6 +44,14 @@ final class MultiblockTransfers {
         return found;
     }
 
+    /** 四联高炉可在同一订单内共仓。只要有本单之外的控制器或无法确认空闲，就不抽走它的料。 */
+    static boolean idleInputOwners(List<WorldStation> members, BlockPos3 hatch,
+                                   java.util.Set<BlockPos3> bound, Predicate<WorldStation> idle) {
+        return verifiedOwners(members, hatch, Port.INPUT_HATCH, idle)
+                && bound.stream().allMatch(p -> members.stream().anyMatch(m ->
+                        m.pos.equals(p) && attached(m, hatch, Port.INPUT_HATCH)));
+    }
+
     /** 允许自动整理和消耗，不允许在另一条总线发现同种料就认作已投。 */
     static boolean accountedFor(Map<ItemKey, Integer> previous, Map<ItemKey, Integer> current) {
         for (var item : current.entrySet()) {

@@ -474,6 +474,9 @@ public final class GtMachineInspector {
             // 7+ 种输入的配方（如 27x 充能合金粉），并防止单槽 LV/MV 研磨机误接 1+ 号副产物槽配方！
             int inSlots = Math.max(1, basic.mInputSlotCount);
             singleExtras.add("gt:in_slots=" + inSlots);
+            // 单方块和独立输入仓使用同一个容量字段。以实际机型为准，未知时才由规划器回退。
+            int tankCapacity = basic.getCapacity();
+            if (tankCapacity > 0) singleExtras.add("gt:fl_in_mb=" + tankCapacity);
             int outSlots = basic.mOutputItems != null ? Math.max(1, basic.mOutputItems.length) : 1;
             singleExtras.add("gt:out_slots=" + outSlots);
             int circuit = -1;

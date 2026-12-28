@@ -15,7 +15,9 @@ import java.util.TreeSet;
 public record ExplorationPreferences(String tab, String veins, String oil, int chunks, String structures,
                                      String biomes, int radius, Filter structureFilter, Filter biomeFilter) {
     public static final String COORDINATES = "coordinates";
-    public static final List<String> TABS = List.of("veins", "oil", COORDINATES, "structures", "biomes", "cracker", "esp");
+    public static final String SURFACE_OIL = "surfaceOil";
+    public static final List<String> TABS = List.of("veins", "oil", COORDINATES, SURFACE_OIL,
+            "structures", "biomes", "cracker", "esp");
     public static final ExplorationPreferences DEFAULT = new ExplorationPreferences(
             "veins", "", "", 24, "", "", 2048, Filter.ALL, Filter.ALL);
 

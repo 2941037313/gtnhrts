@@ -58,7 +58,8 @@ class FlightMotionTest {
         assertEquals(COAST, FlightMotion.nativeLift(0.38, 0.15, false));
         assertEquals(COAST, FlightMotion.nativeLift(-0.38, -0.15, false));
         assertEquals(DESCEND, FlightMotion.nativeLift(0, 0, true));
-        assertEquals(COAST, FlightMotion.nativeLift(0, -0.2, true));
+        assertEquals(DESCEND, FlightMotion.nativeLift(0, -0.2, true));
+        assertEquals(COAST, FlightMotion.nativeLift(0, -0.32, true));
         for (int direction : new int[]{1, -1}) {
             double y = 0, v = 0;
             int presses = 0;
@@ -74,6 +75,19 @@ class FlightMotionTest {
             assertEquals(1, presses);
             assertEquals(12 * direction, y, .2);
         }
+    }
+
+    @Test void descentDoesNotPulseOrReturnToCruiseAltitudeWhileCentering() {
+        double velocity = 0;
+        for (int i = 0; i < 24; i++) {
+            assertEquals(DESCEND, FlightMotion.nativeLift(0, velocity, true));
+            velocity = (velocity - .15) * .6;
+        }
+        assertFalse(FlightMotion.descending(false, false, .12, 0, .035, 0));
+        assertTrue(FlightMotion.descending(true, false, .12, 0, .035, 0));
+        assertFalse(FlightMotion.descending(true, false, .18, 0, -.035, 0));
+        assertTrue(FlightMotion.descending(true, true, .86, 0, .24, 0));
+        assertFalse(FlightMotion.descending(true, true, 1.2, 0, 0, 0));
     }
 
     @Test void fastGearBrakesEarlierAndFallingThrustPackNeverCoastsIntoADive() {

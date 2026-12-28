@@ -149,7 +149,7 @@ final class ToolShelf {
         return switch (tool) {
             case WORLD -> zhEn("投影建造、逐格拆除、扳手连接", "Projections, demolition and wrench");
             case BLUEPRINTS -> zhEn("保存、预览、放置建筑", "Capture, preview and place blueprints");
-            case ORESIM -> zhEn("坐标寻路、矿脉、油田、结构", "Coordinates, veins, oil and structures");
+            case ORESIM -> zhEn("坐标寻路、矿脉、油田、地表石油", "Coordinates, veins, oilfields and surface oil");
             case SPECIAL -> zhEn("作物、养蜂、神秘时代、血魔法", "Crops, bees, Thaumcraft, Blood Magic");
             case TINKERS -> zhEn("造工具、换部件", "Assemble tools or replace parts");
             case AI -> zhEn("用对话下指令", "Give instructions in chat");

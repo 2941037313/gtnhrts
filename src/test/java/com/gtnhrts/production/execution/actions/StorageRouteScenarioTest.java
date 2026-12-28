@@ -12,6 +12,16 @@ import static com.gtnhrts.production.execution.actions.StorageFetchAction.Drawer
 import static org.junit.jupiter.api.Assertions.*;
 
 class StorageRouteScenarioTest {
+    @Test void runningOutOfCellsDoesNotBlacklistTheChlorineTankForTheNextTrip() {
+        var chlorine = ItemKey.fluid("chlorine");
+        var missingItem = ItemKey.of("test:dust");
+        var remaining = Map.of(chlorine, 2000, missingItem, 1);
+        assertEquals(Set.of(missingItem), StorageFetchAction.ZeroProgressExhaustionPolicy
+                .collectStorageExhaustedKeys(remaining, false, false, false, chlorine));
+        assertEquals(Set.of(chlorine, missingItem), StorageFetchAction.ZeroProgressExhaustionPolicy
+                .collectStorageExhaustedKeys(remaining, false, false, false, null));
+    }
+
     @Test void onlyRejectExhaustedDrawerAndKeepAlternateChest() {
         var drawer = new BlockPos3(0,87,0);
         var second = drawer.offset(4,-1,0);

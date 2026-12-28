@@ -721,6 +721,7 @@ public final class TaskManager {
                 || BloodMagicAutoController.get().isActive()
                 || Tc4CrucibleAutoController.get().isActive()
                 || Tc4InfusionAutoController.get().isActive()
+                || MiningManager.get().surfaceOil().moving()
                 || MiningManager.get().getMiner().isActive();
     }
 
@@ -2305,6 +2306,7 @@ public final class TaskManager {
             AiAgentController.get().cancelCurrentRequest();
         }
         OreSimUiApi.get().stopMiner();
+        if (MiningManager.get().surfaceOil().active()) MiningManager.get().surfaceOil().stop();
         NavigationEngine.get().cancel();
         if (wasAutoActive) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
@@ -2851,6 +2853,11 @@ public final class TaskManager {
                     }
                 }
             } else if (st == ProductionJob.State.FAILED) {
+                if (activeJob.refreshBlockedMachine(mc, activeJobAutoReplanCount)) {
+                    replanningReport = activeJob.taskReport().retry(++activeJobAutoReplanCount);
+                    retryFromInventory(mc);
+                    return;
+                }
                 String failMsg = activeJob.getCurrentStepText();
                 String rawFailReason = activeJob.getFailureReason();
                 FailureLog.record(mc, "合成执行", FailureLog.describe(activeJob::diagnosticContext),

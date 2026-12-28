@@ -42,18 +42,44 @@ final class OrderSheet {
 
     boolean onStepper(int x, int y) { return stepper != null && stepper.contains(x, y); }
 
-    /** 数量输入、加减和四个定值在同一行。返回左侧可滚轮调整的范围。 */
-    static CommanderBounds presets(CommanderWidgets k, CommanderBounds area, boolean fluid, int selected,
+    /** 数字输入始终是件数或升数。液体预设使用目标配方单次产量，不能拿计划的总产量再乘一次。 */
+    static int presetAmount(ItemKey target, ProductionPlan plan, int times) {
+        if (!TerminalCatalog.fluid(target)) return times;
+        if (plan == null) return 0;
+        var recipe = plan.rootTree == null ? null : plan.rootTree.recipe;
+        if (recipe == null || !target.equals(recipe.primaryOutput)) {
+            recipe = null;
+            for (int i = plan.stages.size() - 1; i >= 0; i--) {
+                var candidate = plan.stages.get(i).recipe;
+                if (target.equals(candidate.primaryOutput)) {
+                    recipe = candidate;
+                    break;
+                }
+            }
+        }
+        if (recipe == null || recipe.primaryOutputCount <= 0) return 0;
+        long liters = (long) times * recipe.primaryOutputCount;
+        return liters > com.gtnhrts.production.recipe.ProductionQueue.QueueEntry.maxAllowedCount(target)
+                ? -1 : (int) liters;
+    }
+
+    /** 数量输入、加减和四个预设在同一行。返回左侧可滚轮调整的范围。 */
+    static CommanderBounds presets(CommanderWidgets k, CommanderBounds area, ItemKey target, ProductionPlan plan, int selected,
                                    java.util.function.IntConsumer apply) {
         int shortcutWidth = Math.min(244, Math.min(area.w() - 120, area.w() / 2));
         if (shortcutWidth < 104) return area;
         var buttons = area.right(shortcutWidth);
+        boolean fluid = TerminalCatalog.fluid(target);
         for (int i = 0; i < 4; i++) {
-            int value = 8 << i;
-            String label = Integer.toString(value);
-            String hint = zhEn("设为 ", "Set to ") + label + (fluid ? " L" : "");
-            k.button(buttons.cell(i, 4, 3), label, null, selected == value ? Style.PRIMARY : Style.OUTLINE,
-                    hint, () -> apply.accept(value));
+            int times = 8 << i;
+            int value = presetAmount(target, plan, times);
+            String label = (fluid ? "×" : "") + times;
+            String hint = value == 0 ? zhEn("选择做法后按每批升数换算", "Choose a recipe for liters per batch")
+                    : value < 0 ? zhEn("超过单次下单上限", "Exceeds order limit")
+                    : fluid ? times + " × " + (value / times) + " L = " + value + " L"
+                    : zhEn("设为 ", "Set to ") + label;
+            k.button(buttons.cell(i, 4, 3), label, null, value > 0 && selected == value ? Style.PRIMARY : Style.OUTLINE,
+                    hint, value > 0 ? () -> apply.accept(value) : null);
         }
         return area.before(shortcutWidth + 6);
     }
@@ -103,7 +129,7 @@ final class OrderSheet {
                     fluid ? zhEn("合成数量（L）", "Amount (L)") : zhEn("合成数量", "Quantity"), 0, 0, w, h, 13, p.ink));
             b = b.below(22);
         }
-        var row = presets(k, b.top(hStep), fluid, data.error.isEmpty() ? data.amount : 0, events::preset);
+        var row = presets(k, b.top(hStep), item, plan, data.error.isEmpty() ? data.amount : 0, events::preset);
         owner = k.ui;
         stepper = row.move(k.window.x(), k.window.y());
         k.content(row.inset(hStep + 5, 0), (x,y,w,h,mx,my) -> {
@@ -128,7 +154,8 @@ final class OrderSheet {
 
         var lines = OrderMaterials.rows(plan);
         var status = OrderMaterials.status(plan, data.unavailable || !data.error.isEmpty());
-        boolean ready = status == OrderMaterials.Status.READY;
+        boolean updating = plan != null && plan.targetCount != data.amount;
+        boolean ready = !updating && status == OrderMaterials.Status.READY;
         String issue = OrderMaterials.issue(plan);
         int shortages = (int) lines.stream().filter(line -> line.missing() > 0).count();
         String outcome = switch (status) {
@@ -141,7 +168,7 @@ final class OrderSheet {
                     : zhEn("暂时无法预览，请重新检查", "Preview unavailable. Try again.");
         };
         var state = b.top(compact ? 26 : 30);
-        boolean retry = !ready && status != OrderMaterials.Status.CHECKING && data.amount > 0;
+        boolean retry = !ready && !updating && status != OrderMaterials.Status.CHECKING && data.amount > 0;
         var info = retry ? state.before(32) : state;
         k.paint(info, (w,h,over) -> {
             int color = switch (status) {
@@ -152,7 +179,8 @@ final class OrderSheet {
             };
             rect(0,0,w,h,4,com.gtnhrts.ui.theme.RtsTheme.withAlpha(color, .13f));
             drawSignal(status, 14, h / 2, color);
-            strong(outcome, 28, 0, w - 32, h, 13, color);
+            strong(updating ? zhEn("上次数量 ", "Previous amount ") + OrderMaterials.amount(item, plan.targetCount)
+                    : outcome, 28, 0, w - 32, h, 13, updating ? p.muted : color);
             if (ready && w > 190 && plan.stages.size() > 1) {
                 right(plan.stages.size() + zhEn(" 道工序", " steps"), 112, 0, w - 118, h, 11, p.ink);
             }

@@ -11,6 +11,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class FluidContainersTest {
+    @Test void fetchEnoughEmptiesForTheWholeTankLoadLessTheCellsAlreadyInTheBag() {
+        assertEquals(2, FluidContainers.carrierCount(4000 - 2 * 1000, 1000, 64, 64));
+        assertEquals(58, FluidContainers.carrierCount(64000 - 6000, 1000, 200, 64));
+        assertEquals(4, FluidContainers.carrierCount(3500, 1000, 200, 64));
+        assertEquals(1, FluidContainers.carrierCount(64000, 64000, 4, 1));
+        assertEquals(6, FluidContainers.carrierCount(64000, 1000, 6, 64));
+    }
+
     private static PlannedStage stage(ItemKey output, int perBatch, int batches, List<RecipeStep.ItemAmount> extras) {
         RecipeStep recipe = new RecipeStep("test", RecipeStep.Kind.GT_MACHINE, "test:machine", 1, -1, 40,
                 Collections.emptyList(), Collections.emptyList(), false, output, perBatch, extras);

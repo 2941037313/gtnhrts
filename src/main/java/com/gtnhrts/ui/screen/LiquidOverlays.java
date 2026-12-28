@@ -292,7 +292,8 @@ public final class LiquidOverlays {
                 || !java.util.Objects.equals(previewPin, qtyRecipePin)) {
             if (quantityPreview != null) quantityPreview.cancel(false);
             quantityPreview = null;
-            displayedQuantity = null;
+            if (revision != previewRevision || lineRevision != lines || pinRevision != pins
+                    || !java.util.Objects.equals(previewPin, qtyRecipePin)) displayedQuantity = null;
             previewPin = qtyRecipePin;
             previewCount = amount;
             lineRevision = lines;
@@ -326,7 +327,7 @@ public final class LiquidOverlays {
         if (quantityPreview != null && quantityPreview.isDone()) {
             displayedQuantity = quantityPreview.isCompletedExceptionally() ? null : quantityPreview.getNow(null);
         }
-        return displayedQuantity;
+        return displayedQuantity != null && displayedQuantity.targetCount == amount ? displayedQuantity : null;
     }
 
     static String previewSummary(ProductionPlan plan) {
@@ -843,7 +844,9 @@ public final class LiquidOverlays {
         if (lastSheetW == 0 && !ui.hasFocusedInput()) ui.setFocusedInputId(qtyInput.id);
         beginModal(ui, bounds);
         var preview = new OrderSheet.Preview(qtyDisplayKey, qty, result.valid() ? "" : quantityError(result.error(), fluid),
-                plan, quantityPreview != null && quantityPreview.isCompletedExceptionally(), TaskManager.get().willAppendOrder(),
+                plan == null && result.valid() && displayedQuantity != null && displayedQuantity.targetCount != qty
+                        ? displayedQuantity : plan,
+                quantityPreview != null && quantityPreview.isCompletedExceptionally(), TaskManager.get().willAppendOrder(),
                 qtyRecipePin, qtyLastRecipe, qtyAvailableStock, editQueueEntryId != null);
         var icon = qtyStackRaw instanceof ItemStack stack ? stack : null;
         modalWindow.render(owner, ui, bounds, preview, mx, my, 0, k ->

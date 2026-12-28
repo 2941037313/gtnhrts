@@ -695,6 +695,8 @@ public final class InputOverrideHandler {
         if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)) return false;
         net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
         if (floor == null || floor == net.minecraft.init.Blocks.air) return false;
+        if (com.gtnhrts.navigation.world.MinecraftWorldView.etherealGlass(floor)
+                && world.getBlockMetadata(x, y - 1, z) < 3) return false;
         if (isDangerousStandBlock(floor)) return false;
         if (floor instanceof net.minecraft.block.BlockFence
                 || floor instanceof net.minecraft.block.BlockWall

@@ -21,7 +21,8 @@ public final class FlightMotion {
 
     /** 原版每按一刻增减 0.15，松键后每刻保留 60%。预测余程，避免平飞时反复潜行减速。 */
     public static Lift nativeLift(double dy, double velocity, boolean landing) {
-        if (landing) return velocity < -0.16 ? Lift.COAST : Lift.DESCEND;
+        // 普通飞行持续下降的上一刻残速约为 -0.225。只给异常加速留制动，不在正常落地时隔刻松键。
+        if (landing) return velocity < -0.26 ? Lift.COAST : Lift.DESCEND;
         double remaining = dy - nativeDrift(velocity);
         if (remaining > 0.20) return Lift.ASCEND;
         if (remaining < -0.20) return Lift.DESCEND;
@@ -66,6 +67,14 @@ public final class FlightMotion {
     public static boolean centered(double dx, double dz, double vx, double vz) {
         return Math.hypot(dx, dz) <= CENTER_RADIUS && Math.hypot(vx, vz) <= STOP_SPEED
                 && Math.hypot(dx - vx / (1 - AIR_DRAG), dz - vz / (1 - AIR_DRAG)) <= 0.32;
+    }
+
+    /** 进入下降段后，只有真正偏出可用空间才中断。小幅位置修正不应把目标切回巡航高度。 */
+    static boolean descending(boolean started, boolean open, double dx, double dz, double vx, double vz) {
+        if (open) return Math.hypot(dx, dz) < (started ? 1.0 : .85) && Math.hypot(vx, vz) < (started ? .28 : .22);
+        if (!started) return centered(dx, dz, vx, vz);
+        return Math.max(Math.abs(dx), Math.abs(dz)) <= .19
+                && Math.max(Math.abs(dx - vx), Math.abs(dz - vz)) <= .19;
     }
 
     /** forward 是 [-1,1] 内的 MovementInput。制动用后退，不让装备误读为向前喷射。 */

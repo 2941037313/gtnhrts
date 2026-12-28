@@ -28,6 +28,37 @@ class OilSpringScanTest {
         return world;
     }
 
+    @Test void shallowSurfacePoolCanBeVisitedAfterReloadWithoutBecomingSeedEvidence() throws Exception {
+        var world = overworld();
+        var provider = mock(IChunkProvider.class);
+        when(world.getChunkProvider()).thenReturn(provider);
+        var oil = mock(Block.class);
+        var chunk = new Chunk(world, -1, 0) {
+            @Override public int getHeightValue(int x, int z) { return 65; }
+            @Override public Block getBlock(int x, int y, int z) {
+                return y == 64 && z == 3 && (x == 7 || x == 8) ? oil : null;
+            }
+            @Override public int getBlockMetadata(int x, int y, int z) { return 0; }
+        };
+        chunk.isChunkLoaded = true;
+        var survey = new NaturalSurvey();
+        try (var registry = mockStatic(GameRegistry.class)) {
+            registry.when(() -> GameRegistry.findBlock("BuildCraft|Energy", "blockOil")).thenReturn(oil);
+            survey.identify(world);
+        }
+        assertTrue(survey.observeOil(world, chunk));
+        assertFalse(survey.observeOil(world, chunk));
+        assertEquals(List.of(new com.gtnhrts.world.BlockPos3(-9, 64, 3)), survey.surfaceOil());
+        assertTrue(survey.springs().isEmpty());
+        var data = new SeedScanStore.Data();
+        survey.copyTo(data);
+        var restored = new NaturalSurvey();
+        restored.restore(data);
+        assertEquals(survey.surfaceOil(), restored.surfaceOil());
+        assertTrue(restored.springs().isEmpty());
+        verify(world, never()).getChunkFromChunkCoords(anyInt(), anyInt());
+    }
+
     @Test void readsOnlyLoadedSourceBlocksAndRefreshesTheSolverSnapshotOnArrival() throws Exception {
         var world = overworld();
         var chunks = mock(IChunkProvider.class);
@@ -64,6 +95,7 @@ class OilSpringScanTest {
         assertTrue(survey.observe(world, east, 13, 6));
         assertFalse(survey.observe(world, west, 12, 6));
         assertEquals(List.of(new OilSpringObs(207, 78, 110, false)), survey.springs());
+        assertEquals(List.of(new com.gtnhrts.world.BlockPos3(207, 78, 110)), survey.surfaceOil());
         assertEquals(0, before.oil().size());
         assertTrue(survey.prepare().oil().test(735901846325137189L));
         assertTrue(survey.removeSpring(survey.springs().get(0)));

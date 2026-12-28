@@ -19,6 +19,29 @@ import static org.junit.jupiter.api.Assertions.*;
  * 超净间等级强制校验，以及从基础原材料全自动打造 GT 手工工具的无头 JUnit 5 测试。
  */
 class FluidAndMultiblockPlannerTest {
+    @Test void highVoltageChemicalReactorCanLoadAllSixteenTitaniumTetrachlorideBatches() {
+        var target = ItemKey.fluid("titaniumtetrachloride");
+        var rutile = ItemKey.of("test:rutile");
+        var carbon = ItemKey.of("test:carbon");
+        var chlorine = ItemKey.fluid("chlorine");
+        var empty = ItemKey.of("IC2:itemFluidCell");
+        var recipe = new RecipeStep("react", RecipeStep.Kind.GT_MACHINE, "gt.recipe.chemicalreactor",
+                3, -1, 400, List.of(IngredientSpec.consumed(rutile, 3), IngredientSpec.consumed(carbon, 2),
+                IngredientSpec.consumed(chlorine, 4000)), List.of(), false, target, 1000, List.of());
+        var stock = Map.of(rutile, 48, carbon, 32, chlorine, 64000, empty, 64);
+        for (int volume : List.of(64000, 16000)) {
+            var station = new WorldStation(new BlockPos3(0, 64, 0), StationType.GT_SINGLEBLOCK,
+                    recipe.machineId, "Reactor", 3, 1, -1, 0, false, List.of("gt:fl_in_mb=" + volume),
+                    List.of(), List.of(), List.of(), List.of());
+            var plan = ProductionPlanner.plan(target, 16000, true, stock, List.of(station),
+                    key -> target.equals(key) ? List.of(recipe) : List.of(), Map.of(), empty);
+            assertTrue(plan.success, () -> plan.missing.toString());
+            assertEquals(64000 / volume, plan.stages.size());
+            assertEquals(volume, plan.stages.get(0).consumedInputs.get(chlorine));
+            assertEquals(16, plan.stages.stream().mapToInt(s -> s.batches).sum());
+        }
+    }
+
     @Test
     void legacyNeiCoolantTargetUsesMixerFluidWhileFilledCellsRemainItems() {
         ItemKey coolant = ItemKey.fluid("ic2coolant");

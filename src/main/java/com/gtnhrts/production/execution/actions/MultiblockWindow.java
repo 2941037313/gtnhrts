@@ -100,4 +100,11 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
         }
         return false;
     }
+
+    boolean idleInput(Minecraft mc) {
+        return port == Port.INPUT_HATCH && MultiblockTransfers.idleInputOwners(members, pos,
+                com.gtnhrts.world.StorageAccessConfig.get().boundControllers(pos),
+                member -> Boolean.FALSE.equals(GtMachineInspector.observedActivity(
+                        mc.theWorld.getTileEntity(member.pos.x, member.pos.y, member.pos.z), member.metaTileId)));
+    }
 }

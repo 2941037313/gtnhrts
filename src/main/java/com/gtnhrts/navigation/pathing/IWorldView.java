@@ -46,6 +46,9 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
     /** 若玩家身体无需破坏即可占据该方块空间（空气、火把、草、敞开的门、水、梯子），返回 true。 */
     boolean canWalkThrough(int x, int y, int z);
 
+    /** 可穿行，但按下降键潜行便会恢复碰撞的方块。 */
+    default boolean requiresUpright(int x, int y, int z) { return false; }
+
     /** 若该方块是水（可安全游泳或缓冲摔落），返回 true。 */
     boolean isWater(int x, int y, int z);
 

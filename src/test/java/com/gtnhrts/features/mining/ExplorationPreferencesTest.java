@@ -13,6 +13,15 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExplorationPreferencesTest {
+    @Test void surfacePoolsAndUndergroundOilAreSeparateSavedPages() {
+        var prefs = new Properties();
+        var selection = new ExplorationPreferences(ExplorationPreferences.SURFACE_OIL, "", "light oil",
+                32, "", "", 2048, Filter.ALL, Filter.ALL);
+        selection.store(prefs);
+        assertEquals(selection, ExplorationPreferences.read(prefs));
+        assertNotEquals("oil", selection.tab());
+    }
+
     @Test void coordinateTabReopensWithoutChangingTheVeinOrOilSearch() {
         Properties properties = new Properties();
         var saved = new ExplorationPreferences("coordinates", "铁", "石油", 24, "", "", 2048, Filter.ALL, Filter.ALL);

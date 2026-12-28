@@ -15,6 +15,34 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class OrderSheetTest {
+    @Test void fluidPresetsUseOneBatchWhileManuallyTypedLitersAndItemCountsAreLiteral() {
+        var fluid = ItemKey.fluid("titaniumtetrachloride");
+        for (int perBatch : List.of(144, 1000)) {
+            var recipe = new RecipeStep("reaction", RecipeStep.Kind.GT_MACHINE, "reactor", 3, -1, 400,
+                    List.of(), List.of(), false, fluid, perBatch, List.of());
+            var stage = new ProductionPlan.PlannedStage(0, recipe, null, 3, 3 * perBatch, Map.of(), List.of());
+            var plan = ProductionPlan.ok(fluid, 3 * perBatch, List.of(stage), Map.of(), Map.of(), null);
+            for (int count : List.of(8, 16, 32, 64)) assertEquals(count * perBatch, OrderSheet.presetAmount(fluid, plan, count));
+        }
+        assertEquals(0, OrderSheet.presetAmount(fluid, null, 16));
+        assertEquals(16, OrderSheet.presetAmount(ItemKey.of("test:cable"), null, 16));
+        assertEquals(16, QuantityExpression.evaluate("16", 1000000).amount());
+    }
+
+    @Test void firstClickSelectsTheAmountAndDigitsReplaceItInsteadOfAppendingToTheDefault() {
+        var ui = new LiquidWidgets();
+        var amount = ui.registerInput("tree_order_amount", "1", "", 64);
+        amount.imeEnabled = false;
+        amount.selectAllOnFocus = true;
+        amount.visibleThisFrame = true;
+        amount.lastW = 180;
+        amount.lastH = 30;
+        assertTrue(ui.handleMouseClicked(30, 10, 0));
+        assertTrue(amount.allSelected);
+        for (char letter : "16000".toCharArray()) assertTrue(ui.handleKeyTyped(letter, 0, false, false));
+        assertEquals("16000", amount.value);
+    }
+
     @Test void narrowPreviewKeepsTheFullTitleAndTheClockWhenTheBottleneckRowDoesNotFit() {
         var item = ItemKey.of("test:assembly", 0, "Very long assembly name for a narrow review panel");
         var recipe = new RecipeStep("assemble", RecipeStep.Kind.CRAFTING_2X2, "bench", 0, -1, 30,

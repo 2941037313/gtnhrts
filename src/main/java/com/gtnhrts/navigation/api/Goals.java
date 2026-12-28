@@ -81,13 +81,15 @@ public final class Goals {
     }
 
     /** 候选均已在客户端验证视线。一次搜索全部站位，避免为同个密室逐批重算。 */
-    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions) implements Goal {
+    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath) implements Goal {
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions) {
+            this(target, positions, true);
+        }
+
         public VisibleStand {
             positions = Set.copyOf(positions);
             if (positions.isEmpty()) throw new IllegalArgumentException("No visible stand position");
         }
-
-        @Override public boolean requiresCompletePath() { return true; }
 
         @Override public boolean isInGoal(int x, int y, int z) {
             return positions.contains(new BlockPos3(x, y, z));
@@ -97,7 +99,7 @@ public final class Goals {
             return blockHeuristic(target.x - x, target.y - y, target.z - z);
         }
 
-        @Override public String toString() { return "VisibleStand" + target; }
+        @Override public String toString() { return "VisibleStand" + target + " (" + positions.size() + ")"; }
     }
 
     public static Goal placeBlock(BlockPos3 targetPos, net.minecraftforge.common.util.ForgeDirection preferredSide) {
