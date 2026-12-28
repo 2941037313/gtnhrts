@@ -1,0 +1,27 @@
+# P116 可选 NEI 集成文案（与 en_US/ui.nei.lang 同键）。
+rts.ui.nei.title=NEI 集成
+rts.ui.nei.button.recipe=在 R2 配方视图打开
+rts.ui.nei.status.unavailable=NEI 不可用；R2 搜索与收藏仍可正常使用。
+rts.ui.nei.status.incompatible=当前 NEI 版本不受支持；改用 R2 回退。
+rts.ui.nei.status.failed=NEI 集成不可用；改用 R2 回退。
+rts.ui.nei.action.invalidSelection=无法验证此 NEI 配方选择。
+rts.ui.nei.action.unverifiable=R2 无法验证该配方，未启动任何操作。
+rts.ui.nei.action.invalidEntry=无法在 R2 中打开此 NEI 条目。
+rts.ui.nei.action.invalidQuantity=所选数量无效。
+rts.ui.nei.action.pending=请求仍在等待核对，未重复提交。
+rts.ui.nei.action.rejected=R2 拒绝了该请求。
+rts.ui.nei.action.failed=R2 请求未能完成，未启动任何操作。
+rts.ui.nei.favorite.import=导入 NEI 收藏
+rts.ui.nei.favorite.export=导出到 NEI
+rts.ui.nei.favorite.conflict=存在冲突，R2 收藏保持不变。
+rts.ui.nei.favorite.unavailable=NEI 收藏不可用。
+rts.ui.nei.favorite.unreadable=无法读取 NEI 收藏。
+rts.ui.nei.favorite.nothing=没有可导入的新收藏。
+rts.ui.nei.favorite.rejected=部分收藏请求被拒绝。
+rts.ui.nei.favorite.exported=收藏已导出。
+rts.ui.nei.favorite.partial=部分收藏未能导出。
+rts.ui.nei.favorite.unsupported=NEI 未提供可写的收藏接口。
+rts.ui.nei.detail.absent=未检测到 NEI。
+rts.ui.nei.detail.incompatible=NEI 版本不在受支持的 2.8 系列内。
+rts.ui.nei.detail.failed=NEI 探测或可选适配器失败。
+rts.ui.nei.detail.unreadable=无法读取 NEI 数据，R2 收藏保持不变。
