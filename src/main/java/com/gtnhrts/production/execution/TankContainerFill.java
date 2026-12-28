@@ -16,14 +16,24 @@ public enum TankContainerFill {
 
     /** GT 灌装槽按实际可注入量工作。不能靠需求值截断一次自动灌装。 */
     public static int bulkFillAmount(ItemStack empty, FluidStack fluid, int need, boolean standaloneTank) {
-        if (standaloneTank || need <= 1000 || fluid == null || fluid.amount <= 1000
-                || !ItemKeyAdapter.isBulkFluidCarrier(empty) || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return 0;
+        if (standaloneTank || need <= 0 || fluid == null || fluid.amount <= 0
+                || !ItemKeyAdapter.isBulkFluidCarrier(empty)) return 0;
         ItemStack sample = empty.copy();
         sample.stackSize = 1;
         try {
-            int filled = ((IFluidContainerItem) sample.getItem()).fill(sample, fluid.copy(), true);
-            return filled > 1000 && filled <= need && matchesResult(sample, fluid, null) ? filled : 0;
-        } catch (RuntimeException ignored) {
+            var carrier = (IFluidContainerItem) sample.getItem();
+            var before = carrier.getFluid(sample);
+            if (before != null && !before.isFluidEqual(fluid)) return 0;
+            int prior = before == null ? 0 : before.amount;
+            int added = carrier.fill(sample, fluid.copy(), true);
+            var after = carrier.getFluid(sample);
+            if (added <= 0 || added > fluid.amount || after == null || !after.isFluidEqual(fluid)
+                    || after.amount != (long) prior + added) return 0;
+            var drained = carrier.drain(sample, added, true);
+            var rest = carrier.getFluid(sample);
+            return drained != null && drained.amount == added && drained.isFluidEqual(fluid)
+                    && (rest == null ? prior == 0 : rest.amount == prior && rest.isFluidEqual(fluid)) ? added : 0;
+        } catch (RuntimeException | LinkageError ignored) {
             return 0;
         }
     }

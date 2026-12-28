@@ -1061,8 +1061,10 @@ public final class UnifiedStorageBridge {
                     || output == null || output.getItem() == null || output.stackSize != 1
                     || !ItemKeyAdapter.canSupplyMachineFluid(output.copy())) return null;
             FluidStack after = ItemKeyAdapter.getContainedFluid(output.copy());
+            FluidStack prior = ItemKeyAdapter.getContainedFluid(input.copy());
             if (deposit ? amount != fluid.amount || after != null
-                    : after == null || !fluid.isFluidEqual(after) || after.amount != amount) return null;
+                    : after == null || !fluid.isFluidEqual(after) || prior != null && !prior.isFluidEqual(fluid)
+                    || after.amount != amount + (prior == null ? 0 : prior.amount)) return null;
             ItemKey key = ItemKeyAdapter.fromFluid(fluid);
             return key == null ? null : new FluidExchange(key, (int) amount, input, output, deposit);
         }
@@ -1073,14 +1075,20 @@ public final class UnifiedStorageBridge {
                     || !(input.getItem() instanceof IFluidContainerItem cell)) return null;
             try {
                 FluidStack contents = cell.getFluid(returned.copy());
-                if (contents == null || contents.tag != null || contents.amount <= 0 || contents.amount >= amount
+                if (contents == null || contents.tag != null || contents.amount <= 0
                         || !fluid.equals(ItemKeyAdapter.fromFluid(contents))) return null;
-                int moved = deposit ? amount - contents.amount : contents.amount;
+                FluidStack prior = cell.getFluid(input.copy());
+                int moved = deposit ? amount - contents.amount : contents.amount - (prior == null ? 0 : prior.amount);
+                if (moved <= 0 || moved >= amount) return null;
                 ItemStack copy = input.copy();
                 if (deposit) {
                     FluidStack drained = cell.drain(copy, moved, true);
                     if (drained == null || drained.amount != moved || !contents.isFluidEqual(drained)) return null;
-                } else if (cell.fill(copy, contents.copy(), true) != moved) return null;
+                } else {
+                    var addition = contents.copy();
+                    addition.amount = moved;
+                    if (cell.fill(copy, addition, true) != moved) return null;
+                }
                 return ClickPrediction.same(copy, returned) ? new FluidExchange(fluid, moved, input, copy, deposit) : null;
             } catch (RuntimeException | LinkageError incompatible) {
                 return null;

@@ -9,6 +9,7 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -59,8 +60,9 @@ final class FluidContainers {
 
     /** 只有排液才预先准备空容器。供液若来自世界储罐，选定储罐后再按实际灌装量取用空容器。 */
     static void addStartContainers(Minecraft mc, ProductionPlan.PlannedStage stage, boolean consumesUncoveredFluid,
-                                   Map<ItemKey, Integer> deficits) {
+                                   Map<ItemKey, Integer> deficits, JobReservations reservations) {
         if (!stage.recipe.producesFluid() && (!consumesUncoveredFluid || stage.recipe.isMachineRecipe())) return;
+        if (planLargeDrain(mc, stage, 0, deficits, reservations)) return;
         int wantCells = drainCellTarget(stage, 0, false) - returningCells(mc, stage.consumedInputs);
         boolean allowStandardCells = !consumesUncoveredFluid
                 && stage.recipe.producesFluid()
@@ -70,6 +72,59 @@ final class FluidContainers {
         boolean allowBuckets = allowStandardCells && canAnyBucketAcceptStageOutputFluids(stage.recipe);
         addEmptyFluidContainerDeficits(mc, deficits, wantCells,
                 allowStandardCells && acceptsStandardCell(stage.recipe), allowBuckets);
+    }
+
+    /** A carrier cannot simultaneously hold two different outputs. Keep the multi-fluid reserve in that case. */
+    static boolean planLargeDrain(Minecraft mc, ProductionPlan.PlannedStage stage, int collected,
+                                  Map<ItemKey, Integer> deficits, JobReservations reservations) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || !stage.recipe.producesFluid()
+                || "railcraft:coke_oven".equals(stage.recipe.machineId)) return false;
+        ItemKey liquid = stage.recipe.primaryOutput.isFluid() ? stage.recipe.primaryOutput : null;
+        int need = liquid == null ? 0 : stage.expectedOutputCount - collected;
+        for (var extra : stage.recipe.extraOutputs) {
+            if (!extra.item.isFluid()) continue;
+            if (liquid != null) return false;
+            liquid = extra.item;
+            need = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * stage.batches);
+        }
+        if (liquid == null || need <= 0) return false;
+        var request = ItemKeyAdapter.toFluidStack(liquid, need);
+        if (request == null) return false;
+        var pending = new LinkedHashMap<>(reservations.playerReservationsForStage(stage));
+        long carried = 0;
+        for (var item : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            int count = ProductionInventory.availableInStack(item, pending);
+            if (count <= 0) continue;
+            if (FluidCarrierChoice.preferred(item) && FluidGuiHelper.canContainerAcceptFluid(item, request)
+                    && !ItemKeyAdapter.isBulkFluidCarrier(item)) return false;
+            carried += (long) count * TankContainerFill.bulkFillAmount(item, request, need, false);
+            if (carried >= need) return true;
+        }
+        int missing = need - (int) carried;
+        var reserved = reservations.reservedSolidItems();
+        long bestScore = -1;
+        ItemKey best = null;
+        int take = 0;
+        for (var stock : StationRegistry.get().getStorageContentsSnapshot().values()) {
+            for (var entry : stock.entrySet()) {
+                var key = entry.getKey();
+                if (key.isFluid() || key.registryId.contains("#") || entry.getValue() <= 0) continue;
+                int available = entry.getValue() - FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, key);
+                if (available <= 0) continue;
+                var stack = ItemKeyAdapter.toStack(key);
+                int unit = TankContainerFill.bulkFillAmount(stack, request, missing, false);
+                if (unit <= 0 || missing <= 1000 && !FluidCarrierChoice.preferred(stack)) continue;
+                long score = FluidCarrierChoice.score(stack, unit, missing);
+                if (score > bestScore) {
+                    best = key;
+                    bestScore = score;
+                    take = carrierCount(missing, unit, available, stack.getMaxStackSize());
+                }
+            }
+        }
+        if (best == null) return false;
+        deficits.merge(best, take, Math::max);
+        return true;
     }
 
     /** 在进料时会倒空的通用单元可以直接装产物，同一叠只在本工序尚需的量内抵扣。 */
@@ -154,8 +209,9 @@ final class FluidContainers {
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         if (mc != null && mc.thePlayer != null) {
             for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (st == null || st.stackSize <= 0 || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
-                        || !FluidGuiHelper.canContainerAcceptFluid(st, fluid)) continue;
+                if (st == null || st.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(st)
+                        || !FluidGuiHelper.canContainerAcceptFluid(st, fluid)
+                        && TankContainerFill.bulkFillAmount(st, fluid, 1000, false) <= 0) continue;
                 ItemKey key = ItemKeyAdapter.fromStack(st);
                 if (key != null) counts.merge(key, st.stackSize, Integer::sum);
             }
@@ -166,6 +222,16 @@ final class FluidContainers {
             if (key == null || !FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(key), fluid)) continue;
             int stored = countTotalStoredInReadableStorages(key);
             if (stored > 0) counts.merge(key, stored, StageSupplies::add);
+        }
+        if (usableCount(counts, reserved) == 0) {
+            for (var stock : StationRegistry.get().getStorageContentsSnapshot().values()) {
+                for (var entry : stock.entrySet()) {
+                    var key = entry.getKey();
+                    if (key.isFluid() || key.registryId.contains("#")) continue;
+                    if (TankContainerFill.bulkFillAmount(ItemKeyAdapter.toStack(key), fluid, 1000, false) > 0)
+                        counts.merge(key, entry.getValue(), StageSupplies::add);
+                }
+            }
         }
         return usableCount(counts, reserved);
     }
@@ -205,7 +271,15 @@ final class FluidContainers {
     /** 一只空单元只能装一份。按实际可灌装升数合计，扣掉其它工序已预留的实体。 */
     static int carryVolume(Minecraft mc, FluidStack fluid, boolean standaloneTank, int need,
                            Map<ItemKey, Integer> reserved) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        return carried(mc, fluid, standaloneTank, need, reserved).volume();
+    }
+
+    record Carried(int volume, long score) {}
+
+    static Carried carried(Minecraft mc, FluidStack fluid, boolean standaloneTank, int need,
+                           Map<ItemKey, Integer> reserved) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return new Carried(0, -1);
+        long best = -1;
         var pending = reserved == null ? null : new LinkedHashMap<>(reserved);
         long volume = 0;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
@@ -215,9 +289,9 @@ final class FluidContainers {
             if (fill <= 0 && TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE)
                 fill = FluidGuiHelper.simulatedFillMb(st, fluid);
             volume += (long) count * fill;
-            if (volume >= Math.max(1, need)) break;
+            best = Math.max(best, FluidCarrierChoice.score(st, fill, need));
         }
-        return (int) Math.min(Integer.MAX_VALUE, volume);
+        return new Carried((int) Math.min(Integer.MAX_VALUE, volume), best);
     }
 
     /**
@@ -231,9 +305,9 @@ final class FluidContainers {
             BlockPos3 playerFeet,
             BlockPos3 tankPos,
             int tankFluidNeedMb,
-            FluidStack fluid, boolean standaloneTank) {
+            FluidStack fluid, boolean standaloneTank, Carried carried) {
         return prefetchEmpty(chestSnap, rawChestSnap, globalSolidReserve, playerFeet, tankPos, tankFluidNeedMb,
-                fluid, standaloneTank, null);
+                fluid, standaloneTank, null, carried);
     }
 
     /** 原生 ME 流体和流体抽屉都不自带容器。只预取能实际装液的空容器，保留实物预留和可达规则。 */
@@ -261,23 +335,23 @@ final class FluidContainers {
                 if (tanks == null) return UnifiedStorageBridge.ae2FluidExchange(stack, request);
                 for (var tank : tanks.slots()) {
                     if (!key.equals(tank.key()) || tank.amount() <= 0) continue;
-                    var exchange = FunctionalDrawer.exchange(stack, tank.offered());
+                    var exchange = tanks.withdrawal(tank, stack, need);
                     if (exchange != null) return exchange;
                 }
                 return null;
             };
             var pending = playerReserve == null ? null : new LinkedHashMap<>(playerReserve);
-            long carrying = 0;
+            long carrying = 0, score = -1;
             for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 int count = ProductionInventory.availableInStack(stack, pending);
                 if (count <= 0) continue;
                 var exchange = preview.apply(stack);
-                if (exchange != null) carrying += (long) count * exchange.amount();
-                if (carrying >= need) break;
+                if (exchange == null) continue;
+                carrying += (long) count * exchange.amount();
+                score = Math.max(score, FluidCarrierChoice.score(stack, exchange.amount(), need));
             }
-            if (carrying >= need) continue;
-            var prefetch = prefetchEmpty(chestSnap, rawChestSnap, globalReserve, feet, pos, need - (int) carrying,
-                    request, false, preview);
+            var prefetch = prefetchEmpty(chestSnap, rawChestSnap, globalReserve, feet, pos, need,
+                    request, false, preview, new Carried((int) Math.min(need, carrying), score));
             if (prefetch != null) return prefetch;
         }
         return null;
@@ -286,13 +360,13 @@ final class FluidContainers {
     private static StorageFetchAction prefetchEmpty(Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
             Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap, Map<ItemKey, Integer> globalSolidReserve,
             BlockPos3 playerFeet, BlockPos3 tankPos, int tankFluidNeedMb, FluidStack fluid,
-            boolean standaloneTank, Function<ItemStack, UnifiedStorageBridge.FluidExchange> preview) {
+            boolean standaloneTank, Function<ItemStack, UnifiedStorageBridge.FluidExchange> preview, Carried carried) {
         if (chestSnap == null || chestSnap.isEmpty() || tankFluidNeedMb <= 0) return null;
         BlockPos3 bestChest = null;
         ItemKey bestEmptyKey = null;
         int bestTake = 0;
         boolean bestStackable = false;
-        int bestFill = 0;
+        long bestScore = -1;
         double bestDistSq = Double.MAX_VALUE;
 
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> ce : chestSnap.entrySet()) {
@@ -327,8 +401,12 @@ final class FluidContainers {
                 boolean stackable = probe.getMaxStackSize() > 1;
                 int unit = fill > 0 ? fill : FluidGuiHelper.simulatedFillMb(probe, fluid);
                 if (unit <= 0) continue;
-                int want = carrierCount(tankFluidNeedMb, unit, avail, probe.getMaxStackSize());
-                boolean better = bestChest == null || fill > bestFill || (fill == bestFill && ((stackable && !bestStackable)
+                long score = FluidCarrierChoice.score(probe, unit, tankFluidNeedMb);
+                int shortage = tankFluidNeedMb - carried.volume();
+                if (shortage <= 0 && (score <= carried.score()
+                        || !FluidCarrierChoice.preferred(probe) && unit <= 1000)) continue;
+                int want = carrierCount(shortage > 0 ? shortage : tankFluidNeedMb, unit, avail, probe.getMaxStackSize());
+                boolean better = bestChest == null || score > bestScore || (score == bestScore && ((stackable && !bestStackable)
                         || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D)));
                 if (better) {
                     bestChest = cPos;
@@ -336,7 +414,7 @@ final class FluidContainers {
                     bestTake = want;
                     bestStackable = stackable;
                     bestDistSq = distSq;
-                    bestFill = fill;
+                    bestScore = score;
                 }
             }
         }

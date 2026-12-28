@@ -48,12 +48,18 @@ class SchedulerAndRecorderSettingsTest {
 
     @Test
     void defaultsAreHeuristicAndRecorderOffAndPersistAcrossReload() {
+        String prevCarrier = RtsConfig.preferredFluidContainer;
         String prevStrategy = RtsConfig.schedulingStrategy;
         boolean prevRecorder = RtsConfig.productionRecorderEnabled;
         String prevUrl = RtsConfig.orToolsServerUrl;
         try {
             Configuration cfg = new Configuration();
             RtsConfig.readSchedulingAndRecorderConfig(cfg);
+            assertEquals("AUTO", RtsConfig.preferredFluidContainer);
+            assertEquals("AUTO", RtsConfig.normalizeFluidContainer("gregtech:gt.blockmachines@99999"));
+            assertEquals("METAL", RtsConfig.normalizeFluidContainer("metal"));
+            assertEquals(SettingsSectionId.CRAFT, SettingsId.PREFERRED_FLUID_CONTAINER.section);
+            RtsConfig.preferredFluidContainer = "gregtech:gt.blockmachines@120";
             assertEquals(RtsConfig.SCHEDULER_HEURISTIC, RtsConfig.schedulingStrategy, "默认调度策略应保持原版启发式");
             assertFalse(RtsConfig.productionRecorderEnabled, "默认应关闭生产记录器以减少非开发场景磁盘读写");
             assertInstanceOf(HeuristicJobScheduler.class, ProductionJob.createConfiguredScheduler());
@@ -64,8 +70,10 @@ class SchedulerAndRecorderSettingsTest {
             RtsConfig.writeSchedulingAndRecorderConfig(cfg);
 
             RtsConfig.schedulingStrategy = RtsConfig.SCHEDULER_HEURISTIC;
+            RtsConfig.preferredFluidContainer = "AUTO";
             RtsConfig.productionRecorderEnabled = false;
             RtsConfig.readSchedulingAndRecorderConfig(cfg);
+            assertEquals("gregtech:gt.blockmachines@120", RtsConfig.preferredFluidContainer);
             assertEquals(RtsConfig.SCHEDULER_CONSTRAINT, RtsConfig.schedulingStrategy);
             assertTrue(RtsConfig.productionRecorderEnabled);
             assertInstanceOf(ConstraintSpacePlanner.class, ProductionJob.createConfiguredScheduler());
@@ -86,6 +94,7 @@ class SchedulerAndRecorderSettingsTest {
             assertEquals(SettingsSectionId.CRAFT, SettingsId.SCHEDULING_STRATEGY.section);
             assertEquals(SettingsSectionId.CRAFT, SettingsId.PRODUCTION_RECORDER.section);
         } finally {
+            RtsConfig.preferredFluidContainer = prevCarrier;
             RtsConfig.schedulingStrategy = prevStrategy;
             RtsConfig.productionRecorderEnabled = prevRecorder;
             RtsConfig.orToolsServerUrl = prevUrl;

@@ -14,6 +14,7 @@ import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
@@ -64,20 +65,22 @@ final class FunctionalDrawerAction {
     }
 
     static FunctionalDrawerAction fill(Minecraft mc, BlockPos3 pos, TileEntity host, GuiClickDriver clicks,
-                                       FunctionalDrawer.Tanks tanks, ItemKey key, Map<ItemKey, Integer> reserved,
+                                       FunctionalDrawer.Tanks tanks, ItemKey key, int need, Map<ItemKey, Integer> reserved,
                                        Predicate<ItemStack> allowed) {
         FunctionalDrawerAction best = null;
         for (var tank : tanks.slots()) {
             if (!key.equals(tank.key()) || tank.amount() <= 0) continue;
             var pending = new LinkedHashMap<>(reserved);
-            var offered = tank.offered();
             var stacks = ProductionInventory.slots(mc.thePlayer.inventory.mainInventory);
             for (int i = 0; i < stacks.size(); i++) {
                 ItemStack source = stacks.get(i);
                 if (ProductionInventory.availableInStack(source, pending) <= 0 || TaskManager.isReservedProductionHotbarSlot(i))
                     continue;
-                var exchange = FunctionalDrawer.exchange(source, offered);
-                if (exchange != null && allowed.test(exchange.output()) && (best == null || exchange.amount() > best.amount()))
+                var exchange = tanks.withdrawal(tank, source, need);
+                // Right-click offers the entire slot. A smaller preview alone cannot cap the server transfer.
+                if (exchange != null && allowed.test(exchange.output())
+                        && (best == null || FluidCarrierChoice.score(source, exchange.amount(), need)
+                        > FluidCarrierChoice.score(best.expected, best.amount(), need)))
                     best = liquid(mc, pos, host, i, source, clicks, tank, exchange);
             }
         }
@@ -94,7 +97,10 @@ final class FunctionalDrawerAction {
         var slot = current.slots().get(tank.index());
         if (current.creative() || slot.amount() != tank.amount()
                 || !java.util.Objects.equals(slot.key(), tank.key())) return false;
-        return liquid.deposit() ? slot.equals(current.destination(fluid(), amount())) : fluid().equals(slot.key());
+        if (liquid.deposit()) return slot.equals(current.destination(fluid(), amount()));
+        var predicted = current.withdrawal(slot, liquid.input(), amount());
+        return predicted != null && predicted.amount() == amount()
+                && ClickPrediction.same(predicted.output(), liquid.output());
     }
 
     private Predicate<Minecraft> fluidReceipt(Minecraft mc) {

@@ -40,6 +40,7 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -1182,7 +1183,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     ItemKey key = request.getKey();
                     int need = request.getValue();
                     if (need <= 0 || !key.isFluid()) continue;
-                    fluidDrawer = FunctionalDrawerAction.fill(mc, chestPos, tile, clicker, tanks, key, playerReservations,
+                    fluidDrawer = FunctionalDrawerAction.fill(mc, chestPos, tile, clicker, tanks, key, Math.min(need, portions.getOrDefault(key, need)), playerReservations,
                             stack -> fitsPortion(key, stack, need) && canCarry(mc, stack));
                     if (fluidDrawer != null) {
                         drawerClicksDone++;
@@ -2038,7 +2039,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     FluidStack available = tankFs != null ? tankFs : ItemKeyAdapter.toFluidStack(nextFluidKey, 1000);
                     Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(mc, slots, available,
-                            Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)));
+                            Math.min(nextFluidNeed, portions.getOrDefault(nextFluidKey, nextFluidNeed)), surface);
                     if (emptyContainerSlot == null) {
                         if (fetchedAnything && !wrongFluid && (tankFs == null || tankFs.amount > 0)) {
                             // 已经装走一部分，罐里还有货。补齐空单元后必须允许再次选中该储罐。
@@ -2060,6 +2061,8 @@ public final class StorageFetchAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
+                    if (!ItemKeyAdapter.isEmptyFluidContainer(emptyContainerSlot.getStack()))
+                        return unavailable("储罐液面已变化，不能安全续装");
                     // 旧窗口无可点击液面。按实际单件装量灌装，熔融材料的固定单元可能只装 144 L。
                     var fit = FluidGuiHelper.drainFit(slots, emptyContainerSlot, available);
                     int cellsNeeded = exact || ItemKeyAdapter.isBulkFluidCarrier(emptyContainerSlot.getStack())
@@ -2699,39 +2702,36 @@ public final class StorageFetchAction implements IExecutionStep {
         return fallback >= 0 ? fallback : noRoom;
     }
 
-    /** 在已打开容器的玩家槽位中查找可放入 GT 超级缸 0 号输入槽灌装的空流体容器（优先通用流体单元 UFC，FIX-069）。 */
-    private Slot findEmptyFluidContainerGuiSlot(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid, int need) {
-        Slot fallback = null;
-        Slot large = null;
-        int bestFill = 0;
-        int fallbackCount = 0, largeCount = 0;
+    /** 只有能明确向容器排液的液面才允许续装，避免双向槽反向卸液。 */
+    private Slot findEmptyFluidContainerGuiSlot(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid, int need,
+            com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler surface) {
+        Slot best = null;
+        long bestScore = -1;
         var pending = new LinkedHashMap<>(playerReservations);
         for (Slot ps : slots.playerSlots) {
             ItemStack st = ps.getStack();
-            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
             int available = ProductionInventory.availableInStack(st, pending);
-            if (available <= 0) continue;
-            if ((directFetch || !externalInputs.isEmpty())
-                    && (!ItemKeyAdapter.isEmptyFluidContainer(st) || !fitsTankFill(st, fluid, need))) continue;
-            var fit = FluidGuiHelper.drainFit(slots, ps, fluid);
-            if (fit.filled() == null || !canCarry(mc, fit.filled())) continue;
-            if (ItemKeyAdapter.isBulkFluidCarrier(st)) {
-                int fill = TankContainerFill.bulkFillAmount(st, fluid, need, false);
-                if (fill > bestFill) {
-                    large = ps;
-                    largeCount = available;
-                    bestFill = fill;
-                }
-                continue;
+            if (available <= 0 || !ps.canTakeStack(mc.thePlayer)) continue;
+            boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(st);
+            boolean refill = !ItemKeyAdapter.isEmptyFluidContainer(st);
+            if (refill && (!bulk || !FluidGuiHelper.canDrainInto(surface, st))) continue;
+            var fit = FluidGuiHelper.drainFit(slots, ps, fluid, refill);
+            if (fit.room() <= 0 || !canCarry(mc, fit.filled())) continue;
+            if (directFetch || !externalInputs.isEmpty()) {
+                if (fit.unitMb() > need || refill || !bulk && !fitsTankFill(st, fluid, need)) continue;
             }
-            if (TankContainerFill.check(st, fluid, false) == TankContainerFill.UNAVAILABLE) continue;
-            if (fallback == null || ItemKeyAdapter.isPartialFluidContainer(st)) {
-                fallback = ps;
-                fallbackCount = available;
+            if (bulk) {
+                if (!directFetch && !fitsPortion(ItemKey.fluid(fluid.getFluid().getName()), fit.filled(), need)) continue;
+                if (TankContainerFill.bulkFillAmount(st, fluid, need, false) != fit.unitMb()) continue;
+            } else if (TankContainerFill.check(st, fluid, false) == TankContainerFill.UNAVAILABLE) continue;
+            long score = FluidCarrierChoice.score(st, fit.unitMb(), need);
+            if (score > bestScore) {
+                best = ps;
+                bestScore = score;
+                availableEmptyCount = Math.min(available, fit.room());
             }
         }
-        availableEmptyCount = large == null ? fallbackCount : largeCount;
-        return large != null ? large : fallback;
+        return best;
     }
 
     private static int countPlayerSpaceFor(ContainerSlotAdapter slots, ItemStack sample) {

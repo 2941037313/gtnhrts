@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static com.gtnhrts.production.recipe.FluidCarrierChoice.score;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -53,6 +54,60 @@ class FunctionalDrawerTest {
                 else stack.getTagCompound().setInteger("amount", fluid.amount - drained);
             }
             return water(drained);
+        }
+    }
+
+    @Test void portableTankUsesOnlyTheAddedVolumeAndNeverMutatesTheOriginal() {
+        var tank = new Cell() {
+            @Override public int getCapacity(ItemStack stack) { return 4_000_000; }
+            @Override public int fill(ItemStack stack, FluidStack resource, boolean commit) {
+                int before = stack.hasTagCompound() ? getFluid(stack).amount : 0;
+                int added = Math.min(resource.amount, getCapacity(stack) - before);
+                if (commit) super.fill(stack, water(before + added), true);
+                return added;
+            }
+        };
+        var empty = new ItemStack(tank, 1, 120);
+        var partial = empty.copy();
+        tank.fill(partial, water(2_109_000), true);
+        var small = new ItemStack(new Cell());
+        var original = com.gtnhrts.RtsConfig.preferredFluidContainer;
+        try (var adapter = org.mockito.Mockito.mockStatic(com.gtnhrts.production.recipe.ItemKeyAdapter.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.getCachedRegistryId(tank))
+                    .thenReturn("gregtech:gt.blockmachines");
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.getCachedRegistryId(small.getItem()))
+                    .thenReturn("IC2:itemFluidCell");
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.isBulkFluidCarrier(
+                    org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == tank);
+            assertEquals(35_216, com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
+                    empty, water(35_216), 4_608, false));
+            assertEquals(1_152_000, com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
+                    partial, water(1_152_000), 1_152_000, false));
+            var result = partial.copy();
+            tank.fill(result, water(1_152_000), true);
+            var exchange = UnifiedStorageBridge.FluidExchange.verified(partial, result, water(1_152_000), 1_152_000, false);
+            assertEquals(1_152_000, exchange.amount());
+            var full = new FunctionalDrawer.Tank(0, water(1), 1_152_000, 1_152_000, false);
+            var drawers = new FunctionalDrawer.Tanks(List.of(full), false, false);
+            assertEquals(1_152_000, drawers.withdrawal(full, partial, 1_152_000).amount());
+            assertNull(drawers.withdrawal(full, partial, 4_608));
+            assertNull(new FunctionalDrawer.Tanks(List.of(full), false, true).withdrawal(full, partial, 1_152_000));
+            var shortFill = partial.copy();
+            tank.fill(shortFill, water(100_000), true);
+            assertEquals(100_000, exchange.partialResult(shortFill).amount());
+            assertEquals(2_109_000, tank.getFluid(partial).amount);
+            assertFalse(empty.hasTagCompound());
+            for (String setting : List.of("AUTO", "missing:tank@5", "gregtech:gt.blockmachines@120")) {
+                com.gtnhrts.RtsConfig.preferredFluidContainer = setting;
+                assertTrue(score(partial, 1_152_000, 1_152_000) > score(empty, 1_152_000, 1_152_000));
+                assertTrue(score(empty, 35_216, 4_608) > score(small, 1000, 4_608));
+            }
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "UFC";
+            assertTrue(score(small, 1000, 4_608) > score(empty, 35_216, 4_608));
+        } finally {
+            com.gtnhrts.RtsConfig.preferredFluidContainer = original;
         }
     }
 

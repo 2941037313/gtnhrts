@@ -5128,7 +5128,7 @@ public final class ProductionJob {
         Map<ItemKey, Integer> inv = reservations.playerStockForStage(mc, stage);
         var required = requirements(stage, Scope.FETCH);
         var deficits = StageSupplies.deficits(inv, required, stage);
-        FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficits);
+        FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficits, reservations);
         supplies.addStationSupplies(mc, stage, deficits);
         if (stage.recipe.isCraftingRecipe() && !stage.requiredTools.isEmpty()
                 && ProductionInventory.freeSlots(mc) > FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH) {
@@ -5225,17 +5225,17 @@ public final class ProductionJob {
                     if (group != null) tankFluidNeedMb = Math.min(tankFluidNeedMb, group.portion(key));
                     break;
                 }
-                int carrying = tankFluidNeedMb <= 0 ? 0 : FluidContainers.carryVolume(mc, tankFluid,
-                        isStandaloneTank, tankFluidNeedMb, reservations.playerReservationsForStage(primaryStage));
-                if (tankFluidNeedMb > carrying) {
+                if (tankFluidNeedMb > 0) {
+                    var carrying = FluidContainers.carried(mc, tankFluid, isStandaloneTank, tankFluidNeedMb,
+                            reservations.playerReservationsForStage(primaryStage));
                     StorageFetchAction emptyPreFetch = FluidContainers.tryBuildEmptyContainerPreFetchForTank(
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
-                            tankFluidNeedMb - carrying, tankFluid, isStandaloneTank);
+                            tankFluidNeedMb, tankFluid, isStandaloneTank, carrying);
                     if (emptyPreFetch != null) {
                         return emptyPreFetch.forStage(primaryStageIdx);
                     }
                     // 只有一组单元时，先把手上的液体倒进机器，再用腾出来的空单元续取。
-                    if (carrying == 0 && canStreamCarriedWaveNow(mc, inv, primaryStage,
+                    if (carrying.volume() == 0 && canStreamCarriedWaveNow(mc, inv, primaryStage,
                             runningStages.get(primaryStageIdx))) return null;
                 }
             }
@@ -5710,7 +5710,7 @@ public final class ProductionJob {
         missing.forEach((key, count) -> {
             if (!HotItemSafetyHelper.isHotKey(key)) deficitsOut.merge(key, count, Math::max);
         });
-        FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficitsOut);
+        FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficitsOut, reservations);
     }
 
     private void accumulateUpcomingDemandForExistingKeys(Map<ItemKey, Integer> out, Set<ItemKey> existingKeys,

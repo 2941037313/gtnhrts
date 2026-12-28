@@ -56,6 +56,18 @@ public final class RtsConfig {
     /** 默认本机 OR-Tools 求解服务地址（仅限 127.0.0.1）。 */
     public static final String DEFAULT_ORTOOLS_SERVER_URL = "http://127.0.0.1:25576/solve";
     /** 当前启用的生产调度策略（HEURISTIC / CONSTRAINT / ORTOOLS，默认保持原版启发式）。 */
+    public static volatile String preferredFluidContainer = "AUTO";
+
+    public static String normalizeFluidContainer(String value) {
+        if (value == null) return "AUTO";
+        String id = value.trim();
+        return switch (id.toUpperCase(java.util.Locale.ROOT)) {
+            case "UFC", "METAL", "TANK" -> id.toUpperCase(java.util.Locale.ROOT);
+            default -> id.matches("[a-zA-Z0-9_.-]+:[a-zA-Z0-9_./-]+@[0-9]{1,5}")
+                    && Integer.parseInt(id.substring(id.lastIndexOf('@') + 1)) <= 32767 ? id : "AUTO";
+        };
+    }
+
     public static String schedulingStrategy = SCHEDULER_HEURISTIC;
     /** 是否启用生产记录器（默认关闭，减少对非开发用户的磁盘读写）。 */
     public static boolean productionRecorderEnabled = false;
@@ -207,6 +219,8 @@ public final class RtsConfig {
     }
 
     public static void readSchedulingAndRecorderConfig(Configuration cfg) {
+        preferredFluidContainer = normalizeFluidContainer(cfg.getString("preferredFluidContainer", "execution",
+                "AUTO", "AUTO, UFC, METAL, TANK or mod:item@meta. Falls back to a compatible container."));
         schedulingStrategy = normalizeSchedulingStrategy(cfg.getString("schedulingStrategy", "execution",
                 SCHEDULER_HEURISTIC,
                 "Active production scheduling strategy: HEURISTIC (default), CONSTRAINT (pure-Java planner), or ORTOOLS (local solver)."));
@@ -218,6 +232,7 @@ public final class RtsConfig {
     }
 
     public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
+        cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
         cfg.get("execution", "schedulingStrategy", SCHEDULER_HEURISTIC)
                 .set(normalizeSchedulingStrategy(schedulingStrategy));
         cfg.get("execution", "productionRecorderEnabled", false).set(productionRecorderEnabled);

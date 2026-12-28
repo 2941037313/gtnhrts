@@ -16,7 +16,7 @@ final class FluidCellBootstrap {
     static List<Integer> quantities(List<RawStage> stages, List<WorldStation> availableStations,
                                     Map<ItemKey, Integer> initialStock, Map<ItemKey, Integer> available, ItemKey cellKey) {
         if (cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
-        if (suppliedByCarriers(stages, initialStock)) return Collections.emptyList();
+        if (suppliedByCarriers(stages, initialStock) || hasPortableCapacity(stages, available)) return Collections.emptyList();
         // 附近有垃圾桶不能降低备料量。仅在所有副产液都被指定去处时减少预估。
         boolean hasFluidTrash = allByproductsRouted(stages);
         int maxStageCells = maxFluidOutputCells(stages);
@@ -115,6 +115,51 @@ final class FluidCellBootstrap {
                 }
             }
             if (!portable) return false;
+        }
+        return true;
+    }
+
+    /** Allocate each unconsumed portable tank once. Never infer free space from a fluid-only stock key. */
+    static boolean hasPortableCapacity(List<RawStage> stages, Map<ItemKey, Integer> available) {
+        if (available == null || available.isEmpty()) return false;
+        Map<ItemKey, Long> required = new java.util.LinkedHashMap<>();
+        for (var stage : stages) {
+            if (!stage.recipe.isMachineRecipe() && stage.recipe.producesFluid()) return false;
+            stage.consumedInputs.forEach((key, n) -> {
+                if (key.isFluid()) required.merge(key, (long) n, Long::sum);
+            });
+            if (stage.recipe.primaryOutput.isFluid())
+                required.merge(stage.recipe.primaryOutput, (long) stage.expectedOutputCount, Long::sum);
+            for (var extra : stage.recipe.extraOutputs)
+                if (extra.item.isFluid()) required.merge(extra.item, (long) extra.count * stage.batches, Long::sum);
+        }
+        if (required.isEmpty()) return false;
+        var remaining = new java.util.LinkedHashMap<>(available);
+        remaining.entrySet().removeIf(e -> e.getKey().isFluid() || e.getKey().registryId.contains("#")
+                || e.getValue() <= 0 || !ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(e.getKey())));
+        if (remaining.isEmpty()) return false;
+        for (var demand : required.entrySet()) {
+            long need = demand.getValue();
+            int amount = (int) Math.min(need, Integer.MAX_VALUE);
+            net.minecraftforge.fluids.FluidStack fluid;
+            try {
+                fluid = ItemKeyAdapter.toFluidStack(demand.getKey(), amount);
+            } catch (LinkageError | RuntimeException unavailable) {
+                return false;
+            }
+            if (fluid == null || amount <= 0) return false;
+            for (var entry : remaining.entrySet()) {
+                var key = entry.getKey();
+                if (entry.getValue() <= 0) continue;
+                var stack = ItemKeyAdapter.toStack(key);
+                int unit = com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(stack, fluid, amount, false);
+                if (unit <= 0) continue;
+                int used = (int) Math.min(entry.getValue(), 1 + (need - 1) / unit);
+                entry.setValue(entry.getValue() - used);
+                need -= (long) used * unit;
+                if (need <= 0) break;
+            }
+            if (need > 0) return false;
         }
         return true;
     }

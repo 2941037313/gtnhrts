@@ -13,6 +13,7 @@ import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -87,9 +88,8 @@ final class Ae2FluidTransfer {
             if (candidate == null || !candidate.fluid().equals(fluid) || !permitted.test(candidate.output())) continue;
             Slot empty = landing(slots, slot, candidate);
             if (empty == null) continue;
-            if (best == null || candidate.amount() > best.amount()
-                    || candidate.amount() == best.amount() && ItemKeyAdapter.isPartialFluidContainer(best.input())
-                    && !ItemKeyAdapter.isPartialFluidContainer(candidate.input())) {
+            if (best == null || FluidCarrierChoice.score(stack, candidate.amount(), amount)
+                    > FluidCarrierChoice.score(best.input(), best.amount(), amount)) {
                 source = slot;
                 dest = empty;
                 best = candidate;

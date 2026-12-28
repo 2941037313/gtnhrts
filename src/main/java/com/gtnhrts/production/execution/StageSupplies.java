@@ -198,8 +198,11 @@ final class StageSupplies {
             boolean allowBuckets = allowStandardCells
                     && !FluidContainers.stageConsumesFluid(run.stage)
                     && FluidContainers.canAnyBucketAcceptStageOutputFluids(run.stage.recipe);
-            FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
-                    allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets);
+            if (needsResidualReclaimCell || !FluidContainers.planLargeDrain(mc, run.stage, run.collectedOutput,
+                    deficits, reservations)) {
+                FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
+                        allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets);
+            }
         }
         // 不以熄火推断缺燃料，正常烧完也会熄火。开窗确认后只给本炉尚未烧完的原料备燃料。
         if (run.assignedStation != null && run.assignedStation.type == StationType.VANILLA_FURNACE

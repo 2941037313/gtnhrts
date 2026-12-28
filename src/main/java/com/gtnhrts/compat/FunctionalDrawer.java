@@ -267,6 +267,14 @@ public final class FunctionalDrawer {
     }
 
     public record Tanks(List<Tank> slots, boolean creative, boolean voidOverflow) {
+        /** The drawer tries insertion before extraction. Only a full, non-voiding slot can safely top up. */
+        public UnifiedStorageBridge.FluidExchange withdrawal(Tank tank, ItemStack source, int need) {
+            if (creative || tank == null || need <= 0) return null;
+            var result = exchange(source, tank.offered(),
+                    !voidOverflow && tank.capacity > 0 && tank.amount == tank.capacity);
+            return result != null && !result.deposit() && result.amount() <= need ? result : null;
+        }
+
         public Tank destination(ItemKey fluid, int amount) {
             if (creative || voidOverflow || fluid == null || !fluid.isFluid() || amount <= 0) return null;
             Tank unused = null;
@@ -313,6 +321,10 @@ public final class FunctionalDrawer {
 
     /** A fluid drawer offers the entire slot, not an arbitrary requested volume. Never simulate on a live stack. */
     public static UnifiedStorageBridge.FluidExchange exchange(ItemStack source, FluidStack offered) {
+        return exchange(source, offered, false);
+    }
+
+    private static UnifiedStorageBridge.FluidExchange exchange(ItemStack source, FluidStack offered, boolean refill) {
         if (source == null || source.stackSize <= 0 || source.getItem() == null) return null;
         try {
             ItemStack input = source.copy();
@@ -322,7 +334,8 @@ public final class FunctionalDrawer {
             FluidStack contained = ItemKeyAdapter.getContainedFluid(input.copy());
             var fluid = deposit ? contained : offered;
             if (fluid == null || fluid.amount <= 0 || fluid.getFluid() == null || fluid.tag != null
-                    || !deposit && contained != null) return null;
+                    || !deposit && contained != null && (!refill || !contained.isFluidEqual(fluid)
+                    || !ItemKeyAdapter.isBulkFluidCarrier(input))) return null;
             ItemStack result = input.copy();
             int amount;
             if (input.getItem() instanceof IFluidContainerItem container) {

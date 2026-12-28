@@ -30,7 +30,8 @@ final class Ae2FluidContainers {
         FluidStack contained = ItemKeyAdapter.getContainedFluid(input.copy());
         FluidStack fluid = deposit ? contained : request;
         if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0 || fluid.tag != null
-                || !deposit && contained != null) return null;
+                || !deposit && contained != null && (!contained.isFluidEqual(request)
+                || !ItemKeyAdapter.isBulkFluidCarrier(input))) return null;
         IAEFluidStack stack = deposit ? type.getStackFromContainerItem(input.copy()) : AEFluidStack.create(fluid.copy());
         if (stack == null || stack.getStackSize() != fluid.amount || !fluid.isFluidEqual(stack.getFluidStack())) return null;
         var result = deposit ? type.drainStackFromContainer(input.copy(), stack) : type.fillContainer(input.copy(), stack);

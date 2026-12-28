@@ -16,6 +16,7 @@ import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.value.sync.SyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import cpw.mods.fml.relauncher.Side;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -300,7 +301,7 @@ public final class FluidGuiHelper {
         return drainFit(slots, source, fluid, false);
     }
 
-    private static DrainFit drainFit(ContainerSlotAdapter slots, Slot source, FluidStack fluid, boolean topUp) {
+    public static DrainFit drainFit(ContainerSlotAdapter slots, Slot source, FluidStack fluid, boolean topUp) {
         if (slots == null || source == null || fluid == null || fluid.getFluid() == null || fluid.amount <= 0) {
             return DrainFit.NONE;
         }
@@ -908,6 +909,7 @@ public final class FluidGuiHelper {
 
         boolean topUp = permitsTopUp(source);
         DrainFit refill = null;
+        DrainFit preferred = null;
         DrainFit bulkFit = null;
         DrainFit partial = null;
         DrainFit stackableFixed = null;
@@ -933,10 +935,16 @@ public final class FluidGuiHelper {
             if (fit.room() == 0 || fit.unitMb() > quotaMb) continue;
             if (canCarry != null && !canCarry.test(fit.filled())) continue;
             if (maxUsable < fit.room()) fit = new DrainFit(s, fit.filled(), fit.unitMb(), maxUsable);
-            if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
+            if (FluidCarrierChoice.preferred(st) && (preferred == null
+                    || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
+                    > FluidCarrierChoice.score(preferred.source().getStack(), preferred.unitMb(), targetFluid.amount)))
+                preferred = fit;
+            if (bulk) {
+                if (bulkFit == null || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
+                        > FluidCarrierChoice.score(bulkFit.source().getStack(), bulkFit.unitMb(), targetFluid.amount))
+                    bulkFit = fit;
+            } else if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 if (refill == null || fit.unitMb() < refill.unitMb()) refill = fit;
-            } else if (bulk) {
-                if (bulkFit == null || fit.unitMb() > bulkFit.unitMb()) bulkFit = fit;
             } else if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = fit;
             } else if (st.getMaxStackSize() >= 64) {
@@ -947,6 +955,10 @@ public final class FluidGuiHelper {
                 if (bucketExact1000 == null) bucketExact1000 = fit;
             }
         }
+        if (preferred != null) return preferred;
+        if (bulkFit != null && (bulkFit.unitMb() >= targetFluid.amount
+                && !ItemKeyAdapter.isEmptyFluidContainer(bulkFit.source().getStack())
+                || targetFluid.amount > 1000 && bulkFit.unitMb() > 1000)) return bulkFit;
         return selectDrainFit(targetFluid.amount, oven, preferBulk, refill, bulkFit, partial,
                 stackableFixed, bucketExact1000);
     }
