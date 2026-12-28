@@ -131,6 +131,13 @@ public final class ProductionDriverImpl implements ProductionDriver {
         for (int i = 0; i < run.stages.size(); i++) {
             StageRun stage = run.stages.get(i); if (stage.state() != StageState.READY) continue;
             PlanStage spec = run.plan.stages().get(i);
+            boolean sharedPort = spec.flags().contains(StageFlag.SHARED_PORT);
+            BatchAllocator.Allocation allocation = new BatchAllocator().allocate(spec, 1, Math.max(1, spec.batches()),
+                    MachineRunCoordinator.MAX_CONCURRENT, sharedPort);
+            if (!allocation.code().isEmpty()) { attention(run, allocation.code(), "batch_capacity_rejected", true); return; }
+            if (sharedPort && !busy.isEmpty()) {
+                waited = true; wiring.evidence.emit(orderId, spec.stageId(), "RTS-EXEC-007", "shared_port_single_feed_serialized"); continue;
+            }
             if (run.waitingSince < 0L) run.waitingSince = tick;
             DispatchDecision dispatch = wiring.machines.dispatch(stage, Collections.unmodifiableSet(busy), Map.of(), tick);
             MachineRunCoordinator.Decision decision = machineDecision.consider(stage, dispatch, busy.size(), run.waitingSince, tick);
