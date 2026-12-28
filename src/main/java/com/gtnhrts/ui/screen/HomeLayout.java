@@ -16,7 +16,7 @@ record HomeLayout(CommanderBounds recovery, CommanderBounds queue, CommanderBoun
         var recovery = body.top(interrupted ? 32 : 0);
         if (interrupted) body = body.below(36);
         int width = body.w() - GAP;
-        int left = Math.max(Math.min(240, width / 2), Math.min(460, width * 42 / 100));
+        int left = width * 7 / 10;
         return new HomeLayout(recovery, body.left(left), body.after(left + GAP));
     }
 

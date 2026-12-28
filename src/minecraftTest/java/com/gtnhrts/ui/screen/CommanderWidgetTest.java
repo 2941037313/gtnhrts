@@ -426,7 +426,12 @@ class CommanderWidgetTest {
                                 .findFirst().orElseThrow();
                         var grid = widgets.stream().filter(VirtualGrid.class::isInstance).findFirst().orElseThrow();
                         assertTrue(recent.getArea().x > box.x + box.width);
-                        assertEquals(4, recent.getChildren().get(0).getChildren().size());
+                        assertTrue(recent.getChildren().size() > 1, "Recent items wrap within the 30% column");
+                        assertEquals(4, recent.getChildren().stream().mapToInt(line -> line.getChildren().size()).sum());
+                        for (var line : recent.getChildren()) {
+                            var last = line.getChildren().get(line.getChildren().size() - 1).getArea();
+                            assertTrue(last.x + last.width <= recent.getArea().x + recent.getArea().width);
+                        }
                         assertTrue(grid.getArea().x > box.x + box.width);
                         assertTrue(grid.getArea().y > recent.getArea().y + recent.getArea().height);
                         if (step == 2) {
@@ -439,8 +444,12 @@ class CommanderWidgetTest {
                             Mockito.verify(host).orderPattern(SavedPattern.all().get(0));
                         }
                     }
-                    if (step < 2) click(screen, window.x() + layout.tabs().x() + (step == 0 ? 180 : 50),
-                            window.y() + layout.tabs().cy());
+                    if (step < 2) {
+                        var tabs = widgets.stream().filter(w -> w.getArea().height == HomeLayout.TABS
+                                && w.getChildren().size() == 2).findFirst().orElseThrow();
+                        var tab = tabs.getChildren().get(1 - step).getArea();
+                        click(screen, tab.x + tab.width / 2, tab.y + tab.height / 2);
+                    }
                 } finally { close(screen); }
             }
         }

@@ -18,8 +18,8 @@ class HomeLayoutTest {
             var layout = HomeLayout.fit(body, false);
             assertEquals(body.x(), layout.queue().x());
             assertEquals(body.h(), layout.queue().h());
-            assertTrue(layout.queue().w() >= 240);
-            assertTrue(layout.queue().w() < layout.side().w());
+            assertEquals((width - 6) * 0.70, layout.queue().w(), 0.99);
+            assertEquals((width - 6) * 0.30, layout.side().w(), 0.99);
             assertEquals(6, layout.side().x() - layout.queue().right());
             assertEquals(body.right(), layout.side().right());
             assertEquals(body.bottom(), layout.side().bottom());
@@ -33,6 +33,20 @@ class HomeLayoutTest {
             assertEquals(6, cards.shortcuts().y() - cards.recent().bottom());
             assertEquals(HomeLayout.FRAME + 3 * HomeLayout.quickPitch(), cards.shortcuts().h());
         }
+    }
+
+    @Test
+    void fullscreenQueueUsesSeventyPercentWithAndWithoutNei() {
+        // At 1920 × 1080 the expanded Chinese navigation and right margin use 104 logical pixels.
+        var withNei = HomeLayout.fit(new CommanderBounds(96, 46, 742, 564), false);
+        var withoutNei = HomeLayout.fit(new CommanderBounds(96, 46, 1076, 564), false);
+        assertEquals(515, withNei.queue().w());
+        assertEquals(221, withNei.side().w());
+        assertEquals(749, withoutNei.queue().w());
+        assertEquals(321, withoutNei.side().w());
+        int pitch = UiDensity.COMFORTABLE.slot + 2;
+        assertEquals(5, VirtualGrid.columns(withNei.side().inset(HomeLayout.PAD), pitch));
+        assertEquals(8, VirtualGrid.columns(withoutNei.side().inset(HomeLayout.PAD), pitch));
     }
 
     @Test
