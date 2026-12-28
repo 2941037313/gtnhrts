@@ -1,0 +1,149 @@
+package com.gtnhrts.rts.automation.production.driver;
+
+import static org.junit.jupiter.api.Assertions.*;
+import com.gtnhrts.rts.api.data.ScopeId;
+import com.gtnhrts.rts.api.machine.PortTopology;
+import com.gtnhrts.rts.api.plan.*;
+import com.gtnhrts.rts.api.recipe.RecipeId;
+import com.gtnhrts.rts.api.recipe.RecipeCatalog;
+import com.gtnhrts.rts.api.resource.*;
+import com.gtnhrts.rts.api.world.Confidence;
+import com.gtnhrts.rts.api.world.Observation;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+
+final class DriverFixture {
+    static final ItemKey STONE = ItemKey.of("minecraft:stone", 0, "");
+    final ScopeId scope = ScopeId.solo("solo");
+    final PlanStage stage = new PlanStage(0, "stage-0", new RecipeId("minecraft:stone"), 1, Map.of(STONE, 2),
+            Map.of(STONE, 5), Map.of(), List.of(), 0, Optional.empty(), Set.of(), Set.of());
+    final PlanPolicy policy = new PlanPolicy(PlanMode.AUTO, Map.of(), false, false, false, List.of(CostTerm.MATERIAL, CostTerm.RECIPE_ID), "v1");
+    final PlanRequest request;
+    int planSeq; final List<String> calls = new ArrayList<>(); final List<String> evidence = new ArrayList<>();
+    PlanStatus previewStatus = PlanStatus.READY, submitStatus = PlanStatus.READY;
+    boolean combineSubmitSameId;
+    long clock = 1L;
+    final class Plans implements PlanService {
+        public Plan preview(PlanRequest req) { calls.add("preview"); int n = ++planSeq; return plan(new PlanId("preview-" + n), n, previewStatus, stage); }
+        public Plan submit(PlanRequest latest, PlanId previewId) { calls.add("submit"); int n = combineSubmitSameId ? planSeq : planSeq + 1L > Integer.MAX_VALUE ? planSeq : planSeq; return plan(new PlanId("submit-" + n + "-" + latest.requestId().value()), n, submitStatus, stage); }
+        public PlanStatus status(PlanId id) { return submitStatus; }
+        public void cancel(PlanId id) { calls.add("cancel"); }
+        private Plan plan(PlanId id, long gen, PlanStatus status, PlanStage s) {
+            List<PlanStage> stages = status == PlanStatus.READY ? List.of(s) : List.of();
+            return new Plan(id, gen, gen + 1, status, new Goal(STONE, 5), "input", "policy", "hash-" + gen, null, stages, List.of(), Map.of(), List.of(), List.of(), 0, 0);
+        }
+    }
+    final Plans plans = new Plans();
+    boolean dispatchWait, advanceFails, collectUnconfirmed;
+    final List<MachineRun> seen = new ArrayList<>();
+    final class Machines implements DriverMachinePort {
+        public DispatchDecision dispatch(StageRun st, Set<String> busy, Map<String, Integer> stock, long tick) {
+            calls.add("dispatch");
+            return dispatchWait ? new DispatchDecision(Optional.empty(), true, "RTS-EXEC-005")
+                    : new DispatchDecision(Optional.of("station-a"), false, "");
+        }
+        public MachineRun advance(MachineRun run, long tick) {
+            calls.add("advance:" + run.phase()); seen.add(run); if (advanceFails) return null;
+            MachinePhase next = switch (run.phase()) {
+                case PREPARE -> MachinePhase.LOAD; case LOAD -> MachinePhase.CONFIGURE; case CONFIGURE -> MachinePhase.START;
+                case START -> MachinePhase.WAIT; case WAIT -> MachinePhase.COLLECT; case COLLECT -> MachinePhase.DRAIN;
+                case DRAIN -> MachinePhase.RELEASE; case RELEASE -> MachinePhase.DONE; case DONE, FAILED -> run.phase();
+            };
+            return new MachineRun(run.runId(), run.stationId(), run.recipeRef(), run.batches(), next, run.claims(), run.outputOwner(),
+                    run.expectedOutputs(), run.receivedOutputs(), run.receivedExtras(), run.startedTick());
+        }
+        public CollectionResult collect(MachineRun run, OutputPolicy policy) {
+            calls.add("collect");
+            Receipt receipt = new Receipt("collect-" + run.runId(), ReceiptKind.COLLECT, STONE.canonical(), 5, 5,
+                    collectUnconfirmed ? ReceiptStatus.UNCONFIRMED : ReceiptStatus.CONFIRMED, run.runId(), clock, "{}");
+            return new CollectionResult(true, List.of(receipt), "");
+        }
+    }
+    final Machines machines = new Machines();
+    final DriverPersistence.InMemory persistence = new DriverPersistence.InMemory();
+    final List<String> lifecycleCalls = new ArrayList<>();
+    boolean rejectLifecycle;
+    final DriverWiring.LifecycleBridge lifecycle = new DriverWiring.LifecycleBridge() {
+        public boolean opened(ScopeId s, String e, String o) { lifecycleCalls.add("opened:" + o); return !rejectLifecycle; }
+        public boolean executing(ScopeId s, String e, String o) { lifecycleCalls.add("executing:" + o); return !rejectLifecycle; }
+        public boolean progress(ScopeId s, String e, String o, int p) { lifecycleCalls.add("progress:" + p); return !rejectLifecycle; }
+        public boolean completed(ScopeId s, String e, String o, int p) { lifecycleCalls.add("completed:" + p); return !rejectLifecycle; }
+        public boolean waitingManual(ScopeId s, String e, String o, String r) { lifecycleCalls.add("waiting:" + r); return !rejectLifecycle; }
+        public boolean failed(ScopeId s, String e, String o, String r) { lifecycleCalls.add("failed:" + r); return !rejectLifecycle; }
+        public boolean cancelled(ScopeId s, String e, String o, boolean p) { lifecycleCalls.add("cancelled:" + p); return !rejectLifecycle; }
+    };
+    final DriverWiring wiring;
+    final ProductionDriverImpl driver;
+    DriverFixture() {
+        Observation obs = new Observation(0L, 1L, "driver-test", Confidence.OBSERVED);
+        PortTopology topology = new PortTopology("topology-1", 1L, List.of(), Map.of(), List.of(), obs);
+        request = new PlanRequest(new PlanId("request-1"), 0L, 1L, new Goal(STONE, 5), Map.of(), obs,
+                new RecipeCatalog("catalog-1", 1L, List.of(), List.of()), List.of(), topology, policy, PlanBudget.standard());
+        wiring = new DriverWiring(plans, machines, persistence, (orderId, stageId, code, reason) -> evidence.add(code + ":" + reason),
+                (id, tick) -> Optional.of(order(id, OrderState.PLANNING)), (order, tick) -> Optional.of(request), lifecycle, () -> clock);
+        driver = new ProductionDriverImpl(wiring);
+    }
+    ProductionOrder order(String id, OrderState state) {
+        return new ProductionOrder(id, "task-1", "entry-1", scope, STONE.canonical(), 5, 0, state, 0, "baseline-" + id, 0L);
+    }
+    ProductionOrder persisted(String id) { return persistence.load(id).orElseThrow().order(); }
+    void tick(String id) { driver.tick(id); }
+    void driveToComplete(String id) {
+        for (int i = 0; i < 20; i++) {
+            clock++; tick(id);
+            Optional<DriverPersistence.Record> current = persistence.load(id);
+            if (current.isPresent() && (current.get().order().state() == OrderState.COMPLETED || current.get().order().state() == OrderState.NEEDS_ATTENTION)) break;
+        }
+    }
+}
+
+final class MachineDriverContractTest {
+    @Test void planThenStagesAndMachineRunDriveToConfirmedCompletionThroughCallbacks() {
+        DriverFixture f = new DriverFixture(); String id = "order-happy";
+        f.driveToComplete(id); DriverPersistence.Record rec = f.persistence.load(id).orElseThrow();
+        assertEquals(OrderState.COMPLETED, rec.order().state()); assertEquals(5, rec.order().confirmedProduced()); assertEquals(1, rec.receipts().size());
+        assertEquals(ReceiptStatus.CONFIRMED, rec.receipts().get(0).status());
+        assertEquals(1, f.calls.stream().filter("preview"::equals).count()); assertEquals(1, f.calls.stream().filter("submit"::equals).count());
+        assertEquals(1, f.calls.stream().filter("dispatch"::equals).count()); assertEquals(8, f.calls.stream().filter(s -> s.startsWith("advance:")).count());
+        assertEquals(1, f.calls.stream().filter("collect"::equals).count());
+        assertTrue(f.lifecycleCalls.contains("opened:" + id)); assertTrue(f.lifecycleCalls.contains("executing:" + id));
+        assertTrue(f.lifecycleCalls.contains("progress:5")); assertTrue(f.lifecycleCalls.contains("completed:5"));
+        f.tick(id); f.driver.pause(id); assertEquals(OrderState.COMPLETED, f.persisted(id).state(), "terminal tick/pause never revives or replays");
+        assertEquals(1, f.calls.stream().filter("collect"::equals).count());
+        // Persisted record holds intent/progress/receipt refs only, never Plan/stage/station.
+        for (var component : DriverPersistence.Record.class.getRecordComponents())
+            assertFalse(component.getType().getName().contains("Plan"), component.getName());
+        for (var component : DriverPersistence.Record.class.getRecordComponents())
+            assertFalse(component.getType().getName().contains("Stage"), component.getName());
+    }
+    @Test void budgetExhaustedPreviewCallsNoSubmitNoMachineAndNoShortageExecution() {
+        DriverFixture f = new DriverFixture(); f.previewStatus = PlanStatus.BUDGET_EXHAUSTED; String id = "order-budget";
+        f.tick(id);
+        assertEquals(OrderState.WAITING, f.persisted(id).state());
+        assertEquals(1, f.calls.stream().filter("preview"::equals).count()); assertEquals(0, f.calls.stream().filter("submit"::equals).count()); assertEquals(0, f.seen.size());
+        assertTrue(f.lifecycleCalls.stream().anyMatch(s -> s.startsWith("waiting:RTS-EXEC-016")));
+        assertFalse(f.lifecycleCalls.stream().anyMatch(s -> s.startsWith("executing")));
+        f.tick(id); assertEquals(2, f.calls.stream().filter("preview"::equals).count()); assertTrue(f.seen.isEmpty(), "non-ready plan never dispatches old/partial stages");
+    }
+    @Test void dispatchWaitAndMachineAdvanceFailureNeverMarkSuccessOrReplay() {
+        DriverFixture f = new DriverFixture(); f.dispatchWait = true; String id = "order-wait";
+        for (int i = 0; i < 6; i++) f.tick(id);
+        assertEquals(OrderState.WAITING, f.persisted(id).state()); assertEquals(0, f.persisted(id).confirmedProduced());
+        assertTrue(f.calls.stream().filter("dispatch"::equals).count() >= 3); assertTrue(f.calls.stream().noneMatch(s -> s.startsWith("advance:") || s.equals("collect")));
+        assertTrue(f.evidence.stream().anyMatch(s -> s.startsWith("RTS-EXEC-005")));
+        DriverFixture bad = new DriverFixture(); bad.advanceFails = true; String bid = "order-bad";
+        for (int i = 0; i < 4; i++) bad.tick(bid);
+        assertEquals(OrderState.NEEDS_ATTENTION, bad.persisted(bid).state()); assertEquals(0, bad.persisted(bid).confirmedProduced());
+        int calls = bad.calls.size(); bad.tick(bid); assertEquals(calls, bad.calls.size(), "attention state retries nothing");
+        assertFalse(bad.lifecycleCalls.stream().anyMatch(s -> s.startsWith("completed")));
+    }
+    @Test void unconfirmedCollectionIsEvidenceOnlyNeverCountsOrReleaseOrReplays() {
+        DriverFixture f = new DriverFixture(); f.collectUnconfirmed = true; String id = "order-unconfirmed";
+        f.driveToComplete(id);
+        assertEquals(OrderState.NEEDS_ATTENTION, f.persisted(id).state()); assertEquals(0, f.persisted(id).confirmedProduced());
+        assertTrue(f.evidence.stream().anyMatch(s -> s.startsWith("RTS-RES-012")));
+        assertTrue(f.lifecycleCalls.stream().noneMatch(s -> s.startsWith("completed")));
+        assertEquals(0, f.lifecycleCalls.stream().filter(s -> s.startsWith("progress")).count());
+        assertEquals(1, f.calls.stream().filter("collect"::equals).count()); int calls = f.calls.size(); f.tick(id); assertEquals(calls, f.calls.size());
+    }
+}

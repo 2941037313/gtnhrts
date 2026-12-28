@@ -1,0 +1,10 @@
+rts.automation.production.driver.state.planning=Planning production order
+rts.automation.production.driver.state.running=Production order is running
+rts.automation.production.driver.state.waiting=Production order is waiting
+rts.automation.production.driver.state.paused=Production order is paused
+rts.automation.production.driver.state.needsAttention=Production order needs attention
+rts.automation.production.driver.state.recovering=Production order is recovering
+rts.automation.production.driver.state.completed=Production order completed
+rts.automation.production.driver.state.failed=Production order failed
+rts.automation.production.driver.state.cancelled=Production order cancelled
+rts.automation.production.driver.evidence.wait=Production machine dispatch is waiting
