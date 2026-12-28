@@ -95,7 +95,7 @@ val r2MixinConfigs = fileTree("src/main/resources") {
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
     from(r2ModuleOutputs)
     manifest {
-        val existing = listOf("mixins.gtnhrts.rts.json")
+        val existing = emptyList<String>()
         attributes["MixinConfigs"] = (existing + r2MixinConfigs).distinct().joinToString(",")
     }
 }
