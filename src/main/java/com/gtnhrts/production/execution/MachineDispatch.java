@@ -1,8 +1,9 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -296,10 +297,13 @@ final class MachineDispatch {
             if (isOccupied(stAll.pos)) {
                 // 其他订单仍在用这台机器时保留等待语义，不把它报成工作站消失。
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
+                ProductionRecorder.observe(r -> r.choice(s.stageIndex, "OCCUPIED", ProductionSnapshot.pos(stAll.pos)));
                 continue;
             }
             if (portConflict(stAll, busyPorts, liveWorld, s.recipe)) waitingPorts.add(stAll.pos);
             if (waitingPorts.contains(stAll.pos) || externallyBusy(stAll, liveWorld)) {
+                ProductionRecorder.observe(r -> r.choice(s.stageIndex,
+                        waitingPorts.contains(stAll.pos) ? "PORT_CONFLICT" : "EXTERNAL_BUSY", ProductionSnapshot.pos(stAll.pos)));
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
                 continue;
             }
@@ -363,6 +367,7 @@ final class MachineDispatch {
                     - cand.tier * 5.0
                     + dist
                     + downstreamTieBreak;
+            ProductionRecorder.observe(r -> r.station(s.stageIndex, cand, score));
             if (score < bestScore) {
                 bestScore = score;
                 best = cand;

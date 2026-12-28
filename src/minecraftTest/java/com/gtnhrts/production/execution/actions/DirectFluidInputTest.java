@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 
@@ -606,6 +606,9 @@ class DirectFluidInputTest {
             assertEquals(9_216, added);
             var drain = first.collectAfterTopUp(mc, window, tank, tile, added);
             assertNotNull(drain);
+            assertEquals("FLUID_IN", pour.transferKind());
+            assertEquals("REMAINDER_TOP_UP", first.transferKind());
+            assertEquals("REMAINDER_RETURN", drain.transferKind());
             assertTrue(MachineTransfer.leftByUs(tile, window, tank));
             assertTrue(FluidGuiHelper.canDrainInto(tank, carrier));
             assertEquals(35_216, bulk.getFluid(carrier).amount);

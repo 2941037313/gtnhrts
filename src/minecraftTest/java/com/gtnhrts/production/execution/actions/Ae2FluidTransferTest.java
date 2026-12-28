@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 import static com.gtnhrts.production.execution.actions.Ae2FluidTransfer.confirmed;
-import static com.gtnhrts.production.execution.gui.ClickPrediction.same;
+import static com.gtnhrts.interaction.click.ClickPrediction.same;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Ae2FluidTransferTest {

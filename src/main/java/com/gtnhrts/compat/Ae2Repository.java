@@ -17,7 +17,7 @@ import appeng.util.item.ItemList;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
 import com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;

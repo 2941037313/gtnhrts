@@ -5,7 +5,7 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.nei.NeiBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.production.recipe.*;

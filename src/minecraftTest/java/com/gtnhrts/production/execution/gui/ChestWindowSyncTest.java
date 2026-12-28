@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;

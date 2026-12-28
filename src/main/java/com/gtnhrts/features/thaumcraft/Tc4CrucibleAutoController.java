@@ -10,7 +10,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.DirectFetchAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;

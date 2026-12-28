@@ -4,12 +4,12 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -473,6 +473,12 @@ final class MachineTransfer {
             } catch (RuntimeException | LinkageError unsupported) {
                 return null;
             }
+        }
+
+        String transferKind() {
+            if (topUp != null) return "REMAINDER_TOP_UP";
+            if (reclaimingRemainder) return "REMAINDER_RETURN";
+            return input == null ? "FLUID_OUT" : "FLUID_IN";
         }
 
         /** 补满是回收的中间动作，不能重复记成生产投料。换窗或归还光标后仍保留实际液位。 */

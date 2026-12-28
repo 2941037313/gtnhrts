@@ -2,7 +2,7 @@ package com.gtnhrts.mixin.late.ae2;
 
 import appeng.client.gui.implementations.GuiMEMonitorable;
 import com.gtnhrts.compat.UnifiedStorageBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;

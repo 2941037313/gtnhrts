@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.client.Minecraft;

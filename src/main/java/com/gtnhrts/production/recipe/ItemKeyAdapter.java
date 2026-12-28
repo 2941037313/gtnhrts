@@ -381,10 +381,12 @@ public final class ItemKeyAdapter {
     }
 
     private static FluidStack registeredFluid(ItemStack stack) {
-        FluidStack regFs = FluidContainerRegistry.getFluidForFilledItem(stack);
-        if (regFs != null && regFs.getFluid() != null && regFs.amount > 0) {
-            return regFs;
-        }
+        try {
+            FluidStack regFs = FluidContainerRegistry.getFluidForFilledItem(stack);
+            if (regFs != null && regFs.getFluid() != null && regFs.amount > 0) {
+                return regFs;
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
         if (GtMachineInspector.isGregTechLoaded()) {
             try {
                 FluidStack gtFs = GTUtility.getFluidForFilledItem(stack, true);
@@ -733,7 +735,11 @@ public final class ItemKeyAdapter {
                 }
             } catch (Throwable ignored) {}
         }
-        return FluidContainerRegistry.isEmptyContainer(stack);
+        try {
+            return FluidContainerRegistry.isEmptyContainer(stack);
+        } catch (LinkageError | RuntimeException ignored) {
+            return false;
+        }
     }
 
     /**

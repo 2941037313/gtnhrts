@@ -1,10 +1,11 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.production.execution.ProductionInventory;
 
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.CutCornersFurnaceTiming;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionJob;
@@ -24,15 +25,15 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.DrainResupply;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GtCircuitHelper;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
-import com.gtnhrts.production.execution.gui.IntegratedMachineSync;
+import com.gtnhrts.interaction.click.GtCircuitHelper;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.window.IntegratedMachineSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -3225,7 +3226,22 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             default -> { }
         }
         solid = null;
+        ProductionRecorder.observe(r -> r.machineTransfer(run, move.kind.name(), ItemKeyAdapter.fromStack(move.sample), amount));
         com.gtnhrts.FailureLog.event("机器已核对 @" + station.pos + " " + move + " count=" + amount);
+    }
+
+    /**
+     * 当本次批次全部点击均已收到服务端 {@code S32(accepted=true)} 确认、仅因随后窗口被意外关闭导致
+     * {@link ClickReceipts#poll} 报窗口变化时，标记该笔在途固体转移已获服务端接受，交由既有重开对账逻辑
+     * （{@link #reconcileReopened}）重新打开原机器做两端守恒核验并自动续跑。
+     */
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (solid == null || !solid.attempted || clicker.hasQueuedOps()) return false;
+        if (localRefresh != null || refreshedCursor != null || oldOutputs.hasPendingTransfer()) return false;
+        solid.accepted();
+        return true;
     }
 
     // 只读重开后的原槽，不继续旧窗口中的拆分、整组或右键序列。
@@ -3320,6 +3336,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 // 第一笔液槽与光标已同步。保留光标上的同一只缸，下一笔独立核对整槽回收量。
                 var drain = fluid.collectAfterTopUp(mc, open, fluidTank, machineTile, mb);
                 if (drain != null) {
+                    // This confirmed first click replaces the pending transfer before settleFluid can log it.
+                    recordFluidTransfer(fluid, mb);
                     fluid = drain;
                     com.gtnhrts.FailureLog.event("原缸回收余液 @" + station.pos + " 补入=" + mb + "L 待收=" + drain.tankBefore + "L");
                     return true;
@@ -3407,6 +3425,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         run.waitingForCellsVisits = 0;
     }
 
+    private void recordFluidTransfer(MachineTransfer.Fluid move, int amount) {
+        ProductionRecorder.observe(r -> r.machineTransfer(run, move.transferKind(), ItemKey.fluid(move.name), amount));
+    }
+
     private void settleFluid(Minecraft mc, int amount) {
         var move = fluid;
         if (run.outputDrainReceipt != null && run.outputDrainReceipt.drainedMb != amount) {
@@ -3456,6 +3478,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         fluid = null;
         fluidTank = null;
+        recordFluidTransfer(move, amount);
         com.gtnhrts.FailureLog.event("机器流体已核对 @" + station.pos + " " + move + " mb=" + amount);
     }
     /** 判断当前工序是否为通过空桶/空单元从焦炉或储罐输出流体槽直接灌装满容器的特殊配方（[FIX-007 / FIX-027]）。 */

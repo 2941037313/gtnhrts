@@ -4,7 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

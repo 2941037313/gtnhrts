@@ -106,14 +106,14 @@ public final class Ae2WindowCache {
 
     /** 归仓需要验证目标增量，首个 ME 分包里的零库存不能作基数。匹配完整缓存时无需等待。 */
     boolean readyForReturn(Minecraft mc, Container window, BlockPos3 pos) {
-        if (!matches(mc, window, pos)) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold(
+        if (!matches(mc, window, pos)) throw new com.gtnhrts.interaction.click.ClickReceipts.Hold(
                 "归仓时 ME 窗口已更换，请核对背包");
         var sample = UnifiedStorageBridge.readAe2Snapshot(mc, window);
         if (sample.available() && StationRegistry.get().matchesObservedAe2(pos, window, sample)) return true;
         if (sync.ready(++ticks, window, sample)) return true;
         if (ticks >= Ae2SyncWindow.MAX_TICKS) {
             invalidate(pos, "RETURN_UNSYNCED");
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("ME 库存尚未同步，物品仍在背包");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("ME 库存尚未同步，物品仍在背包");
         }
         return false;
     }
@@ -122,13 +122,13 @@ public final class Ae2WindowCache {
     boolean prepareDeposit(Minecraft mc, Container open, BlockPos3 pos, ItemStack stack) {
         if (!matches(mc, open, pos)) {
             invalidate(pos, "WINDOW_CHANGED");
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("存入时 ME 终端已变化，请核对来源和背包");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("存入时 ME 终端已变化，请核对来源和背包");
         }
         Ae2Snapshot prior = UnifiedStorageBridge.readAe2Snapshot(mc, open);
         if (!prior.available()) {
             if (++preflightTicks < Ae2SyncWindow.MAX_TICKS) return false;
             if (disconnected(prior.status(), true)) invalidate(pos, prior.status().name());
-            throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("ME 终端无电或未同步，已停止存入");
+            throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("ME 终端无电或未同步，已停止存入");
         }
         preflightTicks = 0;
         sent(pos, prior);

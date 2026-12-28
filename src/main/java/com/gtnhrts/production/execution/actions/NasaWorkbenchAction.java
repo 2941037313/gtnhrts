@@ -4,8 +4,8 @@ import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

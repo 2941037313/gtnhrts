@@ -5,7 +5,7 @@ import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.mining.ExplorationPreferences;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -3170,7 +3170,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 break;
         }
         if ((keyCode == Keyboard.KEY_ESCAPE || keyCode == invKeyCode)
-                && HeadlessContainerHelper.hasActiveHeadlessContainer()) {
+                && (HeadlessContainerHelper.hasActiveHeadlessContainer()
+                        || com.gtnhrts.interaction.click.ClickReceipts.live().unsettled())) {
             requestAnimatedClose();
             return;
         }

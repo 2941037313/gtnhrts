@@ -45,7 +45,7 @@ public class ClientEventRegistrarTest {
         File source = new File("gtnhrts.jar");
         ModCandidate mod = new ModCandidate(source, source, ContainerType.JAR);
         ASMDataTable table = new ASMDataTable();
-        var localSync = com.gtnhrts.production.execution.gui.IntegratedMachineSync.class;
+        var localSync = com.gtnhrts.interaction.window.IntegratedMachineSync.class;
         for (Class<?> type : List.of(Hello.class, Shared.class, localSync)) {
             // 无头环境没有 GTNH 对 Java 17 嵌套类的兼容补丁。只把测试监听方法的签名与注解
             // 写成旧版 Forge 能扫描的 Java 8 字节码，注册时仍实例化上面的真实测试类。
@@ -118,7 +118,7 @@ public class ClientEventRegistrarTest {
                 "client.lifecycle.ClientWarmupManager", "ai.AiAgentController")) {
             assertEquals(java.util.EnumSet.of(Bus.FML), routes(name), name);
         }
-        for (String name : List.of("production.execution.HeadlessContainerHelper", "navigation.render.PathRenderer",
+        for (String name : List.of("interaction.window.HeadlessContainerHelper", "navigation.render.PathRenderer",
                 "building.projection.ProjectionRenderer", "features.mining.render.MiningOverlayRenderer",
                 "ui.screen.StandaloneQuantityPickerOverlay")) {
             assertEquals(java.util.EnumSet.of(Bus.FORGE), routes(name), name);

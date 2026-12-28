@@ -209,6 +209,7 @@ final class StageSupplies {
             addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation,
                     Math.min(remBatches, run.unlitFurnaceInputs), run.stage, run.remainingItemsToLoad, true);
         }
+        ProductionRecorder.observe(r -> r.supplies(run.stage.stageIndex, deficits));
         return deficits;
     }
 
@@ -295,8 +296,11 @@ final class StageSupplies {
                 loadedBurnPerItem = TileEntityFurnace.getItemBurnTime(slot1);
             }
         }
-        return MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
+        int deficitBurn = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
                 remainingSmelts, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
+        int observedBurn = activeBurnTicks, observedCount = loadedCount, observedPerItem = loadedBurnPerItem;
+        ProductionRecorder.observe(r -> r.fuel(stage.stageIndex, remainingSmelts, observedBurn, observedCount, observedPerItem, deficitBurn));
+        return deficitBurn;
     }
 
     /** An item can only burn in one furnace. Round up each oven independently and spend each stack once. */

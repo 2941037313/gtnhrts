@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

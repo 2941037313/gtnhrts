@@ -1,9 +1,10 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.compat.BogoSorterBridge;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.InventoryReturnSync;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;

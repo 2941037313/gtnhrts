@@ -6,10 +6,10 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.actions.MultiblockTransfers.Port;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.execution.ProductionJob;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
@@ -18,11 +18,11 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.DrainResupply;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GtCircuitHelper;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GtCircuitHelper;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -966,7 +966,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 Container open = window.container();
                 TileEntity te = window.tile();
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), te);
-                if (++busSyncWait < 8 && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open))
+                if (++busSyncWait < 8 && !com.gtnhrts.interaction.window.ChestWindowSync.received(open))
                     return Status.RUNNING;
                 if (slots.machineInputSlots.isEmpty()) return invalidPort("输入总线槽位已变化");
                 if (pendingBus != null || catalystMove != null) {

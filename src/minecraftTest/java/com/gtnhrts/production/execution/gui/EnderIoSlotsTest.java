@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.world.EnderIoMachine;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
@@ -7,7 +8,7 @@ import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.Slot;
 import org.junit.jupiter.api.Test;
 
-import static com.gtnhrts.production.execution.gui.ContainerSlotAdapter.enderIoSlots;
+import static com.gtnhrts.interaction.click.ContainerSlotAdapter.enderIoSlots;
 import static com.gtnhrts.world.EnderIoMachine.*;
 import static org.junit.jupiter.api.Assertions.*;
 

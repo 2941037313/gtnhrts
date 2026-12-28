@@ -1,8 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.compat.UnifiedStorageBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -256,5 +256,22 @@ class ChestIndexActionTest {
         assertTrue(check.isDone());
         verify(walk, times(5)).tick(mc);
         assertTrue(access.removedPositions(true).isEmpty());
+    }
+
+    @Test void cancelAfterReplacementDoesNotCloseTheNewWindowEvenWithSameId() {
+        var check = ChestIndexAction.inspect(mc, targets);
+        when(walk.tick(mc)).thenReturn(IExecutionStep.Status.DONE);
+        try (var windows = mockStatic(HeadlessContainerHelper.class)) {
+            var original = window();
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(original);
+            check.tick(mc);
+            verify(walk).delegateWindowClosingToSession();
+            var replacement = window();
+            assertEquals(original.windowId, replacement.windowId);
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(replacement);
+            check.cancel(mc);
+            verify(walk).cancel(mc);
+            windows.verify(() -> HeadlessContainerHelper.closeServerContainerSafely(mc), never());
+        }
     }
 }

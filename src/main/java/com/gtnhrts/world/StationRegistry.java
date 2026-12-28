@@ -1,7 +1,7 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.production.execution.actions.CompartmentProxyHelper;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
@@ -20,7 +20,7 @@ import com.gtnhrts.production.execution.JobRecoveryManager;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.ProductionLineStore;

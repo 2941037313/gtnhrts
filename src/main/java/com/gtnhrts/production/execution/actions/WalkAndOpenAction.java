@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.open.ApproachCandidates;
+import com.gtnhrts.interaction.open.StorageOpenPolicy;
 import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -13,8 +15,9 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import java.util.List;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -82,6 +85,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private String failureReason = "";
     private boolean approachFailed;
     private boolean inspection;
+    private boolean sessionManagesWindow;
     private boolean checkTeamClaim;
 
     /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
@@ -348,6 +352,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     handSettle--;
                     return Status.RUNNING;
                 }
+                // 上一个外部容器刚关闭时，等服务端回发完 window=0 背包变动槽再开下一个容器，
+                // 防止迟到的 S2FPacketSetSlot(window=0) 覆盖新容器点击后的本地背包槽（联机服连收相邻熔炉/箱子竞态）。
+                if (InventoryReturnSync.waiting(mc.thePlayer)) {
+                    return Status.RUNNING;
+                }
                 InputOverrideHandler.AimHit aim = findAim(mc);
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
@@ -442,7 +451,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                             return Status.FAILED;
                         }
                     }
-                    if (openingInventory != null && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
+                    if (openingInventory != null && !com.gtnhrts.interaction.window.ChestWindowSync.received(open)) {
                         if (++waitTicks <= waitBudget()) return Status.RUNNING;
                         failureReason = RtsI18n.zhEn("等待容器库存同步超时 ", "Inventory sync timed out ") + targetPos;
                         return Status.FAILED;
@@ -455,7 +464,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
                     openSettleTicks++;
                     if (openSettleTicks >= 3 || machineSync != null
-                            || com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
+                            || com.gtnhrts.interaction.window.ChestWindowSync.received(open)) {
                         lastOpenContainer = open.getClass().getSimpleName() + "#" + open.windowId
                                 + "(" + open.inventorySlots.size() + "格)";
                         com.gtnhrts.FailureLog.event("已打开 " + label + "@" + targetPos
@@ -596,6 +605,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return failureReason;
     }
 
+    /** 作为会话开窗器时只撤销导航、请求和临时借位。由持有原窗口的会话决定是否关窗。 */
+    void delegateWindowClosingToSession() {
+        sessionManagesWindow = true;
+    }
+
     @Override
     public void cancel(Minecraft mc) {
         NavigationEngine.get().cancel();
@@ -604,7 +618,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         } else if (phase == Phase.WAITING_GUI || phase == Phase.OPENING) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!sessionManagesWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
         restoreBorrowedHand(mc);
     }
 
@@ -621,6 +635,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     "Wireless terminal unavailable. Check power, link and range.");
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             return Status.FAILED;
+        }
+        if (phase == Phase.OPENING && InventoryReturnSync.waiting(mc.thePlayer)) {
+            return Status.RUNNING;
         }
         if (waitTicks-- > 0) return Status.RUNNING;
         int result = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc, reservedSlot);

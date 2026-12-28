@@ -89,7 +89,7 @@ final class BuilderScreenLifecycleOwner {
     void onClose() {
             screen.builder3dHud.onClosed();
             screen.blueprintNameWindowPanel.releaseImeFocus();
-            com.gtnhrts.production.execution.HeadlessContainerHelper.onBuilderScreenClosed(screen.getMinecraft());
+            com.gtnhrts.interaction.window.HeadlessContainerHelper.onBuilderScreenClosed(screen.getMinecraft());
             screen.controller.endRotateCapture();
             screen.floatingWindowLayer.clearTransientInputState();
             screen.topBarPanel.clearTransientInputState();
@@ -129,7 +129,7 @@ final class BuilderScreenLifecycleOwner {
     void removed() {
             screen.builder3dHud.onClosed();
             screen.blueprintNameWindowPanel.releaseImeFocus();
-            com.gtnhrts.production.execution.HeadlessContainerHelper.onBuilderScreenClosed(screen.getMinecraft());
+            com.gtnhrts.interaction.window.HeadlessContainerHelper.onBuilderScreenClosed(screen.getMinecraft());
             screen.controller.endRotateCapture();
             screen.aiChatPanel.close();
             screen.floatingWindowLayer.clearTransientInputState();

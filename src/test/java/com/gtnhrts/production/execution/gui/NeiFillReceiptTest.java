@@ -1,7 +1,8 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
 import org.junit.jupiter.api.Test;
-import static com.gtnhrts.production.execution.gui.ClickReceipts.Outcome.*;
+import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NeiFillReceiptTest {

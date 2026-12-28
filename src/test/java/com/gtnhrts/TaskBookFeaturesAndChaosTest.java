@@ -12,7 +12,7 @@ import com.gtnhrts.navigation.pathing.MoveType;
 import com.gtnhrts.navigation.pathing.PathResult;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.JobRecoveryManager;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;

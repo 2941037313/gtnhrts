@@ -2,18 +2,18 @@ package com.gtnhrts.mixin.early;
 
 import com.gtnhrts.production.execution.actions.CastingPickup;
 import com.gtnhrts.production.execution.actions.NasaClickReceipt;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ManualDelivery;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.IntegratedMachineSync;
-import com.gtnhrts.production.execution.gui.InventoryReturnSync;
-import com.gtnhrts.production.execution.actions.PortClickReceipt;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.IntegratedMachineSync;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
+import com.gtnhrts.interaction.click.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.play.server.S23PacketBlockChange;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
@@ -71,8 +71,7 @@ public abstract class MixinNasaClickReceipt {
         if (mc.thePlayer == null || (Object) mc.getNetHandler() != this) return;
         var open = mc.thePlayer.openContainer;
         if (number == 0) {
-            if (open != null && open.windowId == 0)
-                InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
+            InventoryReturnSync.slotApplied(mc.thePlayer.inventoryContainer, packet.func_149173_d());
             return;
         }
         IntegratedMachineSync.cursorApplied(this, open, packet);

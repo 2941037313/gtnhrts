@@ -1,8 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorkChunks;

@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.execution.ProductionRecorder;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -37,6 +38,16 @@ public final class FailureLog {
                 message -> GtnhRtsMod.LOG.warn(message));
         Runtime.getRuntime().addShutdownHook(new Thread(box::close, "GTNH-RTS diagnostics shutdown"));
         sink = box;
+    }
+
+    public static boolean productionEnabled() {
+        return sink != null && RtsConfig.productionRecorderEnabled
+                && !Boolean.getBoolean("gtnhrts.disableProductionRecorder");
+    }
+
+    public static boolean production(ProductionRecorder.Event event) {
+        BlackBox box = sink;
+        return box != null && box.production(event);
     }
 
     public static void event(String message) {
