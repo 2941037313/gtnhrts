@@ -2,6 +2,12 @@ package com.gtnhrts.rts.automation.production.driver;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.gtnhrts.rts.api.plan.*;
+import com.gtnhrts.rts.api.data.ScopeId;
+import com.gtnhrts.rts.core.store.*;
+import com.gtnhrts.rts.core.scope.DataRoot;
+import java.nio.file.*;
+import java.time.*;
+import java.util.*;
 import org.junit.jupiter.api.Test;
 
 final class ProductionDriverRecoveryTest {
@@ -96,5 +102,42 @@ final class ProductionDriverRecoveryTest {
         assertTrue(f.seen.isEmpty(), "PENDING->READY transition is repeated once; no premature dispatch");
         assertEquals(0, f.calls.stream().filter("dispatch"::equals).count());
         f.clock++; f.tick(id); assertEquals(1, f.calls.stream().filter("dispatch"::equals).count());
+    }
+    @Test void realP009StoreSavesReloadsReceiptRefsAndEnforcesCurrentChecksumCas() throws Exception {
+        Path temp = Files.createTempDirectory("rts-p073-");
+        try {
+            List<com.gtnhrts.rts.api.diag.DiagnosticEvent> diagnostics = new ArrayList<>();
+            DataStoreImpl data = new DataStoreImpl(DataRoot.of(temp), new KindRegistry(), new NioStoreFileOps(),
+                    java.time.Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC), diagnostics::add, "p073");
+            ScopeId scope = ScopeId.solo("p073-real");
+            com.gtnhrts.rts.api.resource.ItemKey stone = com.gtnhrts.rts.api.resource.ItemKey.of("minecraft:stone", 0, "");
+            ProductionOrder initial = new ProductionOrder("order-p009", "task-1", "entry-1", scope, stone.canonical(), 5, 2,
+                    OrderState.PAUSED, 1, "baseline-1", 10L);
+            DriverPersistence.ReceiptRef ref = new DriverPersistence.ReceiptRef("r-1", ReceiptKind.COLLECT, stone.canonical(),
+                    5, 2, ReceiptStatus.PARTIAL, 77L);
+            DriverPersistence.P009Store first = new DriverPersistence.P009Store(data, scope);
+            first.save(new DriverPersistence.Record(initial, List.of(ref)));
+            ProductionOrder updated = new ProductionOrder("order-p009", "task-1", "entry-1", scope, stone.canonical(), 5, 3,
+                    OrderState.RUNNING, 2, "baseline-1", 10L);
+            first.save(new DriverPersistence.Record(updated, List.of(ref)));
+            DriverPersistence.Record reloaded = new DriverPersistence.P009Store(data, scope).load("order-p009").orElseThrow();
+            assertEquals(3, reloaded.order().confirmedProduced()); assertEquals(OrderState.RUNNING, reloaded.order().state());
+            assertEquals(2, reloaded.order().planGeneration()); assertEquals(1, reloaded.receipts().size());
+            assertEquals(ReceiptStatus.PARTIAL, reloaded.receipts().get(0).status()); assertEquals(77L, reloaded.receipts().get(0).observedTick());
+            DriverPersistence.Record raw = reloaded;
+            assertTrue(first.load("order-p009").isPresent());
+            DriverPersistence.P009Store stale = new DriverPersistence.P009Store(data, scope);
+            assertEquals(3, stale.load("order-p009").orElseThrow().order().confirmedProduced());
+            ProductionOrder another = new ProductionOrder("order-p009", "task-1", "entry-1", scope, stone.canonical(), 5, 4,
+                    OrderState.RUNNING, 2, "baseline-1", 10L);
+            first.save(new DriverPersistence.Record(another, raw.receipts()));
+            DriverPersistence.Failure conflict = assertThrows(DriverPersistence.Failure.class,
+                    () -> stale.save(new DriverPersistence.Record(updated, raw.receipts())), "reloaded checksum is stale after first writer saved");
+            assertFalse(conflict.code.isBlank());
+            assertEquals(4, new DriverPersistence.P009Store(data, scope).load("order-p009").orElseThrow().order().confirmedProduced());
+            assertEquals(2, DriverPersistence.Record.class.getRecordComponents().length);
+        } finally {
+            try (var walk = Files.walk(temp)) { walk.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) { } }); }
+        }
     }
 }
