@@ -1,0 +1,8 @@
+rts.automation.production.lp.state.recorded=LP 订单已记录
+rts.automation.production.lp.state.submitted=LP 订单已提交
+rts.automation.production.lp.state.awaiting=等待 LP 到货
+rts.automation.production.lp.state.partial=LP 订单部分到货
+rts.automation.production.lp.state.fulfilled=LP 订单已完成
+rts.automation.production.lp.state.timeout=LP 订单已超时
+rts.automation.production.lp.state.windowInterrupted=LP 请求桌中断
+rts.automation.production.lp.state.stale=LP 订单证据过期

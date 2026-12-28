@@ -1,0 +1,8 @@
+rts.automation.production.lp.state.recorded=LP order recorded
+rts.automation.production.lp.state.submitted=LP order submitted
+rts.automation.production.lp.state.awaiting=Waiting for LP delivery
+rts.automation.production.lp.state.partial=LP order partially delivered
+rts.automation.production.lp.state.fulfilled=LP order fulfilled
+rts.automation.production.lp.state.timeout=LP order timed out
+rts.automation.production.lp.state.windowInterrupted=LP request table interrupted
+rts.automation.production.lp.state.stale=LP order evidence stale
