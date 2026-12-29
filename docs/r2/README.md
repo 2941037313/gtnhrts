@@ -1,5 +1,7 @@
 # GTNH RTS 2.0 · 最终文档与交付索引
 
+> **第一步追赶（rewrite-v2 catch-up step 1，2026-12-29）**：已落盘真实回执/工作台窗口/仓储检查取放/原版 3×3 计划下单/单活动顺序队列/最小恢复/UI 接线（代码提交 `2583a96c`）。无头门禁 `r2Check` 全绿（`rtsPureTest` 1435/0、`r2Test` 1749/0）；**实机 S01–S10 全部 NOT_RUN**，未打包/未安装，不宣称追平 0.2.8。详见 [progress/step1-catchup.md](progress/step1-catchup.md)、[acceptance/evidence/step1-catchup-2026-12-29/](acceptance/evidence/step1-catchup-2026-12-29/README.md) 与 [known-limits.md](known-limits.md) §0。以下 P151 状态仍为未发布/未实机，本步不改变发布结论。
+
 > **交付状态（P151 收口）**：R2 源码与工程包已整合为 **144 个有效工程包 + 7 个延期候选**（P134–P140 不在有效交付内）；本包 P151 仅做文档收口，不改实现/测试/发布脚本。**当前仍为未发布/未实机验收状态：`VERSION=0.1.15.1`，`0.2.0.0` 未发布、未打包、未安装、未打标签。** P147 的 S01–S18 实机证据 **0/18 已通过（全部 NOT_RUN）**、10 条发布门禁 PENDING，发布建议 **NO-GO / 未验证**；P150 安全审计为 `DONE_WITH_CAVEAT`、存在未修/未接受 Medium/Low 残余，不是安全认证或发布批准。不得把本索引当作发布许可证。
 - **P151 总控复核合入（2026-12-28）**：最终clean `pkg/P151-final-docs @ 5f9bc318`（基50973b39）→ 合入 `rewrite-v2 @253e4d8f`；8文档写集（README.md/DEVELOPMENT.md/UI_API_REFERENCE.md/docs/r2/README.md/known-limits.md/operations/player-guide.md/operations/migration-guide.md/acceptance/support-matrix.md）。总控fresh `r2Check --rerun-tasks --offline --no-daemon` BUILD SUCCESSFUL5m16s：**2951 PASSED/0 FAILED=纯1419+r2Test1532**（334纯/327 r2套件bad0；P147验收契约20在P151改docs后复跑全绿；P016/语言/源规则全绿）；未改实现/测试/脚本/CI/VERSION。最终有效工程包 **144/144**（延期候选仍7，不视为2.0能力）；**VERSION保持0.1.15.1、0.2.0.0未发布/未打包/未安装/未打标签；P147 S01–S18实机0/18 NOT_RUN、发布建议NO-GO/未验证**；各实现包DONE_WITH_CAVEAT/BLOCKED_MC_TEST_HARNESS/NEED_SHARED_CHANGE按各自handoff/known-limits保留，未实机能力不写支持。
 

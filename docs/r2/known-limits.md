@@ -2,6 +2,14 @@
 
 > 本文是 P151 最终收口的诚实清单。**当前 R2 为未发布、未实机验收的工程候选**：`VERSION=0.1.15.1`，`0.2.0.0` 未发布/未打包/未安装/未打标签；P147 S01–S18 实机全部 `NOT_RUN`（0/18），支持矩阵全部未验证，发布建议 **NO-GO**。无头测试、recording fake、静态脚本通过不等于真实客户端/世界/网络/安装通过。
 
+## 0. 第一步追赶（2026-12-29，rewrite-v2 catch-up step 1）
+
+- **实机仍全部 NOT_RUN。** 本步在 `rewrite-v2` 上只完成了“真实回执 + 工作台窗口 + 附近箱检查/取7放3 + 原版 3×3 配方计划/下单 + 单活动顺序队列 + 最小恢复 + UI 接线”的无头实现与逻辑门禁（`r2Check`：`rtsPureTest` 1435/0、`r2Test` 1749/0）；未打包/未安装/未启动 GTNH 客户端，S01–S10 均为 `NOT_RUN`，不能写成“已实机/可用/追平 0.2.8”。详见 [progress/step1-catchup.md](progress/step1-catchup.md) 与 [evidence/step1-catchup-2026-12-29/](acceptance/evidence/step1-catchup-2026-12-29/README.md)。
+- **不追平 0.2.8。** GT 机器/流体/多方块/AE2/LP/魔法/建筑/飞行/探索/农业/AI 等仍在后续步骤；本步只支持普通箱取放、原版工作台 3×3 有序/无序配方（含矿辞替代）与单活动订单。
+- **实机未验证重点：** 真实 Mixin 应用/refmap、真实 S32/S30/S2F 回执顺序（接受/拒绝分支）、真实工作台 46 槽右击逐格摆放与 Shift 取结果、真实 `CraftingManager`/矿辞/NBT 扫描、真实导航/输入注入/焦点/NEI/IME/加载屏、真实重启/切世界与 RECOVERING 取消后的预留结算。
+- **已知边界：** Esc 在容器内不拦截（急停为关屏后 Shift+P 或界面内 `stop`）；工作台仅原版方块（模组替换则 fail-closed）；NBT/无法展开的 wildcard 配方 fail-closed；预览 1..64 但 UI/intake 上限 16；失败/不确定/保留现场会阻塞后续订单直至安全清理；RECOVERING（任意任务）阻塞自动执行，需核对后取消；无 `task.acknowledge` UI 按钮（NEEDS_ATTENTION 走取消+重下）；库存若被绕过 UI 的改动可能陈旧，需重新“检查库存”；`inventory_check` 要求附近已发现容器完整可达。
+- **未新增持久格式、未改 VERSION/构建/CI；** 回退=回退提交；禁用 `automation` 模块会停用 Step1 并保留只读页面；输入服务由 `core` 持有，运行时销毁时释放。
+
 ## 1. 发布与验收状态
 
 - P147 验收框架/手册/支持矩阵已落盘，但**没有 PASS_R、没有场景级 PASS_L 归档**；10 条发布门禁全部 PENDING。任何“发布/可交付”结论须由 P147/P148/P149/P150 证据与总控授权另行给出，P151 不生成 GO。
