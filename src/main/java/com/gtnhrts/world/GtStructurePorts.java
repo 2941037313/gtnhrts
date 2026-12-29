@@ -30,6 +30,12 @@ final class GtStructurePorts {
     private static final Map<Integer, List<Rule>> RULES = load();
     private static final Map<Integer, Model> MODELS = new HashMap<>();
 
+    static List<Rule> rules(int id, String controller, StructureDefinition<?> definition) {
+        return RULES.getOrDefault(id, List.of()).stream().filter(rule -> rule.controller.equals(controller)
+                && definition.getShapes().containsKey(rule.piece)
+                && definition.getShapes().get(rule.piece).hashCode() == rule.shapeHash).toList();
+    }
+
     private static Map<Integer, List<Rule>> load() {
         var entries = new HashMap<Integer, List<Rule>>();
         var file = GtStructurePorts.class.getResourceAsStream("/assets/gtnhrts/gt/structure-ports.tsv");

@@ -89,7 +89,7 @@ final class QueueWorkPlan {
     private static boolean furnace(ProductionPlan plan, PlannedStage s) {
         return s.stageIndex > plan.fluidCellBootstrapStageIndex && s.station != null && s.station.isBlastFurnace()
                 && ProductionLine.Setup.AUTO.equals(s.station.setup)
-                && !s.recipe.primaryOutput.isFluid() && !s.recipe.primaryOutput.matches(plan.target)
+                && !s.recipe.primaryOutput.isFluid() && !plan.isProduct(s.recipe.primaryOutput)
                 && s.recipe.outputChance == 10000 && !s.recipe.hasChancedInputs() && s.batches > 0
                 && plan.stages.stream().anyMatch(next -> next.consumedInputs.containsKey(s.recipe.primaryOutput));
     }
@@ -155,7 +155,7 @@ final class QueueWorkPlan {
             if (dep <= plan.fluidCellBootstrapStageIndex || dep >= s.stageIndex) return false;
             if (!collected.add(dep)) continue;
             var input = plan.stages.get(dep);
-            if (input.recipe.primaryOutput.matches(plan.target) || input.recipe.outputChance != 10000
+            if (plan.isProduct(input.recipe.primaryOutput) || input.recipe.outputChance != 10000
                     || input.recipe.hasChancedInputs() || !collectInputs(plan,input,collected)) return false;
         }
         return true;
@@ -167,7 +167,7 @@ final class QueueWorkPlan {
         for (var next : plan.stages) {
             if (!next.consumedInputs.containsKey(furnace.recipe.primaryOutput)) continue;
             if (result != null || !next.dependsOn.equals(Set.of(furnace.stageIndex)) || next.consumedInputs.size() != 1
-                    || next.recipe.primaryOutput.matches(plan.target) || next.recipe.outputChance != 10000
+                    || plan.isProduct(next.recipe.primaryOutput) || next.recipe.outputChance != 10000
                     || next.recipe.hasChancedInputs() || next.recipe.machineId == null
                     || !next.recipe.machineId.replace("_","").toLowerCase(java.util.Locale.ROOT).contains("vacuumfreezer"))
                 return null;

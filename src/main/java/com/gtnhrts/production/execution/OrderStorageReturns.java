@@ -237,7 +237,7 @@ final class OrderStorageReturns {
     }
 
     boolean trackOutput(ProductionPlan plan, ItemKey output) {
-        if (output == null || output.isFluid() || output.isSmelteryFluid() || output.matches(plan.target)) return false;
+        if (output == null || output.isFluid() || output.isSmelteryFluid() || plan.isProduct(output)) return false;
         if (craftedTools.contains(output)) return false;
         if (!StorageReturnPolicy.applies("tools", output, false) && !reusable(plan, output)) return true;
         craftedTools.add(output);
@@ -289,7 +289,7 @@ final class OrderStorageReturns {
                     before = now;
                     return;
                 }
-                if (key.matches(plan.target)) return;
+                if (plan.isProduct(key)) return;
                 boolean reusable = reusable(plan, key);
                 boolean loan = StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable);
                 var now = inventory(mc);
@@ -410,7 +410,7 @@ final class OrderStorageReturns {
         return new DepositCandidate(pos, slots, matching > 0 ? 1 : 0);
     }
 
-    PutItemAction next(Minecraft mc, ItemKey target, Map<ItemKey,Integer> otherDemand) {
+    PutItemAction next(Minecraft mc, ProductionPlan plan, Map<ItemKey,Integer> otherDemand) {
         pending = null;
         if (receipts.isEmpty()) return null;
         var bag = inventory(mc);
@@ -423,7 +423,7 @@ final class OrderStorageReturns {
             if (item.borrowedFrom == null && !otherDemand.isEmpty())
                 keep = Math.max(keep, StorageCapacity.countMatching(otherDemand,item.kind.key));
             if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= keep
-                    || !item.carrier && item.kind.key.matches(target) || !item.enabled()) {
+                    || !item.carrier && plan.isProduct(item.kind.key) || !item.enabled()) {
                 if (item.carrier && item.remaining > 0) skipped++;
                 receipts.remove(receipts.size() - 1);
                 continue;

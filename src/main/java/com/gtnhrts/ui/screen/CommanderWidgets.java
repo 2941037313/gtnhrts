@@ -430,6 +430,13 @@ final class CommanderWidgets {
     void virtualList(String id, CommanderBounds bounds, int total, int pitch, int art,
                      java.util.function.IntFunction<ItemKey> material, java.util.function.IntFunction<ItemStack> stack,
                      RowPainter paint, java.util.function.BiConsumer<Integer, Integer> press) {
+        virtualList(id, bounds, total, pitch, art, stack == null ? 0 : CommanderBounds.ROW_PAD,
+                material, stack, paint, press);
+    }
+
+    void virtualList(String id, CommanderBounds bounds, int total, int pitch, int art, int iconX,
+                     java.util.function.IntFunction<ItemKey> material, java.util.function.IntFunction<ItemStack> stack,
+                     RowPainter paint, java.util.function.BiConsumer<Integer, Integer> press) {
         if (total == 0 || bounds.h() <= 0) return;
         var list = new VirtualRows(ui, id, total, pitch);
         list.pos(bounds.x(), bounds.y()).size(bounds.w(), bounds.h());
@@ -458,7 +465,7 @@ final class CommanderWidgets {
                 icon.background((ctx, x, y, w, h, theme) -> {
                     if (icon.hasContent()) tileBackground(colors, 0, 0, w, h, false, false);
                 });
-                row.child(icon.pos(stack == null ? 0 : CommanderBounds.ROW_PAD, (pitch - art) / 2));
+                row.child(icon.pos(iconX, (pitch - art) / 2));
             }
             list.child(row);
         }

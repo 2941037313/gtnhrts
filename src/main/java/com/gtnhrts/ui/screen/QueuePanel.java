@@ -1,6 +1,11 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionQueue;
+
+import java.util.Map;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** Resolve commands against live IDs. An expired snapshot never acts on the next row. */
 final class QueuePanel {
@@ -28,6 +33,19 @@ final class QueuePanel {
     static int reveal(int index, int offset, int visible) {
         int top = index * PITCH;
         return Math.max(0, Math.min(top, Math.max(offset, top + PITCH - visible)));
+    }
+
+    static String kitSuffix(boolean kit) {
+        return kit ? zhEn(" · 多方块套装", " · Multiblock kit") : "";
+    }
+
+    static String kitDetail(Map<ItemKey, Integer> targets, int sets) {
+        if (targets.isEmpty()) return "";
+        long total = targets.values().stream().mapToLong(n -> n).sum() * sets;
+        var text = new StringBuilder("\n").append(targets.size()).append(zhEn(" 种部件 · 共 ", " parts · "))
+                .append(total).append(zhEn(" 件", " items"));
+        targets.forEach((key, n) -> text.append("\n").append(key.displayName).append(" ×").append((long) n * sets));
+        return text.toString();
     }
 
     private QueuePanel() {}

@@ -48,6 +48,7 @@ public final class ProductionHistory {
         public String entryId() { return saved.order.id; }
         public ItemKey target() { return target; }
         public int count() { return saved.order.count; }
+        public boolean isKit() { return saved.order.kitTargets != null; }
         public Result result() { return saved.result; }
         public long time() { return saved.time; }
         public int plannedSteps() { return saved.steps; }

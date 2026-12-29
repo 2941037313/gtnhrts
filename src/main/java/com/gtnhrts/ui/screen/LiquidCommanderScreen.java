@@ -594,7 +594,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 terminal.patterns().openForTreeNode(item, editPin, newPin -> applyDiagnosticChoice(choice, newPin));
             }));
         }
-        if (!locked && node != displayed.rootTree && !item.equals(entry.target)) {
+        if (!locked && node != displayed.rootTree && !item.equals(entry.target)
+                && !entry.kitTargets().containsKey(item)) {
             boolean useStock = ProductionQueue.useStock(choice.pins, item);
             actions.add(LiquidWidgets.MenuOption.stock(useStock, ProductionQueue.stockOnly(choice.pins, item), () -> {
                 if (!checkRecipeChoice(choice)) return;
@@ -1380,6 +1381,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var frame = parents.pop(queue);
         if (frame != null) {
             var row = frame.resolve(queue);
+            if (frame.context().context() instanceof MultiblockKitSidebar kit && kit.returnFrom(row, recipes.order())) {
+                if (frame.orderId() != null) {
+                    queue.invalidateAfter(row);
+                    CraftingUiApi.get().requestQueuePreview();
+                }
+            }
             if (frame.orderId() == null) recipes.openDraft(row);
             else recipes.selectOrder(row);
             returnToHistory = frame.history();
@@ -1491,7 +1498,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             };
         }
         Runnable savePatternAction = null;
-        if (!TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade()) {
+        if (!TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade() && !row.isKit()) {
             var rootChoice = new RecipeChoiceContext(row, plan, plan.rootTree);
             savePatternAction = () -> savePattern(rootChoice, null);
         }

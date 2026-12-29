@@ -58,7 +58,7 @@ final class JobReservations {
                 if (count > 0) future.merge(extra.item,count,StageSupplies::add);
             }
         }
-        allocate(need,future,plan.target,plan.targetCount);
+        plan.products.forEach((key, n) -> allocate(need, future, key, n));
         return need;
     }
 
@@ -136,26 +136,29 @@ final class JobReservations {
     Map<ItemKey, Integer> protectedIngredients() {
         Map<ItemKey, Integer> reserved = new LinkedHashMap<>();
         Set<ItemKey> tools = new HashSet<>();
-        if (plan.target != null && plan.targetCount > 0) {
-            if (!plan.target.isFluid() && !plan.target.isSmelteryFluid()) {
+        for (var product : plan.products.entrySet()) {
+            var target = product.getKey();
+            int targetCount = product.getValue();
+            if (targetCount <= 0) continue;
+            if (!target.isFluid() && !target.isSmelteryFluid()) {
                 int remPlannedOut = 0;
                 for (int i = 0; i < plan.stages.size(); i++) {
                     if (completedStages[i]) continue;
                     ProductionPlan.PlannedStage s = plan.stages.get(i);
                     ItemKey out = s.recipe.primaryOutput;
-                    if (out != null && (out.matches(plan.target) || plan.target.matches(out))) {
+                    if (out != null && (out.matches(target) || target.matches(out))) {
                         ActiveMachineRun run = runningStages.get(i);
                         int alreadyCollected = run != null ? Math.max(0, run.collectedOutput) : 0;
                         remPlannedOut = StageSupplies.add(remPlannedOut, Math.max(0, s.expectedOutputCount - alreadyCollected));
                     }
                 }
                 int targetHold = FluidContainerReservationPolicy.computeEffectiveTargetSolidReservation(
-                        plan.targetCount, remPlannedOut);
+                        targetCount, remPlannedOut);
                 if (targetHold > 0) {
-                    reserved.merge(plan.target, targetHold, StageSupplies::add);
+                    reserved.merge(target, targetHold, StageSupplies::add);
                 }
             } else {
-                reserved.merge(plan.target, plan.targetCount, StageSupplies::add);
+                reserved.merge(target, targetCount, StageSupplies::add);
             }
         }
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -240,7 +243,7 @@ final class JobReservations {
                 if (left > 0) future.merge(key, left, StageSupplies::add);
             }
         }
-        hold(reserve, future, plan.target, plan.targetCount, owners, -1);
+        plan.products.forEach((key, n) -> hold(reserve, future, key, n, owners, -1));
         ProductionRecorder.observe(r -> r.reservations("SOLID_RESERVE", excludeStageIdx, reserve, owners));
         return reserve;
     }

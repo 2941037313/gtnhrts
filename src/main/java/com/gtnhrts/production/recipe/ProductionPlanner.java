@@ -120,12 +120,61 @@ public final class ProductionPlanner {
             });
             usable.values().removeIf(n -> n <= 0);
         }
+        var kit = ProductionQueue.kitTargets(pinnedRecipes);
+        var needs = new LinkedHashMap<ItemKey, Integer>();
+        if (!kit.isEmpty()) {
+            usable = new LinkedHashMap<>(usable);
+            // Confirmed receipts are already finished products. Keep them out of the ingredient pool.
+            for (var part : kit.entrySet()) {
+                var item = part.getKey();
+                int total = Math.multiplyExact(part.getValue(), count);
+                int done = Math.min(total, recovered.getOrDefault(item, 0));
+                if (done > 0) usable.computeIfPresent(item, (k, n) -> Math.max(0, n - done));
+                if (done < total) needs.put(item, total - done);
+            }
+        }
         recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, usable);
         boolean manualTree = pinnedRecipes != null && pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY);
         if (manualTree) recipeSource = manualTreeSource(recipeSource, pinnedRecipes);
         ReachabilityMap reachability = recipeSource.computeReachability(usable, availableStations);
         RecipeSearch state = new RecipeSearch(usable, availableStations, recipeSource,
                 pinnedRecipes, reachability, origin, cancelled);
+        if (!kit.isEmpty()) {
+            // A diagnostic and a real search each get one inventory for the entire kit.
+            RecipeTreeNode diagnostic = null;
+            if (onDiagnostic != null) {
+                diagnostic = state.diagnoseKit(target, count, needs);
+                onDiagnostic.accept(PlanDiagnostics.failure(target, count, count, true, initialCopy, diagnostic));
+                state.restartSearchTimer();
+            }
+            var root = state.solveKit(target, count, needs);
+            if (root == null && diagnostic == null) {
+                var clean = new RecipeSearch(usable, availableStations, recipeSource, pinnedRecipes,
+                        reachability, origin, cancelled);
+                diagnostic = clean.diagnoseKit(target, count, needs);
+            }
+            if (root == null && !diagnostic.missing) {
+                // A later part may require the only stock used by an earlier alternative. Replay the
+                // joint diagnostic choice before giving up, without relaxing any manual constraints.
+                state = state.forReplay(PlanDiagnostics.replaySource(diagnostic));
+                root = state.solveKit(target, count, needs);
+            }
+            if (root != null) {
+                if (!recovered.isEmpty()) {
+                    var remaining = root.children.iterator();
+                    var all = new ArrayList<RecipeTreeNode>();
+                    for (var part : kit.entrySet()) {
+                        int total = part.getValue() * count;
+                        int n = needs.getOrDefault(part.getKey(), 0);
+                        all.add(n == 0 ? RecipeTreeNode.fromStock(part.getKey(), total, false)
+                                : remaining.next().withDelivered(total - n));
+                    }
+                    root = RecipeTreeNode.kit(target, count, all);
+                }
+                return state.finishPlan(target, count, root, autoFluidCellKey, initialCopy, availableStations, recipeSource);
+            }
+            return PlanDiagnostics.failure(target, count, count, true, initialCopy, diagnostic);
+        }
         int needed = count;
         if (!produceAdditional) {
             int have = state.countMatching(target);

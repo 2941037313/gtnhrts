@@ -420,7 +420,7 @@ final class RecipeTreeCanvas {
             status = running ? zhEn("正在合成 ", "Crafting ") + timing.workPercent() + "%"
                     : zhEn("可以合成", "Ready to craft");
             color = pal.trmOk();
-        } else if (ProductionQueue.get().requiresPatterns() && plan.rootTree.recipe == null && !entry.hasRoutePin(entry.target)
+        } else if (ProductionQueue.get().requiresPatterns() && !entry.isKit() && plan.rootTree.recipe == null && !entry.hasRoutePin(entry.target)
                 && ProductionQueue.get().patternFor(entry.target) == null) {
             status = zhEn("缺少样板，点 ＋ 选择做法", "Missing pattern. Click + to pick a method");
             color = pal.trmAccentText();
@@ -515,7 +515,7 @@ final class RecipeTreeCanvas {
                           Set<String> collapsed, Consumer<RecipeTreeNode> choose, Consumer<RecipeTreeNode> chooseProcess,
                           boolean hover, boolean selected, boolean route) {
         RecipeTreeNode data = n.data;
-        boolean select = data.recipe == null && data.missing;
+        boolean select = !data.isKitRoot() && data.recipe == null && data.missing;
         var process = processBounds(n);
         boolean processHover = hover && process != null && process.contains(mx, my);
         if (hover && !processHover) {
@@ -529,12 +529,12 @@ final class RecipeTreeCanvas {
         boolean repeated = occurrences.get(data.item) > 1;
         boolean stockOnly = ProductionQueue.stockOnly(displayedPins, data.item);
         ItemKey key = data == plan.rootTree ? entry.target : data.item;
-        boolean pattern = !stockOnly && matchedPatterns.computeIfAbsent(data, node -> {
+        boolean pattern = !data.isKitRoot() && !stockOnly && matchedPatterns.computeIfAbsent(data, node -> {
             var queue = ProductionQueue.get();
             if (node.recipe == null) return !entry.hasRoutePin(key) && queue.patternFor(key) != null;
             return OrderShortcuts.pattern(queue, key, node, ProductionQueue.lookupPinnedValue(displayedPins, key), null).saved();
         });
-        boolean pinned = !stockOnly && !pattern && entry.hasRoutePin(key);
+        boolean pinned = !data.isKitRoot() && !stockOnly && !pattern && entry.hasRoutePin(key);
         boolean missing = data.isStationMissing() || select;
         int status = missing ? pal.trmDanger() : data.missing ? pal.trmWarn() : pal.ink;
         boolean focus = selected || hover;
@@ -546,7 +546,7 @@ final class RecipeTreeCanvas {
                 LiquidGlassRenderer.drawRoundedOutline(nx, ny, nw, nh, 2, (float) Math.max(1, 1.6 * s), status);
             if (nh >= 10) {
                 int inset = Math.max(2, (int) Math.round(4 * s));
-                icon(data.item, nx + inset, ny + inset, Math.min(nw, nh) - 2 * inset, pal);
+                icon(data.isKitRoot() ? entry.target : data.item, nx + inset, ny + inset, Math.min(nw, nh) - 2 * inset, pal);
             }
             if (nh >= 20) {
                 int amountHeight = y + view.screenY(n.bottomY() + RtsTreeLayout.LABEL_H) - ny - nh;
@@ -565,6 +565,7 @@ final class RecipeTreeCanvas {
             }
         }
         Runnable pick = () -> {
+            if (data.isKitRoot()) return;
             if (repeated && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                 PositionedNode next = tree.nextOccurrence(n);
                 if (next != null) {
@@ -585,7 +586,9 @@ final class RecipeTreeCanvas {
             focusItem = data.item;
         };
         if (process != null) drawProcess(n, process, route, processHover, pal);
-        if (hover) inspect(data, pinned, pattern, repeated, processHover,
+        if (hover && data.isKitRoot()) ui.deferTooltip(data.item.displayName,
+                QueuePanel.kitDetail(entry.kitTargets(), entry.getCount()), mx, my);
+        else if (hover) inspect(data, pinned, pattern, repeated, processHover,
                 chooseProcess != null, mx, my);
         var open = subtree;
         Runnable middle = n.parent == null || open == null ? null : () -> open.accept(data);

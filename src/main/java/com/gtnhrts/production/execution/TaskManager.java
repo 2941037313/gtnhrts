@@ -198,7 +198,7 @@ public final class TaskManager {
         if (action == tracedAction) return;
         tracedAction = action;
         FailureLog.task(action == null ? null : activeJob != null
-                ? "合成 " + activeJob.getPlan().target.displayName + " ×" + activeJob.getPlan().targetCount
+                ? "合成 " + activeJob.getPlan().orderName() + " ×" + activeJob.getPlan().targetCount
                         + " order=" + activeQueueEntryId
                 : action.getClass().getSimpleName()
                         + (action instanceof IExecutionStep step ? " " + FailureLog.describe(step::getStatusText) : ""));
@@ -1122,7 +1122,7 @@ public final class TaskManager {
         rememberOrder(mc, checkpointJob());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
                 "Resumed %s: %d/%d remaining (%d stages replanned)",
-                activeOrder.target.displayName, request.count, activeOrder.originalCount, plan.stages.size());
+                plan.orderName(), request.count, activeOrder.originalCount, plan.stages.size());
         setNotice(msg);
         sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
     }
@@ -2177,7 +2177,7 @@ public final class TaskManager {
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
                 "[GTNH-RTS] Starting %dx %s (%d stage(s), %d stations scanned)",
-                entry.getCount(), entry.target.displayName, plan.stages.size(), request.stationCount));
+                entry.getCount(), plan.orderName(), plan.stages.size(), request.stationCount));
         for (ProductionPlan.PlannedStage s : plan.stages) {
             GtnhRtsMod.LOG.info("[GTNH-RTS]   Stage: {}", s);
         }

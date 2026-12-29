@@ -74,7 +74,8 @@ public final class RecipeTreeSummary {
                 stage.consumedInputs.forEach((item, count) -> require(inputs, produced, item, count));
                 RecipeStep step = stage.recipe;
                 uses.include(step, stage.station, stage.batches);
-                if (!step.primaryOutput.equals(output)) add(parts, step.primaryOutput, stage.expectedOutputCount);
+                if (!step.primaryOutput.equals(output) && !(plan.rootTree != null && plan.rootTree.isKitRoot()
+                        && plan.isProduct(step.primaryOutput))) add(parts, step.primaryOutput, stage.expectedOutputCount);
                 add(produced, step.primaryOutput, stage.expectedOutputCount);
                 // 概率配方可能多备了几批原料，副产物只按计划产量折算。
                 int batches = stage.expectedOutputCount / step.primaryOutputCount;
@@ -93,7 +94,7 @@ public final class RecipeTreeSummary {
         }
         this.materials = Collections.unmodifiableMap(inputs);
         this.intermediates = Collections.unmodifiableMap(parts);
-        this.products = Map.of(plan.target, plan.targetCount);
+        this.products = plan.products;
         this.missing = Collections.unmodifiableMap(gaps);
         this.machines = Collections.unmodifiableMap(uses.runs);
         this.stations = List.copyOf(uses.models.values());
@@ -107,7 +108,7 @@ public final class RecipeTreeSummary {
             add(parts, node.item, node.craftedCount);
         }
         if (node.recipe != null) uses.include(node.recipe, node.station, node.batches);
-        for (RecipeTreeNode child : node.children) collectRoute(child, false, inputs, parts, uses);
+        for (RecipeTreeNode child : node.children) collectRoute(child, node.isKitRoot(), inputs, parts, uses);
     }
 
     // 先用已完成工序的产物和返还容器。后面才产出的东西不能抵扣前面开工时的用量。

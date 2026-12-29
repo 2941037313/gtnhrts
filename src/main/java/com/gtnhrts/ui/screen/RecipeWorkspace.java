@@ -104,7 +104,7 @@ final class RecipeWorkspace {
     private void searchBar(CommanderWidgets k, CommanderBounds bar, View v) {
         var result = proposal;
         if (search == null) {
-            boolean missing = v.plan.hasMissingPattern() || v.plan.rootTree.recipe == null;
+            boolean missing = v.plan.hasMissingPattern() || !v.order.isKit() && v.plan.rootTree.recipe == null;
             k.button(bar.cell(0, 2, 4), zhEn("自动找配方", "Find recipes"), null,
                     missing ? Style.PRIMARY : Style.OUTLINE,
                     zhEn("只补齐本单，不保存样板", "Fill gaps in this order without saving patterns"),
@@ -503,7 +503,7 @@ final class RecipeWorkspace {
         String product = RecipeLabels.name(output, output.equals(v.order.target) ? v.order.getIconStack() : null);
         k.paint(title, (w, h, over) -> {
             int count = batch == null ? v.count : batch.next;
-            String name = product + "  " + HomeStatus.count(output, count);
+            String name = product + QueuePanel.kitSuffix(v.order.isKit()) + "  " + HomeStatus.count(output, count);
             if (v.snapshot) name += zhEn(" · 库存快照", " · Stock snapshot");
             strong(name, 2, 0, w - 3, h, 15, p.ink);
             if (over) k.tooltip(name);
@@ -518,6 +518,7 @@ final class RecipeWorkspace {
             buildSteps(k, v, details);
             content = beside ? content.before(width + 6) : content.above(height + 4);
         }
+        content = MultiblockKitSidebar.build(host, k, v, content, editable(v));
         k.content(content, (x, y, w, h, mx, my) -> {
             canvas.onFocusMaterial(host::focusMaterial);
             graph.draw(x, y, w, h, mx, my);

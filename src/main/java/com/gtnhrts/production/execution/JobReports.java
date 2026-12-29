@@ -18,7 +18,7 @@ final class JobReports {
     private JobReports() {}
 
     static String target(ProductionPlan plan) {
-        return TaskReport.amount(plan.target, plan.targetCount);
+        return TaskReport.amount(plan.rootTree != null && plan.rootTree.isKitRoot() ? plan.rootTree.item : plan.target, plan.targetCount);
     }
 
     static String stage(ProductionPlan plan, int index, WorldStation actual) {

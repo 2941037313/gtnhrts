@@ -96,6 +96,7 @@ public final class CraftingUiApi {
         public final ItemKey target;
         /** 本单实际指定的产物只用于绘制。操作仍按 entryId 定位，规划仍使用 target。 */
         public final ItemKey displayTarget;
+        public final Map<ItemKey, Integer> kitTargets;
         public final ItemStack displayIconStack;
         public final String displayName;
         public final int count;
@@ -105,11 +106,13 @@ public final class CraftingUiApi {
 
         public QueueEntrySnapshot(int index, ItemKey target, int count, ItemStack iconStack,
                                   ProductionPlan lastPlan, boolean selected) {
-            this(null, index, target, count, iconStack, lastPlan, selected, target);
+            this(null, index, target, count, iconStack, lastPlan, selected, target, Map.of());
         }
 
         private QueueEntrySnapshot(String entryId, int index, ItemKey target, int count, ItemStack iconStack,
-                                   ProductionPlan lastPlan, boolean selected, ItemKey displayTarget) {
+                                   ProductionPlan lastPlan, boolean selected, ItemKey displayTarget,
+                                   Map<ItemKey, Integer> kitTargets) {
+            this.kitTargets = kitTargets;
             this.entryId = entryId;
             this.index = index;
             this.target = target;
@@ -440,7 +443,7 @@ public final class CraftingUiApi {
         ItemKey item = root ? entry.target : node.item;
         // 已经就绪的订单必须连同其它分支一起验算，避免同一份材料用两次。
         // 对缺料树的子节点可以单独选可制作的方案，即使另一条分支还缺材料。
-        boolean wholeOrder = root || (displayed.success && node.recipe != null);
+        boolean wholeOrder = root || entry.isKit() || (displayed.success && node.recipe != null);
         ItemKey target = wholeOrder ? entry.target : item;
         int count = wholeOrder ? entry.getCount() : Math.max(1, node.requiredCount - (node.missing ? node.fromStockCount : 0));
         Map<String, String> pins = new LinkedHashMap<>(queue.getEffectivePinnedRecipes(entry));
@@ -652,7 +655,7 @@ public final class CraftingUiApi {
         return new ActiveJobSnapshot(
                 true,
                 job.getState(),
-                plan != null && plan.target != null ? plan.target.displayName : "",
+                plan != null && plan.target != null ? plan.orderName() : "",
                 plan != null ? plan.targetCount : 0,
                 job.getCurrentStepText(),
                 job.getCompletedStageCount(),
@@ -689,7 +692,7 @@ public final class CraftingUiApi {
         for (int i = 0; i < raw.size(); i++) {
             ProductionQueue.QueueEntry e = raw.get(i);
             out.add(new QueueEntrySnapshot(e.entryId, i, e.target, e.getCount(), e.getIconStack(), e.getLastPlan(),
-                    i == sel, e.displayTarget()));
+                    i == sel, e.displayTarget(), e.kitTargets()));
         }
         return Collections.unmodifiableList(out);
     }

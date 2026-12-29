@@ -203,6 +203,54 @@ final class RecipeSearch {
         return sawBudgetAbort || candidateLimitReached;
     }
 
+    /** Reserve each finished part immediately. Only batching surplus may feed another branch. */
+    RecipeTreeNode solveKit(ItemKey controller, int sets, Map<ItemKey, Integer> needs) {
+        var children = new ArrayList<RecipeTreeNode>();
+        for (var part : needs.entrySet()) {
+            checkCancelled();
+            uncraftableMemo.clear();
+            var key = part.getKey();
+            int required = part.getValue();
+            int earlier = earlierSupply(null, key, required);
+            if (earlier > 0) consumeStockForCurrentLock(key, earlier, Set.of());
+            int remaining = required - earlier;
+            if (remaining == 0) {
+                children.add(RecipeTreeNode.allocated(key, required, earlier, false));
+                continue;
+            }
+            var node = solve(key, remaining);
+            if (node == null || stock.getOrDefault(node.item, 0) < remaining) return null;
+            consumeStockForCurrentLock(node.item, remaining, Set.of());
+            children.add(earlier == 0 ? node : node.withAllocatedInputs(required, earlier, earlier));
+        }
+        return RecipeTreeNode.kit(controller, sets, children);
+    }
+
+    RecipeTreeNode diagnoseKit(ItemKey controller, int sets, Map<ItemKey, Integer> needs) {
+        diagTimeLimitMs = DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_TIME_MS;
+        diagnosticClock = new ShortageClock(diagTimeLimitMs);
+        materialReachability = recipeSource.computeMaterialReachability(initialStock, stations);
+        var routes = new ShortageRoutes(materialReachability);
+        do {
+            if (!routes.next()) break;
+            var inventory = new ShortageInventory(stock, mirroredContainers,
+                    strictPerSmelteryFluidStock ? initialSmelteryFluidStocks : null);
+            diagMirroredContainers = inventory.mirrored;
+            var children = new ArrayList<RecipeTreeNode>();
+            needs.forEach((key, n) -> {
+                int earlier = inventory.takeSurplus(key, n, Set.of());
+                if (earlier == n) children.add(RecipeTreeNode.allocated(key, n, earlier, false));
+                else {
+                    var node = diagnose(key, n - earlier, new HashSet<>(), false, false, inventory, routes, null, false);
+                    children.add(earlier == 0 ? node : node.withAllocatedInputs(n, earlier, earlier));
+                }
+            });
+            var tree = RecipeTreeNode.kit(controller, sets, children);
+            if (routes.consider(tree, inventory) || !tree.missing) return tree;
+        } while (remainingDiagnosticMillis() > 0 && diagNodes < DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES);
+        return routes.best(tree -> true);
+    }
+
     RecipeTreeNode solve(ItemKey target, int needed) {
         Snapshot start = new Snapshot(this);
         RecipeTreeNode result = produce(target, needed, 0, new HashSet<>());

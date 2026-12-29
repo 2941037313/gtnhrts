@@ -203,7 +203,7 @@ final class OrderBoard {
     }
 
     private static String product(QueueEntrySnapshot item) {
-        return RecipeLabels.name(item.displayTarget, item.displayIconStack);
+        return RecipeLabels.name(item.displayTarget, item.displayIconStack) + QueuePanel.kitSuffix(!item.kitTargets.isEmpty());
     }
 
     private void paintOrder(CommanderWidgets k, QueueEntrySnapshot item, State state, int w, int h, boolean over) {
@@ -226,7 +226,7 @@ final class OrderBoard {
         }
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);
         String reason = tasks.heldReason(item.entryId);
-        if (over) k.tooltip(product(item) + " " + amount + "\n" + description + timingTip(item)
+        if (over) k.tooltip(product(item) + " " + amount + "\n" + description + timingTip(item) + QueuePanel.kitDetail(item.kitTargets, item.count)
                 + (reason.isBlank() ? "" : "\n" + reason)
                 + zhEn("\n左键查看合成树 · 右键管理任务", "\nLeft-click for the crafting tree · Right-click to manage"));
     }
@@ -581,7 +581,7 @@ final class OrderBoard {
             var row = rows.get(i);
             if (over) rect(0, 0, w, h - 1, 3, p.hover);
             rect(0, h - 1, w, 1, 0, p.trmHairline());
-            String name = RecipeLabels.name(row.target());
+            String name = RecipeLabels.name(row.target()) + QueuePanel.kitSuffix(row.isKit());
             String amount = HomeStatus.queueCount(row.target(), row.count());
             int half = h / 2;
             String status = switch (row.result()) {
@@ -634,7 +634,7 @@ final class OrderBoard {
 
     private record RecentCraft(ProductionHistory.Row row, String name, String amount, int amountWidth, int width) {
         static RecentCraft measure(ProductionHistory.Row row) {
-            String name = RecipeLabels.name(row.target());
+            String name = RecipeLabels.name(row.target()) + QueuePanel.kitSuffix(row.isKit());
             String amount = HomeStatus.count(row.target(), row.count());
             var font = RtsTrueTypeFont.bold(12);
             int amountWidth = (int) Math.ceil(font.width(amount)) + 1;
@@ -791,7 +791,7 @@ final class OrderBoard {
                         w - editWidth - clock, 0, clock - 7, h, 11, p.muted);
                 if (item == null) right(count, w - editWidth, 0, editWidth, h, 13, p.muted);
                 else quantity(k, item, w - editWidth, editWidth, h, editable, onCount);
-                if (over && !onCount && item != null) k.tooltip(label + " " + count + timingTip(item)
+                if (over && !onCount && item != null) k.tooltip(label + " " + count + timingTip(item) + QueuePanel.kitDetail(item.kitTargets, item.count)
                         + zhEn("\n左键查看合成树 · 右键管理任务", "\nLeft-click for the crafting tree · Right-click to manage"));
             }, button -> {
                 if (button == 0 && editable && host.pointerX() >= k.window.x() + name.right() - editWidth)
@@ -842,7 +842,7 @@ final class OrderBoard {
             strong(product(item), 34,0,end - 36,22,13,p.ink);
             String detail = HomeStatus.queueCount(item.target, item.count) + " · " + state.label();
             text(detail,34,21,end - 36,21,11,state.ink(p));
-            if (over && x < end - actionsX) k.tooltip(product(item) + " · " + detail);
+            if (over && x < end - actionsX) k.tooltip(product(item) + " · " + detail + QueuePanel.kitDetail(item.kitTargets, item.count));
             plus(k, machine, actionsX, h, over && x >= -24 && x < 0);
             for (int a = 0; a < actions.length; a++) {
                 boolean hover = over && x >= 0 && x / cell == a;

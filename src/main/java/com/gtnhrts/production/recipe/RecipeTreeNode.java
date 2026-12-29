@@ -213,6 +213,23 @@ public final class RecipeTreeNode {
                 && recipe.kind != RecipeStep.Kind.CHISEL;
     }
 
+    RecipeTreeNode withDelivered(int count) {
+        if (count == 0) return this;
+        return new RecipeTreeNode(item, requiredCount + count, fromStockCount + count, craftedCount, recipe,
+                station, batches, catalyst, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages);
+    }
+
+    private static final String KIT = "gtnhrts:multiblock_kit";
+
+    public boolean isKitRoot() { return item != null && KIT.equals(item.registryId); }
+
+    static RecipeTreeNode kit(ItemKey controller, int sets, List<RecipeTreeNode> children) {
+        String label = RtsI18n.zhEn("多方块套装", "Multiblock kit");
+        var icon = new ItemKey(KIT, controller.meta, controller.displayName + " · " + label, java.util.Set.of());
+        boolean missing = children.stream().anyMatch(child -> child.missing);
+        return new RecipeTreeNode(icon, sets, 0, 0, null, null, 0, false, missing, label, children);
+    }
+
     public boolean isLeaf() {
         return children.isEmpty();
     }

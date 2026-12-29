@@ -30,6 +30,8 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
 
     static OrderIntermediates begin(ItemKey target, Map<String, String> pins, ToIntFunction<ItemKey> inBag) {
         var items = new LinkedHashMap<ItemKey, Balance>();
+        for (var item : ProductionQueue.kitTargets(pins).keySet())
+            items.put(item, new Balance(inBag.applyAsInt(item), 0));
         for (var item : ProductionQueue.freshInputs(pins)) {
             if (!item.matches(target) && !item.isSmelteryFluid() && item.meta != ItemKey.WILDCARD_META)
                 items.put(item, new Balance(inBag.applyAsInt(item), 0));
@@ -40,8 +42,14 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
     // 基于本次开工时的快照重算，同一次运行反复存档不会累加同一笔产量。
     OrderIntermediates checkpoint(ProductionPlan plan, IntPredicate done, List<ActiveMachineRun> runs,
                                   ToIntFunction<ItemKey> inBag) {
+        return checkpoint(plan, done, runs, inBag, null, 0);
+    }
+
+    OrderIntermediates checkpoint(ProductionPlan plan, IntPredicate done, List<ActiveMachineRun> runs,
+                                  ToIntFunction<ItemKey> inBag, ItemKey partial, int count) {
         if (items.isEmpty()) return this;
         var produced = new LinkedHashMap<ItemKey, Integer>();
+        if (partial != null && items.containsKey(partial)) produced.put(partial, count);
         for (var stage : plan.stages) {
             if (items.containsKey(stage.recipe.primaryOutput) && done.test(stage.stageIndex))
                 produced.merge(stage.recipe.primaryOutput, stage.expectedOutputCount, OrderIntermediates::add);
@@ -51,7 +59,18 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
                     && items.containsKey(run.stage.recipe.primaryOutput))
                 produced.merge(run.stage.recipe.primaryOutput, run.collectedOutput, OrderIntermediates::add);
         }
-        return received(produced, inBag);
+        var balances = received(produced, inBag);
+        if (plan.rootTree == null || !plan.rootTree.isKitRoot()) return balances;
+        // A finished part may already be deposited in storage. A production receipt survives that
+        // transfer. A part also consumed by another stage must still pass the physical balance check.
+        var next = new LinkedHashMap<>(balances.items);
+        plan.products.forEach((item, required) -> {
+            var old = items.get(item);
+            if (old == null || plan.stages.stream().anyMatch(s -> s.consumedInputs.containsKey(item))) return;
+            int delivered = add(old.delivered, produced.getOrDefault(item, 0));
+            next.put(item, new Balance(old.opening, 0, Math.min(delivered, required)));
+        });
+        return new OrderIntermediates(next);
     }
 
     OrderIntermediates received(Map<ItemKey, Integer> produced, ToIntFunction<ItemKey> inBag) {

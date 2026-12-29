@@ -102,6 +102,10 @@ final class PlanDiagnostics {
         }
 
         private void collect(RecipeTreeNode node) {
+            if (node.isKitRoot()) {
+                node.children.forEach(this::collect);
+                return;
+            }
             if (node.recipe == null) return;
             originals.computeIfAbsent(node.item, ignored -> new HashSet<>()).add(node.recipe);
             RecipeStep selected = PinnedRecipeSpec.narrowStepToPinnedInputs(node.recipe, guidedChoice(node));
@@ -247,7 +251,7 @@ final class PlanDiagnostics {
             return;
         }
 
-        if (node.recipe != null) return;
+        if (node.recipe != null || node.isKitRoot()) return;
         int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
         String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
         LeafMissingAcc prev = out.get(key);

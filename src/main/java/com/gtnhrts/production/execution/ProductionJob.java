@@ -928,10 +928,14 @@ public final class ProductionJob {
         if (index < 0 || index >= plan.stages.size() || confirmed <= 0 || completedStages[index]) return;
         timing.received(index, confirmed);
         var stage = plan.stages.get(index);
-        if (!stage.recipe.isCraftingRecipe() || !stage.recipe.primaryOutput.matches(plan.target)) return;
+        if (!stage.recipe.isCraftingRecipe() || !plan.isProduct(stage.recipe.primaryOutput)) return;
         if (partialCraftIndex != index) partialCraftItems = 0;
         partialCraftIndex = index;
         partialCraftItems = Math.max(partialCraftItems, Math.min(stage.expectedOutputCount, confirmed));
+    }
+
+    ItemKey partialCraftProduct() {
+        return partialCraftItems() == 0 ? null : plan.stages.get(partialCraftIndex).recipe.primaryOutput;
     }
 
     int partialCraftItems() {
@@ -983,7 +987,7 @@ public final class ProductionJob {
     }
 
     String completionText(int orderTotal) {
-        String done = RtsI18n.trf("gtnhrts.job.completed", "Completed: %dx %s", orderTotal, plan.target.displayName);
+        String done = RtsI18n.trf("gtnhrts.job.completed", "Completed: %dx %s", orderTotal, plan.orderName());
         if (storedOutputs.isEmpty()) return done;
         List<String> receipts = new ArrayList<>();
         storedOutputs.forEach((where, count) -> receipts.add(where + " ×" + count));
@@ -1136,7 +1140,7 @@ public final class ProductionJob {
         if (activeStep == null) {
             if (ProductionHotbar.restoreLoan(mc)) return;
             applySolidifierSurplus();
-            if (completedCount >= plan.stages.size()) {
+            if (allStagesFinished()) {
                 closeOpenCraftingStationIfAny(mc);
                 if (tryRecycleCells(mc,
                         InputOverrideHandler.getPlayerFeet(mc.thePlayer), true)) return;
@@ -1158,7 +1162,7 @@ public final class ProductionJob {
                     startStep(orderReturns.inputs.restore(), -1, false, true, orderReturns.inputs.destination());
                     return;
                 }
-                PutItemAction returnStep = orderReturns.next(mc, plan.target, queueDemand);
+                PutItemAction returnStep = orderReturns.next(mc, plan, queueDemand);
                 if (returnStep != null) {
                     startStep(returnStep, -1, false, false, orderReturns.destination());
                     return;
@@ -2221,7 +2225,10 @@ public final class ProductionJob {
                 PinnedRecipeSpec.sameSuccessfulRecipe(previous, current) ? current : "");
     }
 
-    private void markStageCompleted(int idx) {
+    // A controller may be the first finished branch, or entirely absent from a kit.
+    boolean allStagesFinished() { return completedCount == completedStages.length; }
+
+    void markStageCompleted(int idx) {
         com.gtnhrts.FailureLog.event("完成工序 #" + (idx + 1) + " tick=" + jobTick);
         runningStages.remove(idx);
         if (stickyFetchStageIdx == idx) {
@@ -2239,7 +2246,7 @@ public final class ProductionJob {
                 String output = stage.recipe.primaryOutput.canonicalKey();
                 recordCompletedRecipe(output, pin);
                 if (!output.equals(plan.target.canonicalKey()) && plan.rootTree != null
-                        && PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, pin)) {
+                        && plan.rootTree.recipe != null && PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, pin)) {
                     recordCompletedRecipe(plan.target.canonicalKey(), pin);
                 }
             }
@@ -5092,9 +5099,8 @@ public final class ProductionJob {
         }
         // 给后续步骤预留空间时优先卸掉余料。只有背包确实装满才允许卸成品。
         boolean storingFinishedOutput = coverVisit == null && !filling && freeSlots == 0;
-        if (!storingFinishedOutput && plan.target != null
-                && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, plan.target)) {
-            immediateKeep.add(plan.target);
+        if (!storingFinishedOutput) for (var product : plan.products.keySet()) {
+            if (HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, product)) immediateKeep.add(product);
         }
 
         Set<ItemKey> allUpcomingKeep = new HashSet<>(immediateKeep);
@@ -5109,7 +5115,7 @@ public final class ProductionJob {
         }
 
         if (coverVisit != null) {
-            if (plan.target != null) allUpcomingKeep.add(plan.target);
+            allUpcomingKeep.addAll(plan.products.keySet());
             immediateKeep.addAll(allUpcomingKeep);
         }
         StorageDepositAction barrel = null;
@@ -5253,7 +5259,7 @@ public final class ProductionJob {
                 protectedItems.addAll(loading);
                 orderReturns.protectLoans(protectedItems);
                 protectedItems.addAll(reservations.protectedDrainContainers(stage, false));
-                if (!storingFinishedOutput && plan.target != null) protectedItems.add(plan.target);
+                if (!storingFinishedOutput) protectedItems.addAll(plan.products.keySet());
                 for (int slot = 9; slot < ProductionInventory.limit(inventory); slot++) {
                     ItemStack inventorySlotForCheck = inventory[slot];
                     if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)

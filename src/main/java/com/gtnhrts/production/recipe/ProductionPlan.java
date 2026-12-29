@@ -87,7 +87,7 @@ public final class ProductionPlan {
 
     /** 成品的配方没有匹配，且没有可以通过刷新仓储补足的原料。 */
     public boolean hasUnavailableOutputRecipe() {
-        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null;
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null && !rootTree.isKitRoot();
     }
 
     /** 未选成品做法时没有材料缺口，中间件的样板则记录在对应缺口上。 */
@@ -98,7 +98,7 @@ public final class ProductionPlan {
 
     /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
     public boolean hasFailedRoute() {
-        return !success && rootTree != null && rootTree.recipe != null;
+        return !success && rootTree != null && (rootTree.recipe != null || rootTree.isKitRoot());
     }
 
     public String availabilitySummary() {
@@ -159,6 +159,18 @@ public final class ProductionPlan {
 
     public final ItemKey target;
     public final int targetCount;
+    /** Physical deliverables only. The kit root never appears in a stock reservation. */
+    public final Map<ItemKey, Integer> products;
+
+    public boolean isProduct(ItemKey key) {
+        if (key == null) return false;
+        for (var product : products.keySet()) if (key.matches(product)) return true;
+        return false;
+    }
+
+    public String orderName() {
+        return rootTree != null && rootTree.isKitRoot() ? rootTree.item.displayName : target.displayName;
+    }
     public final boolean success;
     public final List<PlannedStage> stages;
     public final Map<ItemKey, Integer> baseResourcesUsed;
@@ -198,6 +210,11 @@ public final class ProductionPlan {
         this.initialStockSnapshot = Collections.unmodifiableMap(initialStockSnapshot);
         this.missing = Collections.unmodifiableList(missing);
         this.rootTree = rootTree;
+        if (rootTree != null && rootTree.isKitRoot()) {
+            var outputs = new LinkedHashMap<ItemKey, Integer>();
+            for (var child : rootTree.children) outputs.merge(child.item, child.requiredCount, Math::addExact);
+            products = Collections.unmodifiableMap(outputs);
+        } else products = target == null ? Map.of() : Map.of(target, targetCount);
         this.summary = summary;
         List<String> materials = new ArrayList<>();
         Set<String> stations = new LinkedHashSet<>();
@@ -336,7 +353,8 @@ public final class ProductionPlan {
         return new ProductionPlan(target, targetCount, true, stages, baseResourcesUsed,
                 initialStockSnapshot, Collections.emptyList(), rootTree,
                 com.gtnhrts.client.RtsI18n.trf("gtnhrts.plan.ready",
-                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount, target.displayName) + warning,
+                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount,
+                        rootTree != null && rootTree.isKitRoot() ? rootTree.item.displayName : target.displayName) + warning,
                 fluidCellBootstrapStageIndex);
     }
 

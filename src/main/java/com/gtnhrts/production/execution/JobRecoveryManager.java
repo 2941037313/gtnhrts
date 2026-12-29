@@ -363,7 +363,7 @@ public final class JobRecoveryManager {
             var runs = job.recoveryRuns();
             var saved = checkpoint(runningQueue, collectInFlightPositions(runs), System.currentTimeMillis(),
                     job.getConfirmedRecipes()).withProgress(job.getPlan(), job::isStageCompleted, runs,
-                    item -> countTargetInInventory(mc, item), job.partialCraftItems());
+                    item -> countTargetInInventory(mc, item), job.partialCraftProduct(), job.partialCraftItems());
             if (mc != null && saved.awaitsDelivery() && job.lineTransfersSettled()) {
                 saved.lineWorld = mc.theWorld;
                 saved.lineRuns = runs.stream().filter(run -> run.boundLine != null).toList();
@@ -373,14 +373,15 @@ public final class JobRecoveryManager {
 
         RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
                                       List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag) {
-            return withProgress(plan, completed, runs, inBag, 0);
+            return withProgress(plan, completed, runs, inBag, null, 0);
         }
 
         private RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
                                               List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag,
-                                              int partialCraft) {
+                                              ItemKey partialProduct, int partialCraft) {
             // 暂存期间工作台工序还未完成，但已确认的批次不能因卸货而丢失。
-            long received = Math.max(0L, (long) originalCount - plan.targetCount) + partialCraft;
+            long received = Math.max(0L, (long) originalCount - plan.targetCount)
+                    + (target.equals(partialProduct) ? partialCraft : 0);
             Map<ItemKey, Integer> outstanding = new LinkedHashMap<>();
             Map<ItemKey, String> lines = new LinkedHashMap<>();
             for (var stage : plan.stages) {
@@ -413,7 +414,7 @@ public final class JobRecoveryManager {
                     recipePins, confirmedRecipes, committedRecipes, entryId,
                     (int) Math.max(confirmedOutput, Math.min(Integer.MAX_VALUE, received)),
                     deliveries, balances(runs), returns, sharedInventory,
-                    intermediates.checkpoint(plan, completed, runs, inBag));
+                    intermediates.checkpoint(plan, completed, runs, inBag, partialProduct, partialCraft));
         }
 
         RecoverySnapshot withFluidBalances(List<FluidBalance> current) {
@@ -482,6 +483,8 @@ public final class JobRecoveryManager {
 
         /** 现场实收与已确认进度可能是同一批产物，不能相加。 */
         public int computeRemaining(int currentInvCount) {
+            // A controller receipt cannot settle a kit. The planner subtracts each confirmed component.
+            if (ProductionQueue.isKit(recipePins)) return originalCount;
             int produced = sharedInventory ? confirmedOutput
                     : Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
             return Math.max(0, originalCount - produced);

@@ -73,6 +73,73 @@ public final class ProductionQueue {
         private long editVersion;
         private final java.util.Set<String> automatic = new java.util.LinkedHashSet<>();
 
+        private Map<ItemKey, Integer> kitTargets = Map.of();
+        private List<String> kitSettings = List.of();
+        private String kitSnapshot;
+
+        public boolean isKit() { return !kitTargets.isEmpty(); }
+        public Map<ItemKey, Integer> kitTargets() { return kitTargets; }
+        List<String> kitSettings() { return kitSettings; }
+        public Map<ItemKey, Integer> manufacturingTargets() {
+            return isKit() ? kitTargets : Map.of(target, 1);
+        }
+
+        public void setKitTargets(Map<ItemKey, Integer> targets) { setKit(targets, List.of()); }
+
+        void setKit(Map<ItemKey, Integer> targets, List<String> settings) {
+            if (isToolUpgrade() || INSTANCE.executing.test(this)) return;
+            if (targets.isEmpty() || targets.equals(Map.of(target, 1))) targets = Map.of();
+            var saved = KitItem.save(targets);
+            kitTargets = KitItem.restore(saved);
+            kitSnapshot = saved == null ? null : QUEUE_JSON.toJson(saved);
+            kitSettings = List.copyOf(settings);
+            editVersion++;
+            lastPlan = null;
+        }
+
+        private Map<String, String> withKit(Map<String, String> pins) {
+            if (!isKit() && !pins.containsKey(KIT)) return pins;
+            var result = new LinkedHashMap<>(pins);
+            if (isKit()) result.put(KIT, kitSnapshot);
+            else result.remove(KIT);
+            return Collections.unmodifiableMap(result);
+        }
+
+        /** Independent part drafts remember the parent's overrides, including unexpanded branches. */
+        public QueueEntry partDraft(ItemKey item, int amount, RecipeTreeNode root) {
+            var child = new QueueEntry(item, null, amount);
+            child.routePins.putAll(routePins);
+            child.automatic.addAll(automatic);
+            child.clearedRouteKeys.addAll(clearedRouteKeys);
+            if (pinnedRecipeOverride != null) child.routePins.putIfAbsent(target.canonicalKey(), pinnedRecipeOverride);
+            if (root != null) inheritBranch(this, child, root, false);
+            return child;
+        }
+
+        public void mergePartEdits(QueueEntry before, QueueEntry after) {
+            if (after == null || !before.target.equals(after.target) || INSTANCE.executing.test(this)) return;
+            if (!java.util.Objects.equals(before.pinnedRecipeOverride, after.pinnedRecipeOverride))
+                setRoutePin(after.target, after.pinnedRecipeOverride);
+            var keys = new java.util.LinkedHashSet<>(before.routePins.keySet());
+            keys.addAll(after.routePins.keySet());
+            keys.addAll(after.clearedRouteKeys);
+            for (var key : keys) {
+                var pin = after.routePins.get(key);
+                if (java.util.Objects.equals(before.routePins.get(key), pin)
+                        && before.clearedRouteKeys.contains(key) == after.clearedRouteKeys.contains(key)
+                        && before.automatic.contains(key) == after.automatic.contains(key)) continue;
+                if (key.equals(target.canonicalKey())) pinnedRecipeOverride = null;
+                if (pin == null) routePins.remove(key);
+                else routePins.put(key, pin);
+                if (after.automatic.contains(key)) automatic.add(key);
+                else automatic.remove(key);
+                if (after.clearedRouteKeys.contains(key)) clearedRouteKeys.add(key);
+                else clearedRouteKeys.remove(key);
+                editVersion++;
+                lastPlan = null;
+            }
+        }
+
         public long editVersion() { return editVersion; }
         java.util.Set<String> automaticKeys() { return java.util.Set.copyOf(automatic); }
 
@@ -122,6 +189,9 @@ public final class ProductionQueue {
         /** 修改数量时独立试算，保留本单的成品和分支选择，不影响原订单的数量、缓存及锁定状态。 */
         public QueueEntry previewWithCount(int amount) {
             var preview = new QueueEntry(target, iconStack, isToolUpgrade() ? 1 : amount, pinnedRecipeOverride);
+            preview.kitTargets = kitTargets;
+            preview.kitSettings = kitSettings;
+            preview.kitSnapshot = kitSnapshot;
             preview.manualTree = manualTree;
             preview.replacements = replacements;
             preview.routePins.putAll(routePins);
@@ -149,7 +219,7 @@ public final class ProductionQueue {
         }
 
         private boolean canMerge(ItemKey key) {
-            return !manualTree && !isToolUpgrade() && pinnedRecipeOverride == null && routePins.isEmpty() && target.equals(key);
+            return !isKit() && !manualTree && !isToolUpgrade() && pinnedRecipeOverride == null && routePins.isEmpty() && target.equals(key);
         }
 
         public void setCount(int count) {
@@ -288,7 +358,52 @@ public final class ProductionQueue {
         com.google.gson.JsonElement history;
     }
 
+    // Like tool upgrades, the order travels in the immutable planning snapshot, never in the pattern library.
+    private static final String KIT = "gtnhrts.multiblock-kit";
+
+    public static boolean isKit(Map<String, String> pins) {
+        return pins != null && pins.containsKey(KIT);
+    }
+
+    public static Map<ItemKey, Integer> kitTargets(Map<String, String> pins) {
+        if (!isKit(pins)) return Map.of();
+        return KitItem.restore(QUEUE_JSON.fromJson(pins.get(KIT), KitItem[].class));
+    }
+
+    private static final class KitItem {
+        String key, name;
+        java.util.Set<String> tags;
+        int quantity;
+
+        static KitItem[] save(Map<ItemKey, Integer> items) {
+            if (items.isEmpty()) return null;
+            return items.entrySet().stream().map(entry -> {
+                var saved = new KitItem();
+                saved.key = entry.getKey().canonicalKey();
+                saved.name = entry.getKey().displayName;
+                saved.tags = entry.getKey().oreTags;
+                saved.quantity = entry.getValue();
+                return saved;
+            }).toArray(KitItem[]::new);
+        }
+
+        static Map<ItemKey, Integer> restore(KitItem[] saved) {
+            if (saved == null) return Map.of();
+            var result = new LinkedHashMap<ItemKey, Integer>();
+            for (var part : saved) {
+                var k = ItemKey.fromCanonicalKey(part.key);
+                if (k == null || !k.canonicalKey().equals(part.key) || part.quantity <= 0
+                        || part.quantity > Integer.MAX_VALUE / QueueEntry.MAX_SOLID_COUNT || result.containsKey(k))
+                    throw new IllegalArgumentException("Invalid kit part");
+                result.put(new ItemKey(k.registryId, k.meta, part.name, part.tags), part.quantity);
+            }
+            return Collections.unmodifiableMap(result);
+        }
+    }
+
     static final class SavedEntry {
+        KitItem[] kitTargets;
+        List<String> kitSettings;
         String id, target, display, override;
         java.util.Set<String> tags;
         int count;
@@ -300,6 +415,8 @@ public final class ProductionQueue {
         SavedEntry() {}
 
         SavedEntry(QueueEntry entry) {
+            kitTargets = KitItem.save(entry.kitTargets);
+            if (!entry.kitSettings.isEmpty()) kitSettings = entry.kitSettings;
             id = entry.entryId;
             target = entry.target.canonicalKey();
             display = entry.target.displayName;
@@ -322,6 +439,9 @@ public final class ProductionQueue {
                     || !target.equals(key.canonicalKey()) || count <= 0 || count > QueueEntry.maxAllowedCount(key)
                     || upgrades.size() > 4 || upgrades.size() != results.size()) return null;
             var entry = new QueueEntry(id, new ItemKey(key.registryId, key.meta, display, tags), null, count, override);
+            entry.kitTargets = KitItem.restore(kitTargets);
+            if (kitTargets != null) entry.kitSnapshot = QUEUE_JSON.toJson(kitTargets);
+            if (kitSettings != null) entry.kitSettings = List.copyOf(kitSettings);
             entry.manualTree = manual;
             if (pins != null) pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
             if (automatic != null) {
@@ -997,8 +1117,8 @@ public final class ProductionQueue {
                         recovery.confirmedRecipes(), recovery.committedRecipes());
             }
         }
-        return planningPins(entry == null ? patterns() : manualPinsFor(entry),
-                entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null);
+        return entry == null ? planningPins(patterns()) : entry.withKit(planningPins(manualPinsFor(entry),
+                entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null));
     }
 
     /**
@@ -1094,7 +1214,8 @@ public final class ProductionQueue {
                 }
             }
         }
-        return planningPins(merged, explicitProduct);
+        var pins = planningPins(merged, explicitProduct);
+        return entry == null ? pins : entry.withKit(pins);
     }
 
     private static void overlayRecoveryBranchPins(Map<String, String> target, Map<String, String> branchPins) {
