@@ -55,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 /**
  * 按以下三种模式之一执行单方块机器工序（GT5u 单方块机器或原版熔炉）：
@@ -558,6 +559,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private boolean sawOutputFluidWaitingForCells;
     private boolean fluidTankFullThisPass;
     private final GuiClickDriver.SplitRetries fluidRetries = new GuiClickDriver.SplitRetries();
+    private ItemKey reselectInput;
     private final java.util.Set<String> creditedInitialTankFluids = new java.util.HashSet<>();
     /** [FIX-034]：本轮流式装填访问中手头已投完的固体原料键集合（跳过已投完项以继续装填同一配方的其他输入）。 */
     private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
@@ -1882,16 +1884,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             if (needMb == 0) continue;
                         }
                         var reserved = buildLiveReservedSolidItems();
+                        Predicate<Slot> eligible = slot -> true;
+                        if (fluidKey.equals(reselectInput)) {
+                            eligible = safeReplacement(mc, tank, fluidKey.getFluidName());
+                            reselectInput = null;
+                        }
+                        boolean single = station.type == StationType.GT_SINGLEBLOCK;
                         var selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluidKey.getFluidName(),
-                                needMb, reserved, run, tank, station.type == StationType.GT_SINGLEBLOCK,
-                                station.type == StationType.GT_SINGLEBLOCK && powerSwitch(open) != null);
+                                needMb, reserved, run, tank, single, single && powerSwitch(open) != null, eligible);
                         boolean preserveStanding = false;
                         if (run.isDirectSolidifier() && run.getInitialStandingInputFluidMb(fnLower) > 0
                                 && !isStationWorking(te)) {
                             var selected = selectedCell == null ? null
                                     : ItemKeyAdapter.getContainedFluid(selectedCell.slot.getStack());
                             if (selected == null || selectedCell.watchMold || selected.amount < needMb) {
-                                var exact = exactSolidifierCell(run, slots, fluidKey, reserved, tank);
+                                var exact = exactSolidifierCell(run, slots, fluidKey, reserved, tank, eligible);
                                 if (exact != null) {
                                     selectedCell = exact;
                                     needMb = run.remainingFluidsToLoad.get(fluidKey);
@@ -3702,14 +3709,39 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return true;
     }
 
+    private void describeFluidChange(Minecraft mc) {
+        fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> fluid.diagnostic(mc));
+        com.gtnhrts.FailureLog.event("流体容器核对 @" + station.pos + " " + fluidSupplyDetail);
+    }
+
+    private static Predicate<Slot> safeReplacement(Minecraft mc, FluidSlotSyncHandler tank, String name) {
+        return slot -> slot.canTakeStack(mc.thePlayer) && FluidGuiHelper.canPourFrom(tank, slot.getStack(), name)
+                && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, slot.getStack());
+    }
+
+    /** 仅重选尚未投液的普通输入。重新走选罐流程，保留实体预留、余液和开关控量规则。 */
+    private boolean canReselectCell(Minecraft mc, Container open) {
+        if (phase != Phase.INSERT_INPUTS || fluid.input == null || fluid.restoring || fluid.sent != 0
+                || ClickReceipts.live().unsettled()) return false;
+        int need = run.remainingFluidsToLoad.getOrDefault(fluid.input, 0);
+        if (need <= 0) return false;
+        var slots = ContainerSlotAdapter.inspect(open, station, machineTile);
+        boolean single = station.type == StationType.GT_SINGLEBLOCK;
+        return FluidGuiHelper.selectPlayerSlotWithFluid(slots, fluid.name, need, buildLiveReservedSolidItems(), run,
+                fluidTank, single, single && powerSwitch(open) != null, safeReplacement(mc, fluidTank, fluid.name)) != null;
+    }
+
     private boolean advanceFluid(Minecraft mc, Container open) {
         boolean changed = !fluid.sameCapacity(fluidTank);
         if (fluidTank == null || fluid.slotIn(open) != fluidTank
-                || changed && (fluid.sent != 0 || fluid.input == null || fluid.restoring))
+                || changed && (fluid.sent != 0 || fluid.input == null || fluid.restoring)) {
+            describeFluidChange(mc);
             throw unresolved("机器流体槽已变化");
+        }
         if (!clicker.isIdle()) {
             if (fluid.sent == 0 && !fluid.returningCursor && clicker.hasQueuedOps()
                     && mc.thePlayer.inventory.getItemStack() != null) {
+                describeFluidChange(mc);
                 throw unresolved("拿取流体容器前光标已变化");
             }
             clicker.tick(mc);
@@ -3729,6 +3761,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 // 已明确未发出液槽点击。必须先把原容器放回背包。
                 if (!fluid.before.equals(fluid.read(mc))) {
                     if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                    describeFluidChange(mc);
                     throw unresolved("未能确认原容器归位 " + fluid.name);
                 }
                 if (fluid.restoring) {
@@ -3754,6 +3787,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             int confirmed = fluid.received(mc, fluidTank, false);
             if (confirmed <= 0 || confirmed != fluid.witnessed) {
                 if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                describeFluidChange(mc);
                 throw unresolved("容器归位后未确认流体到账 " + fluid.name);
             }
             settleFluid(mc, confirmed);
@@ -3765,6 +3799,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             // 每次右键必须独立改变光标上的原容器数量；前一笔的回执不能放行后一笔。
             if (mb <= 0) {
                 if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+                describeFluidChange(mc);
                 throw unresolved("流体点击未确认，请核对液槽和容器 " + fluid.name);
             }
             fluid.wait = 0;
@@ -3780,7 +3815,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             }
         } else if (MachineTransfer.count(cursor, fluid.source) != fluid.source.stackSize
                 || !fluid.before.equals(fluid.read(mc))) {
-            if (fluid.wait++ < RECEIPT_TIMEOUT) return true;
+            // 拿取已确认后，槽位和光标同步仍可能错开一两刻。未点液槽，不记投料也不重放原点击。
+            if (++fluid.wait <= 2) return true;
+            if (cursor == null && canReselectCell(mc, open)) {
+                describeFluidChange(mc);
+                fluidRetries.retry("流体容器连续重选仍无法投液 @" + station.pos);
+                reselectInput = fluid.input;
+                fluid = null;
+                fluidTank = null;
+                return false;
+            }
+            if (fluid.wait <= RECEIPT_TIMEOUT) return true;
+            describeFluidChange(mc);
             throw unresolved("光标上的流体容器已变化");
         }
 
@@ -4441,13 +4487,19 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     /** 抵扣初始液量后没有可投的单元时，只尝试实装量正好覆盖整单的一只，仍遵守实体预留。 */
     static FluidGuiHelper.SelectedFluidSlot exactSolidifierCell(ActiveMachineRun run, ContainerSlotAdapter slots,
             ItemKey key, Map<ItemKey, Integer> reserved, FluidSlotSyncHandler tank) {
+        return exactSolidifierCell(run, slots, key, reserved, tank, slot -> true);
+    }
+
+    private static FluidGuiHelper.SelectedFluidSlot exactSolidifierCell(ActiveMachineRun run, ContainerSlotAdapter slots,
+            ItemKey key, Map<ItemKey, Integer> reserved, FluidSlotSyncHandler tank, Predicate<Slot> eligible) {
         int total = run.stage.consumedInputs.getOrDefault(key, 0);
         FluidStack initial = tank.getValue();
         if (initial == null || initial.amount <= 0 || tank.getFluidTank() == null
                 || tank.getFluidTank().getFluidAmount() != initial.amount
                 || tank.getFluidTank().getCapacity() - initial.amount < total
                 || total <= run.remainingFluidsToLoad.getOrDefault(key, 0)) return null;
-        var cell = FluidGuiHelper.selectPlayerSlotWithFluid(slots, key.getFluidName(), total, reserved, run, tank, true);
+        var cell = FluidGuiHelper.selectPlayerSlotWithFluid(slots, key.getFluidName(), total, reserved, run, tank,
+                true, false, eligible);
         if (cell == null) return null;
         FluidStack held = ItemKeyAdapter.getContainedFluid(cell.slot.getStack());
         return held != null && held.isFluidEqual(initial) && run.preserveStandingInput(key, initial.amount, held.amount)

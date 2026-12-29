@@ -246,6 +246,22 @@ public final class ProductionJob {
         reasons.put(fetch.getChestPos(), fetch.skipReason());
         if (reasons.size() > 4) reasons.remove(reasons.keySet().iterator().next());
     }
+
+    private String fetchSkipDetail(int stage) {
+        return String.join(" · ", fetchSkips.getOrDefault(stage, Map.of()).values());
+    }
+
+    TaskReport busSupplyReport(ActiveMachineRun run) {
+        String skipped = fetchSkipDetail(run.stage.stageIndex);
+        String reason = RtsI18n.zhEn("输入总线等待补料", "Input bus needs supplies");
+        return new TaskReport(TaskReport.State.HELD, JobReports.target(plan),
+                TaskReport.stage(run.stage, plan.stages.size(), run.assignedStation),
+                TaskReport.join(reason, skipped),
+                skipped.isEmpty() ? RtsI18n.zhEn("请补充可读库存后继续", "Restock an accessible storage and resume")
+                        : RtsI18n.zhEn("解决取料问题或补充其他可读库存后继续",
+                        "Resolve the withdrawal issue or restock another accessible storage and resume"),
+                run.remainingItemsToLoad.toString());
+    }
     private int capacityBlockedStage = -1;
     private int offloadForFetchStage = -1;
     // 临时离开工作台或水源时保存动作进度，回来只做剩下的部分。
@@ -2691,10 +2707,9 @@ public final class ProductionJob {
                 offloadForFetchStage = s.stageIndex;
                 continueOffloadForFetch(mc);
             } else {
-                stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
-                        TaskReport.stage(s, plan.stages.size(), readyToCollect.assignedStation),
-                        RtsI18n.zhEn("输入总线等待补料 ", "Input bus needs ") + readyToCollect.remainingItemsToLoad,
-                        RtsI18n.zhEn("请补充可读库存后继续", "Restock an accessible storage and resume"));
+                stopReport = busSupplyReport(readyToCollect);
+                com.gtnhrts.FailureLog.record(mc, "合成暂停", diagnosticContext(),
+                        TaskReport.join(stopReport.reason(), stopReport.detail()));
                 pauseByUser(mc);
             }
             return;
@@ -3489,7 +3504,7 @@ public final class ProductionJob {
     private boolean depositForCover(Minecraft mc) {
         int index = coverVisit.action() instanceof StorageFetchAction fetch ? fetch.getRequestingStage() : coverVisit.stage();
         var stage = index >= 0 && index < plan.stages.size() ? plan.stages.get(index) : null;
-        var deposit = selectStorageDeposit(mc, stage, reservations.protectedIngredients(), 1, false);
+        var deposit = selectStorageDeposit(mc, stage, reservations.protectedIngredients(), 1, false).action();
         if (deposit == null) return false;
         startStep(deposit.forCoverSpace().withNextTargetHint(coverVisit.target()), -1, false, false, deposit.getChestPos());
         return true;
@@ -3523,25 +3538,28 @@ public final class ProductionJob {
             Map<ItemKey, Integer> keep = run == null ? stage.consumedInputs : run.getRemainingTopUpDeficits();
             int available = ProductionInventory.freeSlots(mc, isWaterFill(stage));
             int minimum = run != null && run.drainSupply.pending() ? available + 1 : Math.max(4, available + 1);
-            StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep, minimum);
+            var choice = prepareStorageDeposit(mc, stage, keep, minimum);
+            StorageDepositAction deposit = choice.action();
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
                 return;
             }
+            pauseForFetchSpace(mc, choice.reason());
+            return;
         }
-        pauseForFetchSpace(mc);
+        pauseForFetchSpace(mc, RtsI18n.zhEn("未找到需要腾位的工序", "No matching stage to offload for"));
     }
 
-    private void pauseForFetchSpace(Minecraft mc) {
+    private void pauseForFetchSpace(Minecraft mc, String cause) {
+        String reason = TaskReport.join(RtsI18n.zhEn("背包空间不足，无法继续取料",
+                "Not enough inventory space to fetch inputs"), cause);
         stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
                 TaskReport.join(RtsI18n.zhEn("取料", "Fetching"), JobReports.stage(plan, offloadForFetchStage, null)),
-                RtsI18n.zhEn("背包空间不足，无法继续取料", "Not enough inventory space to fetch inputs"),
-                RtsI18n.zhEn("背包空位 ", "Free slots ") + ProductionInventory.freeSlots(mc));
-        com.gtnhrts.FailureLog.record(mc, "合成暂停", diagnosticContext(), "背包空间不足，无法继续取料");
+                reason, RtsI18n.zhEn("背包空位 ", "Free slots ") + ProductionInventory.freeSlots(mc));
+        com.gtnhrts.FailureLog.record(mc, "合成暂停", diagnosticContext(), TaskReport.join(reason, stopReport.detail()));
         pauseByUser(mc);
-        TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
-                "背包空间不足，已暂停并保留进度。请腾出背包空格或提供可存入的箱子，再点继续。",
-                "Inventory cannot fit the next inputs. Free inventory space or provide writable storage, then resume."));
+        TaskManager.sendChat(EnumChatFormatting.YELLOW + reason + RtsI18n.zhEn(
+                "。已保留进度，请腾出空间后继续。", ". Progress saved. Free inventory space and resume."));
     }
 
     private void launchPendingStage(Minecraft mc, ProductionPlan.PlannedStage readyToStart, BlockPos3 feet) {
@@ -3646,7 +3664,7 @@ public final class ProductionJob {
                 continueOffloadForFetch(mc);
                 return;
             } else {
-                String detail = String.join(" · ", fetchSkips.getOrDefault(readyToStart.stageIndex, Map.of()).values());
+                String detail = fetchSkipDetail(readyToStart.stageIndex);
                 if (detail.isEmpty()) detail = RtsI18n.zhEn("没有可读取的匹配库存", "No readable matching stock");
                 failureReason = RtsI18n.zhEn("无法从附近存储容器提取工序所需原料", "Could not fetch required inputs")
                         + " · " + detail + " · " + readyToStart;
@@ -5151,10 +5169,23 @@ public final class ProductionJob {
 
     private StorageDepositAction createStorageDepositIfNeeded(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                               Map<ItemKey, Integer> keepInputs, int minFreeSlots) {
+        return prepareStorageDeposit(mc, stage, keepInputs, minFreeSlots).action();
+    }
+
+    private record DepositChoice(StorageDepositAction action, String reason) {
+        static DepositChoice selected(StorageDepositAction action) { return new DepositChoice(action, ""); }
+        static DepositChoice skipped(String reason) { return new DepositChoice(null, reason); }
+    }
+
+    private DepositChoice prepareStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
+                                                Map<ItemKey, Integer> keepInputs, int minFreeSlots) {
         boolean filling = isWaterFill(stage);
-        StorageDepositAction deposit = selectStorageDeposit(mc, stage, keepInputs, minFreeSlots, filling);
-        if (deposit != null && stage != null) deposit.protectDrainSlots(client -> reservations.drainSlots(client, stage));
-        return filling && deposit != null ? deposit.forWaterFill() : deposit;
+        var choice = selectStorageDeposit(mc, stage, keepInputs, minFreeSlots, filling);
+        if (choice.action() != null && stage != null) {
+            choice.action().protectDrainSlots(client -> reservations.drainSlots(client, stage));
+            if (filling) choice.action().forWaterFill();
+        }
+        return choice;
     }
 
     private boolean isWaterFill(ProductionPlan.PlannedStage stage) {
@@ -5162,22 +5193,24 @@ public final class ProductionJob {
                 || (stepToResume != null && stepToResume.action() instanceof CauldronWashAction));
     }
 
-    private StorageDepositAction selectStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
-                                                      Map<ItemKey, Integer> keepInputs, int minFreeSlots,
-                                                      boolean filling) {
+    private DepositChoice selectStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
+                                                Map<ItemKey, Integer> keepInputs, int minFreeSlots,
+                                                boolean filling) {
         int freeSlots = ProductionInventory.freeSlots(mc, filling);
-        if (coverVisit == null && offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
+        if (coverVisit == null && offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L)
+            return DepositChoice.skipped("");
         Map<Integer, ItemKey> surplusBuckets = coverVisit == null ? surplusBucketSlots(mc, stage, keepInputs) : Map.of();
-        if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
+        if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return DepositChoice.skipped("");
         var drainSlots = reservations.drainSlots(mc, stage);
         if (!surplusBuckets.isEmpty() && !drainSlots.isEmpty()) {
             surplusBuckets = new LinkedHashMap<>(surplusBuckets);
             surplusBuckets.keySet().removeAll(drainSlots);
-            if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
+            if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return DepositChoice.skipped("");
         }
 
         List<WorldStation> storages = StationRegistry.get().getStationsOfType(StationType.STORAGE);
-        if (storages.isEmpty()) return null;
+        if (storages.isEmpty()) return DepositChoice.skipped(RtsI18n.zhEn(
+                "范围内没有可写入仓储", "No writable storage in range"));
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
 
@@ -5220,10 +5253,15 @@ public final class ProductionJob {
         var access = com.gtnhrts.world.StorageAccessConfig.get();
         List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new ArrayList<>();
         List<StationRegistry.StorageSelector.DepositCandidate> partialMergeCandidates = new ArrayList<>();
+        int writable = 0, full = 0, attempted = 0;
         for (WorldStation s : storages) {
             if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
-            if (fullDepositChests.contains(s.pos)) continue;
             if (!access.isStorageWritable(s.pos, null)) continue;
+            writable++;
+            if (fullDepositChests.contains(s.pos)) {
+                attempted++;
+                continue;
+            }
             // 临时存入的水和中间产物还要取回来。
             if (filling && !access.isStorageReadable(s.pos, null)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
@@ -5259,7 +5297,7 @@ public final class ProductionJob {
                 int mergeSlots = StorageCapacity.countMergeablePlayerSlotsIntoFullChest(mc, snap.get(s.pos), immediateKeep);
                 if (mergeSlots > 0) {
                     partialMergeCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, mergeSlots, affinity));
-                }
+                } else full++;
                 continue;
             }
             int estFree = knownFree > 0 ? knownFree : Math.max(1, 27 - (snap.containsKey(s.pos) ? snap.get(s.pos).size() : 0));
@@ -5268,20 +5306,29 @@ public final class ProductionJob {
         int neededToFree = coverVisit != null ? 1 : Math.max(surplusBuckets.size(), Math.max(4, minFreeSlots - freeSlots + 2));
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
         if (bestChest != null && !surplusBuckets.isEmpty()) {
-            return new StorageDepositAction(bestChest, Collections.emptySet(), 36)
+            return DepositChoice.selected(new StorageDepositAction(bestChest, Collections.emptySet(), 36)
                     .onlySurplusBucketSlots(surplusBuckets)
-                    .withDiagnosticContext("触发=多余水桶(" + surplusBuckets.size() + "格) 空槽=" + freeSlots + "/" + minFreeSlots);
+                    .withDiagnosticContext("触发=多余水桶(" + surplusBuckets.size() + "格) 空槽=" + freeSlots + "/" + minFreeSlots));
         }
-        if (freeSlots >= minFreeSlots) return null;
+        if (freeSlots >= minFreeSlots) return DepositChoice.skipped("");
         boolean hadOpenSlots = bestChest != null;
         bestChest = StationRegistry.StorageSelector.considerMergeOnly(bestChest, partialMergeCandidates, feet, access);
         if (barrel != null) {
             int rank = access.compareDepositPriority(barrel.getChestPos(), bestChest);
             if (rank < 0 || rank == 0 && (!hadOpenSlots || barrelDistance <= bestChest.distSq(feet))) {
-                return barrel.withDiagnosticContext("触发=JABBA桶腾槽 空槽=" + freeSlots + "/" + minFreeSlots);
+                return DepositChoice.selected(barrel.withDiagnosticContext("触发=JABBA桶腾槽 空槽=" + freeSlots + "/" + minFreeSlots));
             }
         }
-        if (bestChest == null) return null;
+        if (bestChest == null) {
+            if (writable == 0) return DepositChoice.skipped(RtsI18n.zhEn(
+                    "范围内没有可写入仓储", "No writable storage in range"));
+            if (full == writable) return DepositChoice.skipped(RtsI18n.zhEn(
+                    "可写仓储均已满，无法合并整组物品", "All writable storage is full and no entire stack can merge"));
+            return DepositChoice.skipped(RtsI18n.zhEnf(
+                    "没有能接收物品的仓储（已满 %s，尝试未存入 %s，受限或不兼容 %s）",
+                    "No suitable storage (full %s, unsuccessful %s, restricted or incompatible %s)",
+                    full, attempted, writable - full - attempted));
+        }
 
         int junkSlots = 0;
         // 同步追踪仅保留首组空通用流体单元及去重后单件工具时的可立即驱逐槽位数
@@ -5350,7 +5397,9 @@ public final class ProductionJob {
                 if (immediatePreview.size() < 6) immediatePreview.add(st.getDisplayName() + "×" + st.stackSize + "[槽" + slot + "]");
             }
         }
-        if (coverVisit != null) return junkSlots == 0 ? null : new StorageDepositAction(bestChest, allUpcomingKeep, 1);
+        if (coverVisit != null && junkSlots > 0)
+            return DepositChoice.selected(new StorageDepositAction(bestChest, allUpcomingKeep, 1));
+        if (coverVisit != null) return DepositChoice.skipped("");
         if (immediateEvictableSlots <= 0) {
             if (stage != null && stage.recipe.isCraftingRecipe() && keepInputs == stage.consumedInputs) {
                 Set<ItemKey> protectedItems = new HashSet<>(stage.requiredTools);
@@ -5363,29 +5412,30 @@ public final class ProductionJob {
                     ItemStack inventorySlotForCheck = inventory[slot];
                     if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)
                             && protectedItems.stream().noneMatch(key -> ItemKeyAdapter.stackMatches(inventorySlotForCheck, key))) {
-                        return new StorageDepositAction(bestChest, protectedItems, minFreeSlots)
+                        return DepositChoice.selected(new StorageDepositAction(bestChest, protectedItems, minFreeSlots)
                                 .onlySurplusSolidInputs(keepInputs)
                                 .withDiagnosticContext("触发=多余固体原料 空槽=" + freeSlots + "/" + minFreeSlots
-                                        + " 首个=" + inventorySlotForCheck.getDisplayName() + "×" + inventorySlotForCheck.stackSize);
+                                        + " 首个=" + inventorySlotForCheck.getDisplayName() + "×" + inventorySlotForCheck.stackSize));
                     }
                 }
             }
-            return null;
+            return DepositChoice.skipped(RtsI18n.zhEn("背包中只有本单保留物品或受保护物品，无杂物可卸",
+                    "All items are reserved for this order or protected, nothing can be offloaded"));
         }
 
         BlockPos3 postDepositHint = stage != null ? resolvePostFetchTargetHint(stage.stageIndex, bestChest) : null;
         if (freeSlots + junkSlots >= minFreeSlots) {
             int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, junkSlots, minFreeSlots);
-            return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint)
+            return DepositChoice.selected(new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint)
                     .withDiagnosticContext("触发=杂物腾槽 空槽=" + freeSlots + "/" + targetFree
                             + " 工序需要=" + minFreeSlots + " 杂物=" + junkSlots
-                            + " 候选=" + junkPreview);
+                            + " 候选=" + junkPreview));
         }
         int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots);
-        return new StorageDepositAction(bestChest, immediateKeep, targetFree, postDepositHint)
+        return DepositChoice.selected(new StorageDepositAction(bestChest, immediateKeep, targetFree, postDepositHint)
                 .withDiagnosticContext("触发=当步腾槽 空槽=" + freeSlots + "/" + targetFree
                         + " 工序需要=" + minFreeSlots + " 可驱逐=" + immediateEvictableSlots
-                        + " 候选=" + immediatePreview);
+                        + " 候选=" + immediatePreview));
     }
 
     private static String summarizePlayerInventoryForLog() {

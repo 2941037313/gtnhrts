@@ -20,6 +20,7 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerDispenser;
@@ -76,12 +77,13 @@ final class AdjacentOutput {
         final ItemKey key;
         final net.minecraft.item.ItemStack stack;
         final int beforePlayer, beforeOutput, requested;
+        private final InventoryPlayer bag;
         final StorageTransferBalance balance;
         private final Slot source;
         ClickPrediction.MachineOutput output;
 
         Pickup(Container window, BlockPos3 box, ItemKey key, Slot source, List<Slot> outputs,
-               List<Slot> players, int requested) {
+               List<Slot> players, int requested, InventoryPlayer bag) {
             this.window = window;
             id = window.windowId;
             this.box = box;
@@ -90,7 +92,8 @@ final class AdjacentOutput {
             this.source = source;
             stack = source.getStack().copy();
             balance = new StorageTransferBalance(window, box, stack, requested, outputs, players);
-            beforePlayer = count(players);
+            this.bag = bag;
+            beforePlayer = MachineTransfer.carried(bag, stack);
             beforeOutput = count(outputs);
         }
 
@@ -104,17 +107,28 @@ final class AdjacentOutput {
             return n;
         }
 
-        int received(Container current, BlockPos3 pos, List<Slot> outputs, List<Slot> players) {
+        private boolean ready(InventoryPlayer inventory) {
+            return inventory == bag && bag.getItemStack() == null && !ClickReceipts.live().unsettled();
+        }
+
+        int confirmed(InventoryPlayer inventory) {
+            if (!ready(inventory)) return 0;
+            return balance.confirmedOutput(MachineTransfer.carried(bag, stack) - beforePlayer);
+        }
+
+        int received(Container current, BlockPos3 pos, List<Slot> outputs, InventoryPlayer inventory) {
             if (current != window || current.windowId != id || !box.equals(pos)) return -1;
+            if (!ready(inventory)) return 0;
+            int gain = MachineTransfer.carried(bag, stack) - beforePlayer;
             if (output != null && (balance.verified() || output.received() > 0)) {
-                int gain = count(players) - beforePlayer;
                 if (current.getSlot(source.slotNumber) != source
                         || source.getHasStack() && MachineTransfer.count(source.getStack(), stack) == 0) return -1;
                 if (output.received() > 0) return gain == output.received() ? gain : 0;
                 return gain > 0 && gain <= Math.min(stack.getMaxStackSize(), source.getSlotStackLimit()) ? gain : 0;
             }
-            if (balance.verified()) return balance.moved(current, box, outputs, players, false);
-            int gain = count(players) - beforePlayer;
+            int confirmed = balance.confirmedOutput(gain);
+            if (confirmed > 0 || balance.verified()) return confirmed;
+            // 仅收到重同步而没有完整 S32 时，仍可用原窗口两端吻合的实物差额核对。
             int loss = beforeOutput - count(outputs);
             if (gain > requested || loss > requested || gain < 0 || loss < 0) return -1;
             return IdleOutputCleanup.transferConfirmed(gain, loss, requested) ? gain : 0;
@@ -366,6 +380,14 @@ final class AdjacentOutput {
         }
         Container current = HeadlessContainerHelper.getOpenServerContainer(mc);
         if (window == null || window != current || current.windowId != windowId) {
+            if (!sampling && settleClosedPickup(mc, run, box, account)) {
+                // 已结账的点击不能重放。尚有缺口时从同一箱重新读取可收数量。
+                window = null;
+                busWindow = null;
+                clicks.clear();
+                if (run.isComplete() && !moreByproducts(run)) queue.clear();
+                return Status.RUNNING;
+            }
             if (hasPendingTransfer()) throw new ClickReceipts.Hold("收货回执未决时换窗，请核对 @" + box);
             // 连续开两个总线时上一个界面的关闭确认可能晚到。只读采样可以重开一次，取物中途不能重放点击。
             if (bus && sampling && !retriedSample && current == null && mc.thePlayer.inventory.getItemStack() == null) {
@@ -434,7 +456,7 @@ final class AdjacentOutput {
             }
         }
         if (pending != null) {
-            int received = pending.received(window, box, outputs, slots.playerSlots);
+            int received = pending.received(window, box, outputs, mc.thePlayer.inventory);
             if (received == 0 && wait < 40) return Status.RUNNING;
             if (received <= 0 || sampling) throw new ClickReceipts.Hold("无法确认外接输出入包 @" + box);
             pending = null;
@@ -465,7 +487,7 @@ final class AdjacentOutput {
                     if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack))
                         return fail(mc, "取出外接成品需要防热或防寒装备 @" + box);
                     pending = new Pickup(window, box, run.stage.recipe.primaryOutput, source,
-                            outputs, slots.playerSlots, take);
+                            outputs, slots.playerSlots, take, mc.thePlayer.inventory);
                     OutputPickup.enqueue(clicks, window, source, dest, take, bus);
                     advancePickup(mc, clicks);
                     wait = 0;
@@ -478,17 +500,38 @@ final class AdjacentOutput {
         window = null;
         queue.remove();
         retriedSample = false;
-        boolean moreExtras = run.expectedSolidByproducts().entrySet().stream().anyMatch(
-                e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue());
-        if (!sampling && (run.isComplete() && !moreExtras || run.outputBlockedByInventory)) queue.clear();
+        if (!sampling && (run.isComplete() && !moreByproducts(run) || run.outputBlockedByInventory)) queue.clear();
         return Status.RUNNING;
+    }
+
+    private static boolean moreByproducts(ActiveMachineRun run) {
+        return run.expectedSolidByproducts().entrySet().stream().anyMatch(
+                e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue());
+    }
+
+    private boolean settleClosedPickup(Minecraft mc, ActiveMachineRun run, BlockPos3 box,
+                                       java.util.function.IntConsumer account) {
+        var move = pending != null ? pending : pendingExtra;
+        if (move == null || move.window != window || move.id != windowId || !move.box.equals(box)
+                || clicks.hasQueuedOps()) return false;
+        int received = move.confirmed(mc.thePlayer.inventory);
+        if (received <= 0) return false;
+        if (move == pending) {
+            pending = null;
+            account.accept(received);
+        } else {
+            pendingExtra = null;
+            run.recordSolidByproduct(move.key, received);
+        }
+        com.gtnhrts.FailureLog.event("输出箱换窗前已确认入包 @" + box + " " + move.key + " ×" + received);
+        return true;
     }
 
     Status handleByproducts(Minecraft mc, ActiveMachineRun run, BlockPos3 box, Container open,
             ContainerSlotAdapter slots, List<Slot> outputs, GuiClickDriver driver, boolean sample, boolean bus, boolean privateBus) {
         if (pendingExtra != null) {
             if (++extraWait < 4) return Status.RUNNING;
-            int delta = pendingExtra.received(open, box, outputs, slots.playerSlots);
+            int delta = pendingExtra.received(open, box, outputs, mc.thePlayer.inventory);
             if (delta == 0 && extraWait < 40) return Status.RUNNING;
             if (delta <= 0) throw new ClickReceipts.Hold("无法核实固体副产物收货 @" + box);
             run.recordSolidByproduct(pendingExtra.key, delta);
@@ -530,7 +573,7 @@ final class AdjacentOutput {
                 failure = "无法安全分离副产物 @" + box + " " + key.displayName;
                 return Status.FAILED;
             }
-            pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra);
+            pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra, mc.thePlayer.inventory);
             extraWait = 0;
             if (privateBus && requestedExtra == stack.stackSize) {
                 pendingExtra.output = OutputPickup.shiftPrivate(driver, open, source);

@@ -807,8 +807,9 @@ public final class ProductionLineAction implements IExecutionStep {
                 transferLink = mc.getNetHandler();
                 drawerPickup = StorageFetchAction.DrawerWithdrawal.begin(mc, te, harvestItem(), nowInv, match,
                         takeStack ? count : 1, perCellMb, true);
-                if (!StorageDrawerBridge.sendTakeClick(mc, activePortPos, te, match.slotIndex, takeStack))
-                    throw new ClickReceipts.Hold("产线抽屉取物结果不明 @" + activePortPos);
+                var click = StorageDrawerBridge.sendTakeClick(mc, activePortPos, te, match.slotIndex, takeStack);
+                if (click != StorageDrawerBridge.TakeResult.SENT)
+                    throw new ClickReceipts.Hold(click.reason() + " @" + activePortPos);
                 drawerCooldownTicks = 3;
                 return Status.RUNNING;
             }

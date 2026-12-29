@@ -670,6 +670,19 @@ final class MachineTransfer {
             }
         }
 
+        String diagnostic(Minecraft mc) {
+            return "cursor=" + describeStack(mc.thePlayer.inventory.getItemStack())
+                    + " fluid.source=" + describeStack(source) + " slot=" + (origin == null ? -1 : origin.slotNumber)
+                    + " sent=" + sent + " fluid.before=" + before + " fluid.read(mc)=" + read(mc);
+        }
+
+        private static String describeStack(ItemStack stack) {
+            if (stack == null) return "empty";
+            var held = ItemKeyAdapter.getContainedFluid(stack.copy());
+            return ItemKeyAdapter.getCachedRegistryId(stack.getItem()) + "@" + stack.getItemDamage() + "x" + stack.stackSize
+                    + (held == null || held.getFluid() == null ? "" : "(" + held.getFluid().getName() + "=" + held.amount + "L)");
+        }
+
         Containers read(Minecraft mc) {
             var inv = mc.thePlayer.inventory;
             int original = 0, converted = 0;

@@ -707,6 +707,99 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
+    @ParameterizedTest @ValueSource(strings = {"spare", "mixed", "unsafe", "late", "sent", "exhausted"})
+    void missingCursorBeforePourReselectsOnlySafeSpareAndNeverReplaysTankClick(String scenario) throws Exception {
+        String name = "molten.energeticalloy";
+        var key = ItemKey.fluid(name);
+        var run = run(IngredientSpec.consumed(key, 144), Map.of(key, 144), 1);
+        var action = visit(run, Mode.LOAD_ONLY);
+        var liquid = mock(net.minecraftforge.fluids.FluidStack.class);
+        liquid.amount = 144;
+        when(liquid.getFluid()).thenReturn(new net.minecraftforge.fluids.Fluid(name));
+        when(liquid.copy()).thenReturn(liquid);
+        when(liquid.isFluidEqual(liquid)).thenReturn(true);
+        class Cell extends DirectFluidInputTest.Cell {
+            @Override public net.minecraftforge.fluids.FluidStack getFluid(ItemStack stack) {
+                return stack.hasTagCompound() && stack.getTagCompound().getInteger("amount") > 0 ? liquid : null;
+            }
+            ItemStack full(int meta) {
+                var stack = new ItemStack(this, 1, meta);
+                stack.setTagCompound(new NBTTagCompound());
+                stack.getTagCompound().setInteger("amount", 144);
+                return stack;
+            }
+        }
+        var ic2 = new Cell();
+        var gtCell = new Cell();
+        var source = ic2.full(0);
+        var spare = gtCell.full(366);
+        var tank = new FluidSlotSyncHandler(new FluidTank(4000)).canFillSlot(true).canDrainSlot(true);
+        window.getSlot(17).putStack(source);
+        bag.setInventorySlotContents(6, spare);
+        var unsafe = gtCell.full(365);
+        boolean mixed = scenario.equals("mixed");
+        if (mixed) bag.setInventorySlotContents(9, unsafe);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(ic2)).thenReturn("IC2:itemFluidCell");
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(gtCell)).thenReturn("gregtech:gt.metaitem.99");
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(
+                    same(player), any(ItemStack.class))).thenAnswer(call ->
+                    !scenario.equals("unsafe") && call.getArgument(1) != unsafe);
+            var move = new MachineTransfer.Fluid(mc, window, tank, source, liquid, key, null, 144, 1, true, false, false);
+            assertEquals(1, move.before.original());
+            assertEquals(mixed ? 432 : 288, move.before.fluidMb());
+            move.origin = window.getSlot(17);
+            move.origin.putStack(null);
+            for (var entry : Map.of("fluid", move, "fluidTank", tank).entrySet()) {
+                var field = MachineProcessAction.class.getDeclaredField(entry.getKey());
+                field.setAccessible(true);
+                field.set(action, entry.getValue());
+            }
+            if (scenario.equals("sent")) move.sent = 1;
+            boolean exhausted = scenario.equals("exhausted");
+            if (exhausted) {
+                var field = MachineProcessAction.class.getDeclaredField("fluidRetries");
+                field.setAccessible(true);
+                var retries = (GuiClickDriver.SplitRetries) field.get(action);
+                for (int i = 0; i < 3; i++) retries.retry("prior attempt");
+            }
+            for (int t = 0; t < 2; t++) assertEquals(RUNNING, action.tick(mc));
+            verifyNoInteractions(mc.playerController);
+            if (scenario.equals("unsafe") || scenario.equals("sent") || exhausted) {
+                var hold = assertThrows(ClickReceipts.Hold.class, () -> {
+                    for (int t = 0; t < 45; t++) action.tick(mc);
+                });
+                if (exhausted) assertTrue(hold.getMessage().contains("连续重选"), hold::getMessage);
+                String detail = action.diagnosticDetail();
+                assertTrue(detail.contains("cursor=empty"), detail);
+                assertTrue(detail.contains("fluid.source=IC2:itemFluidCell@0x1(" + name + "=144L)"), detail);
+                assertTrue(detail.contains("fluid.before=Containers[original=1"), detail);
+                assertTrue(detail.contains("fluid.read(mc)=Containers[original=0"), detail);
+                verifyNoInteractions(mc.playerController);
+                gui.verify(() -> FluidGuiHelper.clickFluidSlot(any(), anyBoolean()), never());
+                return;
+            }
+            boolean late = scenario.equals("late");
+            if (late) bag.setItemStack(source);
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(eq(tank), anyBoolean())).thenAnswer(call -> {
+                var cursor = bag.getItemStack();
+                assertSame(late ? ic2 : gtCell, cursor.getItem());
+                ((Cell) cursor.getItem()).drain(cursor, 144, true);
+                return true;
+            });
+            for (int t = 0; t < 30 && run.remainingFluidsToLoad.get(key) > 0; t++) action.tick(mc);
+            assertEquals(0, run.remainingFluidsToLoad.get(key), action::diagnosticDetail);
+            assertEquals(144, run.getPouredInputFluidMb(name));
+            assertNull(bag.getItemStack());
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(eq(tank), anyBoolean()), times(1));
+            if (mixed) assertSame(unsafe, bag.mainInventory[9]);
+            if (!late) assertEquals(0, move.sent);
+        }
+    }
+
     @ParameterizedTest @ValueSource(strings = {"finish", "mold", "excess", "capacity", "disabled"})
     void controlledPourReturnsTheUntouchedCellBeforeReplanningOrStopping(String reason) throws Exception {
         var water = ItemKey.fluid("water");

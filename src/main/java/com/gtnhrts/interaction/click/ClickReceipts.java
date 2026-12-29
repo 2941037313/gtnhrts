@@ -29,8 +29,10 @@ public final class ClickReceipts {
     /** A cancelled or timed-out dispatch can never certify a local prediction. */
     public static final class Confirmation {
         private volatile boolean settled;
+        private volatile boolean accepted;
         private Confirmation() {}
         public boolean settled() { return settled; }
+        public boolean accepted() { return accepted; }
     }
 
     public synchronized Confirmation confirmation(Object owner) {
@@ -208,7 +210,10 @@ public final class ClickReceipts {
                     consecutiveSlow = 0;
                     slowWindow = Math.max(0, slowWindow - 1);
                 }
-                if (confirmation != null) confirmation.settled = true;
+                if (confirmation != null) {
+                    confirmation.accepted = true;
+                    confirmation.settled = true;
+                }
                 state = Outcome.CONFIRMED;
             }
             else if (++age >= TIMEOUT) state = Outcome.UNKNOWN;

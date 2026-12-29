@@ -276,14 +276,14 @@ class MachineResyncTest {
         bag.setInventorySlotContents(9, new ItemStack(item, 4));
         slot.putStack(new ItemStack(item, 2));
         var pickup = new AdjacentOutput.Pickup(window, bus, ItemKey.of("test:byproduct"),
-                slot, List.of(slot), slots.playerSlots, 2);
+                slot, List.of(slot), slots.playerSlots, 2, bag);
         pickup.output = OutputPickup.shiftPrivate(clicks, window, slot);
         pickup.balance.dispatch(mc, clicks, false);
         refillDuringShift();
         assertEquals(RESYNCED, resync());
-        assertEquals(3, pickup.received(window, bus, List.of(slot), slots.playerSlots));
+        assertEquals(3, pickup.received(window, bus, List.of(slot), bag));
         window.windowId++;
-        assertEquals(-1, pickup.received(window, bus, List.of(slot), slots.playerSlots));
+        assertEquals(-1, pickup.received(window, bus, List.of(slot), bag));
     }
 
     private Solid shiftFrames() {

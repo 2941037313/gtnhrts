@@ -173,6 +173,7 @@ final class MachineDispatch {
         String reason = deferred != null ? deferred.reason()
                 : blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
                 : RtsI18n.zhEn("可用机器仍有运行信号", "Compatible machine still signals activity");
+        reason = TaskReport.join(reason, blockedCandidate.displayName + " @" + blockedCandidate.pos);
         String hint = blockedByPort ? RtsI18n.zhEn("等待共用输出箱的同类产物收完，或核对共墙控制器和总线绑定",
                 "Wait for matching output to be collected or check shared controller buses")
                 : RtsI18n.zhEn("检查这台机器是否在加工其他订单，确认输入和输出没有堵塞",

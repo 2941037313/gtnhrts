@@ -31,6 +31,7 @@ final class StorageTransferBalance {
     private long witnessed;
     private boolean consistent = true;
     private boolean acknowledgements = true;
+    private boolean allAccepted = true;
     private boolean depositing;
     private record Split(Slot source, Slot target, int targetBefore) {}
     private Split split;
@@ -201,6 +202,7 @@ final class StorageTransferBalance {
         long beforeTo = count(toSlots) + (deposit ? 0 : held);
         if (!clicks.tick(mc)) return;
         if (lastClick != null && (!lastClick.settled() || depositing != deposit)) acknowledgements = false;
+        if (lastClick != null && !lastClick.accepted()) allAccepted = false;
         depositing = deposit;
         lastClick = ClickReceipts.live().confirmation(window);
         held = MachineTransfer.count(inventory.getItemStack(), item);
@@ -219,6 +221,13 @@ final class StorageTransferBalance {
 
     boolean verified() {
         return consistent && settled() && witnessed > 0 && witnessed <= requested;
+    }
+
+    /** 外接箱可能在点击内补货或刷新大堆叠计数。源端失配时只认整笔 S32 接受且背包恰好实收的请求。 */
+    int confirmedOutput(int gain) {
+        if (!settled() || depositing || heldAfter != 0 || gain <= 0) return 0;
+        if (verified()) return gain >= witnessed ? (int) witnessed : 0;
+        return allAccepted && lastClick.accepted() && gain == requested ? gain : 0;
     }
 
     /** 拾取同种物品后原格放不下，余量已退回。只把点击净移出的数量记作出库。 */

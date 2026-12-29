@@ -2,7 +2,17 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -72,6 +82,10 @@ class ConcurrentStorageTransferTest {
     // Infinity Chest's counter is not a cursor stack. Left-click withdraws at most
     // one real stack; another empty-hand click on the same slot withdraws another.
     private void cappedPickup(int count, int limit) {
+        cappedPickup(count, limit, 0);
+    }
+
+    private void cappedPickup(int count, int limit, int refill) {
         chest.setInventorySlotContents(0, new ItemStack(item, 1));
         chest.getStackInSlot(0).stackSize = count;
         doAnswer(call -> {
@@ -82,6 +96,7 @@ class ConcurrentStorageTransferTest {
             if (held == null) {
                 assertEquals(0, button);
                 bag.setItemStack(source.splitStack(Math.min(limit, source.stackSize)));
+                source.stackSize += refill;
             } else {
                 assertTrue(held.isItemEqual(source));
                 int put = button == 0 ? held.stackSize : 1;
@@ -92,6 +107,72 @@ class ConcurrentStorageTransferTest {
             receipts.sent(link, 7, 0, button, 0, ++id);
             return before;
         }).when(mc.playerController).windowClick(eq(7), eq(0), anyInt(), eq(0), same(player));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void acceptedFifthStackWithConcurrentRefillSurvivesWindowCloseOnce(boolean extra) throws Exception {
+        cappedPickup(384, 64, 64);
+        for (int i = 9; i < 13; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
+        var key = ItemKey.of("test:ilmenite");
+        var box = new BlockPos3(-39, 65, 30);
+        var machine = WorldStation.gtMachine(box.up(), "gt.recipe.ore", "Ore processor", 3, 0, -1);
+        var recipe = new RecipeStep("ore", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(), List.of(), false, key, 64, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, machine, 5, 320,
+                Map.of(), List.of()), machine, 0);
+        run.collectedOutput = extra ? 320 : 256;
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(machine.pos, null, 0));
+        var source = storage.get(0);
+        var target = players.get(12);
+        int take = OutputPickup.amount(source, target, 64);
+        assertEquals(64, take);
+        var pickup = new AdjacentOutput.Pickup(window, box, key, source, storage, players, take, bag);
+        OutputPickup.enqueue(clicks, window, source, target, take, false);
+        pickup.balance.dispatch(mc, clicks, false);
+        assertEquals(0, pickup.confirmed(bag));
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        settle(pickup.balance, false);
+        assertEquals(2, id);
+        assertEquals(384, source.getStack().stackSize);
+        assertEquals(64, bag.mainInventory[21].stackSize);
+        assertFalse(pickup.balance.verified(), "replenishment cancelled the predicted source debit");
+        assertEquals(64, pickup.received(window, box, storage, bag));
+        bag.mainInventory[21].stackSize--;
+        assertEquals(0, pickup.confirmed(bag));
+        bag.mainInventory[21].stackSize++;
+        bag.setInventorySlotContents(22, new ItemStack(item));
+        assertEquals(0, pickup.confirmed(bag), "unexplained excess cannot confirm an inconsistent debit");
+        bag.setInventorySlotContents(22, null);
+        bag.setItemStack(new ItemStack(item));
+        assertEquals(0, pickup.confirmed(bag));
+        bag.setItemStack(null);
+
+        var adjacent = new AdjacentOutput();
+        adjacent.collect(run);
+        for (var entry : Map.<String, Object>of("window", window, "windowId", 7,
+                extra ? "pendingExtra" : "pending", pickup).entrySet()) {
+            var field = AdjacentOutput.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(adjacent, entry.getValue());
+        }
+        player.openContainer = null;
+        var access = mock(StorageAccessConfig.class);
+        try (var gt = mockStatic(GtMachineInspector.class);
+             var registry = mockStatic(StationRegistry.class);
+             var rules = mockStatic(StorageAccessConfig.class)) {
+            rules.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(eq(box), any(), eq(key))).thenReturn(true);
+            gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, machine.pos, false)).thenReturn(List.of(box));
+            assertEquals(IExecutionStep.Status.RUNNING, adjacent.visit(mc, run, n -> run.collectedOutput += n));
+            assertFalse(adjacent.hasPendingTransfer());
+            assertEquals(IExecutionStep.Status.DONE, adjacent.visit(mc, run, n -> fail("duplicate credit")));
+            assertEquals(320, run.collectedOutput);
+            assertEquals(extra ? 64 : 0, run.receivedByproducts.getOrDefault(key, 0));
+            assertEquals(2, id);
+        }
     }
 
     @Test void repeatedCraftSupplyFromBulkStorageDoesNotPickUpTheNextStackOnReturn() {

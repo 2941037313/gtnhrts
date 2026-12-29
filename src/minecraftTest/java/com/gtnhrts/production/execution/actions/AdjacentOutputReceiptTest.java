@@ -28,22 +28,22 @@ class AdjacentOutputReceiptTest {
         chest.setInventorySlotContents(0, stack);
         var outputs = List.of(source);
         var bag = List.of(player);
-        var receipt = new AdjacentOutput.Pickup(open, box, key, source, outputs, bag, 4);
+        var receipt = new AdjacentOutput.Pickup(open, box, key, source, outputs, bag, 4, inventory);
         var gain = stack.copy();
         gain.stackSize = 4;
         inventory.setInventorySlotContents(9, gain);
-        assertEquals(0, receipt.received(open, box, outputs, bag));
+        assertEquals(0, receipt.received(open, box, outputs, inventory));
         stack.stackSize = 13;
-        assertEquals(4, receipt.received(open, box, outputs, bag));
+        assertEquals(4, receipt.received(open, box, outputs, inventory));
         gain.getTagCompound().setInteger("id", 2);
-        assertEquals(0, receipt.received(open, box, outputs, bag));
+        assertEquals(0, receipt.received(open, box, outputs, inventory));
         gain.getTagCompound().setInteger("id", 8);
         gain.stackSize = 5;
-        assertEquals(-1, receipt.received(open, box, outputs, bag));
+        assertEquals(-1, receipt.received(open, box, outputs, inventory));
         gain.stackSize = 4;
         var reused = new ContainerChest(inventory, chest);
         reused.windowId = open.windowId;
-        assertEquals(-1, receipt.received(reused, box, outputs, bag));
-        assertEquals(-1, receipt.received(open, box.up(), outputs, bag));
+        assertEquals(-1, receipt.received(reused, box, outputs, inventory));
+        assertEquals(-1, receipt.received(open, box.up(), outputs, inventory));
     }
 }

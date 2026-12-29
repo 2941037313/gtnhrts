@@ -485,6 +485,13 @@ public final class InputOverrideHandler {
                                                                ForgeDirection requiredSide,
                                                                boolean stopOnLiquid,
                                                                boolean excludeCurrentFeet) {
+        return findBestLineOfSightStandPosForSide(mc, target, requiredSide, stopOnLiquid, excludeCurrentFeet, null);
+    }
+
+    /** 多格抽屉等交互必须从候选眼位命中指定子格，仅能看到同一面上的其他点还不够。 */
+    public static BlockPos3 findBestLineOfSightStandPosForSide(Minecraft mc, BlockPos3 target,
+            ForgeDirection requiredSide, boolean stopOnLiquid, boolean excludeCurrentFeet,
+            java.util.function.Predicate<Vec3> exactHit) {
         if (requiredSide == null || requiredSide == ForgeDirection.UNKNOWN) {
             // 未限定目标朝向面且无需在液面停止射线时，直接复用通用最优视线站位搜索
             if (!stopOnLiquid) {
@@ -519,7 +526,8 @@ public final class InputOverrideHandler {
                     double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy + FlightMotion.HEIGHT_OFFSET;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     // 验证从该候选站位眼部出发能否无遮挡且不误碰途经液体地直接命中 requiredSide
-                    if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
+                    if (exactHit != null ? !exactHit.test(eye)
+                            : findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
                         continue;
                     }
 

@@ -652,6 +652,14 @@ public final class FluidGuiHelper {
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
             boolean privateInput, boolean canStop) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, privateInput, canStop,
+                slot -> true);
+    }
+
+    /** 在同液候选间评分前检查可用性，实体预留仍按完整背包计算。 */
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput, boolean canStop, java.util.function.Predicate<Slot> eligible) {
         if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -689,6 +697,7 @@ public final class FluidGuiHelper {
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
+                if (!eligible.test(s)) continue;
                 int maxPourable = ProductionInventory.usable(st);
                 if (maxPourable <= 0) continue;
                 if (!invTotals.isEmpty()) {

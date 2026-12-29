@@ -6,6 +6,7 @@ import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
@@ -1106,6 +1107,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         dispatchWalkToDrawerFront(mc, te);
                         return Status.RUNNING;
                     }
+                    if (FunctionalDrawer.isDrawer(te)) return drawerSkipped(StorageDrawerBridge.TakeResult.MISS);
                     return unavailable("抽屉正面没有可拾取物品的站位 @" + chestPos);
                 }
                 if (bst == NavigationEngine.State.FAILED) {
@@ -1230,12 +1232,18 @@ public final class StorageFetchAction implements IExecutionStep {
                     takeFullStack |= bulk != null;
                     var pending = DrawerWithdrawal.begin(mc, te, key, inventory, match, takeFullStack ? available : 1,
                             units, directFetch || bulk != null);
-                    boolean sent = StorageDrawerBridge.sendTakeClick(mc, chestPos, te, match.slotIndex, takeFullStack);
-                    if (!sent) {
+                    var click = StorageDrawerBridge.sendTakeClick(mc, chestPos, te, match.slotIndex, takeFullStack);
+                    if (click != StorageDrawerBridge.TakeResult.SENT) {
                         bulk = null;
-                        if (FunctionalDrawer.isDrawer(te)) return unavailable(RtsI18n.zhEn("无法安全点击抽屉正面",
-                                "Cannot safely click the drawer face") + " @" + chestPos);
-                        return unknown("抽屉点击未确认，请核对 " + key.displayName);
+                        if (click == StorageDrawerBridge.TakeResult.UNKNOWN)
+                            return unknown("抽屉点击未确认，请核对 " + key.displayName);
+                        if (click == StorageDrawerBridge.TakeResult.MISS && !drawerRepositionedToExactFront) {
+                            drawerRepositionedToExactFront = true;
+                            dispatchWalkToDrawerFront(mc, te);
+                            phase = Phase.DRAWER_WALK;
+                            return Status.RUNNING;
+                        }
+                        return drawerSkipped(click);
                     }
                     pendingWithdrawal = pending;
                     drawerClicksDone++;
@@ -2980,16 +2988,34 @@ public final class StorageFetchAction implements IExecutionStep {
         return empty;
     }
 
+    private Status drawerSkipped(StorageDrawerBridge.TakeResult click) {
+        String reason = click.reason() + " @" + chestPos;
+        com.gtnhrts.FailureLog.event("跳过抽屉取料 " + click + " " + reason);
+        return unavailable(reason);
+    }
+
+    private int nextDrawerSlot(Minecraft mc, TileEntity te) {
+        for (var req : remainingToTake.entrySet()) {
+            if (req.getValue() <= 0) continue;
+            var choice = chooseDrawerSlot(mc, te, req.getKey(), req.getValue());
+            if (choice != null) return choice.match().slotIndex;
+        }
+        return -1;
+    }
+
     /** 判断玩家当前位置是否处于储物抽屉正面合法点击与掉落物自动吸附拾取范围内。 */
     private boolean isWithinDrawerReach(Minecraft mc, TileEntity te) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         if (FunctionalDrawer.isDrawer(te)) {
-            for (var req : remainingToTake.entrySet()) {
-                if (req.getValue() <= 0) continue;
-                var choice = chooseDrawerSlot(mc, te, req.getKey(), req.getValue());
-                if (choice != null) return FunctionalDrawer.aim(mc, chestPos, te, choice.match().slotIndex) != null;
-            }
-            return true;
+            int slot = nextDrawerSlot(mc, te);
+            if (slot < 0) return true;
+            var nav = NavigationEngine.get();
+            var player = mc.thePlayer;
+            // 降高度途中短暂命中也不能提前取消飞行，否则下一刻可能已滑出目标格。
+            return !nav.settlingFlight(mc) && (!nav.isActuallyFlying(mc)
+                    || com.gtnhrts.navigation.pathing.FlightMotion.settled(
+                    Math.hypot(player.motionX, player.motionZ), player.motionY))
+                    && FunctionalDrawer.aim(mc, chestPos, te, slot) != null;
         }
         int side = StorageDrawerBridge.getFrontSide(te);
         ForgeDirection fd = ForgeDirection.getOrientation(side);
@@ -3013,10 +3039,10 @@ public final class StorageFetchAction implements IExecutionStep {
     /** 向储物抽屉正前方地面落脚格派发自动寻路目标（若正前方被挡则退化为半径 1 近邻目标）。 */
     private void dispatchWalkToDrawerFront(Minecraft mc, TileEntity te) {
         if (FunctionalDrawer.isDrawer(te)) {
-            var side = ForgeDirection.getOrientation(StorageDrawerBridge.getFrontSide(te));
-            var stand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, chestPos, side, false, true);
+            var stand = FunctionalDrawer.standForTake(mc, chestPos, te, nextDrawerSlot(mc, te));
             if (stand != null) {
-                NavigationEngine.get().setGoalAndPath(Goals.block(stand));
+                NavigationEngine.get().setGoalAndPath(Goals.block(stand), RtsConfig.allowPathBreakBlocks,
+                        RtsConfig.allowPathPlaceBlocks, true, false);
                 return;
             }
         }
