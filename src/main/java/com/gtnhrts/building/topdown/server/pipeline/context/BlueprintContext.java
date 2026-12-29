@@ -90,7 +90,7 @@ public class BlueprintContext extends PipelineContext {
     public static final TypedKey<Integer> KEY_SOURCE_DIMENSION =
             new TypedKey<>("blueprintSourceDimension", Integer.class);
 
-    /** 旋转中心偏移量，由 {@code BlueprintExecutePipe} 计算并存放。 */
+    /** 蓝图旋转中心相对于锚点的偏移量。 */
     public static final TypedKey<BlockPos> KEY_CENTER_OFFSET =
             new TypedKey<>("blueprintCenterOffset", BlockPos.class);
 

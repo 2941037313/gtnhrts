@@ -19,13 +19,11 @@ import java.util.*;
  *
  * <p>用法：</p>
  * <pre>{@code
- * Pipeline.of(WorkflowType.MINE_SINGLE)
- *     .pipe(new ProgressionGatePipe(RtsFeature.REMOTE_BREAK))
+ * PipelineRegistry.miningPipeline(RtsWorkflowType.MINE_SINGLE)
  *     .pipe(new SessionValidatePipe())
  *     .pipe(new WorkflowStartPipe())
  *     .pipe(new MiningExecutePipe())
  *     .pipe(new WorkflowCompletePipe())
- *     .pipe(new UiRefreshPipe())
  *     .register();
  * }</pre>
  *

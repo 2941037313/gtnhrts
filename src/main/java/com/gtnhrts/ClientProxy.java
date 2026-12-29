@@ -5,10 +5,6 @@ import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.client.lifecycle.ClientEventRegistrar;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.nei.NeiBridge;
-import com.gtnhrts.dev.DevWorldDifficulty;
-import com.gtnhrts.dev.RtsCommanderBridge;
-import com.gtnhrts.dev.RtsDevE2EHarness;
-import com.gtnhrts.dev.UiPerfBenchmarkHarness;
 import com.gtnhrts.features.mining.MiningConfig;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.hud.RtsHudOverlay;
@@ -16,6 +12,8 @@ import com.gtnhrts.world.StorageAccessConfig;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
+
+import java.lang.reflect.InvocationTargetException;
 
 /**
  * 客户端的启动入口。Forge 加载模组时，GtnhRtsMod 通过 proxy 依次调用下面三个方法。
@@ -65,16 +63,28 @@ public class ClientProxy extends CommonProxy {
             }
         });
 
-        // 开发测试入口。! 表示取反，只有界面性能测试没有启动时，才继续检查是否启用全流程测试。
-        DevWorldDifficulty.register();
-        if (!UiPerfBenchmarkHarness.initIfEnabled()) {
-            RtsDevE2EHarness.initIfEnabled();
+        // 开发客户端优先运行界面性能测试，正式包不含这些入口。
+        invokeOptional("com.gtnhrts.dev.DevWorldDifficulty", "register");
+        if (!invokeOptional("com.gtnhrts.dev.UiPerfBenchmarkHarness", "initIfEnabled")) {
+            invokeOptional("com.gtnhrts.dev.RtsDevE2EHarness", "initIfEnabled");
         }
+        invokeOptional("com.gtnhrts.dev.RtsCommanderBridge", "initIfEnabled");
+    }
+
+    /** 只有入口明确返回 true 才算启用。缺少开发类或可选依赖时跳过，开发代码自身的错误仍需暴露。 */
+    static boolean invokeOptional(String className, String methodName) {
         try {
-            // 按需启用开发调试接口。部分可选依赖缺失时，下面的 catch 会记录原因并跳过这个接口。
-            RtsCommanderBridge.initIfEnabled();
-        } catch (LinkageError e) {
-            GtnhRtsMod.LOG.info("Skipping RtsCommanderBridge (optional GT5u/ModularUI dependency absent): {}", e.getMessage());
+            return Boolean.TRUE.equals(Class.forName(className).getMethod(methodName).invoke(null));
+        } catch (ClassNotFoundException | LinkageError absent) {
+            return false;
+        } catch (InvocationTargetException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof LinkageError) return false;
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            if (cause instanceof Error error) throw error;
+            throw new IllegalStateException(className + "." + methodName, cause);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(className + "." + methodName, failure);
         }
     }
 
