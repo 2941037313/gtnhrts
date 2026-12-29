@@ -1279,7 +1279,11 @@ public final class ProductionQueue {
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
-        entry.routePins.forEach((key, value) -> { if (!key.startsWith(STOCK_ONLY)) manual.put(key, value); });
+        entry.routePins.forEach((key, value) -> {
+            if (key.startsWith(STOCK_ONLY)) return;
+            if (entry.automatic.contains(key)) manual.putIfAbsent(key, value);
+            else manual.put(key, value);
+        });
         for (ToolReplacement step : entry.replacements) manual.put(step.result().canonicalKey(), step.recipeId());
         return withStockRules(manual, entry.target, entry.routePins);
     }

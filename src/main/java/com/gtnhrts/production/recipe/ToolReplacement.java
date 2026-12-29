@@ -110,6 +110,10 @@ public record ToolReplacement(ItemKey original, ItemKey part, ItemKey result, St
             for (ItemKey intermediate : steps.keySet()) if (!intermediate.equals(target)) stock.remove(intermediate);
         }
         return new IRecipeSource() {
+            @Override public RecipeCostGraph costGraph(List<com.gtnhrts.world.WorldStation> stations) {
+                return source.costGraph(stations);
+            }
+
             @Override
             public List<RecipeStep> findRecipesProducing(ItemKey item) {
                 if (item.equals(original)) return List.of();

@@ -50,6 +50,14 @@ public final class DrainResupply {
     private ItemKey fetching;
 
     public boolean pending() { return sample != null; }
+
+    void reserve(DrainCargo cargo, Map<ItemKey, Integer> demand) {
+        if (!pending()) return;
+        var key = ItemKey.fluid(sample.getFluid().getName());
+        int amount = Math.min(quotaMb, sample.amount);
+        if (previous) cargo.allocate(Map.of(key, amount));
+        else demand.merge(key, Math.max(amount, plannedMb), Math::max);
+    }
     public boolean previous() { return previous; }
     public BlockPos3 port() { return port; }
 

@@ -101,6 +101,7 @@ final class RecipeSelection {
         final WorldStation station;
         final int batches;
         int stockReadiness;
+        double unitCost = Double.POSITIVE_INFINITY;
         int feedReadiness;
         int backwardRank;
         int pinRank;
@@ -133,6 +134,16 @@ final class RecipeSelection {
             this.batches = batches;
             this.reachDepth = reachDepth;
         }
+    }
+
+    /** Stable sort retains the existing ordering for equal or unknown prices. */
+    static void preferCost(List<CandidateOption> options, RecipeCostGraph graph, Map<ItemKey, Integer> stock) {
+        for (var option : options) {
+            if (option.station == null && !ProductionPlanner.canRunByHand(option.recipe.kind)) continue;
+            if (option.recipe.kind == RecipeStep.Kind.PASSIVE_LINE) option.unitCost = 0;
+            else if (graph != null) option.unitCost = graph.quote(option.recipe, stock, option.batches);
+        }
+        options.sort(java.util.Comparator.comparingDouble(o -> o.unitCost));
     }
 
     /** 只用于打破所有业务优先级相同的平局。GT 和工作台按枚举顺序生成的编号不代表配方身份。 */

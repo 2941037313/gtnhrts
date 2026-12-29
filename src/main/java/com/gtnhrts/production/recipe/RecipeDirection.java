@@ -57,7 +57,37 @@ final class RecipeDirection {
         return kept == null ? recipes : kept;
     }
 
-    private static RecipeStep productionRecipe(RecipeStep step) {
+    /** Extra automatic-only restrictions. The catalogue and explicit recipe pins keep their original choices. */
+    static boolean automatic(RecipeStep step) {
+        if (step.isProductionLineRecipe()) return true;
+        if (CircuitIngredient.generic(step.primaryOutput)) return false;
+        boolean material = isBulkMaterial(step.primaryOutput) || hasPrefix(step.primaryOutput, "plate")
+                || step.primaryOutput.registryId.endsWith("_plate");
+        boolean circuit = isCircuit(step.primaryOutput) || step.machineId.endsWith("formingpress");
+        if (!material && !circuit) return true;
+        int inputs = 0;
+        boolean generic = false;
+        for (var input : step.inputs) {
+            if (input.nonConsumed || input.isProgrammedCircuit || input.count <= 0) continue;
+            inputs++;
+            if (input.alternatives.isEmpty()) continue;
+            if (circuit && input.alternatives.stream().allMatch(CircuitIngredient::generic)) generic = true;
+            if (material && input.alternatives.stream().anyMatch(RecipeDirection::device)) return false;
+        }
+        return !generic || inputs > 1;
+    }
+
+    private static boolean device(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid()) return false;
+        String id = key.registryId.toLowerCase(Locale.ROOT);
+        return id.equals("gregtech:gt.blockmachines") || id.startsWith("gregtech:gt.blockcasings")
+                || id.equals("ic2:blockmachine") || id.endsWith("_machine") || id.endsWith("_hull")
+                || id.endsWith("_casing") || id.endsWith("_chassis") || id.endsWith("_tool")
+                || hasPrefix(key, "machineHull") || hasPrefix(key, "machineCasing")
+                || hasPrefix(key, "craftingTool") || RecipeSelection.isProtectedReusableMoldShapeOrTool(key);
+    }
+
+    static RecipeStep productionRecipe(RecipeStep step) {
         if (step == null || isRecoveryMap(step.machineId) || RawMaterials.isRecycling(step)
                 || !FluidSupply.isSource(step)) return null;
         boolean destructive = RecipeSelection.isDestructiveRemeltOrCrushStep(step);

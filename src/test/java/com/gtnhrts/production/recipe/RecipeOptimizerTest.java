@@ -116,6 +116,21 @@ class RecipeOptimizerTest {
         assertEquals(pin(slow), queue.recipeForRepeat(row));
     }
 
+    @Test void firstComparisonUsesPricesBeforeSpendingTheReplayBudget() throws Exception {
+        baseline();
+        recipes.add(1, recipe("waste", raw, 9, output, 900));
+        var costs = RecipeCostGraph.build(recipes, stations);
+        var priced = new IRecipeSource() {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) { return source.findRecipesProducing(target); }
+            public RecipeCostGraph costGraph(List<WorldStation> available) { return costs; }
+        };
+        search.start(capture(priced), true, () -> false, 1, RecipeOptimizer.MILLIS);
+        await();
+        assertEquals(1, search.compared());
+        assertNotNull(search.result());
+        assertEquals(pin(fast), search.result().choices().get(output.canonicalKey()));
+    }
+
     @Test void cheaperReplayIsImmutableAndRequiresExplicitApply() throws Exception {
         baseline();
         search.start(capture(source), true, () -> false);

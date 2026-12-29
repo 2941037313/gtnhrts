@@ -112,13 +112,19 @@ final class RecipeSearch {
     private long diagTimeLimitMs;
     private Map<ItemKey, Integer> diagMirroredContainers = new LinkedHashMap<>();
 
+    private final RecipeCostGraph costs;
+
     private List<RecipeStep> recipesFor(ItemKey item) {
         checkCancelled();
         return recipesByTarget.computeIfAbsent(item, key -> {
             // 只有工序候选被限制。此前的真实库存、工具及前序产出仍照常扣用。
             if (ProductionQueue.stockOnly(pinnedRecipes, key)) return List.of();
             List<RecipeStep> recipes = recipeSource.enabledProductionRecipes(key);
-            return key.isFluid() && lookupPinned(key) == null ? FluidSupply.automaticSources(key, recipes) : recipes;
+            // A direct order may explicitly request the generic item. Never press it as an intermediate.
+            if (lookupPinned(key) != null || CircuitIngredient.generic(key)) return recipes;
+            if (recipes.stream().anyMatch(step -> !RecipeDirection.automatic(step)))
+                recipes = recipes.stream().filter(RecipeDirection::automatic).toList();
+            return key.isFluid() ? FluidSupply.automaticSources(key, recipes) : recipes;
         });
     }
 
@@ -141,6 +147,7 @@ final class RecipeSearch {
         this.baseUsed = new LinkedHashMap<>();
         this.stations = stations == null ? Collections.emptyList() : stations;
         this.recipeSource = recipeSource;
+        this.costs = recipeSource.costGraph(this.stations);
         this.pinnedRecipes = pinnedRecipes == null ? Collections.emptyMap()
                 : recipeSource.disabledRecipes().activePins(pinnedRecipes);
         this.freshInputs = ProductionQueue.freshInputs(this.pinnedRecipes);
@@ -288,6 +295,10 @@ final class RecipeSearch {
                     && ProductionQueue.lookupPinnedValue(manualPins, step.primaryOutput) == null) return true;
         }
         return false;
+    }
+
+    boolean hasCostRoute(ItemKey target) {
+        return costs != null && costs.bestRecipe(target) != null && lookupPinned(target) == null;
     }
 
     boolean usedAutomaticFallback(Map<String, String> manualPins) {
@@ -726,7 +737,9 @@ final class RecipeSearch {
         }
 
         List<RecipeStep> targetCandidates = new ArrayList<>(rawCandidates.size());
+        boolean skipPress = depth > 0 && pinned == null && CircuitIngredient.generic(target);
         for (RecipeStep step : rawCandidates) {
+            if (skipPress && !step.isProductionLineRecipe()) continue;
             if (replacement && pinned == null && !craftTools.permits(target, step)) continue;
             if (ProductionPlanner.matchesTargetOrToolFamily(step.primaryOutput, target)) {
                 targetCandidates.add(step);
@@ -793,6 +806,7 @@ final class RecipeSearch {
         if (options.size() > 1) {
             if (pinned == null) RecipeSelection.preferIndustrialFurnace(options);
             rankOptions(options, target, neededCount, pinned, visiting);
+            if (pinned == null) RecipeSelection.preferCost(options, costs, stock);
         }
         if (options.size() > 1 && recipeSource instanceof PlanDiagnostics.Replay) {
             // 同样是四个钢锭，第二批可能已有副产物可用。工序表会随失败分支一起回退。
@@ -874,6 +888,7 @@ final class RecipeSearch {
                     this.activeBranchNodeLimit = prevBranchLimit;
                 }
                 if (node != null) {
+                    if (Double.isFinite(opt.unitCost)) return node;
                     if (winningTree == null && i + 1 == diverse.size()) return node;
                     if (!compareRootCosts && (!checkUpstream || opt.recipe.isTinkersSmelteryRecipe()
                             || !usedAutomaticSmeltery(snap.stageCount, pinnedRecipes))) return node;
@@ -2728,6 +2743,8 @@ final class RecipeSearch {
         }
         String pinned = lookupPinned(target);
         List<RecipeStep> matching = diagnosticRecipes(target, forbidChisel, pinned);
+        if (!visiting.isEmpty() && pinned == null && CircuitIngredient.generic(target))
+            matching = matching.stream().filter(RecipeStep::isProductionLineRecipe).toList();
         if (replacement && pinned == null && GtCraftTools.role(target) != null)
             matching = matching.stream().filter(step -> craftTools.permits(target, step)).toList();
         if (pinned == null && RecipeDirection.repeatsMaterial(target, visiting)) {
@@ -3238,6 +3255,7 @@ final class RecipeSearch {
         if (target.isFluid() && pinned == null && checkLimit > 1 && options.get(0).reachDepth >= 999) {
             preferStockedFluidFeed(options, checkLimit, availability, ancestors, pool);
         }
+        if (pinned == null && options.size() > 1) RecipeSelection.preferCost(options, costs, pool);
         if (materialReachability != null && !options.isEmpty() && options.get(0).materialDepth < 999) return options;
         for (int index = 0; index < checkLimit; index++) {
             CandidateOption option = options.get(index);
@@ -3424,6 +3442,7 @@ final class RecipeSearch {
         }
         orderedAlts.sort(Comparator
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
+                .thenComparingDouble(alt -> costs == null ? 0 : costs.minCost(alt))
                 .thenComparing(alt -> priorityByAlt.get(alt).fallback())
                 .thenComparingInt(RecipeSearch::refinementCost)
                 .thenComparingInt(alt -> priorityByAlt.get(alt).readyFromStock() ? 0 : 1)
@@ -3783,7 +3802,8 @@ final class RecipeSearch {
                     && countAvailableInMap(diagStock, key, visiting) == 0);
         }
         List<ItemKey> ordered = new ArrayList<>(scores.keySet());
-        ordered.sort(Comparator.comparingInt(RecipeSearch::refinementCost)
+        ordered.sort(Comparator.comparingDouble((ItemKey item) -> costs == null ? 0 : costs.minCost(item))
+                .thenComparingInt(RecipeSearch::refinementCost)
                 .thenComparingInt(key -> materialReachability == null ? 0 : materialDepth(key))
                 .thenComparing(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed())
                 .thenComparing((ItemKey key) -> RawMaterials.requiresHostRock(key)));
@@ -3929,6 +3949,7 @@ final class RecipeSearch {
     private void ensureLocalIntrinsicWaves(ItemKey rootTarget) {
         if (localIntrinsicInitialized || rootTarget == null) return;
         localIntrinsicInitialized = true;
+        if (costs != null && costs.bestRecipe(rootTarget) != null) return;
         if (reachability != null && reachability.hasIntrinsicDepth()) {
             return;
         }

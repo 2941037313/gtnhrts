@@ -13,6 +13,9 @@ public interface IRecipeSource {
 
     default DisabledRecipes disabledRecipes() { return DisabledRecipes.EMPTY; }
 
+    /** Nonblocking. Null while warming or when the source only supports point lookups. */
+    default RecipeCostGraph costGraph(List<WorldStation> stations) { return null; }
+
     /** 自动规划、缺料诊断和补料重放共用同一个候选范围。 */
     default List<RecipeStep> enabledProductionRecipes(ItemKey item) {
         return disabledRecipes().enabled(RecipeDirection.productionRecipes(findRecipesProducing(item)));

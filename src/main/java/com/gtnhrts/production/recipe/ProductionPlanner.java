@@ -202,7 +202,7 @@ public final class ProductionPlanner {
             if (filled != null) {
                 // 补料后可能已有普通炉或耐用工具，限时复查自动选中的备用路线。
                 // 仍不可行时保留原来通过验证的方案。
-                if (guided.usedAutomaticFallback(pinnedRecipes)) {
+                if (state.hasCostRoute(target) || guided.usedAutomaticFallback(pinnedRecipes)) {
                     RecipeTreeNode alternative = state.solveShortRoute(target, needed);
                     if (alternative != null) {
                         return state.finishPlan(target, count, alternative, autoFluidCellKey, initialCopy,

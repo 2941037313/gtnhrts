@@ -238,6 +238,99 @@ public final class InGameRecipeSource implements IRecipeSource {
     @Override
     public DisabledRecipes disabledRecipes() { return ProductionQueue.get().disabledRecipes(); }
 
+    private final RecipeCostCache costs = new RecipeCostCache();
+    private List<WorldStation> costStations;
+
+    public synchronized void clearCostGraph() {
+        costStations = null;
+        costs.clear();
+    }
+
+    @Override
+    public synchronized RecipeCostGraph costGraph(List<WorldStation> stations) {
+        // No stock in the key. Ignore ordinary storage, distance and duplicate identical machines.
+        var unique = new java.util.TreeMap<String, WorldStation>();
+        if (stations != null) for (var station : stations) {
+            if (station == null || station.inspectionFailed() || station.isUnderpowered()
+                    || station.type == StationType.STORAGE && station.extraMachineIds.isEmpty()) continue;
+            unique.putIfAbsent(capabilityKey(station), station);
+        }
+        costStations = List.copyOf(unique.values());
+        return requestCosts();
+    }
+
+    private synchronized RecipeCostGraph requestCosts() {
+        var snap = indexSnapshot;
+        var stations = costStations;
+        if (snap == null || stations == null) return null;
+        var key = new RecipeCostCache.Key(getIndexRevision(), stationCapabilitySignature(stations));
+        var disabled = disabledRecipes();
+        return costs.request(key, () -> compileCosts(snap, stations, disabled));
+    }
+
+    private static RecipeCostGraph compileCosts(RecipeIndexSnapshot snap, List<WorldStation> stations,
+                                                DisabledRecipes disabled) {
+        long start = System.nanoTime();
+        var builder = new RecipeCostGraph.Builder(stations);
+        java.util.function.Consumer<RecipeStep> add = step -> {
+            if (!disabled.contains(step)) builder.add(step);
+        };
+        // Stream one output group at a time. Avoid populating the on-demand menu cache for every item.
+        var batch = new ArrayList<RecipeStep>();
+        var supported = new HashMap<String, Boolean>();
+        var usable = new ArrayList<IndexedGtRecipe>();
+        for (var index : List.of(snap.gtByExact.values(), snap.gtByFluidName.values())) {
+            for (var group : index) {
+                if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+                usable.clear();
+                for (var entry : group) {
+                    if (supported.computeIfAbsent(entry.recipeMapName,
+                            id -> stations.stream().anyMatch(s -> s.supportsMachine(id, 0)))) usable.add(entry);
+                }
+                if (usable.isEmpty()) continue;
+                GtRecipeReader.collect(usable, batch);
+                batch.forEach(add);
+                batch.clear();
+            }
+        }
+        if (stations.stream().anyMatch(s -> s.supportsMachine("vanilla:furnace", 0))) {
+            for (var group : snap.furnaceByExact.values()) {
+                FurnaceRecipeReader.collect(group, batch);
+                batch.forEach(add);
+                batch.clear();
+            }
+        }
+        for (var group : snap.craftByExact.values()) {
+            if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+            CraftingRecipeReader.collect(group, batch);
+            batch.forEach(add);
+            batch.clear();
+        }
+        snap.environmental.forEach(add);
+        snap.cokeOvenRecipes.forEach(add);
+        snap.enderIo.values().forEach(group -> group.forEach(add));
+        if (stations.stream().anyMatch(s -> s.type == StationType.NASA_T1_WORKBENCH))
+            NasaTier1RecipeBridge.all().forEach(add);
+        if (stations.stream().anyMatch(s -> s.type == StationType.TIC_SMELTERY)
+                && TinkersRecipeBridge.isSmelteryAvailable()) {
+            TinkersRecipeBridge.getAllSmelteryMeltRecipes().forEach(add);
+            TinkersRecipeBridge.getAllSmelteryAlloyRecipes().forEach(add);
+            TinkersRecipeBridge.getAllCastingTableRecipes().forEach(add);
+            TinkersRecipeBridge.getAllCastingBasinRecipes().forEach(add);
+        }
+        var outputs = new LinkedHashSet<ItemKey>();
+        for (var line : ProductionLineRecipeBridge.activeLines()) {
+            if (!line.enabled) continue;
+            outputs.addAll(line.passiveOutputs);
+            for (var recipe : line.blackBoxRecipes) for (var output : recipe.outputs) outputs.add(output.item);
+        }
+        for (var output : outputs) ProductionLineRecipeBridge.findRecipesProducing(output).forEach(add);
+        var result = builder.finish();
+        ClientWarmupManager.logPerf("recipe-costs", (System.nanoTime() - start) / 1_000_000L,
+                "capabilities=" + stations.size());
+        return result;
+    }
+
     private InGameRecipeSource() {}
 
     public static InGameRecipeSource get() {
@@ -312,6 +405,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         } catch (Throwable ignored) {}
         synchronized (indexLock) {
             indexSnapshot = null;
+            costs.clear();
             indexRevision.incrementAndGet();
         }
     }
@@ -457,6 +551,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     gtByExact, furnaceByExact, craftByExact, gtByFluidName, gtByItem, furnaceByItem, craftByItem, cokeOvenRecipes);
             indexSnapshot = snap;
             indexRevision.incrementAndGet();
+            requestCosts();
             long elapsed = System.currentTimeMillis() - t0;
             GtnhRtsMod.LOG.info("Indexed GTNH recipe graph in {}ms ({} GT item/fluid, {} Furnace, {} Crafting entries, {} distinct fluids).",
                     elapsed, gtCount, furCount, craftCount, gtByFluidName.size());
@@ -2525,6 +2620,14 @@ public final class InGameRecipeSource implements IRecipeSource {
         return builder.build(graphSig);
     }
 
+    private static String capabilityKey(WorldStation s) {
+        return s.type + "|" + s.machineId + "|" + s.tier + "|" + s.metaTileId
+                + "|" + s.heatCapacity + "|" + s.insideCleanroom + "|" + s.configuredCircuit
+                + "|" + (s.extraMachineIds.isEmpty() ? "0" : s.extraMachineIds.toString())
+                + "|" + s.inputBuses.size() + ":" + s.outputBuses.size()
+                + ":" + s.inputHatches.size() + ":" + s.outputHatches.size() + "|" + s.setup;
+    }
+
     /** 用作 {@link CompiledReachabilityGraph} 缓存键的纯 Java 工作站能力特征签名。 */
     public static String stationCapabilitySignature(List<WorldStation> availableStations) {
         List<String> stKeys = new ArrayList<>();
@@ -2532,11 +2635,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             Set<String> uniq = new HashSet<>();
             for (WorldStation s : availableStations) {
                 if (s == null || s.inspectionFailed()) continue;
-                uniq.add(s.type + "|" + s.machineId + "|" + s.tier + "|" + s.metaTileId
-                        + "|" + s.heatCapacity + "|" + s.insideCleanroom + "|" + s.configuredCircuit
-                        + "|" + (s.extraMachineIds.isEmpty() ? "0" : s.extraMachineIds.toString())
-                        + "|" + s.inputBuses.size() + ":" + s.outputBuses.size()
-                        + ":" + s.inputHatches.size() + ":" + s.outputHatches.size() + "|" + s.setup);
+                uniq.add(capabilityKey(s));
             }
             stKeys.addAll(uniq);
             Collections.sort(stKeys);

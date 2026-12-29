@@ -205,6 +205,7 @@ public final class RecipeOptimizer {
         }
 
         // 逐次尝试替换一条路线。下一轮从已验证的最优组合继续，不枚举笛卡尔积。
+        var costs = in.source.costGraph(in.stations);
         var best = new LinkedHashMap<>(relaxed);
         long score = cost.score();
         for (var node : nodes) {
@@ -212,7 +213,19 @@ public final class RecipeOptimizer {
             String key = node.item.canonicalKey();
             var seen = new HashSet<String>();
             seen.add(pin(node.recipe));
-            for (var step : in.source.enabledProductionRecipes(node.item)) {
+            if (node.recipe.kind == RecipeStep.Kind.PASSIVE_LINE) continue;
+            var candidates = new java.util.ArrayList<>(in.source.enabledProductionRecipes(node.item));
+            candidates.removeIf(step -> !RecipeDirection.automatic(step));
+            if (costs != null) {
+                var quotes = new java.util.IdentityHashMap<RecipeStep, Double>();
+                for (var step : candidates) {
+                    if (stop.getAsBoolean()) return;
+                    int batches = 1 + (Math.max(1, node.requiredCount) - 1) / step.primaryOutputCount;
+                    quotes.put(step, costs.quote(step, in.stock, batches));
+                }
+                candidates.sort(java.util.Comparator.comparingDouble(quotes::get));
+            }
+            for (var step : candidates) {
                 if (stop.getAsBoolean() || run.compared >= limit) return;
                 String pin = pin(step);
                 if (pin == null || !seen.add(pin)) continue;

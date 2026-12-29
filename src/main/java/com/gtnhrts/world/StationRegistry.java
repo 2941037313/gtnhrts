@@ -1594,6 +1594,7 @@ public final class StationRegistry {
                 // 基于不可变快照在后台启动 Horn-SAT 可达性闭包预计算
                 Map<ItemKey, Integer> stockSnap = collectAvailableStock(player);
                 List<WorldStation> stationSnap = getStationsSortedByDistance(feet);
+                InGameRecipeSource.get().costGraph(stationSnap);
                 if (!stockSnap.isEmpty()) {
                     InGameRecipeSource.get().warmReachabilityAsync(stockSnap, stationSnap);
                 }

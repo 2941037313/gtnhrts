@@ -90,6 +90,10 @@ public final class DisabledRecipes {
     IRecipeSource applyTo(IRecipeSource source) {
         if (bySignature.isEmpty() || source.disabledRecipes() == this) return source;
         return new IRecipeSource() {
+            @Override public RecipeCostGraph costGraph(List<com.gtnhrts.world.WorldStation> stations) {
+                return source.costGraph(stations);
+            }
+
             @Override public List<RecipeStep> findRecipesProducing(ItemKey key) {
                 return source.findRecipesProducing(key);
             }

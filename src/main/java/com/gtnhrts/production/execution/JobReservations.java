@@ -378,13 +378,17 @@ final class JobReservations {
      */
     Set<ItemKey> protectedDrainContainers(ProductionPlan.PlannedStage targetStage, boolean includeUpcoming) {
         DrainRequirements required = new DrainRequirements();
-        required.include(targetStage);
+        // For a known liquid the live slot allocation protects only the required stacks.
+        // Keep generic keys as a fallback for future stages and unknown input residues.
+        if (targetStage != null && !targetStage.recipe.producesFluid()) required.include(targetStage);
         for (ActiveMachineRun run : runningStages.values()) {
-            if (run != null) required.include(run.stage);
+            if (run != null && !run.stage.recipe.producesFluid()) required.include(run.stage);
         }
         if (includeUpcoming) {
             for (int index = 0; index < plan.stages.size(); index++) {
-                if (!completedStages[index]) required.include(plan.stages.get(index));
+                if (!completedStages[index] && !runningStages.containsKey(index)
+                        && !staged.contains(index) && plan.stages.get(index) != targetStage)
+                    required.include(plan.stages.get(index));
             }
         }
         var keep = new java.util.HashSet<>(EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(required.hasFluidWork,
@@ -394,6 +398,29 @@ final class JobReservations {
             keep.addAll(run.returnCarriers);
         }
         return keep;
+    }
+
+    /** Whole stacks are moved on deposit, so exclude every slot with a positive allocation. */
+    Set<Integer> drainSlots(Minecraft mc, ProductionPlan.PlannedStage target) {
+        if (staged.isEmpty() && (target == null || !target.recipe.producesFluid())
+                && runningStages.values().stream().noneMatch(run -> run.drainSupply.pending()
+                        || run.stage.recipe.producesFluid() || run.hasFluidReturns())) return Set.of();
+        var cargo = FluidContainers.cargo(mc, playerReservationsForStage(target));
+        for (var run : runningStages.values()) {
+            var demand = FluidContainers.drainDemand(run.stage, run.collectedOutput);
+            if (run.borrowedMb > 0 && run.borrowedFluid != null)
+                demand.merge(ItemKey.fluid(run.borrowedFluid), run.borrowedMb, StageSupplies::add);
+            run.drainSupply.reserve(cargo, demand);
+            cargo.allocate(demand);
+        }
+        for (int index : staged) {
+            if (!completedStages[index] && !runningStages.containsKey(index)
+                    && (target == null || target.stageIndex != index))
+                cargo.allocate(FluidContainers.drainDemand(plan.stages.get(index), 0));
+        }
+        if (target != null && !runningStages.containsKey(target.stageIndex))
+            cargo.allocate(FluidContainers.drainDemand(target, 0));
+        return cargo.reserved().keySet();
     }
 
     private static final class DrainRequirements {

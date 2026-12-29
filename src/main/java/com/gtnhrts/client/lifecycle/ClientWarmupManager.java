@@ -309,6 +309,7 @@ public final class ClientWarmupManager {
     }
 
     public void onWorldUnload() {
+        InGameRecipeSource.get().clearCostGraph();
         RecipeTreeSelection.newSession();
         treeWorldKey = null;
         ServerUtilitiesClaims.reset();
@@ -356,6 +357,7 @@ public final class ClientWarmupManager {
         treeWorldKey = worldKey;
         String worldDimKey = worldKey + "#d" + dim;
         if (!inWorld || !worldDimKey.equals(activeWorldDimKey)) {
+            InGameRecipeSource.get().clearCostGraph();
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             ServerUtilitiesClaims.reset();
             if (inWorld) {

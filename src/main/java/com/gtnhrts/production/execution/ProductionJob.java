@@ -109,6 +109,25 @@ public final class ProductionJob {
     private int partialCraftItems;
     private boolean needsToolReplan;
     private JobReservations reservations;
+    private final TransferLoopGuard transfers = new TransferLoopGuard();
+    private Map<ItemKey, Integer> beforeTransfer;
+
+    private static Map<ItemKey, Integer> bagContents(Minecraft mc) {
+        var result = new LinkedHashMap<ItemKey, Integer>();
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (stack == null || stack.stackSize <= 0) continue;
+            var key = ItemKeyAdapter.fromStack(stack);
+            if (key != null) result.merge(key, stack.stackSize, StageSupplies::add);
+        }
+        return result;
+    }
+
+    private static long pendingLoad(ActiveMachineRun run) {
+        long count = run.catalystsToLoad.size();
+        for (int n : run.remainingItemsToLoad.values()) count += n;
+        for (int n : run.remainingFluidsToLoad.values()) count += n;
+        return count;
+    }
     private final MachineDispatch dispatch;
     private Map<ItemKey,Integer> queuePriority = Map.of(), queueDemand = Map.of();
     private boolean queueHasOtherWork;
@@ -625,7 +644,9 @@ public final class ProductionJob {
 
     private void sampleMachines(Minecraft mc) {
         for (ActiveMachineRun run : runningStages.values()) {
+            int activeBefore = run.observedActiveControllers();
             run.updateActivity(mc, jobTick);
+            if (run.observedActiveControllers() > activeBefore) transfers.progress();
             if (recorder != null) recorder.guard(() -> recorder.activity(run, run.observedActiveControllers()));
             timing.observe(run.stage.stageIndex, jobTick, run.assignedStation, run.observedActiveControllers(),
                     run.controllerCount(), run.collectedOutput);
@@ -891,6 +912,7 @@ public final class ProductionJob {
         ActiveMachineRun run = pickup.run();
         int received = pickup.count();
         run.collectedOutput += received;
+        transfers.progress();
         timing.received(run.stage.stageIndex, run.collectedOutput);
         run.everSawActivity = true;
         run.outputBlockedByInventory = false;
@@ -1419,7 +1441,19 @@ public final class ProductionJob {
             furnaceWaitIdleTicks = 0;
         }
 
+        var observed = activeStep instanceof IExecutionStep.FluidCollector machineStep
+                ? machineStep.getRun() : runningStages.get(activeStepStageIdx);
+        long pendingBefore = observed == null ? 0 : pendingLoad(observed);
+        int receivedBefore = observed == null ? 0 : observed.collectedOutput;
+        boolean started = observed != null && observed.loadedOnce;
+        int crafted = activeStep instanceof CraftStationAction station ? station.confirmedOutput() : 0;
+        if (beforeTransfer == null && (activeStep instanceof StorageFetchAction || activeStep instanceof StorageDepositAction))
+            beforeTransfer = bagContents(mc);
         IExecutionStep.Status st = activeStep.tick(mc);
+        if (observed != null && (observed.collectedOutput > receivedBefore || pendingLoad(observed) < pendingBefore
+                || !started && observed.loadedOnce)
+                || activeStep instanceof CraftStationAction station && station.confirmedOutput() > crafted)
+            transfers.progress();
         if (st == IExecutionStep.Status.RUNNING && activeStep.needsEmptySlotForCover()
                 && coverVisit == null && ProductionInventory.freeSlots(mc) == 0 && !pendingTransfer(activeStep)
                 && mc.thePlayer.inventory.getItemStack() == null && !HeadlessContainerHelper.isServerContainerOpen(mc)) {
@@ -1849,6 +1883,25 @@ public final class ProductionJob {
             recorder.endAction("DONE", null);
         });
 
+        BlockPos3 chest = finished instanceof StorageFetchAction fetch ? fetch.getChestPos()
+                : finished instanceof StorageDepositAction deposit ? deposit.getChestPos() : null;
+        if (chest != null && beforeTransfer != null) {
+            String loop = transfers.record(chest, finished instanceof StorageFetchAction, beforeTransfer, bagContents(mc));
+            beforeTransfer = null;
+            if (loop != null) {
+                failureReason = loop;
+                failedStepDetail = com.gtnhrts.FailureLog.describe(finished::diagnosticDetail);
+                failedStepContext = stepContext();
+                stopReport = TaskReport.problem(TaskReport.State.FAILED, JobReports.target(plan), currentOperation(), loop, "");
+                activeStep = null;
+                activeStepStageIdx = -1;
+                activeStepIsLoad = activeStepIsCollect = false;
+                highlightedTarget = null;
+                state = State.FAILED;
+                return;
+            }
+        }
+
         activeStep = null;
         activeStepStageIdx = -1;
         activeStepIsLoad = false;
@@ -2237,6 +2290,7 @@ public final class ProductionJob {
         if (idx >= 0 && idx < completedStages.length && !completedStages[idx]) {
             fullDepositChests.clear(); // 新工序需要卸下的物品可能适合刚才放不进的箱子。
             completedStages[idx] = true;
+            transfers.progress();
             if (recorder != null) recorder.guard(() -> recorder.completed(idx));
             timing.finish(idx, jobTick);
             completedCount++;
@@ -2523,8 +2577,9 @@ public final class ProductionJob {
 
     private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
         ProductionPlan.PlannedStage s = readyToCollect.stage;
+        int drainSpace = FluidContainers.collectSpace(mc, readyToCollect, reservations);
         if (readyToCollect.outputBlockedByInventory) {
-            if (ProductionInventory.freeSlots(mc) == 0) {
+            if (drainSpace != 0 && ProductionInventory.freeSlots(mc) == 0) {
                 offloadForFetchStage = s.stageIndex;
                 continueOffloadForFetch(mc);
                 return;
@@ -2560,7 +2615,7 @@ public final class ProductionJob {
             }
         }
         BlockPos3 collectPos = resolveCollectTargetPos(readyToCollect);
-        if (readyToCollect.waitingForCellsVisits > 0
+        if (drainSpace < 0 && readyToCollect.waitingForCellsVisits > 0
                 && tryRecycleCells(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return;
         Map<ItemKey, Integer> cappedTopUpDeficits = StageSupplies.topUpRequirements(readyToCollect);
         int minFreeForCollect = computeMinFreeSlotsForCollect(
@@ -2573,13 +2628,15 @@ public final class ProductionJob {
         Map<ItemKey, Integer> collectLiveInv = reservations.playerStockForStage(mc, readyToCollect.stage);
         boolean carryingReadyTopUpWave = readyToCollect.waitingForCellsVisits <= 0
                 && hasTopUpPayload(collectLiveInv, readyToCollect);
-        StorageFetchAction topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
+        if (drainSpace >= 0) minFreeForCollect = drainSpace;
+        boolean directDrain = DrainCargo.canCollect(ProductionInventory.freeSlots(mc), drainSpace);
+        StorageFetchAction topUpFetch = drainSpace >= 0 ? null : createStorageFetchForCollect(mc, readyToCollect);
         if (carryingReadyTopUpWave && readyToCollect.isMultiblock() && !readyToCollect.isWorkingInWorld(mc)
                 && hasSolidPayload(collectLiveInv, readyToCollect) && !readyToCollect.drainSupply.pending()) {
             // Load the carried wave first. Its slots become available to harvest the bus on the same visit.
             topUpFetch = null;
         }
-        if (!carryingReadyTopUpWave && topUpFetch == null) {
+        if (!directDrain && !carryingReadyTopUpWave && topUpFetch == null) {
             StorageDepositAction deposit = createStorageDepositIfNeeded(
                     mc, s, readyToCollect.getRemainingTopUpDeficits(), minFreeForCollect);
             if (deposit != null) {
@@ -2589,7 +2646,7 @@ public final class ProductionJob {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
                 return;
             }
-            topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
+            if (drainSpace < 0) topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
         }
         if (topUpFetch != null) {
             if (collectPos != null && !WorldStation.isZeroWalkVirtualStorage(collectPos)) {
@@ -3436,7 +3493,8 @@ public final class ProductionJob {
             Map<ItemKey, Integer> keep = run == null ? stage.consumedInputs : run.getRemainingTopUpDeficits();
             int available = isWaterFill(stage) ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
                     : ProductionInventory.freeSlots(mc);
-            StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep, Math.max(4, available + 1));
+            int minimum = run != null && run.drainSupply.pending() ? available + 1 : Math.max(4, available + 1);
+            StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep, minimum);
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
                 return;
@@ -4177,8 +4235,10 @@ public final class ProductionJob {
             machine.withInputLoans(orderReturns.inputs, () -> dispatch.spare(machine.getRun()), reservations::protectedIngredients);
         orderReturns.begin(step, plan, stageIdx);
         if (step instanceof StorageFetchAction fetch) meltIngots.watch(fetch);
+        beforeTransfer = null;
         if (step instanceof StorageDepositAction deposit) {
             deposit.trackOrderOutput(plan.target);
+            deposit.protectDrainSlots(client -> reservations.drainSlots(client, null));
             deposit.protectBorrowedTools(orderReturns::protects);
             deposit.protectLoadingInputs(reservations.loadingInputs(stickyFetchStageIdx, offloadForFetchStage));
         }
@@ -5062,6 +5122,7 @@ public final class ProductionJob {
                                                               Map<ItemKey, Integer> keepInputs, int minFreeSlots) {
         boolean filling = isWaterFill(stage);
         StorageDepositAction deposit = selectStorageDeposit(mc, stage, keepInputs, minFreeSlots, filling);
+        if (deposit != null && stage != null) deposit.protectDrainSlots(client -> reservations.drainSlots(client, stage));
         return filling && deposit != null ? deposit.forWaterFill() : deposit;
     }
 
@@ -5078,6 +5139,12 @@ public final class ProductionJob {
         if (coverVisit == null && offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
         Map<Integer, ItemKey> surplusBuckets = coverVisit == null ? surplusBucketSlots(mc, stage, keepInputs) : Map.of();
         if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
+        var drainSlots = reservations.drainSlots(mc, stage);
+        if (!surplusBuckets.isEmpty() && !drainSlots.isEmpty()) {
+            surplusBuckets = new LinkedHashMap<>(surplusBuckets);
+            surplusBuckets.keySet().removeAll(drainSlots);
+            if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
+        }
 
         List<WorldStation> storages = StationRegistry.get().getStationsOfType(StationType.STORAGE);
         if (storages.isEmpty()) return null;
@@ -5195,6 +5262,7 @@ public final class ProductionJob {
         Set<String> seenSingleTools = new HashSet<>();
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
         for (int slot = filling ? 9 : 0; slot < ProductionInventory.limit(inventory); slot++) {
+            if (drainSlots.contains(slot)) continue;
             if (TaskManager.isReservedProductionHotbarSlot(slot)) continue;
             ItemStack st = inventory[slot];
             if (st == null || st.stackSize <= 0) continue;
@@ -5261,6 +5329,7 @@ public final class ProductionJob {
                 protectedItems.addAll(reservations.protectedDrainContainers(stage, false));
                 if (!storingFinishedOutput) protectedItems.addAll(plan.products.keySet());
                 for (int slot = 9; slot < ProductionInventory.limit(inventory); slot++) {
+                    if (drainSlots.contains(slot)) continue;
                     ItemStack inventorySlotForCheck = inventory[slot];
                     if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)
                             && protectedItems.stream().noneMatch(key -> ItemKeyAdapter.stackMatches(inventorySlotForCheck, key))) {

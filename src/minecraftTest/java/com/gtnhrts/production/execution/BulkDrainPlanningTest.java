@@ -22,6 +22,92 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BulkDrainPlanningTest {
+    private static final class AluminiumCell extends Item implements net.minecraftforge.fluids.IFluidContainerItem {
+        private final FluidStack steel = mock(FluidStack.class);
+
+        AluminiumCell() {
+            steel.amount = 1296;
+            when(steel.copy()).thenReturn(steel);
+            when(steel.isFluidEqual(steel)).thenReturn(true);
+        }
+
+        public FluidStack getFluid(ItemStack stack) { return stack.hasTagCompound() ? steel : null; }
+        public int getCapacity(ItemStack stack) { return 64000; }
+        public int fill(ItemStack stack, FluidStack liquid, boolean commit) {
+            if (liquid != steel || getFluid(stack) != null || liquid.amount > getCapacity(stack)) return 0;
+            if (commit) stack.setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+            return liquid.amount;
+        }
+        public FluidStack drain(ItemStack stack, int amount, boolean commit) {
+            if (getFluid(stack) == null || amount < steel.amount) return null;
+            if (commit) stack.setTagCompound(null);
+            return steel;
+        }
+    }
+
+    @Test void releaseSteelWithThreeFreeSlotsKeepsTheFetchedAluminiumCell() throws Exception {
+        var steel = ItemKey.fluid("molten.steel");
+        var metal = ItemKey.of("gregtech:gt.metaitem.01", 32407, "大型铝流体单元");
+        var item = new AluminiumCell();
+        var cell = new ItemStack(item, 1, metal.meta);
+        var recipe = new RecipeStep("steel", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor", 2, -1, 10,
+                List.of(), List.of(), false, steel, 1296, List.of());
+        var stage = new ProductionPlan.PlannedStage(31, recipe, null, 1, 1296, Map.of(), List.of());
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < 32; i++) bag[i] = new ItemStack(new Item());
+        bag[35] = cell;
+        var run = new ActiveMachineRun(stage, 0);
+        var reservations = spy(new JobReservations(null, new boolean[33], Map.of(31, run)));
+        doReturn(Map.of()).when(reservations).playerReservationsForStage(any());
+        var fluid = item.steel;
+        try (var adapter = mockStatic(ItemKeyAdapter.class)) {
+            adapter.when(() -> ItemKeyAdapter.canSupplyMachineFluid(cell)).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(cell)).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.isEmptyFluidContainer(cell)).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.getContainerCapacity(cell)).thenReturn(64000);
+            adapter.when(() -> ItemKeyAdapter.toFluidStack(steel, 1296)).thenReturn(fluid);
+            assertEquals(3, ProductionInventory.freeSlots(mc));
+            assertEquals(java.util.Set.of(35), reservations.drainSlots(mc, stage));
+            int space = FluidContainers.collectSpace(mc, run, reservations);
+            assertEquals(0, space);
+            assertTrue(DrainCargo.canCollect(3, space));
+            assertTrue(DrainCargo.canCollect(0, space));
+
+            // Drive the real dispatch branch too, with this stage as the only remaining operation.
+            var machine = com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(87, 66, -183),
+                    recipe.machineId, "Fluid Extractor", 2, 1, -1);
+            var last = new ProductionPlan.PlannedStage(0, recipe, machine, 1, 1296, Map.of(), List.of());
+            var job = new ProductionJob(ProductionPlan.ok(steel, 1296, List.of(last), Map.of(), Map.of(), null));
+            var pending = new ActiveMachineRun(last, 0);
+            pending.loadedOnce = true;
+            mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+            try (var client = mockStatic(Minecraft.class);
+                 var world = mockStatic(StationRegistry.class);
+                 var loader = mockStatic(cpw.mods.fml.common.Loader.class)) {
+                client.when(Minecraft::getMinecraft).thenReturn(mc);
+                world.when(StationRegistry::get).thenReturn(mock(StationRegistry.class));
+                var dispatch = ProductionJob.class.getDeclaredMethod("executeReadyCollect", Minecraft.class, ActiveMachineRun.class);
+                dispatch.setAccessible(true);
+                dispatch.invoke(job, mc, pending);
+                assertEquals(machine.pos, job.getHighlightedTarget());
+                var active = ProductionJob.class.getDeclaredField("activeStep");
+                active.setAccessible(true);
+                var visit = assertInstanceOf(com.gtnhrts.production.execution.actions.MachineProcessAction.class, active.get(job));
+                assertSame(pending, visit.getRun());
+                assertSame(cell, bag[35]);
+                assertNull(item.getFluid(cell));
+                var result = com.gtnhrts.production.execution.gui.FluidGuiHelper.simulatedDrain(cell, fluid, false);
+                assertNotNull(result);
+                assertEquals(1296, result.unitMb());
+                assertSame(fluid, item.getFluid(result.filled()));
+                assertNull(item.getFluid(cell));
+            }
+        }
+    }
+
     @Test void oversizedSameFluidRefillIsAvailableWithoutAnExtraInventorySlot() {
         var mc = mock(Minecraft.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);

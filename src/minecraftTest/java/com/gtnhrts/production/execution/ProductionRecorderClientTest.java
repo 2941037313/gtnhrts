@@ -74,6 +74,59 @@ class ProductionRecorderClientTest {
         }
     }
 
+    @Test void successfulTransfersFailTheJobAndArchiveTheLoopOnTheThirdRound() throws Exception {
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.theWorld = mock(WorldClient.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var cell = new ItemStack(new Item(), 1, 32407);
+        var key = ItemKey.of("gregtech:gt.metaitem.01", 32407, "大型铝流体单元");
+        var chest = new BlockPos3(90, 66, -183);
+        var events = new ArrayList<ProductionRecorder.Event>();
+        try (var registry = mockStatic(StationRegistry.class);
+             var loader = mockStatic(Loader.class);
+             var client = mockStatic(Minecraft.class);
+             var items = mockStatic(com.gtnhrts.production.recipe.ItemKeyAdapter.class);
+             var log = mockStatic(FailureLog.class, CALLS_REAL_METHODS)) {
+            client.when(Minecraft::getMinecraft).thenReturn(mc);
+            items.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(cell)).thenReturn(key);
+            registry.when(StationRegistry::get).thenReturn(mock(StationRegistry.class));
+            log.when(FailureLog::productionEnabled).thenReturn(true);
+            log.when(() -> FailureLog.production(any())).thenAnswer(call -> events.add(call.getArgument(0)));
+            var job = job(mc);
+            var start = ProductionJob.class.getDeclaredMethod("startStep", IExecutionStep.class, int.class,
+                    boolean.class, boolean.class, BlockPos3.class);
+            start.setAccessible(true);
+            for (int i = 0; i < 6; i++) {
+                boolean fetch = i % 2 == 0;
+                IExecutionStep action;
+                if (fetch) {
+                    var take = mock(com.gtnhrts.production.execution.actions.StorageFetchAction.class);
+                    when(take.getChestPos()).thenReturn(chest);
+                    when(take.getTotalFetchedCount()).thenReturn(1);
+                    action = take;
+                } else {
+                    var put = mock(com.gtnhrts.production.execution.actions.StorageDepositAction.class);
+                    when(put.getChestPos()).thenReturn(chest);
+                    when(put.getDepositedCount()).thenReturn(1);
+                    when(put.getDepositContext()).thenReturn("");
+                    action = put;
+                }
+                when(action.tick(mc)).thenAnswer(call -> {
+                    bag.mainInventory[35] = fetch ? cell : null;
+                    return IExecutionStep.Status.DONE;
+                });
+                assertEquals(ProductionJob.State.RUNNING, job.getState());
+                start.invoke(job, action, -1, false, false, chest);
+                job.tick(mc);
+            }
+            assertEquals(ProductionJob.State.FAILED, job.getState());
+            assertTrue(job.getFailureReason().contains("大型铝流体单元"));
+            assertTrue(events.stream().anyMatch(event -> event.kind().equals("FAILED")
+                    && event.data().toString().contains("无进展循环")));
+        }
+    }
+
     private void execute() throws Exception {
         var mc = mock(Minecraft.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);

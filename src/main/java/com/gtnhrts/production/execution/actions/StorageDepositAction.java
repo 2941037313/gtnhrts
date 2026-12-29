@@ -210,6 +210,11 @@ public final class StorageDepositAction implements IExecutionStep {
     private final BlockPos3 chestPos;
     private final Set<ItemKey> keepForNextStage;
     private java.util.function.Predicate<ItemStack> protectedLoan;
+    private java.util.function.Function<Minecraft, Set<Integer>> drainSlots;
+
+    public void protectDrainSlots(java.util.function.Function<Minecraft, Set<Integer>> slots) {
+        if (drainSlots == null) drainSlots = slots;
+    }
 
     /** Never evict either a borrowed tool or a matching personal tool as a duplicate. */
     public void protectBorrowedTools(java.util.function.Predicate<ItemStack> predicate) {
@@ -723,6 +728,7 @@ public final class StorageDepositAction implements IExecutionStep {
             Slot bestSlot = null;
             int bestScore = Integer.MAX_VALUE;
             int skipFiltered = 0, skipUtility = 0, skipProtected = 0, skipNoSpace = 0, skipRejected = 0;
+            var draining = drainSlots == null ? Set.<Integer>of() : drainSlots.apply(mc);
             for (Slot ps : slots.playerSlots) {
                 if (TaskManager.isReservedProductionHotbarSlot(ps.getSlotIndex())) { skipFiltered++; continue; }
                 if (waterFill && (ps.getSlotIndex() < 9 || ps.getSlotIndex() >= 36)) { skipFiltered++; continue; }
@@ -731,7 +737,10 @@ public final class StorageDepositAction implements IExecutionStep {
                 ItemStack st = ps.getStack();
                 if (st == null || st.stackSize <= 0) continue;
 
-                if (protectedLoan != null && protectedLoan.test(st)) { skipProtected++; continue; }
+                if (draining.contains(ps.getSlotIndex()) || protectedLoan != null && protectedLoan.test(st)) {
+                    skipProtected++;
+                    continue;
+                }
                 if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
                         ps.getSlotIndex(), surplusSolidInputs)) { skipFiltered++; continue; }
                 if (allowedPlayerSlots != null && !matchesSelectedSlot(ps,
@@ -979,6 +988,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 || ItemKeyAdapter.getCachedRegistryId(stored.template.getItem()).regionMatches(true, 0, "JABBA:", 0, 6)
                 || UnifiedStorageBridge.isKeepUtilityItem(stored.template)
                 || ItemKeyAdapter.getContainedFluid(stored.template) != null
+                || ItemKeyAdapter.isBulkFluidCarrier(stored.template)
                 || ItemKeyAdapter.isEmptyFluidContainer(stored.template)) return null;
         int space = UnifiedStorageBridge.jabbaSpace(tile);
         if (space <= 0) return null;

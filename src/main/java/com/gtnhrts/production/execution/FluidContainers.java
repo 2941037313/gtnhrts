@@ -86,6 +86,35 @@ final class FluidContainers {
         return demand;
     }
 
+    static DrainCargo cargo(Minecraft mc, Map<ItemKey, Integer> reserved) {
+        var cargo = new DrainCargo();
+        var pending = new LinkedHashMap<>(reserved);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; slot < ProductionInventory.limit(bag); slot++) {
+            ItemStack stack = bag[slot];
+            int count = ProductionInventory.availableInStack(stack, pending);
+            if (count <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)) continue;
+            boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(stack);
+            if (!bulk && !ItemKeyAdapter.isEmptyFluidContainer(stack)) continue;
+            cargo.add(slot, stack.stackSize, count, (key, need) -> {
+                var request = ItemKeyAdapter.toFluidStack(key, need);
+                if (request == null) return null;
+                int fill = bulk ? TankContainerFill.bulkFillAmount(stack, request, need, false)
+                        : FluidGuiHelper.simulatedFillMb(stack, request);
+                return new DrainCargo.Fit(fill, FluidCarrierChoice.score(stack, fill, need));
+            });
+        }
+        return cargo;
+    }
+
+    static int collectSpace(Minecraft mc, ActiveMachineRun run, JobReservations reservations) {
+        var stage = run.stage;
+        if (!stage.recipe.primaryOutput.isFluid() || run.hasRemainingInputsToLoad() || run.usesExternalOutput()
+                || run.hasFluidReturns() || !run.catalystsLoaded.isEmpty()
+                || stage.recipe.extraOutputs.stream().anyMatch(o -> !o.item.isFluid())) return -1;
+        return cargo(mc, reservations.playerReservationsForStage(stage)).allocate(drainDemand(stage, run.collectedOutput));
+    }
+
     private record Carrier(ItemStack stack, ItemKey storedKey) {}
 
     /** Deduct each physical carrier once, even when several outputs use the same model. */
