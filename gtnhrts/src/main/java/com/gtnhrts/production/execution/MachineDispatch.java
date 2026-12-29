@@ -1,0 +1,359 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.World;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+final class MachineDispatch {
+    /** 记录每台单方块机器输出槽上次产出的流体名称，用于流体槽亲和度调度（避免交叉污染）。 */
+    private final Map<BlockPos3, String> stationLastOutputFluid = new HashMap<>();
+    private final ProductionPlan plan;
+    private final boolean[] completedStages;
+    private final Map<Integer, ActiveMachineRun> runningStages;
+
+    MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
+        this.plan = plan;
+        this.completedStages = completedStages;
+        this.runningStages = runningStages;
+    }
+
+    void recordOutputFluid(BlockPos3 position, String fluid) {
+        stationLastOutputFluid.put(position, fluid);
+    }
+
+    private Set<BlockPos3> collectOccupiedStationPositions() {
+        if (runningStages.isEmpty()) return Collections.emptySet();
+        Set<BlockPos3> occupied = new HashSet<>(runningStages.size());
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.parallel != null) for (var member : r.parallel.members) occupied.add(member.pos);
+            if (r.assignedStation != null && r.assignedStation.pos != null) {
+                occupied.add(r.assignedStation.pos);
+            }
+        }
+        return occupied;
+    }
+
+    BlockPos3 downstreamStation(ProductionPlan.PlannedStage s) {
+        if (s == null) return null;
+        for (int i = s.stageIndex + 1; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage cand = plan.stages.get(i);
+            if (cand.dependsOn.contains(s.stageIndex) && cand.station != null) {
+                return cand.station.pos;
+            }
+        }
+        return null;
+    }
+
+    /** 运行期校验候选工作站是否同时通过机器黑名单与闭世界白名单准入。 */
+    static boolean isStationRuntimePermitted(WorldStation ws, BlockPos3 feet) {
+        return StorageAccessConfig.get().isPublicStationPermitted(ws, feet);
+    }
+
+    private final Map<BlockPos3, Long> retryAfter = new HashMap<>();
+    private long tick;
+    boolean waitingForPeer;
+    private ProductionPlan.PlannedStage blockedStage;
+    private WorldStation blockedCandidate;
+    private boolean blockedByPort;
+
+    TaskReport waitReport(String target, int stages, long remaining, boolean timedOut) {
+        if (blockedStage == null || blockedCandidate == null) return null;
+        boolean cooldown = retryAfter.containsKey(blockedCandidate.pos);
+        String reason = blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
+                : cooldown ? RtsI18n.zhEn("机器刚刚交互失败，正在等待重试", "Waiting to retry a machine interaction")
+                : RtsI18n.zhEn("可用机器仍有运行信号", "Compatible machine still signals activity");
+        String hint = blockedByPort ? RtsI18n.zhEn("核对共墙控制器和总线绑定，检查并联机器是否还在工作",
+                "Check shared controller and bus bindings and other active machines")
+                : RtsI18n.zhEn("检查这台机器是否在加工其他订单，确认输入和输出没有堵塞",
+                "Check other jobs on this machine and whether its inputs or outputs are blocked");
+        String clock = timedOut ? RtsI18n.zhEn("等待空闲机器超时", "Machine wait timed out")
+                : RtsI18n.zhEn("还有 " + remaining + " 秒超时", "Timeout in " + remaining + "s");
+        return new TaskReport(timedOut ? TaskReport.State.HELD : TaskReport.State.WAITING, target,
+                TaskReport.stage(blockedStage, stages, blockedCandidate), reason, hint, clock);
+    }
+
+    void beginDispatch(long now) {
+        tick = now;
+        waitingForPeer = false;
+        blockedStage = null;
+        blockedCandidate = null;
+        retryAfter.values().removeIf(until -> until <= now);
+    }
+
+    void defer(BlockPos3 pos) {
+        retryAfter.put(pos, tick + 60);
+    }
+
+    /** 只在写故障报告时展开，标明是哪台控制器占用了共用端口。 */
+    String waitDetails() {
+        if (blockedStage == null || blockedCandidate == null) return "";
+        var text = new StringBuilder("等待工序 #").append(blockedStage.stageIndex + 1)
+                .append(" recipe=").append(blockedStage.recipe.recipeId)
+                .append(" 候选机器=").append(blockedCandidate.displayName).append('@').append(blockedCandidate.pos);
+        var ports = new HashSet<BlockPos3>();
+        if (blockedCandidate.type == StationType.GT_MULTIBLOCK) reservePorts(blockedCandidate, ports);
+        World world = Minecraft.getMinecraft().theWorld;
+        for (var station : StationRegistry.get().getStations()) {
+            if (!station.pos.equals(blockedCandidate.pos) && !usesOccupiedPort(station, ports)) continue;
+            BlockPos3 p = station.getTelemetryPos();
+            text.append("\n  控制器=").append(station.pos).append(" 任务占用=").append(isOccupied(station.pos))
+                    .append(" 退避剩余tick=").append(Math.max(0L, retryAfter.getOrDefault(station.pos, tick) - tick));
+            if (world != null && world.blockExists(p.x, p.y, p.z)) {
+                var tile = world.getTileEntity(p.x, p.y, p.z);
+                if (tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt) {
+                    text.append(" active=").append(gt.isActive()).append(" GUI进度=").append(gt.getProgress())
+                            .append('/').append(gt.getMaxProgress()).append(" 判为运行=").append(GtMachineInspector.isMachineActive(tile));
+                }
+            }
+            if (station.type == StationType.GT_MULTIBLOCK) {
+                text.append(" 输入总线=").append(station.inputBuses).append(" 输出总线=").append(station.outputBuses)
+                        .append(" 输入仓=").append(station.inputHatches).append(" 输出仓=").append(station.outputHatches);
+            }
+        }
+        return text.toString();
+    }
+
+    private boolean externallyBusy(WorldStation station, World world) {
+        if (!RtsConfig.avoidBusyMachines) return false;
+        if (retryAfter.containsKey(station.pos)) return true;
+        if (world == null || (station.type != StationType.GT_SINGLEBLOCK
+                && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE)) return false;
+        BlockPos3 p = station.getTelemetryPos();
+        if (!world.blockExists(p.x, p.y, p.z)) return false;
+        var tile = world.getTileEntity(p.x, p.y, p.z);
+        return tile instanceof net.minecraft.tileentity.TileEntityFurnace furnace
+                ? furnace.furnaceCookTime > 0 && furnace.getStackInSlot(0) != null
+                : GtMachineInspector.isMachineActive(tile);
+    }
+
+    /**
+     * 相对于玩家实时脚下坐标 {@code feet}，在 {@link StationRegistry} 中动态查找任何空闲的兼容站点，
+     * 优先复用已打开的工作台，其余站点按配方兼容性、占用情况
+     * 和机器速度排序。
+     */
+    WorldStation findFree(ProductionPlan.PlannedStage s, BlockPos3 feet, BlockPos3 openCraftingStationPos) {
+        if (s == null) return null;
+        if (!s.recipe.isMachineRecipe()) {
+            BlockPos3 activeOpenCraft = (openCraftingStationPos != null
+                    && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)
+                    ? openCraftingStationPos
+                    : null;
+            WorldStation selected = StationSelectionPolicy.selectNearestNonMachineStation(
+                    StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
+            // 旧计划可能仍引用刚被保护的工作台。
+            return selected != null && isStationRuntimePermitted(selected, feet) ? selected : null;
+        }
+        if (s.station == null) return null;
+
+        String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
+        String wantInFluid = firstStageConsumedFluidName(s);
+        World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
+        int maxCompatibleRank = 0;
+        WorldStation busyCandidate = null;
+        int topRankTotalCount = 0;
+        List<WorldStation> allStations = StationRegistry.get().getStations();
+        Set<BlockPos3> busyPorts = s.station.type == StationType.GT_MULTIBLOCK
+                ? occupiedMultiblockPorts(allStations, liveWorld) : Set.of();
+        for (WorldStation stAll : allStations) {
+            if (!isStationRuntimePermitted(stAll, feet)) continue;
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
+            if (isOccupied(stAll.pos)) continue;
+            if (usesOccupiedPort(stAll, busyPorts) || externallyBusy(stAll, liveWorld)) {
+                if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
+                continue;
+            }
+            int r = stAll.getMachineSpeedRank();
+            if (r > maxCompatibleRank) {
+                maxCompatibleRank = r;
+                topRankTotalCount = 1;
+            } else if (r == maxCompatibleRank) {
+                topRankTotalCount++;
+            }
+        }
+        boolean retireLowerTiers = (topRankTotalCount >= ProductionPlanner.ENOUGH_TOP_TIER_PEERS)
+                || (maxCompatibleRank >= 100);
+        int minAllowedRank = retireLowerTiers ? maxCompatibleRank : Math.min(maxCompatibleRank, 10);
+        BlockPos3 downstreamPos = downstreamStation(s);
+
+        WorldStation best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (WorldStation cand : allStations) {
+            if (isOccupied(cand.pos) || !isStationRuntimePermitted(cand, feet)) continue;
+            // 运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
+            // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {
+                continue;
+            }
+            // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
+            if (cand.getMachineSpeedRank() < minAllowedRank || usesOccupiedPort(cand, busyPorts)
+                    || externallyBusy(cand, liveWorld)) continue;
+            boolean sameType = cand.type == s.station.type;
+            boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
+            double tankAffinity = 0.0;
+            if (cand.type == StationType.GT_SINGLEBLOCK && wantTankFluid != null) {
+                String prevFluid = stationLastOutputFluid.get(cand.pos);
+                if (prevFluid == null || prevFluid.equalsIgnoreCase(wantTankFluid)) {
+                    tankAffinity = -200.0;
+                } else {
+                    // 强烈规避向装有不同残留流体的机器派发任务（如氢气 vs 氯气），防止流体交叉污染。
+                    tankAffinity = 800.0;
+                }
+            }
+            if (cand.type == StationType.GT_SINGLEBLOCK && liveWorld != null) {
+                String curInFluid = GtMachineInspector.getSingleblockInputFluidName(liveWorld, cand.pos);
+                if (curInFluid != null && !curInFluid.isEmpty()) {
+                    if (wantInFluid != null && curInFluid.equalsIgnoreCase(wantInFluid)) {
+                        // 优先命中输入槽已由管道注入或留存同名工艺流体的空闲机器
+                        tankAffinity -= 220.0;
+                    } else if (wantInFluid != null) {
+                        // 强烈规避抢占已接有其他常备工艺流体的单方块机器，保护管道供水工位
+                        tankAffinity += 800.0;
+                    }
+                }
+            }
+            double dist = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0;
+            double downstreamTieBreak = downstreamPos != null ? 0.12 * Math.sqrt(cand.pos.distSq(downstreamPos)) : 0.0;
+            // 只要高等级/高速机器空闲就强烈优先选用，同时在设备升级过渡期允许空闲的低等级动力机器协同分担。
+            double score = -cand.getMachineSpeedRank() * 25.0
+                    + (sameType ? 0.0 : 50.0)
+                    + (circuitMatch ? -20.0 : 0.0)
+                    + (cand.type == StationType.GT_MULTIBLOCK && cand.pos.equals(s.station.pos) ? -32.0 : 0.0)
+                    + tankAffinity
+                    - cand.tier * 5.0
+                    + dist
+                    + downstreamTieBreak;
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+        if (best == null && busyCandidate != null) {
+            waitingForPeer = true;
+            blockedStage = s;
+            blockedCandidate = busyCandidate;
+            // Occupied ports also include the candidate's own ports while it is running or cooling down.
+            blockedByPort = usesOccupiedPort(busyCandidate, busyPorts) && !externallyBusy(busyCandidate, liveWorld);
+        }
+        return best;
+    }
+
+    /** 相互共用物料口的机器合并派发。共用外壳、线圈、能源仓的机器仍可独立调度。 */
+    void assignParallelGroup(ActiveMachineRun run, BlockPos3 feet) {
+        run.parallel = planGroup(run.stage, run.assignedStation, feet);
+        if (run.parallel != null) {
+            com.gtnhrts.GtnhRtsMod.LOG.info("[Multiblock] {} batches across {} controllers, input buses={}, hatches={}",
+                    run.stage.batches, run.parallel.members.stream().map(s -> s.pos).collect(java.util.stream.Collectors.toList()),
+                    run.parallel.buses, run.parallel.hatches);
+        }
+    }
+
+    MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
+        if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
+                || stage.recipe.isTreeFarm() || stage.batches < 1) return null;
+        boolean canSplit = MultiblockBatch.canSplitInputs(stage);
+        World world = Minecraft.getMinecraft().theWorld;
+        var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
+        var busy = occupiedMultiblockPorts(stations, world);
+        var group = new java.util.ArrayList<WorldStation>();
+        group.add(assigned);
+        for (int next = 0; next < group.size(); next++) {
+            WorldStation member = group.get(next);
+            for (WorldStation other : stations) {
+                if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
+                if (!canSplit && !MultiblockBatch.sameFeeds(assigned, other)) continue;
+                if (!isStationRuntimePermitted(other, feet) || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
+                        || externallyBusy(other, world) || isOccupied(other.pos) || usesOccupiedPort(other, busy)
+                        || !GtMachineInspector.bindingLive(world, other.pos)) continue;
+                group.add(other);
+            }
+        }
+        // Do not request fractional pours. Reduce the number of independently fed
+        // machines before fetching, retaining all peers that share the same feeds.
+        while (group.size() > 1) {
+            MultiblockBatch batch = new MultiblockBatch(stage, group);
+            if (!batch.needsSingleFeed(stage)) return batch;
+            int index = group.size() - 1;
+            while (index > 0 && MultiblockBatch.sameFeeds(assigned, group.get(index))) index--;
+            if (index <= 0) break;
+            group.remove(index);
+        }
+        return null;
+    }
+
+    private Set<BlockPos3> occupiedMultiblockPorts(List<WorldStation> stations, World world) {
+        Set<BlockPos3> ports = reservedRunPorts();
+        if (RtsConfig.avoidBusyMachines) {
+            for (WorldStation furnace : stations) {
+                if (furnace.type == StationType.GT_MULTIBLOCK && externallyBusy(furnace, world)) reservePorts(furnace, ports);
+            }
+        }
+        return ports;
+    }
+
+    Set<BlockPos3> reservedRunPorts() {
+        Set<BlockPos3> ports = new HashSet<>();
+        for (ActiveMachineRun run : runningStages.values()) {
+            if (run.assignedStation != null && run.assignedStation.type == StationType.GT_MULTIBLOCK) {
+                reservePorts(run.assignedStation, ports);
+                if (run.parallel != null) for (var member : run.parallel.members) reservePorts(member, ports);
+                ports.addAll(run.sharedFurnaceBuses.keySet());
+            }
+        }
+        return ports;
+    }
+
+    static void reservePorts(WorldStation station, Set<BlockPos3> ports) {
+        ports.addAll(station.inputBuses);
+        ports.addAll(station.outputBuses);
+        ports.addAll(station.inputHatches);
+        ports.addAll(station.outputHatches);
+    }
+
+    static boolean usesOccupiedPort(WorldStation station, Set<BlockPos3> ports) {
+        return !ports.isEmpty() && (!Collections.disjoint(ports, station.inputBuses)
+                || !Collections.disjoint(ports, station.outputBuses)
+                || !Collections.disjoint(ports, station.inputHatches)
+                || !Collections.disjoint(ports, station.outputHatches));
+    }
+
+    boolean isOccupied(BlockPos3 pos) {
+        if (pos == null) return false;
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.parallel != null && r.parallel.members.stream().anyMatch(m -> m.pos.equals(pos))) return true;
+            if (r.assignedStation != null && pos.equals(r.assignedStation.pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String firstStageConsumedFluidName(ProductionPlan.PlannedStage s) {
+        if (s == null) return null;
+        for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+            if (e.getKey() != null && e.getKey().isFluid() && e.getValue() != null && e.getValue() > 0) {
+                return e.getKey().getFluidName();
+            }
+        }
+        return null;
+    }
+}

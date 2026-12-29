@@ -1,0 +1,254 @@
+
+      <div class="page-head">
+        <div>
+          <h1>区域地图</h1>
+          <p class="lede">X/Z 俯视图。拖动平移、滚轮缩放；切到「划区」在图上拖出矩形，再填写 Y 范围保存成工作区。</p>
+        </div>
+        <div class="page-head-note"><span class="note-dot"></span>数据每 3 秒自动刷新</div>
+      </div>
+
+      <div class="map-layout">
+        <a-card class="map-main" :bordered="false">
+          <div class="card-head">
+            <h2>地图</h2>
+            <span class="card-meta map-status">{{ statusLine }}</span>
+          </div>
+
+          <div class="map-toolbar">
+            <div class="segmented" role="group" aria-label="地图模式">
+              <button class="seg-btn" :class="{ on: mode === 'browse' }" @click="setMode('browse')">浏览 / 平移</button>
+              <button class="seg-btn" :class="{ on: mode === 'draw' }" @click="setMode('draw')">划区</button>
+            </div>
+            <span class="toolbar-sep"></span>
+            <button class="ghost sm" @click="refresh" :disabled="loading">刷新</button>
+            <button class="ghost sm" @click="fitAll">适配全部</button>
+            <button class="ghost sm" @click="centerPlayer">回到玩家</button>
+            <span class="toolbar-sep"></span>
+            <label class="check"><input type="checkbox" v-model="showGrid" /> 网格</label>
+            <label class="check"><input type="checkbox" v-model="showPath" /> 路径</label>
+            <label class="check"><input type="checkbox" v-model="showTrail" /> 足迹</label>
+            <label class="check"><input type="checkbox" v-model="showRows" /> 设备排</label>
+            <button class="ghost sm" @click="clearTrail" :disabled="clearingTrail">清空足迹</button>
+            <span class="map-modehint">{{ mode === 'draw' ? '按住左键拖出矩形（X/Z），松手后填 Y 范围保存' : '拖动平移 · 滚轮缩放' }}</span>
+          </div>
+
+          <div class="map-wrap">
+            <svg ref="svg" class="map-svg" xmlns="http://www.w3.org/2000/svg"
+                 preserveAspectRatio="none"
+                 :style="{ cursor: mode === 'draw' ? 'crosshair' : 'grab' }"
+                 @wheel.prevent="onWheel" @pointerdown="onDown" @pointermove="onMove"
+                 @pointerup="onUp" @pointerleave="onUp" @pointercancel="onUp">
+              <rect class="map-bg" :x="view.x" :y="view.z" :width="view.w" :height="view.h" />
+              <template v-if="jmVisible.length">
+                <image v-for="t in jmVisible" :key="'jm' + t.rx + ',' + t.rz" class="map-jm-tile"
+                       :href="t.url" :x="t.rx * 512" :y="t.rz * 512" width="512" height="512"
+                       preserveAspectRatio="none" />
+              </template>
+              <image v-else-if="slice" class="map-slice" :href="slice.href" :x="slice.x" :y="slice.y"
+                     :width="slice.w" :height="slice.h" preserveAspectRatio="none" />
+              <template v-if="showGrid">
+                <line v-for="gx in gridXs" :key="'gx' + gx" class="map-grid"
+                      :x1="gx" :x2="gx" :y1="view.z" :y2="view.z + view.h" vector-effect="non-scaling-stroke" />
+                <line v-for="gz in gridZs" :key="'gz' + gz" class="map-grid"
+                      :x1="view.x" :x2="view.x + view.w" :y1="gz" :y2="gz" vector-effect="non-scaling-stroke" />
+              </template>
+              <template v-if="showTrail">
+                <polyline v-for="(seg, i) in trailSegments" :key="'tr' + i" class="map-trail" :points="seg"
+                          vector-effect="non-scaling-stroke" />
+              </template>
+              <template v-if="showPath && navPathPoints">
+                <polyline class="map-path" :points="navPathPoints" vector-effect="non-scaling-stroke" />
+                <rect v-if="navNextPoint" class="map-nav-next" :x="navNextPoint[0] + 0.5 - markerR * 1.6"
+                      :y="navNextPoint[2] + 0.5 - markerR * 1.6" :width="markerR * 3.2" :height="markerR * 3.2"
+                      vector-effect="non-scaling-stroke"><title>下一路点</title></rect>
+                <rect v-if="navGoal" class="map-nav-goal" :x="navGoal.x + 0.5 - markerR * 1.2"
+                      :y="navGoal.z + 0.5 - markerR * 1.2" :width="markerR * 2.4" :height="markerR * 2.4"
+                      vector-effect="non-scaling-stroke">
+                  <title>导航目的地 {{ navGoal.x }}, {{ navGoal.y }}, {{ navGoal.z }}</title>
+                </rect>
+              </template>
+              <template v-for="o in orders" :key="'o' + o.id">
+                <rect class="map-order" :x="o.minX" :y="o.minZ" :width="o.maxX - o.minX + 1"
+                      :height="o.maxZ - o.minZ + 1" vector-effect="non-scaling-stroke">
+                  <title>建设订单 {{ o.kind }} · {{ o.state }}</title>
+                </rect>
+              </template>
+              <template v-for="a in shownAreas" :key="'a' + a.index">
+                <rect class="map-area"
+                      :class="['scope-' + (a.scope || '').toLowerCase(), a.enabled ? '' : 'off', areaMiss(a) ? 'miss' : '']"
+                      :x="a.minX" :y="a.minZ" :width="a.maxX - a.minX + 1"
+                      :height="a.maxZ - a.minZ + 1" vector-effect="non-scaling-stroke">
+                  <title>{{ a.label }} · {{ a.scope }} · X {{ a.minX }}..{{ a.maxX }} · Y {{ a.minY }}..{{ a.maxY }} · Z {{ a.minZ }}..{{ a.maxZ }}</title>
+                </rect>
+              </template>
+              <template v-if="showRows">
+                <template v-for="r in rows" :key="'wr' + r.id">
+                  <polyline class="map-row-line" :points="rowLinePoints(r)" vector-effect="non-scaling-stroke" />
+                  <template v-for="(s, si) in (r.slots || [])" :key="'wslot' + r.id + '-' + si">
+                    <g class="map-slot" :class="'st-' + String(s.state || '').toLowerCase()">
+                      <rect class="slot-border" :x="s.machine[0]" :y="s.machine[2]" width="1" height="1"
+                            rx="0.12" vector-effect="non-scaling-stroke" />
+                      <template v-if="s.state !== 'FREE'">
+                        <rect class="slot-inner" :x="s.machine[0] + 0.14" :y="s.machine[2] + 0.14"
+                              width="0.72" height="0.72" rx="0.06"
+                              :style="{ fill: deviceColor(s.deviceId || r.deviceId) }" vector-effect="non-scaling-stroke" />
+                        <image v-if="icons[slotIconKey(s)]" :href="icons[slotIconKey(s)]" :x="s.machine[0] + 0.12"
+                               :y="s.machine[2] + 0.12" width="0.76" height="0.76" preserveAspectRatio="none"
+                               style="pointer-events:none" />
+                      </template>
+                      <title>槽位 {{ s.index + 1 }} · {{ slotStateLabel(s.state) }} · {{ s.deviceName || s.deviceId || r.deviceId }} · {{ s.machine.join(', ') }}</title>
+                    </g>
+                  </template>
+                  <rect v-if="r.supply" class="map-row-supply" :x="r.supply[0]" :y="r.supply[2]"
+                        width="1" height="1" rx="0.12" vector-effect="non-scaling-stroke">
+                    <title>供能机位 · {{ r.status }} · {{ r.supply.join(', ') }}</title>
+                  </rect>
+                  <image v-if="r.supply && icons[supplyIconKey(r)]" :href="icons[supplyIconKey(r)]"
+                         :x="r.supply[0]" :y="r.supply[2]" width="1" height="1" preserveAspectRatio="none"
+                         style="pointer-events:none" />
+                </template>
+              </template>
+              <template v-for="d in devices" :key="'dv' + d.x + ',' + d.y + ',' + d.z">
+                <g class="map-device">
+                  <rect class="device-border" :x="d.x" :y="d.z" width="1" height="1" rx="0.12" vector-effect="non-scaling-stroke" />
+                  <rect class="device-inner" :x="d.x + 0.18" :y="d.z + 0.18" width="0.64" height="0.64" rx="0.08"
+                        :style="{ fill: deviceColor(d.id + ':' + d.te) }" vector-effect="non-scaling-stroke" />
+                  <image v-if="icons[deviceIconKey(d)]" :href="icons[deviceIconKey(d)]" :x="d.x + 0.18"
+                         :y="d.z + 0.18" width="0.64" height="0.64" preserveAspectRatio="none"
+                         style="pointer-events:none" />
+                  <title>{{ deviceLabel(d) }}（设备方块） {{ d.x }}, {{ d.y }}, {{ d.z }}</title>
+                </g>
+              </template>
+              <template v-for="s in stationMarks" :key="'s' + s.x + ',' + s.y + ',' + s.z">
+                <rect class="map-station" :class="[s.storage ? 'storage' : 'machine', s.outside ? 'outside' : '']" :x="s.x" :y="s.z"
+                      width="1" height="1" vector-effect="non-scaling-stroke">
+                  <title>{{ s.name }}（{{ s.storage ? '仓储' : s.type || '站点' }}{{ s.outside ? ' · 工作区外' : '' }}） {{ s.x }}, {{ s.y }}, {{ s.z }}</title>
+                </rect>
+              </template>
+              <rect v-if="draftRect" class="map-draft" :x="draftRect.x" :y="draftRect.y"
+                    :width="draftRect.w" :height="draftRect.h" vector-effect="non-scaling-stroke" />
+              <template v-if="player">
+                <circle class="map-player" :cx="player.x + 0.5" :cy="player.z + 0.5" :r="markerR * 1.5" vector-effect="non-scaling-stroke">
+                  <title>玩家 {{ player.x }}, {{ player.y }}, {{ player.z }}</title>
+                </circle>
+              </template>
+            </svg>
+          </div>
+
+          <div class="map-foot">
+            <div class="map-legend" aria-label="图例">
+              <span class="legend-group">
+                <span class="legend-title">标记</span>
+                <span class="legend-item"><i class="lg lg-player"></i>玩家（实体）</span>
+                <span class="legend-item"><i class="lg lg-station"></i>机器 / 站点（方块）</span>
+                <span class="legend-item"><i class="lg lg-storage"></i>仓储（方块）</span>
+                <span class="legend-item"><i class="lg lg-device"></i>设备方块</span>
+              </span>
+              <span class="legend-group">
+                <span class="legend-title">槽位</span>
+                <span class="legend-item"><i class="lg lg-slot lg-slot-free"></i>空槽</span>
+                <span class="legend-item"><i class="lg lg-slot lg-slot-reserved"></i>预留</span>
+                <span class="legend-item"><i class="lg lg-slot lg-slot-built"></i>已建成</span>
+              </span>
+              <span class="legend-group">
+                <span class="legend-title">范围</span>
+                <span class="legend-item"><i class="lg lg-area"></i>工作区</span>
+                <span class="legend-item"><i class="lg lg-order"></i>建设订单</span>
+              </span>
+              <span class="legend-group">
+                <span class="legend-title">线</span>
+                <span class="legend-item"><i class="lg lg-path"></i>当前路径</span>
+                <span class="legend-item"><i class="lg lg-trail"></i>历史足迹</span>
+              </span>
+              <span class="legend-group">
+                <span class="legend-title">底图</span>
+                <span class="legend-item"><i class="lg lg-solid"></i>固体</span>
+                <span class="legend-item"><i class="lg lg-liquid"></i>液体</span>
+                <span class="legend-item"><i class="lg lg-unknown"></i>未加载</span>
+              </span>
+            </div>
+            <div class="map-foot-line">
+              <span class="map-coords">指针 X, Z：<b>{{ hoverText }}</b></span>
+              <span class="map-foot-note">底图 = JourneyMap 俯拍图（day 图层）</span>
+            </div>
+          </div>
+        </a-card>
+
+        <aside class="card map-side">
+          <div class="card-head">
+            <h2>划区 / 工作区</h2>
+          </div>
+
+          <div class="map-datum">
+            <h3>基准面 Y</h3>
+            <div class="datum-control">
+              <input type="number" v-model.number="datumY" class="datum-input" aria-label="基准面 Y" />
+              <div class="datum-step">
+                <button class="ghost sm" @click="nudgeDatum(-16)">−16</button>
+                <button class="ghost sm" @click="nudgeDatum(-1)">−1</button>
+                <button class="ghost sm" @click="nudgeDatum(1)">+1</button>
+                <button class="ghost sm" @click="nudgeDatum(16)">+16</button>
+              </div>
+              <button class="ghost sm" @click="datumToPlayer">玩家 Y</button>
+            </div>
+            <div class="sub">基准面 Y 同时决定：① 穿过它的工作区亮显，其余淡显；② 新划区的 Y 起点（默认 基准面 .. 基准面+11）；③ 底图 = 俯拍图（每列最高方块，不随基准面变）。</div>
+            <label class="check datum-only"><input type="checkbox" v-model="onlyAtDatum" /> 只显示穿过基准面的工作区</label>
+            <div class="sub" v-if="sliceErr">切片：{{ sliceErr }}</div>
+            <div class="sub slice-info" v-else-if="datumY != null">俯拍图{{ slice ? '（' + slice.w + '×' + slice.h + '）' : '' }}</div>
+          </div>
+
+          <div v-if="draft" class="map-draft-form">
+            <div class="draft-head">
+              <h3>新工作区</h3>
+              <span class="pill accent sm">未保存</span>
+            </div>
+            <div class="sub draft-coords">X {{ draftBounds.x1 }} .. {{ draftBounds.x2 }} · Z {{ draftBounds.z1 }} .. {{ draftBounds.z2 }}</div>
+            <label class="field">
+              <span class="field-label">名称</span>
+              <input v-model="draftName" placeholder="例如：主基地机械区" />
+            </label>
+            <label class="field">
+              <span class="field-label">范围类型</span>
+              <select v-model="draftScope">
+                <option value="MACHINES">MACHINES（机器）</option>
+                <option value="STORAGE">STORAGE（仓储）</option>
+                <option value="BOTH">BOTH</option>
+              </select>
+            </label>
+            <div class="form-grid form-grid-3">
+              <label class="field"><span class="field-label">Y 底</span><input type="number" v-model.number="draftYMin" /></label>
+              <label class="field"><span class="field-label">Y 顶</span><input type="number" v-model.number="draftYMax" /></label>
+              <label class="field"><span class="field-label">层高</span><input type="number" v-model.number="draftThickness" min="1" max="64" @change="applyThickness" /></label>
+            </div>
+            <div class="draft-actions">
+              <button class="ghost sm" @click="draft = null">取消</button>
+              <button class="primary" @click="saveDraft" :disabled="saving">保存工作区</button>
+            </div>
+          </div>
+          <div v-else class="map-tip">点「划区」后在图上按住拖动，拉一个 X/Z 矩形。Y 范围在保存前填（默认玩家上下）。</div>
+
+          <div class="preview error-note" v-if="err"><div class="preview-line">⚠ {{ err }}</div></div>
+
+          <div class="side-section-head">
+            <h3>已保存工作区</h3>
+            <span class="count">{{ areas.length }}</span>
+          </div>
+          <div class="list side-area-list">
+            <div class="list-row map-area-row" v-for="a in areas" :key="'al' + a.index">
+              <div class="lr-main">
+                <div class="area-title">
+                  <span class="pill sm" :class="a.enabled ? 'ok' : 'err'">{{ a.enabled ? '启用' : '停用' }}</span>
+                  <b>{{ a.label }}</b>
+                </div>
+                <div class="jo-meta">{{ a.scope }} · X {{ a.minX }}..{{ a.maxX }} · Y {{ a.minY }}..{{ a.maxY }} · Z {{ a.minZ }}..{{ a.maxZ }}</div>
+              </div>
+              <div class="area-actions">
+                <button class="ghost sm" @click="focusArea(a)">定位</button>
+                <button class="ghost sm danger" @click="removeArea(a)">删除</button>
+              </div>
+            </div>
+            <div class="empty-state" v-if="!areas.length">还没有工作区。</div>
+          </div>
+        </aside>
+      </div>
+    </div>

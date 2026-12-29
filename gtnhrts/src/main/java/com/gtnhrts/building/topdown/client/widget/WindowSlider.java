@@ -1,0 +1,131 @@
+package com.gtnhrts.building.topdown.client.widget;
+
+import com.gtnhrts.building.topdown.client.screen.canvas.MinecraftUiCanvas;
+import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
+import com.gtnhrts.ui.core.geometry.UiRect;
+import com.gtnhrts.ui.kit.canvas.WindowSliderChromeRenderer;
+import com.gtnhrts.ui.kit.layout.WindowSliderLayout;
+import net.minecraft.client.Minecraft;
+import com.gtnhrts.building.topdown.platform.math.MathHelper;
+
+import java.util.function.Consumer;
+
+/**
+ * 适用于 RTS 面板的窗口风格水平滑块组件。
+ * <p>
+ * 支持点击与拖拽调节数值，并绘制滑轨与滑块旋钮。
+ */
+public class WindowSlider {
+
+    private int x;
+    private int y;
+    private int width;
+    private int height;
+    private int min;
+    private int max;
+    private int value;
+    private boolean visible = true;
+    private boolean dragging = false;
+    private Consumer<Integer> onChange;
+
+    public WindowSlider(int x, int y, int width, int height, int min, int max, int value) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.min = min;
+        this.max = Math.max(min, max);
+        this.value = MathHelper.clamp(value, min, this.max);
+    }
+
+    // ======================== 属性访问 ========================
+
+    public int getValue() {
+        return this.value;
+    }
+
+    public void setValue(int value) {
+        int clamped = MathHelper.clamp(value, min, max);
+        if (this.value != clamped) {
+            this.value = clamped;
+            if (onChange != null) {
+                onChange.accept(this.value);
+            }
+        }
+    }
+
+    public void setRange(int min, int max) {
+        this.min = min;
+        this.max = Math.max(min, max);
+        setValue(this.value);
+    }
+
+    public int getX() { return x; }
+    public void setX(int x) { this.x = x; }
+
+    public int getY() { return y; }
+    public void setY(int y) { this.y = y; }
+
+    public int getWidth() { return width; }
+    public void setWidth(int width) { this.width = width; }
+
+    public int getHeight() { return height; }
+    public void setHeight(int height) { this.height = height; }
+
+    public boolean isVisible() { return visible; }
+    public void setVisible(boolean visible) { this.visible = visible; }
+
+    public WindowSlider onChange(Consumer<Integer> onChange) {
+        this.onChange = onChange;
+        return this;
+    }
+
+    // ======================== 渲染绘制 ========================
+
+    public void render(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        if (!visible) return;
+        WindowSliderChromeRenderer.render(
+                new MinecraftUiCanvas(g, Minecraft.getMinecraft().fontRenderer),
+                geometry());
+    }
+
+    // ======================== 输入处理 ========================
+
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (!visible || button != 0) return false;
+        if (bounds().contains(mouseX, mouseY)) {
+            setValueFromMouse(mouseX);
+            this.dragging = true;
+            return true;
+        }
+        return false;
+    }
+
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (button == 0 && dragging) {
+            this.dragging = false;
+            return true;
+        }
+        return false;
+    }
+
+    public boolean mouseDragged(double mouseX, double mouseY, int button) {
+        if (!visible || !dragging || button != 0) return false;
+        setValueFromMouse(mouseX);
+        return true;
+    }
+
+    // ======================== 私有辅助方法 ========================
+
+    private WindowSliderLayout.Geometry geometry() {
+        return WindowSliderLayout.geometry(bounds(), min, max, value);
+    }
+
+    private UiRect bounds() {
+        return new UiRect(x, y, width, height);
+    }
+
+    private void setValueFromMouse(double mouseX) {
+        setValue(WindowSliderLayout.valueAt(bounds(), min, max, mouseX));
+    }
+}

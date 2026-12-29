@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.rtsforeman.mixin",
+  "refmap": "mixins.rtsforeman.refmap.json",
+  "compatibilityLevel": "JAVA_8",
+  "client": [
+    "MixinStationRegistry",
+    "StationRegistryAccess",
+    "CameraEntityRendererAccess",
+    "MixinEntityMouseLook",
+    "MixinMinecraftCameraInput",
+    "MixinEntityRendererCamera",
+    "MixinMovementInputFromOptionsAutoWalk"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

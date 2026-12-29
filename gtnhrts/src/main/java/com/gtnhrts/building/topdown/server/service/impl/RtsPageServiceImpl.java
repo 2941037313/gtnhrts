@@ -1,0 +1,151 @@
+package com.gtnhrts.building.topdown.server.service.impl;
+
+import com.gtnhrts.building.topdown.network.storage.RtsStorageSort;
+import com.gtnhrts.building.topdown.network.storage.S2CRtsStorageDirtyPayload;
+import com.gtnhrts.building.topdown.server.network.RtsClientboundPackets;
+import com.gtnhrts.building.topdown.server.progression.RtsFeature;
+import com.gtnhrts.building.topdown.server.progression.RtsProgressionManager;
+import com.gtnhrts.building.topdown.server.service.ServiceRegistry;
+import com.gtnhrts.building.topdown.server.service.RtsDeveloperMetrics;
+import com.gtnhrts.building.topdown.server.service.api.PageService;
+import com.gtnhrts.building.topdown.server.service.page.PageResult;
+import com.gtnhrts.building.topdown.server.service.page.RtsStoragePageRequestCoalescer;
+import com.gtnhrts.building.topdown.server.service.resolver.RtsLinkedHandlerResolutionService;
+import com.gtnhrts.building.topdown.server.storage.RtsStorageBindings;
+import com.gtnhrts.building.topdown.server.storage.RtsStoragePageBuilder;
+import com.gtnhrts.building.topdown.server.storage.RtsStorageRecentEntries;
+import com.gtnhrts.building.topdown.server.storage.model.LinkedFluidHandler;
+import com.gtnhrts.building.topdown.server.storage.model.LinkedHandler;
+import com.gtnhrts.building.topdown.server.storage.resolver.RtsLinkedStorageResolver;
+import com.gtnhrts.building.topdown.server.storage.session.RtsStorageSession;
+import com.gtnhrts.building.topdown.server.task.RtsEffectAccumulator;
+import net.minecraft.entity.player.EntityPlayerMP;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * {@link PageService} 的默认实现——处理远程储存浏览器的页面构建和刷新。
+ *
+ * <p>该实现类负责：
+ * <ul>
+ *   <li>接收并处理客户端的页面请求（搜索、排序、分类、分页）</li>
+ *   <li>调用 {@link com.gtnhrts.building.topdown.server.storage.RtsStoragePageBuilder} 构建页面数据</li>
+ *   <li>通过 {@link com.gtnhrts.building.topdown.server.service.resolver.RtsLinkedHandlerResolutionService} 注册缓存</li>
+ *   <li>记录最近使用的物品到会话</li>
+ *   <li>标记存储视图为脏以触发客户端刷新</li>
+ * </ul>
+ */
+public final class RtsPageServiceImpl implements PageService {
+
+    private final ServiceRegistry registry = ServiceRegistry.getInstance();
+
+    @Override
+    public void requestPage(EntityPlayerMP player, int page, String search, String category,
+                            RtsStorageSort sort, boolean ascending) {
+        RtsStorageSession session = player == null ? null : registry.session().getIfPresent(player);
+        boolean pinyinSearchEnabled = session != null && session.browser.pinyinSearchEnabled;
+        List<String> localizedSearchMatches = session == null
+                ? Collections.<String>emptyList()
+                : new ArrayList<String>(session.browser.localizedSearchMatches);
+        int pageSize = session == null ? RtsStoragePageBuilder.defaultPageSize() : session.browser.pageSize;
+        requestPage(player, page, search, category, sort, ascending,
+                pageSize, pinyinSearchEnabled, localizedSearchMatches);
+    }
+
+    @Override
+    public void requestPage(EntityPlayerMP player, int page, String search, String category,
+                            RtsStorageSort sort, boolean ascending, boolean pinyinSearchEnabled) {
+        RtsStorageSession session = player == null ? null : registry.session().getIfPresent(player);
+        List<String> localizedSearchMatches = session == null
+                ? Collections.<String>emptyList()
+                : new ArrayList<String>(session.browser.localizedSearchMatches);
+        int pageSize = session == null ? RtsStoragePageBuilder.defaultPageSize() : session.browser.pageSize;
+        requestPage(player, page, search, category, sort, ascending,
+                pageSize, pinyinSearchEnabled, localizedSearchMatches);
+    }
+
+    @Override
+    public void requestPage(EntityPlayerMP player, int page, String search, String category,
+                            RtsStorageSort sort, boolean ascending, int pageSize,
+                            boolean pinyinSearchEnabled, List<String> localizedSearchMatches) {
+        if (!RtsProgressionManager.canUse(player, RtsFeature.STORAGE_BROWSER)) {
+            return;
+        }
+        String safeSearch = search == null ? "" : search;
+        String safeCategory = RtsStoragePageBuilder.normalizeCategory(category);
+        RtsStorageSort safeSort = sort == null ? RtsStorageSort.QUANTITY : sort;
+        int safePageSize = RtsStoragePageBuilder.sanitizePageSize(pageSize);
+        List<String> safeLocalizedMatches = Collections.unmodifiableList(new ArrayList<String>(
+                RtsStoragePageBuilder.sanitizeLocalizedSearchMatches(localizedSearchMatches)));
+        RtsStoragePageRequestCoalescer.enqueue(player, () -> buildPageNow(
+                player, page, safeSearch, safeCategory, safeSort, ascending,
+                safePageSize, pinyinSearchEnabled, safeLocalizedMatches));
+    }
+
+    /** Tick 末由合并器调用；只有这里允许真正解析储存网络并构建页面。 */
+    private void buildPageNow(EntityPlayerMP player, int page, String search, String category,
+                              RtsStorageSort sort, boolean ascending, int pageSize,
+                              boolean pinyinSearchEnabled, List<String> localizedSearchMatches) {
+        if (!RtsProgressionManager.canUse(player, RtsFeature.STORAGE_BROWSER)) {
+            return;
+        }
+        RtsStorageSession session = registry.session().getOrCreate(player);
+        refreshMissingGuiBindingIcons(player, session);
+        session.browser.search = search;
+        session.browser.category = category;
+        session.browser.sort = sort;
+        session.browser.ascending = ascending;
+        session.browser.pageSize = pageSize;
+        session.browser.pinyinSearchEnabled = pinyinSearchEnabled;
+        session.browser.localizedSearchMatches.clear();
+        session.browser.localizedSearchMatches.addAll(
+                RtsStoragePageBuilder.sanitizeLocalizedSearchMatches(localizedSearchMatches));
+
+        RtsLinkedStorageResolver.sanitizeSessionDimension(player, session);
+        session.bdCache.handlerStale = true;
+        session.bdCache.fluidHandlerStale = true;
+
+        List<LinkedHandler> activeHandlers = RtsLinkedStorageResolver.resolveLinkedHandlers(player, session);
+        List<LinkedFluidHandler> activeFluidHandlers = RtsLinkedStorageResolver.resolveLinkedFluidHandlers(player, session);
+        RtsLinkedHandlerResolutionService.registerStorageCaches(player, activeHandlers);
+        PageResult result = RtsStoragePageBuilder.build(
+                player, session, page, session.browser.pageSize,
+                activeHandlers, activeFluidHandlers);
+        RtsClientboundPackets.sendToPlayer(player, result.payload());
+        RtsDeveloperMetrics.recordPageSend(player);
+        session.transfer.storageViewDirty = false;
+        session.browser.page = result.safePage();
+        RtsEffectAccumulator.INSTANCE.markPersistence(player.getUniqueID(), player.dimension);
+    }
+
+    @Override
+    public void markStorageViewDirty(EntityPlayerMP player, RtsStorageSession session) {
+        if (player == null || session == null) return;
+        if (!RtsProgressionManager.canUse(player, RtsFeature.STORAGE_BROWSER)) return;
+        if (session.transfer.storageViewDirty) return;
+        session.transfer.storageViewDirty = true;
+        RtsClientboundPackets.sendToPlayer(player, new S2CRtsStorageDirtyPayload(true));
+    }
+
+    @Override
+    public void recordRecentItem(RtsStorageSession session, String itemId, byte kind, long amount) {
+        RtsStorageRecentEntries.recordRecentItem(session, itemId, kind, amount);
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    //  内部辅助方法
+    // ────────────────────────────────────────────────────────────────
+
+    private void refreshMissingGuiBindingIcons(EntityPlayerMP player, RtsStorageSession session) {
+        if (RtsStorageBindings.refreshMissingGuiBindingIcons(player, session)) {
+            RtsEffectAccumulator.INSTANCE.markPersistence(player.getUniqueID(), player.dimension);
+        }
+    }
+
+    private int sessionPageSize(EntityPlayerMP player) {
+        RtsStorageSession session = player == null ? null : registry.session().getIfPresent(player);
+        return session == null ? RtsStoragePageBuilder.defaultPageSize() : session.browser.pageSize;
+    }
+}

@@ -1,0 +1,290 @@
+package com.gtnhrts.building.topdown.client.screen.standalone;
+
+
+import com.gtnhrts.building.topdown.client.rendering.builder.BuildGhostBlockStateResolver;
+import com.gtnhrts.building.topdown.client.rendering.util.RtsPlacementRayFreeze;
+import com.gtnhrts.building.topdown.client.screen.blueprint.*;
+import com.gtnhrts.building.topdown.client.screen.quickbuild.BuildShape;
+import com.gtnhrts.building.topdown.client.service.MiningOperationService;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import com.gtnhrts.building.topdown.platform.block.BlockState;
+import com.gtnhrts.building.topdown.platform.math.BlockPos;
+import com.gtnhrts.building.topdown.platform.math.RayTraceResult;
+import net.minecraft.util.ChatComponentTranslation;
+import org.lwjgl.input.Mouse;
+
+
+import static com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreenConstants.*;
+
+/**
+ * BuilderScreen 的PointerGestureOwner职责所有者。
+ *
+ * <p>它只处理这一类完整职责，不拥有 Screen 生命周期，也不复制面板状态。</p>
+ */
+final class BuilderScreenPointerGestureOwner {
+    private final BuilderScreen screen;
+
+    BuilderScreenPointerGestureOwner(BuilderScreen screen) {
+        this.screen = screen;
+    }
+
+    /**
+         * 处理带 RTS GUI 缩放重映射的鼠标松开事件。依次将松开事件路由至
+         * 已打开弹窗、拖拽状态、浮动窗口层与镜头输入处理器。
+         */
+        public boolean mouseReleased(double mouseX, double mouseY, int button) {
+            try (RtsGuiScaleCoordinator.InputFrame frame =
+                         screen.guiScaleCoordinator.beginInput()) {
+                if (frame.requiresRemap()) {
+                    return screen.mouseReleased(mouseX / frame.scale(), mouseY / frame.scale(), button);
+                }
+            }
+            screen.endFunnelMouseHold(button);
+            screen.topBarPanel.mouseReleased(button);
+            if (button == screen.placementStateWheelConsumedMouseButton) {
+                screen.placementStateWheelConsumedMouseButton = -1;
+                return true;
+            }
+            if (screen.placementStateWheel.isOpen()) {
+                return true;
+            }
+            if (button == screen.modeWheelConsumedMouseButton) {
+                screen.modeWheelConsumedMouseButton = -1;
+                return true;
+            }
+            if (screen.modeWheel.isOpen()) {
+                return true;
+            }
+            if (screen.cameraInput.isLeftMiningActive() && !screen.cameraInput.isKeyboardMining() && button == screen.cameraInput.getActiveMiningMouseButton()) {
+                screen.cameraInput.stopActiveMining();
+                return true;
+            }
+            if (screen.handleFloatingWindowRelease(mouseX, mouseY, button)) {
+                return true;
+            }
+            if (screen.unifiedDock.mouseReleased(mouseX, mouseY, button)) {
+                return true;
+            }
+            if (button == 0
+                    && BlueprintPanel.releaseCaptureActiveHandleIfDragged()) {
+                return true;
+            }
+            if (button == 0
+                    && screen.cullingManager.isManagementMode()
+                    && screen.cullingManager.releaseActiveHandleIfDragged()) {
+                return true;
+            }
+            if (button == 0
+                    && screen.shapeController.releaseAdvancedRangeDestroyHandleIfDragged()) {
+                return true;
+            }
+            if (screen.cameraInput.isRightDragActive(button)) {
+                boolean runPrimary = screen.cameraInput.endRightPress(mouseX, mouseY, button);
+                boolean consumed = runPrimary
+                        ? screen.runPrimaryActionAt(mouseX, mouseY, button)
+                        : true;
+                return consumed;
+            }
+            if (screen.cameraInput.endMiddlePress(mouseX, mouseY, button)) {
+                return true;
+            }
+            return screen.forwardUnhandledMouseReleased(mouseX, mouseY, button);
+        }
+
+    /**
+         * 处理带 RTS GUI 缩放重映射的鼠标拖拽事件。依次将拖拽事件路由至
+         * 已打开弹窗、灵敏度滑块拖拽、浮动窗口层、镜头拖拽处理器及搜索框焦点逻辑。
+         */
+        public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+            try (RtsGuiScaleCoordinator.InputFrame frame =
+                         screen.guiScaleCoordinator.beginInput()) {
+                if (frame.requiresRemap()) {
+                    return screen.mouseDragged(mouseX / frame.scale(), mouseY / frame.scale(), button, dragX / frame.scale(), dragY / frame.scale());
+                }
+            }
+            if (screen.placementStateWheel.isOpen()) {
+                return true;
+            }
+            if (screen.modeWheel.isOpen()) {
+                return true;
+            }
+            if (screen.handleFloatingWindowDrag(mouseX, mouseY, button, dragX, dragY)) {
+                return true;
+            }
+            if (screen.unifiedDock.mouseDragged(mouseX, mouseY, button)) {
+                return true;
+            }
+            if (screen.handleBoxHandleDrag(button, dragX, dragY)) {
+                return true;
+            }
+            if (screen.cullingManager.isManagementMode() && button == 0) {
+                return true;
+            }
+
+            // 区域挖掘选区激活期间，屏蔽所有鼠标拖拽操作
+            if (!BlueprintPanel.isCaptureModeActive()
+                    && screen.controller.getAreaMinePhase() != MiningOperationService.AREA_MINE_PHASE_NONE) {
+                return true;
+            }
+
+            if (screen.cameraInput.handleRightDrag(mouseX, mouseY, button, dragX, dragY)) {
+                return true;
+            }
+            if (screen.cameraInput.handleMiddleDrag(mouseX, mouseY, button, dragX, dragY)) {
+                return true;
+            }
+            if (screen.cameraInput.handleKeyboardPanDragAt(mouseX, mouseY, dragX, dragY)) {
+                return true;
+            }
+            if (screen.isSearchFocused()) {
+                return true;
+            }
+            return screen.forwardUnhandledMouseDragged(mouseX, mouseY, button, dragX, dragY);
+        }
+
+    /** 处理带 RTS GUI 缩放重映射的鼠标移动事件，更新键盘平移拖拽状态。 */
+        public void mouseMoved(double mouseX, double mouseY) {
+            try (RtsGuiScaleCoordinator.InputFrame frame =
+                         screen.guiScaleCoordinator.beginInput()) {
+                if (frame.requiresRemap()) {
+                    screen.mouseMoved(mouseX / frame.scale(), mouseY / frame.scale());
+                    return;
+                }
+            }
+            if (screen.placementStateWheel.isOpen()) {
+                return;
+            }
+            screen.cameraInput.updateKeyboardPanDrag(mouseX, mouseY);
+            screen.forwardUnhandledMouseMoved(mouseX, mouseY);
+        }
+
+    boolean isCameraUpActionHeld() {
+            return screen.cameraInput.isCameraUpActionHeld();
+        }
+
+    boolean isCameraDownActionHeld() {
+            return screen.cameraInput.isCameraDownActionHeld();
+        }
+
+    boolean runPrimaryActionAt(double mouseX, double mouseY) {
+            return screen.primaryActionRouter.run(mouseX, mouseY, -1);
+        }
+
+    boolean runPrimaryActionAt(double mouseX, double mouseY, int mouseButton) {
+            return screen.primaryActionRouter.run(mouseX, mouseY, mouseButton);
+        }
+
+    boolean openProjectionFacingWheel(double mouseX, double mouseY,
+                                      com.gtnhrts.building.projection.GhostProjection target) {
+            if (screen.getMinecraft() == null || screen.getMinecraft().theWorld == null) {
+                return false;
+            }
+            int uiWidth = screen.width;
+            int uiHeight = screen.height;
+            net.minecraftforge.common.util.ForgeDirection initialFacing = target != null
+                    ? target.getDesiredFacing()
+                    : com.gtnhrts.building.projection.ProjectionManager.get().getPlacementFacing();
+            com.gtnhrts.world.BlockPos3 targetPos = target != null ? target.pos : null;
+            // 将轮盘中心严格夹紧在中央 RTS 视口内，确保绝不与两侧 NEI 书签栏或物品网格重叠！
+            double safeX = Math.max(screen.centerLeftX() + 72, Math.min(screen.centerRightX() - 72, mouseX));
+            double safeY = Math.max(TOP_H + 64, Math.min(screen.height - 118, mouseY));
+            if (!screen.placementStateWheel.openProjectionFacing(
+                    initialFacing, targetPos, safeX, safeY, uiWidth, uiHeight)) {
+                return false;
+            }
+            RtsPlacementRayFreeze.clear();
+            screen.placementWheelRestoreMouseX = Mouse.getX();
+            screen.placementWheelRestoreMouseY = Mouse.getY();
+            RtsPlacementRayFreeze.freeze(
+                    screen.cursorPicker.currentRayOrigin(),
+                    screen.cursorPicker.computeCursorRayDirection());
+            screen.cameraInput.stopActiveMining();
+            screen.cameraInput.cancelPointerGestures();
+            screen.rotationHandles.clear();
+            screen.modeWheel.close();
+            return true;
+        }
+
+    boolean openPlacementStateWheel(double mouseX, double mouseY) {
+            if (screen.getMinecraft() == null || screen.getMinecraft().theWorld == null) {
+                return false;
+            }
+            ItemStack selected = screen.controller.getSelectedItemPreview();
+            ItemStack held = screen.getMinecraft().thePlayer != null ? screen.getMinecraft().thePlayer.getHeldItem() : null;
+            boolean selectedIsBlock = selected != null && selected.getItem() instanceof ItemBlock;
+            boolean heldIsBlock = held != null && held.getItem() instanceof ItemBlock;
+            if (!selectedIsBlock && !heldIsBlock) {
+                return false;
+            }
+            RayTraceResult hit = screen.cursorPicker.pickBlockHit();
+            boolean hitIsGhost = hit != null && hit.getBlockPos() != null
+                    && com.gtnhrts.building.projection.ProjectionManager.get().getProjection(
+                            new com.gtnhrts.world.BlockPos3(
+                                    hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ())) != null;
+            BlockPos targetPos = hit == null
+                    ? null
+                    : (!hitIsGhost && BlockState.fromWorld(screen.getMinecraft().theWorld, hit.getBlockPos()).getBlock()
+                            .isReplaceable(screen.getMinecraft().theWorld,
+                                    hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()))
+                            ? hit.getBlockPos()
+                            : hit.getBlockPos().offset(hit.sideHit);
+            BlockState state = BuildGhostBlockStateResolver.resolve(screen.getMinecraft(), targetPos);
+            if (state == null) {
+                return false;
+            }
+            net.minecraft.entity.Entity camera = screen.getMinecraft().renderViewEntity;
+            if (camera == null) return false;
+            int uiWidth = screen.guiScaleCoordinator.viewportWidth();
+            int uiHeight = screen.guiScaleCoordinator.viewportHeight();
+            if (!screen.placementStateWheel.open(
+                    state, mouseX, mouseY, uiWidth, uiHeight, camera.rotationYaw, camera.rotationPitch)) {
+                com.gtnhrts.building.projection.ProjectionManager.postHudToast(
+                        new ChatComponentTranslation("screen.rtsbuilding.placement_state_wheel.unsupported").getUnformattedText());
+                return true;
+            }
+            RtsPlacementRayFreeze.clear();
+            screen.placementWheelRestoreMouseX = Mouse.getX();
+            screen.placementWheelRestoreMouseY = Mouse.getY();
+            RtsPlacementRayFreeze.freeze(
+                    screen.cursorPicker.currentRayOrigin(),
+                    screen.cursorPicker.computeCursorRayDirection());
+            screen.cameraInput.stopActiveMining();
+            screen.cameraInput.cancelPointerGestures();
+            screen.rotationHandles.clear();
+            screen.modeWheel.close();
+            return true;
+        }
+
+    void closePlacementStateWheel() {
+            screen.placementStateWheel.close();
+            screen.releasePlacementWheelPointer();
+        }
+
+    void closePlacementStateWheelImmediately() {
+            screen.placementStateWheel.closeImmediately();
+            screen.releasePlacementWheelPointer();
+        }
+
+    void releasePlacementWheelPointer() {
+            RtsPlacementRayFreeze.clear();
+            if (screen.getMinecraft() != null
+                    && Double.isFinite(screen.placementWheelRestoreMouseX)
+                    && Double.isFinite(screen.placementWheelRestoreMouseY)) {
+                Mouse.setCursorPosition(
+                        (int) Math.round(screen.placementWheelRestoreMouseX),
+                        (int) Math.round(screen.placementWheelRestoreMouseY));
+            }
+            screen.placementWheelRestoreMouseX = Double.NaN;
+            screen.placementWheelRestoreMouseY = Double.NaN;
+        }
+
+    boolean canUseMainHandItemInAir() {
+            return screen.hasMainHandItem()
+                    && !screen.controller.hasSelectedItem()
+                    && !screen.controller.hasSelectedFluid()
+                    && !screen.controller.isEmptyHandSelected()
+                    && screen.controller.getBuildShape() == BuildShape.BLOCK;
+        }
+
+}

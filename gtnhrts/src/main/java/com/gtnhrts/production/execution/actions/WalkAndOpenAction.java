@@ -1,0 +1,540 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.building.projection.BlueprintMachineConfig;
+import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.common.util.ForgeDirection;
+import net.minecraftforge.fluids.FluidContainerRegistry;
+import net.minecraftforge.fluids.IFluidContainerItem;
+
+/**
+ * 通过导航系统合法引导玩家走到 {@code targetPos} 的原版触及距离内，
+ * 瞄准方块的无遮挡可见表面发送右键点击，并等待其服务端 Container GUI 打开。
+ */
+public final class WalkAndOpenAction implements IExecutionStep {
+    private enum Phase {
+        INIT,
+        WALKING,
+        OPENING,
+        WAITING_GUI
+    }
+
+    public static final int MAX_DRIFT_RETRIES = 4;
+
+    private final BlockPos3 targetPos;
+    private final String label;
+    private final NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
+    private ForgeDirection coverSide;
+    private BlueprintMachineConfig.InitialSync machineSync;
+    private int borrowedSlot = -1, parkedSlot = -1;
+    private int handSettle;
+    private ItemStack parkedStack;
+    private BlockPos3 nextTargetHint;
+    private Phase phase = Phase.INIT;
+    private int waitTicks;
+    private int openSettleTicks;
+    private int openRetries;
+    private int driftRetries;
+    private boolean startedWithUnloadedTarget;
+    private boolean triedSecondaryCompositeFallback;
+    private boolean triedAdjacentFallback;
+    private java.util.List<BlockPos3> vantageCandidates = null;
+    private int vantageIndex = 0;
+    private String lastTileName = "";
+    private String lastOpenContainer = "";
+    private String failureReason = "";
+
+    public WalkAndOpenAction(BlockPos3 targetPos, String label) {
+        this(targetPos, label, null);
+    }
+
+    /** GT 只在玩家潜行且空手时打开该面的覆盖板界面。 */
+    public static WalkAndOpenAction forCover(BlockPos3 pos, ForgeDirection side,
+                                             NativeGuiOpenAttempt<net.minecraft.inventory.Container> attempt) {
+        if (side == null || side == ForgeDirection.UNKNOWN) throw new IllegalArgumentException("覆盖板朝向无效");
+        WalkAndOpenAction step = new WalkAndOpenAction(pos, "覆盖板 " + side, null, attempt);
+        step.coverSide = side;
+        return step;
+    }
+
+    /** 采集和校验机器时不要触发覆盖板的右键操作。普通合成沿用原来的选面逻辑。 */
+    public static WalkAndOpenAction blueprintMachine(BlockPos3 pos, String label) {
+        BlueprintMachineConfig.InitialSync sync = new BlueprintMachineConfig.InitialSync(pos);
+        WalkAndOpenAction step = new WalkAndOpenAction(pos, label, null, sync.attempt);
+        step.machineSync = sync;
+        return step;
+    }
+
+    private InputOverrideHandler.AimHit findAim(Minecraft mc) {
+        if (coverSide != null) return UseItemOnBlockAction.resolveGtCoverAim(mc, targetPos, coverSide);
+        InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+        if (machineSync == null || hit == null) return hit;
+        TileEntity te = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+        if (!GtMachineInspector.hasGregTechCoverAtSide(te, ForgeDirection.getOrientation(hit.hit.sideHit))) {
+            return hit;
+        }
+        for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
+            if (GtMachineInspector.hasGregTechCoverAtSide(te, side)) continue;
+            hit = InputOverrideHandler.findReachableBlockSideHit(mc, targetPos, side, false);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    public WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
+        this(targetPos, label, nextTargetHint, null);
+    }
+
+    WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
+                      NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen) {
+        this.targetPos = targetPos;
+        this.label = label;
+        this.nextTargetHint = nextTargetHint;
+        this.exactOpen = exactOpen;
+    }
+
+    public void setNextTargetHint(BlockPos3 nextTargetHint) {
+        this.nextTargetHint = nextTargetHint;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
+    }
+
+    public BlockPos3 getTargetPos() {
+        return targetPos;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Player not in world";
+            return Status.FAILED;
+        }
+
+        switch (phase) {
+            case INIT: {
+                com.gtnhrts.FailureLog.event("准备打开 " + label + "@" + targetPos);
+                // 「明确使用某站点」时才发现方块真的不在了 → 通知 rtsforeman 解除该站点的登记。
+                // （扫描不到/区块未加载不会解除；主动破坏走 BreakEvent 那条路，这里只是使用时机兜底。）
+                if (com.gtnhrts.compat.RtsForemanBridge.reportMissingOnUse(mc.theWorld, targetPos)) {
+                    com.gtnhrts.FailureLog.event("使用目标已不在，解除站点登记 " + label + "@" + targetPos);
+                }
+                // 出发寻路前先关闭任何无关的服务端容器（绝不关闭 RTS 自身的 BuilderScreen！）
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                InputOverrideHandler.AimHit directHit = findAim(mc);
+                double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
+                if (directHit != null && (isWithinSafeEarlyCancelMargin(mc, directHit) || initHorizSpeed <= 0.03D)) {
+                    NavigationEngine.get().cancel();
+                    phase = Phase.OPENING;
+                    return Status.RUNNING;
+                }
+                NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
+                phase = Phase.WALKING;
+                return Status.RUNNING;
+            }
+
+            case WALKING: {
+                // 若初始时 targetPos 位于未加载区块，如今走近后区块已加载，则升级一次为带视线（LOS）的复合目标
+                if (startedWithUnloadedTarget
+                        && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
+                        && InputOverrideHandler.getPlayerFeet(mc.thePlayer).distSq(targetPos) <= 28.0D * 28.0D) {
+                    startedWithUnloadedTarget = false;
+                    vantageCandidates = null;
+                    vantageIndex = 0;
+                    NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
+                }
+
+                InputOverrideHandler.AimHit hit = findAim(mc);
+                if (hit != null && isWithinSafeEarlyCancelMargin(mc, hit)) {
+                    NavigationEngine.get().cancel();
+                    phase = Phase.OPENING;
+                    return Status.RUNNING;
+                }
+                NavigationEngine.State st = NavigationEngine.get().getState();
+                if (st == NavigationEngine.State.ARRIVED) {
+                    // 到达目标点且移动速度归零站稳后，校验交互触及距离与视线
+                    if (findAim(mc) != null) {
+                        phase = Phase.OPENING;
+                        return Status.RUNNING;
+                    }
+                    // 宣告失败前，依次尝试其余按优劣排序的无遮挡视线（LOS）候选站位格
+                    BlockPos3 nextVantage = popNextVantage(mc, true);
+                    if (nextVantage != null) {
+                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                        return Status.RUNNING;
+                    }
+                    if (!triedAdjacentFallback) {
+                        triedAdjacentFallback = true;
+                        NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(targetPos));
+                        return Status.RUNNING;
+                    }
+                    failureReason = machineSync != null ? "无法点击机器，请留出一个未贴覆盖板的可见面 " + targetPos
+                            : "Arrived near " + label + " @" + targetPos + " but block face is obstructed";
+                    return Status.FAILED;
+                }
+                if (st == NavigationEngine.State.FAILED) {
+                    // 若首轮复合目标仅包含隔墙共享的视线盲区点，接下来尝试全部剩余的精确 LOS 站位格
+                    if (!triedSecondaryCompositeFallback && vantageCandidates != null && vantageIndex < vantageCandidates.size()) {
+                        triedSecondaryCompositeFallback = true;
+                        java.util.List<Goal> remGoals = new java.util.ArrayList<>();
+                        while (vantageIndex < vantageCandidates.size() && remGoals.size() < 6) {
+                            remGoals.add(Goals.block(vantageCandidates.get(vantageIndex++)));
+                        }
+                        if (!remGoals.isEmpty()) {
+                            NavigationEngine.get().setGoalAndPath(
+                                    remGoals.size() == 1 ? remGoals.get(0) : Goals.composite(remGoals));
+                            return Status.RUNNING;
+                        }
+                    }
+                    BlockPos3 nextVantage = popNextVantage(mc, false);
+                    if (nextVantage != null) {
+                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                        return Status.RUNNING;
+                    }
+                    if (!triedAdjacentFallback) {
+                        triedAdjacentFallback = true;
+                        NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(targetPos));
+                        return Status.RUNNING;
+                    }
+                    failureReason = "Cannot path to " + label + " @" + targetPos + ": "
+                            + NavigationEngine.get().getLastFailureReason();
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+
+            case OPENING: {
+                if (handSettle > 0) {
+                    handSettle--;
+                    return Status.RUNNING;
+                }
+                InputOverrideHandler.AimHit aim = findAim(mc);
+                if (aim == null) {
+                    // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
+                    driftRetries++;
+                    com.gtnhrts.FailureLog.event("滑出触及范围重走 #" + driftRetries + " " + label + "@" + targetPos);
+                    if (driftRetries > MAX_DRIFT_RETRIES) {
+                        failureReason = "Repeatedly drifted out of reach of " + label + " @" + targetPos;
+                        return Status.FAILED;
+                    }
+                    NavigationEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
+                    phase = Phase.WALKING;
+                    return Status.RUNNING;
+                }
+                int playerSelection = mc.thePlayer.inventory.currentItem;
+                try {
+                    if (coverSide != null ? !selectEmptyHand(mc) : !selectSafeInteractionHotbarSlot(mc)) {
+                        failureReason = coverSide != null ? "打开覆盖板需要一个空背包格，请腾出一格"
+                                : "No safe hand for opening " + label + " @" + targetPos;
+                        return Status.FAILED;
+                    }
+                    // 主背包换位需要服务端确认。隔几 tick 重新核对空手和视线后再点，避免误用原物品。
+                    if (handSettle > 0) return Status.RUNNING;
+                    TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+                    lastTileName = openingTe != null ? openingTe.getClass().getSimpleName() : "none";
+                    HeadlessContainerHelper.runAutoContainerOpen(exactOpen, () -> {
+                        if (coverSide == null) {
+                            NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                        } else {
+                            NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
+                            InputOverrideHandler.syncPlayerPosAndLookPacket(mc, aim.rotation);
+                            InputOverrideHandler.rightClickBlockWithSneak(mc, null, targetPos.x, targetPos.y, targetPos.z,
+                                    aim.hit.sideHit, aim.hit.hitVec, true);
+                        }
+                    });
+                } finally {
+                    if (mc.thePlayer.inventory.currentItem != playerSelection) {
+                        mc.thePlayer.inventory.currentItem = playerSelection;
+                        mc.playerController.updateController();
+                    }
+                }
+                waitTicks = 0;
+                openSettleTicks = 0;
+                phase = Phase.WAITING_GUI;
+                return Status.RUNNING;
+            }
+
+            case WAITING_GUI: {
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    net.minecraft.inventory.Container open =
+                            HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (machineSync != null) {
+                        if (!machineSync.attempt.accepted(open)) {
+                            failureReason = "未打开本次请求的 GT 机器界面 " + targetPos;
+                            return Status.FAILED;
+                        }
+                        if (!machineSync.ready()) {
+                            if (++waitTicks <= 80) return Status.RUNNING;
+                            failureReason = "等待服务端同步机器配置超时 " + targetPos;
+                            return Status.FAILED;
+                        }
+                    }
+                    if (HeadlessContainerHelper.isAsyncSlotSyncPending(open, waitTicks)) {
+                        waitTicks++;
+                        openSettleTicks = 0;
+                        return Status.RUNNING;
+                    }
+                    // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
+                    openSettleTicks++;
+                    if (openSettleTicks >= 3) {
+                        lastOpenContainer = open.getClass().getSimpleName() + "#" + open.windowId
+                                + "(" + open.inventorySlots.size() + "格)";
+                        com.gtnhrts.FailureLog.event("已打开 " + label + "@" + targetPos
+                                + " container=" + lastOpenContainer
+                                + (lastTileName.isEmpty() ? "" : " tile=" + lastTileName));
+                        return Status.DONE;
+                    }
+                    return Status.RUNNING;
+                }
+                openSettleTicks = 0;
+                waitTicks++;
+                if (waitTicks > 30) {
+                    openRetries++;
+                    String curContainer = mc.thePlayer.openContainer == null ? "null"
+                            : mc.thePlayer.openContainer.getClass().getSimpleName() + "#" + mc.thePlayer.openContainer.windowId;
+                    com.gtnhrts.FailureLog.event("打开超时重试 #" + openRetries + " " + label + "@" + targetPos
+                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer);
+                    if (openRetries >= 3) {
+                        failureReason = "Timed out opening GUI of " + label + " @" + targetPos;
+                        return Status.FAILED;
+                    }
+                    // 若在当前格子右键未能打开 GUI，进一步贴近到更近的无遮挡视线站位格重试
+                    BlockPos3 nextVantage = popNextVantage(mc, true);
+                    if (nextVantage != null) {
+                        NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                        phase = Phase.WALKING;
+                        return Status.RUNNING;
+                    }
+                    phase = Phase.OPENING;
+                }
+                return Status.RUNNING;
+            }
+        }
+        return Status.RUNNING;
+    }
+
+    private boolean isWithinSafeEarlyCancelMargin(Minecraft mc, InputOverrideHandler.AimHit hit) {
+        if (hit == null || hit.hit == null || hit.hit.hitVec == null) return false;
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        double dx = hit.hit.hitVec.xCoord - eye.xCoord;
+        double dy = hit.hit.hitVec.yCoord - eye.yCoord;
+        double dz = hit.hit.hitVec.zCoord - eye.zCoord;
+        double hitDistSq = dx * dx + dy * dy + dz * dz;
+        double horizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
+        return MobilityMath.canEarlyCancelWalkForOpen(hitDistSq, rawReach, horizSpeed);
+    }
+
+    private Goal buildPrimaryApproachGoal(Minecraft mc, boolean excludeCurrentFeet) {
+        if (!mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)) {
+            startedWithUnloadedTarget = true;
+            return new Goals.GoalGetToBlock(targetPos);
+        }
+        startedWithUnloadedTarget = false;
+        InputOverrideHandler.VantagePlan plan = InputOverrideHandler.computeLineOfSightVantagePlan(
+                mc, targetPos, excludeCurrentFeet, nextTargetHint);
+        this.vantageCandidates = plan.allRankedVantages;
+        if (!plan.primaryCompositeVantages.isEmpty()) {
+            java.util.Set<BlockPos3> primarySet = new java.util.HashSet<>(plan.primaryCompositeVantages);
+            java.util.List<BlockPos3> fallbackRemaining = new java.util.ArrayList<>();
+            for (BlockPos3 p : plan.allRankedVantages) {
+                if (!primarySet.contains(p)) {
+                    fallbackRemaining.add(p);
+                }
+            }
+            this.vantageCandidates = fallbackRemaining;
+            this.vantageIndex = 0;
+            java.util.List<Goal> losGoals = new java.util.ArrayList<>(plan.primaryCompositeVantages.size());
+            for (BlockPos3 p : plan.primaryCompositeVantages) {
+                losGoals.add(Goals.block(p));
+            }
+            return losGoals.size() == 1 ? losGoals.get(0) : Goals.composite(losGoals);
+        }
+        this.vantageIndex = 0;
+        return new Goals.GoalGetToBlock(targetPos);
+    }
+
+    private BlockPos3 popNextVantage(Minecraft mc, boolean excludeCurrentFeet) {
+        if (vantageCandidates == null) {
+            vantageCandidates = InputOverrideHandler.findLineOfSightStandCandidates(
+                    mc, targetPos, excludeCurrentFeet, nextTargetHint);
+            vantageIndex = 0;
+        }
+        while (vantageIndex < vantageCandidates.size() && vantageIndex < 8) {
+            BlockPos3 cand = vantageCandidates.get(vantageIndex++);
+            if (excludeCurrentFeet && cand.equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+                continue;
+            }
+            return cand;
+        }
+        return null;
+    }
+
+    @Override
+    public String diagnosticDetail() {
+        return "打开 " + label + "@" + targetPos + " phase=" + phase + " wait=" + waitTicks
+                + " retries=" + openRetries + " driftRetries=" + driftRetries + " vantageIndex=" + vantageIndex
+                + (lastTileName.isEmpty() ? "" : " tile=" + lastTileName)
+                + (lastOpenContainer.isEmpty() ? "" : " open=" + lastOpenContainer);
+    }
+
+    @Override
+    public String getStatusText() {
+        switch (phase) {
+            case WALKING: return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.walking", "Walking to %s @%s", label, targetPos);
+            case OPENING: return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.opening", "Opening %s", label);
+            case WAITING_GUI: return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.waiting_gui", "Waiting for %s GUI", label);
+            default: return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.preparing", "Preparing to visit %s", label);
+        }
+    }
+
+    @Override
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        NavigationEngine.get().cancel();
+        if (phase == Phase.WAITING_GUI || phase == Phase.OPENING) {
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        }
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        restoreCoverHand(mc);
+    }
+
+    private boolean selectEmptyHand(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() != null) return false;
+        ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < 9; i++) {
+            if (slots[i] != null) continue;
+            mc.thePlayer.inventory.currentItem = i;
+            mc.playerController.updateController();
+            return true;
+        }
+        if (borrowedSlot >= 0) return false;
+        for (int i = 9; i < 36; i++) {
+            if (slots[i] != null) continue;
+            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+            borrowedSlot = mc.thePlayer.inventory.currentItem;
+            parkedSlot = i;
+            parkedStack = ItemStack.copyItemStack(slots[i]);
+            handSettle = 3;
+            return slots[borrowedSlot] == null;
+        }
+        return false;
+    }
+
+    /** 只还原这次借用的空格，玩家期间动过任一格就不再碰它。 */
+    private void restoreCoverHand(Minecraft mc) {
+        if (borrowedSlot < 0 || parkedStack == null || mc == null || mc.thePlayer == null
+                || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)) return;
+        ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
+        if (slots[borrowedSlot] == null && ItemStack.areItemStacksEqual(parkedStack, slots[parkedSlot])) {
+            int slot = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, parkedSlot);
+            if (slot >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, slot, borrowedSlot, 2);
+        }
+        borrowedSlot = -1;
+    }
+
+    /**
+     * 避免手持扳手、螺丝刀、软锤、流体容器或可放置方块去右键 GT 机器 / 多方块仓室
+     * （否则可能误旋转机器朝向、切换设置、灌入流体或在机器表面放上方块，而不是打开 GUI）。
+     * 点击前通过 {@code updateController()}（C09PacketHeldItemChange）同步快捷栏选中槽位。
+     */
+    private static boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        int cur = mc.thePlayer.inventory.currentItem;
+        ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
+        if (!isRiskyRightClickItem(held)) {
+            return true;
+        }
+        int bestSlot = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st == null) {
+                bestSlot = i;
+                break;
+            }
+            if (bestSlot < 0 && !isRiskyRightClickItem(st)) {
+                bestSlot = i;
+            }
+        }
+        if (bestSlot >= 0 && bestSlot != cur) {
+            mc.thePlayer.inventory.currentItem = bestSlot;
+            if (mc.playerController != null) {
+                mc.playerController.updateController();
+            }
+            return true;
+        }
+        // Bug #100：若快捷栏全部 9 个槽位都拿着高风险工具/方块，从主背包（9..35）把安全物品或空槽交换到 8 号槽！
+        if (bestSlot < 0) {
+            for (int i = 9; i < 36; i++) {
+                ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+                if (st == null || !isRiskyRightClickItem(st)) {
+                    return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)
+                            && !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isRiskyRightClickItem(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        if (stack.getItem() instanceof ItemBlock) return true;
+        if (BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
+        // Bug #100：GT5u 的 MetaGeneratedItem（gt.metaitem.01/.02/.03）对矿粉/锭/矿石/模具也全局实现了 IFluidContainerItem！
+        // 因此仅将真正装有流体或真正可装流体的空流体容器视为高风险右键物品！
+        if (ItemKeyAdapter.getContainedFluid(stack) != null
+                || ItemKeyAdapter.isEmptyFluidContainer(stack)) {
+            return true;
+        }
+        if (stack.getItem() instanceof net.minecraft.item.ItemFlintAndSteel
+                || stack.getItem() instanceof net.minecraft.item.ItemFireball
+                || stack.getItem() instanceof net.minecraft.item.ItemBucket
+                || stack.getItem() instanceof net.minecraft.item.ItemHoe
+                || stack.getItem() instanceof net.minecraft.item.ItemShears
+                || stack.getItem() instanceof net.minecraft.item.ItemFishingRod) {
+            return true;
+        }
+        try {
+            if (FluidContainerRegistry.isContainer(stack)) return true;
+        } catch (Throwable ignored) {}
+        String cls = stack.getItem().getClass().getName().toLowerCase();
+        if (cls.contains("metageneratedtool") || cls.contains("gt_meta_tool")
+                || cls.contains("itemgttoolbox") || cls.contains("itemtoolbox")
+                || cls.contains("wrench") || cls.contains("screwdriver") || cls.contains("mallet")
+                || cls.contains("crowbar") || cls.contains("soldering") || cls.contains("wirecutter")
+                || cls.contains("chisel") || cls.contains("wirelessterminal") || cls.contains("wirelesscrafting")
+                || cls.contains("flintandsteel") || cls.contains("lighter") || cls.contains("wand")
+                || cls.contains("constructabletrigger") || cls.contains("projector") || cls.contains("spray")
+                || cls.contains("defoliageaxe") || cls.contains("healingaxe")) {
+            return true;
+        }
+        String unloc = stack.getItem().getUnlocalizedName(stack);
+        if (unloc != null) {
+            String l = unloc.toLowerCase();
+            return l.contains("wrench") || l.contains("screwdriver") || l.contains("mallet")
+                    || l.contains("crowbar") || l.contains("soldering") || l.contains("bucket")
+                    || l.contains("cell") || l.contains("flintandsteel") || l.contains("chisel")
+                    || l.contains("wireless") || l.contains("projector") || l.contains("wand")
+                    || l.contains("ducttape") || l.contains("spray") || l.contains("toolbox");
+        }
+        return false;
+    }
+}

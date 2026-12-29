@@ -1,0 +1,30 @@
+{
+  "definitions": [
+    {
+      "id": "wf.coal_boiler_refuel",
+      "name": "燃煤锅炉补煤",
+      "template": "refuel",
+      "enabled": true,
+      "params": {
+        "targetKind": "coal_boiler",
+        "itemId": "minecraft:coal",
+        "itemMeta": 0,
+        "triggerGap": 16,
+        "fillTo": 64,
+        "intervalTicks": 20,
+        "minWaterMb": 500,
+        "sourcePolicy": "inventory_then_storage"
+      }
+    }
+  ],
+  "rules": [
+    {
+      "id": "rule.coal_boiler.refuel_on_registered",
+      "name": "燃煤锅炉注册时开启补煤工单",
+      "enabled": true,
+      "triggerKind": "TARGET_REGISTERED",
+      "targetKind": "coal_boiler",
+      "workflowDefinitionId": "wf.coal_boiler_refuel"
+    }
+  ]
+}

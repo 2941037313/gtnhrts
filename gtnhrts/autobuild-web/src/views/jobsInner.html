@@ -1,0 +1,361 @@
+
+      <div class="page-head">
+        <div>
+          <h1>工单中心</h1>
+          <p class="lede">合成与建设按下单顺序执行，队首暂停、阻塞或失败时后续工单等待。工作流按设备独立下单。</p>
+        </div>
+        <a class="page-head-note" href="#/workflows">管理工作流 →</a>
+      </div>
+
+            <a-card class="jobs-gate" :bordered="false">
+        <div class="jobs-gate-line">
+          <span class="pill" :class="gateTone">{{ gateLabel }}</span>
+          <span class="jobs-gate-text">{{ gateText }}</span>
+          <a class="jobs-gate-link" href="#/build">去自动建造页改开关 →</a>
+        </div>
+      </a-card>
+
+      <!-- 工单（S2）：下单时缓存的编号任务列表；后端工具缺失时整块静默隐藏 -->
+      <a-card class="craftorders-card" :bordered="false" v-if="showCraftOrders">
+        <div class="card-head">
+          <h2>工单列表 <span class="count">{{ mesVisible.length }} / {{ craftOrders.length }}</span></h2>
+          <span class="card-meta">{{ craftOrdersSampledLine }}</span>
+        </div>
+        <div class="mes-controls">
+          <button type="button" v-for="(label,key) in mesTypes" :key="key" :aria-pressed="mesSource === key"
+                  :class="mesSource === key ? 'primary sm' : 'ghost sm'" @click="mesSource = key">{{ label }}</button>
+          <select aria-label="工单状态" v-model="mesState">
+            <option v-for="(label,key) in mesStates" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </div>
+        <div class="preview error-note" v-if="craftOrdersErr">工单状态加载失败：{{ craftOrdersErr }}</div>
+
+        <div class="craftorder-list" v-if="mesVisible.length">
+          <div class="craftorder" v-for="o in mesVisible" :key="o.id || o.title"
+               :class="'is-' + String(o.state || 'unknown').toLowerCase()">
+            <div class="co-head">
+              <div class="co-head-main">
+                <div class="co-title-line">
+                  <span class="pill" :class="craftOrderTone(o.state)">{{ mesTypes[o.source] || '合成' }} · {{ mesStates[o.phase] || o.state }}</span>
+                  <b class="co-title">{{ o.title || craftOrderFallbackTitle(o) }}</b>
+                </div>
+                <div class="co-target">
+                  <span class="co-target-label">目标</span>
+                  <b class="co-target-name">{{ o.targetName || o.targetItemKey || '?' }}</b>
+                  <span v-if="o.source === 'CRAFT'">{{ o.quantityMode === 'TOP_UP' ? '库存补足' : '新增生产' }}</span>
+                  <span class="co-target-count" v-if="o.targetCount != null">×{{ o.targetCount != null ? o.targetCount : '?' }}</span>
+                  <span class="co-target-key mono" v-if="o.targetItemKey">{{ o.targetItemKey }}</span>
+                </div>
+              </div>
+              <div class="co-head-side">
+                <button v-if="!o.archived && (o.state === 'BLOCKED' || o.state === 'FAILED')" type="button" class="primary sm"
+                        :disabled="!!craftOrderBusy[o.id]" @click="orderAction(o,'retry')">重试</button>
+                <button v-if="craftOrderPausable(o)" type="button" class="ghost sm co-pause"
+                        :disabled="!!craftOrderBusy[o.id]" :title="'暂停工单：' + (o.title || o.id)"
+                        @click="orderAction(o,'pause')">{{ craftOrderBusy[o.id] ? '处理中…' : '暂停' }}</button>
+                <button v-if="craftOrderResumable(o)" type="button" class="primary sm co-resume"
+                        :disabled="!!craftOrderBusy[o.id]" :title="'继续工单：' + (o.title || o.id)"
+                        @click="orderAction(o,'resume')">{{ craftOrderBusy[o.id] ? '处理中…' : '继续' }}</button>
+                <button v-if="craftOrderCancelable(o)" type="button" class="danger sm co-cancel"
+                        :disabled="!!craftOrderBusy[o.id]" :title="'取消工单：' + (o.title || o.id)"
+                        @click="orderAction(o,'cancel')">{{ craftOrderBusy[o.id] ? '取消中…' : '取消工单' }}</button>
+                <button v-if="craftOrderDeletable(o)" type="button" class="ghost sm co-delete"
+                        :disabled="!!craftOrderBusy[o.id]" :title="'删除工单记录：' + (o.title || o.id)"
+                        @click="orderAction(o,'delete')">{{ craftOrderBusy[o.id] ? '处理中…' : '删除' }}</button>
+              </div>
+            </div>
+
+            <div class="co-progress">
+              <span class="co-progress-label">进度</span>
+              <span class="co-bar"><i :style="{ width: craftOrderPct(o) + '%' }"></i></span>
+              <span class="co-progress-text">{{ craftOrderProgressLabel(o) }}</span>
+            </div>
+
+            <div class="co-error" v-if="o.lastError">
+              <span class="co-error-badge">最近错误</span>
+              <span class="co-error-text">{{ o.lastError }}</span>
+            </div>
+
+            <div class="co-meta">
+              <span v-if="o.createdAt">创建 {{ fmtWhen(o.createdAt) }}</span>
+              <span v-if="o.updatedAt">更新 {{ fmtWhen(o.updatedAt) }}</span>
+              <span v-if="o.worldKey" class="mono">{{ o.worldKey }}</span>
+              <span v-if="o.id" class="mono" :title="o.id">#{{ shortId(o.id) }}</span>
+            </div>
+
+            <div v-for="(t,i) in o.temporary" :key="'tmp'+i" class="co-task-detail">
+              临时任务 {{ i+1 }} · {{ t.title }} · {{ t.detail || t.state }}
+            </div>
+            <div class="co-tasks">
+              <div class="co-tasks-head">
+                <span class="co-tasks-title">任务列表</span>
+                <span class="co-tasks-count">{{ craftOrderTasks(o).length }} 条</span>
+              </div>
+              <div class="co-task" v-for="(t, ti) in craftOrderTasks(o)" :key="t.seq != null ? t.seq : ti"
+                   :class="[craftOrderTone(t.state), { 'is-current': isCurrentCraftTask(o, t) }]">
+                <div class="co-task-main">
+                  <span class="co-seq">[{{ t.seq }}]</span>
+                  <span class="co-kind" :class="'kind-' + String(t.kind || 'task').toLowerCase()">{{ t.kind || 'TASK' }}</span>
+                  <span class="co-task-title">{{ craftOrderTaskTitle(t) }}</span>
+                  <span class="pill sm co-task-state" :class="craftOrderTone(t.state)">{{ t.state || '?' }}</span>
+                  <span class="co-repaired" v-if="t.repaired" title="这一行被「同号修复」改写，序号保持不变">已修复</span>
+                  <span class="co-origin" v-if="t.origin === 'REPAIR' && !t.repaired" title="修复时插入的新任务">修复任务</span>
+                </div>
+                <div class="co-task-detail" v-if="t.kind === 'CRAFT'">实际产出 {{ t.produced || 0 }} · 预计本轮 {{ t.expectedOutput || 0 }} · 方案版本 {{ t.planRevision || 1 }}</div>
+                <button v-if="t.kind === 'CRAFT' && t.planRevision" class="ghost sm" type="button"
+                  @click="togglePlan(o,t)">{{ mesPlans[o.id+':'+t.seq+':'+t.planRevision] ? '收起方案' : '查看合成树' }}</button>
+                <div v-for="(line,ix) in mesPlans[o.id+':'+t.seq+':'+t.planRevision]" :key="ix" class="mes-plan-row"
+                   :style="{ paddingLeft: (Math.min(line.depth,12)*16+8)+'px' }">
+                  <b>{{ line.name }} ×{{ line.qty }}</b>
+                  <span>{{ line.machine ? line.machine + ' · ' : '' }}库存 {{ line.stock }} · 合成 {{ line.crafted }}</span>
+                </div>
+                <div class="co-task-detail" v-if="t.layoutPlan">{{ layoutDescription(t) }}</div>
+                <div class="co-task-detail" v-if="t.repair">{{ t.repair }}</div>
+                <div class="co-task-detail" v-if="t.detail">{{ t.detail }}</div>
+              </div>
+              <div class="co-tasks-empty" v-if="!craftOrderTasks(o).length">（任务列表为空）</div>
+            </div>
+
+            <details v-if="o.events && o.events.length" class="co-history">
+              <summary>执行记录 · {{ o.events.length }}</summary>
+              <div v-for="(evt,i) in o.events" :key="i">{{ evt }}</div>
+            </details>
+            <details class="co-history" v-if="o.history && o.history.length">
+              <summary>历史记录 <span class="co-history-count">{{ o.history.length }}</span></summary>
+              <div class="co-history-list">
+                <div class="co-history-row" v-for="(h, hi) in o.history" :key="hi">
+                  <span class="co-history-seq">[{{ h.seq != null ? h.seq : '—' }}]</span>
+                  <span class="co-kind" :class="'kind-' + String(h.kind || 'task').toLowerCase()">{{ h.kind || 'TASK' }}</span>
+                  <span class="co-history-title">{{ h.title || '' }}</span>
+                  <span class="pill sm" :class="craftOrderTone(h.state)">{{ h.state || '?' }}</span>
+                  <span class="co-history-at">{{ fmtWhen(h.at) }}</span>
+                  <span class="co-history-detail" v-if="h.detail">{{ h.detail }}</span>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="empty-state" v-else-if="!craftOrdersErr">当前筛选条件下没有工单。</div>
+      </a-card>
+
+<details class="mes-diagnostics">
+<summary>执行器详情与旧版任务记录</summary>
+<a-card class="jobs-runtime" :bordered="false">
+        <div class="card-head">
+          <h2>当前 RTS 任务</h2>
+          <span class="pill" :class="runtime && !runtime.error ? (runtime.activeJob ? 'accent' : 'muted') : 'warn'">{{ runtimeHeadline || (runtime && !runtime.error ? '空闲' : '无遥测') }}</span>
+        </div>
+        <div class="kv" v-if="runtime && !runtime.error">
+          <template v-if="runtime.taskReport && runtime.taskReport.state">
+            <div class="kv-row"><span class="kv-k">TaskReport</span><span class="kv-v">{{ reportLine }}</span></div>
+            <div class="kv-row" v-if="runtime.taskReport.reason"><span class="kv-k">原因</span><span class="kv-v">{{ runtime.taskReport.reason }}{{ runtime.taskReport.advice ? ' → ' + runtime.taskReport.advice : '' }}</span></div>
+          </template>
+          <div class="kv-row" v-else><span class="kv-k">TaskReport</span><span class="kv-v muted">空闲</span></div>
+
+          <template v-if="runtime.activeJob">
+            <div class="kv-row"><span class="kv-k">合成 Job</span><span class="kv-v">{{ jobLine }}</span></div>
+            <div class="kv-row" v-if="runtime.activeJob.step"><span class="kv-k">当前步骤</span><span class="kv-v">{{ runtime.activeJob.step }}</span></div>
+            <div class="kv-row"><span class="kv-k">阶段</span><span class="kv-v">{{ stageLine }}</span></div>
+            <div class="kv-row"><span class="kv-k">在跑机器</span><span class="kv-v">{{ runtime.activeJob.runningMachines || 0 }}</span></div>
+            <div class="kv-row" v-if="runtime.activeJob.failureReason"><span class="kv-k">失败原因</span><span class="kv-v err-text">{{ runtime.activeJob.failureReason }}</span></div>
+            <div class="kv-row" v-if="runtime.activeJob.paused"><span class="kv-k">暂停</span><span class="kv-v">已暂停{{ runtime.activeJob.furnaceSuspended ? '（熔炉等待）' : '' }}</span></div>
+          </template>
+          <div class="kv-row" v-else><span class="kv-k">合成 Job</span><span class="kv-v muted">无</span></div>
+
+          <div class="kv-row" v-if="runtime.activeProjection"><span class="kv-k">放置投影</span><span class="kv-v">{{ projectionLine }}</span></div>
+          <div class="kv-row" v-if="runtime.activeDemolition"><span class="kv-k">拆除</span><span class="kv-v">{{ demolitionLine }}</span></div>
+          <div class="kv-row" v-if="runtime.activeMaintenance"><span class="kv-k">维护动作</span><span class="kv-v">{{ maintenanceLine }}</span></div>
+          <div class="kv-row"><span class="kv-k">队列运行</span><span class="kv-v" :class="runtime.queueRunning ? 'ok-text' : ''">{{ runtime.queueRunning ? '是' : '否' }}</span></div>
+          <div class="kv-row" v-if="runtime.hasRecoverableJob"><span class="kv-k">可恢复任务</span><span class="kv-v">{{ runtime.recoverySummary || '有' }}</span></div>
+        </div>
+        <div v-else class="preview error-note">{{ runtime && runtime.error ? ('运行时遥测失败：' + runtime.error) : '没有运行时遥测' }}</div>
+      </a-card>
+
+      <a-card class="mes-overview" :bordered="false">
+        <div class="card-head">
+          <h2>工单概览</h2>
+          <span class="card-meta">{{ summaryLine }} · {{ sampledLine }}</span>
+        </div>
+        <div class="mes-kpis">
+          <div class="mes-kpi" v-for="k in kpi" :key="k.key" :class="'mes-kpi-' + k.tone">
+            <span class="mes-kpi-label">{{ k.label }}</span>
+            <span class="mes-kpi-value">{{ k.value }}</span>
+            <span class="mes-kpi-hint">{{ k.hint }}</span>
+          </div>
+        </div>
+        <p class="hint">当前工单 = 非终态 ACTIVE / PAUSED / DEGRADED / BROKEN；历史工单 = 终态 DONE / FAILED / CANCELLED / STOPPED。KPI 计数来自快照 summary.ordersByState。</p>
+      </a-card>
+
+      <a-card class="jobs-card" :class="{ 'mes-history-mode': view === 'history' }" :bordered="false">
+        <div class="jobs-view-bar">
+          <div class="segmented mes-tabs" role="tablist" aria-label="工单视图">
+            <button class="seg-btn" role="tab" :aria-selected="view === 'current' ? 'true' : 'false'"
+                    :class="{ on: view === 'current' }" @click="setView('current')">当前工单 <b>{{ currentCount }}</b></button>
+            <button class="seg-btn" role="tab" :aria-selected="view === 'history' ? 'true' : 'false'"
+                    :class="{ on: view === 'history' }" @click="setView('history')">历史工单 <b>{{ historyCount }}</b></button>
+          </div>
+          <span class="card-meta">{{ view === 'current' ? '在制 · 运行中 / 受阻' : '归档 · 已完结' }}</span>
+        </div>
+
+        <div class="jobs-state-chips" v-if="stateChips.length">
+          <button class="state-chip" v-for="s in stateChips" :key="s.state" :class="[tone(s.state), { on: stateFilter === s.state }]"
+                  @click="toggleState(s.state)" :title="'按状态筛选：' + s.state">{{ s.state }} <b>{{ s.count }}</b></button>
+        </div>
+
+        <div class="jobs-filters mes-filters">
+          <label class="field field-inline">
+            <span class="field-label">状态</span>
+            <select v-model="stateFilter">
+              <option v-for="s in stateOptions" :key="s.value" :value="s.value">{{ s.label }}</option>
+            </select>
+          </label>
+          <label class="field field-inline">
+            <span class="field-label">类型</span>
+            <select v-model="templateFilter">
+              <option v-for="t in templateOptions" :key="t.value" :value="t.value">{{ t.label }}</option>
+            </select>
+          </label>
+          <template v-if="view === 'history'">
+            <label class="field field-inline mes-search-field">
+              <span class="field-label">搜索</span>
+              <input type="search" v-model="searchQuery" placeholder="标题 / 来源 / 工单 id" />
+            </label>
+            <label class="field field-inline">
+              <span class="field-label">排序</span>
+              <select v-model="sortMode">
+                <option value="recent">最近更新在前</option>
+                <option value="oldest">最早更新在前</option>
+              </select>
+            </label>
+          </template>
+          <span class="sub sampled">{{ view === 'current' ? currentOrders.length + ' 条当前工单' : historyOrders.length + ' 条历史工单' }}</span>
+          <button class="ghost sm" @click="refreshAll" :disabled="loading">刷新</button>
+        </div>
+
+        <div class="preview error-note" v-if="err || sourceErrors.length">
+          <div class="preview-line" v-if="err">加载失败：{{ err }}</div>
+          <div class="preview-line" v-for="e in sourceErrors" :key="e.source">来源 {{ e.source }} 失败：{{ e.error }}</div>
+        </div>
+
+        <!-- 当前工单：非终态，卡片式，突出阶段 / 步骤 / 进度 / 阻塞 / 重试 -->
+        <div class="mes-current" v-if="view === 'current'">
+          <div class="mes-block-head">
+            <h3>当前工单</h3>
+            <span class="mes-block-count">{{ currentOrders.length }}</span>
+            <span class="mes-block-desc">运行中与受阻的工单 · 状态 / 类型筛选后实时刷新</span>
+          </div>
+          <div class="jobs-list mes-current-list">
+            <div class="list-row jobs-order" v-for="o in currentOrders" :key="o.id">
+              <div class="jo-head">
+                <div class="lr-main">
+                  <div class="jo-title-line">
+                    <span class="jo-template">{{ o.template || 'work' }}</span>
+                    <b class="jo-title">{{ o.title || o.id }}</b>
+                  </div>
+                  <div class="jo-meta" v-if="o.goal && o.goal !== o.title">目标 / 产物：{{ o.goal }}</div>
+                  <div class="jo-meta jo-id">来源 {{ o.source || '?' }} · {{ o.id }}</div>
+                </div>
+                <div class="mes-order-side">
+                  <span class="pill" :class="tone(o.state)">{{ o.state || '?' }}</span>
+                  <span class="mes-order-time">{{ o.updatedAt ? '更新 ' + fmtTime(o.updatedAt) : '创建 ' + fmtTime(o.createdAt) }}</span>
+                </div>
+              </div>
+              <div class="jobs-tasks">
+                <div class="jobs-task" :class="{ 'is-blocked': t.blockedReason }" v-for="t in o.tasks" :key="t.id">
+                  <div class="jt-main">
+                    <span class="pill sm" :class="tone(t.state)">{{ t.state || '?' }}</span>
+                    <span class="jt-kind">{{ t.kind }}</span>
+                    <span class="jt-title" v-if="t.title && t.title !== (o.title || o.id)">{{ t.title }}</span>
+                    <span class="jt-phase" v-if="t.phase">{{ t.phase }}</span>
+                    <span class="jt-phase jt-attempts" v-if="t.attempts > 0">重试 {{ t.attempts }} 次</span>
+                  </div>
+                  <div class="jt-progress" v-if="t.progressTotal > 0">
+                    <span class="jt-bar"><i :style="{ width: pct(t) + '%' }"></i></span>
+                    <span class="jt-progress-text">{{ (t.progressDone || 0) }} / {{ t.progressTotal }} {{ t.progressUnit || '' }}</span>
+                  </div>
+                  <div class="jt-blocked" v-if="t.blockedReason">
+                    <span class="jt-blocked-icon" aria-hidden="true">!</span>
+                    <span><b>{{ t.blockedReason.code }}</b><template v-if="t.blockedReason.text"> · {{ t.blockedReason.text }}</template></span>
+                  </div>
+                  <div class="jt-detail" v-if="t.detail">{{ t.detail }}</div>
+                </div>
+                <div class="jo-meta" v-if="!o.tasks || !o.tasks.length">（没有任务）</div>
+              </div>
+            </div>
+            <div class="empty-state" v-if="!currentOrders.length">当前没有符合条件的在制工单（可清除状态 / 类型筛选再看）。</div>
+          </div>
+        </div>
+
+        <!-- 历史工单：终态归档，表格式 -->
+        <div class="mes-history" v-else>
+          <div class="mes-block-head">
+            <h3>历史工单</h3>
+            <span class="mes-block-count">{{ historyOrders.length }}</span>
+            <span class="mes-block-desc">已完结的工单归档 · 可搜索 / 按状态、类型筛选 · 默认最近在前</span>
+          </div>
+          <div class="mes-table-wrap" v-if="historyOrders.length">
+            <table class="mes-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>工单标题</th>
+                  <th>类型</th>
+                  <th class="mes-col-src">来源</th>
+                  <th>结果</th>
+                  <th class="num">任务数</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template v-for="o in historyOrders" :key="o.id">
+                  <tr class="mes-row" :class="{ 'is-open': expanded[o.id] }">
+                    <td class="mes-time">
+                      <span class="mes-time-main">{{ fmtTime(o.updatedAt || o.createdAt) }}</span>
+                      <span class="mes-time-sub">{{ o.updatedAt ? '更新' : '创建' }}</span>
+                    </td>
+                    <td class="mes-title-cell">
+                      <div class="mes-title-main">{{ o.title || o.id }}</div>
+                      <div class="mes-title-sub" v-if="o.goal && o.goal !== o.title">{{ o.goal }}</div>
+                      <div class="mes-title-sub mono">{{ o.id }}</div>
+                    </td>
+                    <td><span class="jo-template">{{ o.template || '—' }}</span></td>
+                    <td class="mes-col-src"><span class="mes-source">{{ o.source || '—' }}</span></td>
+                    <td><span class="pill sm" :class="tone(o.state)">{{ o.state }}</span></td>
+                    <td class="num">
+                      <button class="mes-task-toggle" @click="toggleExpand(o.id)" :aria-expanded="expanded[o.id] ? 'true' : 'false'"
+                              :title="expanded[o.id] ? '收起任务' : '展开任务'">{{ (o.tasks || []).length }} <span class="mes-caret">{{ expanded[o.id] ? '▴' : '▾' }}</span></button>
+                    </td>
+                  </tr>
+                  <tr class="mes-detail-row" v-if="expanded[o.id]">
+                    <td colspan="6">
+                      <div class="jobs-tasks mes-detail-tasks">
+                        <div class="jobs-task" :class="{ 'is-blocked': t.blockedReason }" v-for="t in o.tasks" :key="t.id">
+                          <div class="jt-main">
+                            <span class="pill sm" :class="tone(t.state)">{{ t.state || '?' }}</span>
+                            <span class="jt-kind">{{ t.kind }}</span>
+                            <span class="jt-title" v-if="t.title && t.title !== (o.title || o.id)">{{ t.title }}</span>
+                            <span class="jt-phase" v-if="t.phase">{{ t.phase }}</span>
+                            <span class="jt-phase jt-attempts" v-if="t.attempts > 0">重试 {{ t.attempts }} 次</span>
+                          </div>
+                          <div class="jt-progress" v-if="t.progressTotal > 0">
+                            <span class="jt-bar"><i :style="{ width: pct(t) + '%' }"></i></span>
+                            <span class="jt-progress-text">{{ (t.progressDone || 0) }} / {{ t.progressTotal }} {{ t.progressUnit || '' }}</span>
+                          </div>
+                          <div class="jt-blocked" v-if="t.blockedReason">
+                            <span class="jt-blocked-icon" aria-hidden="true">!</span>
+                            <span><b>{{ t.blockedReason.code }}</b><template v-if="t.blockedReason.text"> · {{ t.blockedReason.text }}</template></span>
+                          </div>
+                          <div class="jt-detail" v-if="t.detail">{{ t.detail }}</div>
+                        </div>
+                        <div class="jo-meta" v-if="!o.tasks || !o.tasks.length">（没有任务）</div>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="empty-state" v-if="!historyOrders.length">没有符合条件的历史工单（可清除状态 / 类型 / 搜索条件）。</div>
+        </div>
+      </a-card>
+</details>

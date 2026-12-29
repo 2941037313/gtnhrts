@@ -1,0 +1,257 @@
+package com.gtnhrts.production.recipe;
+
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static com.gtnhrts.production.recipe.IngredientSpec.consumed;
+import static com.gtnhrts.production.recipe.PinnedRecipeSpec.encodeIndexedChoice;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ManualRecipeTreeTest {
+    private static final ItemKey MACHINE = ItemKey.of("test:machine");
+    private static final ItemKey PLATE = ItemKey.of("test:plate");
+    private static final ItemKey INGOT = ItemKey.of("test:ingot");
+    private static final RecipeStep ASSEMBLE = craft("assemble", MACHINE, consumed(PLATE, 2));
+    private static final RecipeStep PRESS = craft("press", PLATE, consumed(INGOT, 1));
+    private static final RecipeStep DIRECT = craft("direct", MACHINE, consumed(INGOT, 1));
+    private static final IRecipeSource RECIPES = recipes(ASSEMBLE, PRESS, DIRECT);
+    private final ProductionQueue queue = new ProductionQueue();
+
+    private static RecipeStep craft(String id, ItemKey output, IngredientSpec... inputs) {
+        return new RecipeStep(id, RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(inputs), List.of(), false, output, 1, List.of());
+    }
+
+    private static IRecipeSource recipes(RecipeStep... all) {
+        return key -> java.util.Arrays.stream(all).filter(step -> step.primaryOutput.equals(key)).toList();
+    }
+
+    @Test
+    void patternsSurviveReloadAndLocalChoicesStayLocal(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var file = dir.resolve("server.json").toFile();
+        queue.useSuccessfulRecipeWorld(file);
+        String assemble = encodeIndexedChoice(ASSEMBLE);
+        String alternate = encodeIndexedChoice(DIRECT);
+        queue.addWithPinnedRecipe(MACHINE, null, 1, alternate);
+        queue.addNewEntryWithPinnedRecipe(MACHINE, null, 1, alternate);
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+        assertFalse(queue.savePattern(MACHINE, "workbench"));
+        assertTrue(queue.savePattern(MACHINE, assemble));
+        assertTrue(queue.savePattern(PLATE, encodeIndexedChoice(PRESS)));
+
+        var fresh = new ProductionQueue();
+        fresh.useSuccessfulRecipeWorld(file);
+        fresh.replaceNeiFavorites(Map.of(MACHINE.canonicalKey(), alternate));
+        assertEquals(assemble, fresh.getEffectivePinnedRecipes(MACHINE, 32).get(MACHINE.canonicalKey()));
+        fresh.addManualTreeEntry(MACHINE, null, 2, null);
+        var entry = fresh.getSelectedEntry();
+        fresh.replanAll(Map.of(INGOT, 4), List.of(), RECIPES);
+        assertTrue(entry.getLastPlan().success);
+        assertEquals(ASSEMBLE.recipeId, entry.getLastPlan().rootTree.recipe.recipeId);
+        entry.setRoutePin(MACHINE, alternate);
+        assertEquals(alternate, fresh.getEffectivePinnedRecipes(entry).get(MACHINE.canonicalKey()));
+        assertEquals(assemble, fresh.patternFor(MACHINE));
+        entry.setRoutePin(MACHINE, null);
+        assertEquals(assemble, fresh.getEffectivePinnedRecipes(entry).get(MACHINE.canonicalKey()));
+        assertTrue(fresh.savePattern(MACHINE, alternate));
+        assertFalse(fresh.removePattern(MACHINE.canonicalKey(), assemble));
+        fresh.useSuccessfulRecipeWorld(dir.resolve("other.json").toFile());
+        assertTrue(fresh.patterns().isEmpty());
+        fresh.useSuccessfulRecipeWorld(file);
+        assertTrue(fresh.removePattern(MACHINE.canonicalKey(), alternate));
+        assertNull(fresh.patternFor(MACHINE));
+        assertEquals(alternate, fresh.getPinnedRecipes().get(MACHINE.canonicalKey()));
+    }
+
+    @Test
+    void emptyTreeIgnoresFavoritesAndDoesNotSearchTheWholeIndex() {
+        queue.replaceNeiFavorites(Map.of(MACHINE.canonicalKey(), encodeIndexedChoice(DIRECT)));
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        ProductionQueue.QueueEntry order = queue.getSelectedEntry();
+        assertNotNull(order.getLastPlan().rootTree, "The root is selectable before earlier orders finish planning");
+        assertFalse(order.getLastPlan().success);
+        assertTrue(order.getLastPlan().missing.isEmpty());
+        queue.pinRecipe(MACHINE, encodeIndexedChoice(ASSEMBLE));
+        assertTrue(order.isManualTree());
+        assertNull(ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(order), MACHINE));
+        // 即使仓库已有成品，订单仍表示要增产 1 件。不能把它当作缺料，或自动选择收藏配方。
+        queue.replanAll(Map.of(MACHINE, 3, INGOT, 10), List.of(), key -> fail("Unexpected lookup " + key));
+        ProductionPlan waiting = order.getLastPlan();
+        assertFalse(waiting.success);
+        assertTrue(waiting.stages.isEmpty());
+        assertTrue(waiting.missing.isEmpty());
+        assertNull(waiting.rootTree.recipe);
+        assertEquals(MACHINE, waiting.rootTree.item);
+        assertNotEquals(queue.getEffectivePinnedRecipes(order), queue.getPinnedRecipes());
+    }
+
+    @Test
+    void partialStockStopsAtFirstUnselectedComponentEvenOnRetry() {
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        ProductionQueue.QueueEntry order = queue.getSelectedEntry();
+        queue.replaceNeiFavorites(Map.of(PLATE.canonicalKey(), encodeIndexedChoice(PRESS)));
+        Map<ItemKey, Integer> stock = Map.of(PLATE, 1, INGOT, 5);
+        List<ProductionPlan> previews = new ArrayList<>();
+        ProductionPlan blocked = ProductionPlanner.planWithPreview(MACHINE, 1, true, stock, List.of(), key -> {
+            assertEquals(MACHINE, key, "An unselected ingredient must not open its recipe index");
+            return RECIPES.findRecipesProducing(key);
+        }, queue.getEffectivePinnedRecipes(order), null, null, previews::add, () -> false);
+        assertEquals(1, previews.size());
+        for (ProductionPlan plan : List.of(previews.get(0), blocked)) {
+            assertFalse(plan.success);
+            assertTrue(plan.stages.isEmpty());
+            assertEquals(ASSEMBLE.recipeId, plan.rootTree.recipe.recipeId);
+            RecipeTreeNode leaf = plan.rootTree.children.get(0);
+            assertNull(leaf.recipe);
+            assertEquals(PLATE, leaf.item);
+            assertEquals(2, leaf.requiredCount);
+            assertEquals(1, leaf.fromStockCount);
+            assertEquals(1, plan.missing.get(0).missingCount);
+        }
+        queue.setLastDiagnosticPlan(order, blocked);
+        queue.replanAll(stock, List.of(), RECIPES);
+        assertFalse(order.getLastPlan().success);
+        order.setRoutePin(PLATE, encodeIndexedChoice(PRESS));
+        assertNull(order.getLastPlan());
+        queue.replanAll(stock, List.of(), RECIPES);
+        ProductionPlan ready = order.getLastPlan();
+        assertTrue(ready.success, ready.summary);
+        assertEquals(List.of("press", "assemble"), ready.stages.stream().map(stage -> stage.recipe.recipeId).toList());
+        assertEquals(1, ready.stages.get(0).batches);
+        assertNull(queue.getLastDiagnosticEntry());
+        queue.replanAll(Map.of(PLATE, 2), List.of(), RECIPES);
+        assertEquals(1, order.getLastPlan().stages.size(), "Stock covers the whole ingredient");
+    }
+
+    @Test
+    void exactMachineSlotCombinesOneStockedPlateWithThreePlannedPlates() {
+        RecipeStep bender = new RecipeStep("bend", RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
+                1, -1, 10, List.of(consumed(PLATE, 4)), List.of(), false, MACHINE, 1, List.of());
+        List<WorldStation> stations = List.of(WorldStation.gtMachine(
+                new BlockPos3(0, 64, 0), bender.machineId, "Bender", 1, 102, -1));
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(bender));
+        ProductionQueue.QueueEntry order = queue.getSelectedEntry();
+        Map<ItemKey, Integer> stock = Map.of(PLATE, 1, INGOT, 3);
+        queue.replanAll(stock, stations, recipes(bender, PRESS));
+        assertEquals(3, order.getLastPlan().missing.get(0).missingCount);
+        order.setRoutePin(PLATE, encodeIndexedChoice(PRESS));
+        queue.replanAll(stock, stations, recipes(bender, PRESS));
+        ProductionPlan ready = order.getLastPlan();
+        assertTrue(ready.success, ready.summary);
+        assertEquals(3, ready.stages.get(0).batches);
+        assertEquals(1, ready.rootTree.children.get(0).fromStockCount);
+        assertEquals(4, ready.stages.get(1).consumedInputs.get(PLATE));
+        order.setManualTree(false);
+        queue.replanAll(stock, stations, recipes(bender, PRESS));
+        assertTrue(order.getLastPlan().success, "Auto-fill must keep the same pinned recipe and partial stock");
+        assertEquals(3, order.getLastPlan().stages.get(0).batches);
+    }
+
+    @Test
+    void autoCompleteRetainsLocalChoicesAndCacheKeysSeparateModes() {
+        queue.pinRecipe(MACHINE, encodeIndexedChoice(DIRECT));
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        ProductionQueue.QueueEntry order = queue.getSelectedEntry();
+        Map<ItemKey, Integer> stock = Map.of(INGOT, 2);
+        Map<String, String> manual = queue.getEffectivePinnedRecipes(order);
+        queue.replanAll(stock, List.of(), RECIPES);
+        assertFalse(order.getLastPlan().success);
+        order.setManualTree(false);
+        assertNull(order.getLastPlan());
+        Map<String, String> automatic = queue.getEffectivePinnedRecipes(order);
+        assertNotEquals(QueuePlanCache.orderKey(List.of(), MACHINE, 1, manual, stock),
+                QueuePlanCache.orderKey(List.of(), MACHINE, 1, automatic, stock));
+        queue.replanAll(stock, List.of(), RECIPES);
+        assertTrue(order.getLastPlan().success);
+        assertEquals(ASSEMBLE.recipeId, order.getLastPlan().rootTree.recipe.recipeId);
+        order.setManualTree(true);
+        assertNull(order.getLastPlan());
+        assertEquals(manual, queue.getEffectivePinnedRecipes(order));
+        order.setRoutePin(MACHINE, null);
+        assertNull(ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(order), MACHINE));
+        assertEquals(encodeIndexedChoice(DIRECT), queue.getPinnedRecipes().get(MACHINE.canonicalKey()));
+    }
+
+    @Test
+    void ordinaryOrdersNeverMergeWithManualOrIndividuallyChosenOrders() {
+        assertEquals(0, queue.addManualTreeEntry(MACHINE, null, 1, null));
+        assertEquals(1, queue.addManualTreeEntry(MACHINE, null, 2, encodeIndexedChoice(DIRECT)));
+        queue.getSelectedEntry().setManualTree(false);
+        assertEquals(2, queue.addOrIncrement(MACHINE, null, 3));
+        assertEquals(2, queue.setOrAdd(MACHINE, null, 4));
+        assertFalse(queue.getSelectedEntry().isManualTree());
+        assertEquals(List.of(1, 2, 4), queue.getEntries().stream().map(ProductionQueue.QueueEntry::getCount).toList());
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+    }
+
+    @Test
+    void selectedMachineRemainsVisibleWithoutStationAndDisabledChoiceCannotFallBack() {
+        RecipeStep bender = new RecipeStep("bender", RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
+                1, -1, 10, List.of(consumed(INGOT, 1)), List.of(), false, PLATE, 1, List.of());
+        queue.addManualTreeEntry(PLATE, null, 1, encodeIndexedChoice(bender));
+        IRecipeSource source = recipes(bender, PRESS);
+        queue.replanAll(Map.of(), List.of(), source);
+        ProductionPlan missing = queue.getSelectedEntry().getLastPlan();
+        assertFalse(missing.success);
+        assertEquals(bender.recipeId, missing.rootTree.recipe.recipeId);
+        assertTrue(missing.rootTree.isStationMissing());
+        assertEquals(INGOT, missing.rootTree.children.get(0).item);
+        queue.disableRecipe(bender);
+        queue.replanAll(Map.of(INGOT, 1), List.of(), source);
+        assertFalse(queue.getSelectedEntry().getLastPlan().success);
+        assertNull(queue.getSelectedEntry().getLastPlan().rootTree.recipe);
+    }
+
+    @Test
+    void waterAndReusableToolsAlsoWaitForExplicitChoices() {
+        ItemKey water = ItemKey.fluid("water");
+        ItemKey bucket = ItemKey.of("minecraft:bucket");
+        ItemKey mold = ItemKey.of("test:mold");
+        RecipeStep cast = craft("cast", PLATE, consumed(water, 1000), IngredientSpec.tool(List.of(mold), "Mold"));
+        RecipeStep draw = new RecipeStep("draw", RecipeStep.Kind.WATER_FILL, "gtnhrts:water_source",
+                0, -1, 10, List.of(consumed(bucket, 1)), List.of(), false, water, 1000, List.of());
+        IRecipeSource source = recipes(cast, draw, craft("mold", mold, consumed(INGOT, 1)));
+        List<WorldStation> stations = List.of(WorldStation.waterSource(new BlockPos3(5, 64, 2)));
+        queue.addManualTreeEntry(PLATE, null, 1, encodeIndexedChoice(cast));
+        ProductionQueue.QueueEntry order = queue.getSelectedEntry();
+        queue.replanAll(Map.of(bucket, 1, INGOT, 1), stations, source);
+        assertFalse(order.getLastPlan().success);
+        assertEquals(2, order.getLastPlan().rootTree.children.size());
+        assertTrue(order.getLastPlan().rootTree.children.stream().allMatch(n -> n.missing && n.recipe == null));
+        order.setRoutePin(water, encodeIndexedChoice(draw));
+        queue.replanAll(Map.of(bucket, 1, mold, 1), stations, source);
+        assertTrue(order.getLastPlan().success, order.getLastPlan().summary);
+        assertEquals("draw", order.getLastPlan().stages.get(0).recipe.recipeId);
+    }
+
+    @Test
+    void neiResolutionTargetsOnlyTheOriginalOrderAndRejectsDeletedRows() {
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        ProductionQueue.QueueEntry first = queue.getSelectedEntry();
+        queue.addManualTreeEntry(MACHINE, null, 1, null);
+        ProductionQueue.QueueEntry second = queue.getSelectedEntry();
+        String pin = encodeIndexedChoice(PRESS);
+        assertNotNull(second.getLastPlan());
+        queue.beginRecipeResolution(first, PLATE, null);
+        queue.pinRecipeResolution(PLATE, PLATE, pin, null);
+        queue.clearPendingResolution();
+        assertTrue(first.hasRoutePin(PLATE));
+        assertFalse(second.hasRoutePin(PLATE));
+        assertNull(second.getLastPlan(), "After the first order changes, later orders must recheck their stock");
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+        queue.beginRecipeResolution(first, MACHINE, null);
+        queue.discardEntry(first.entryId);
+        queue.pinRecipeResolution(MACHINE, MACHINE, encodeIndexedChoice(ASSEMBLE), null);
+        queue.clearPendingResolution();
+        assertFalse(second.hasRoutePin(MACHINE));
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+        queue.beginRecipeResolution(PLATE, null);
+        queue.pinRecipeResolution(PLATE, PLATE, pin, null);
+        assertEquals(pin, queue.getPinnedRecipes().get(PLATE.canonicalKey()));
+    }
+}

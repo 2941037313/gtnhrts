@@ -1,0 +1,138 @@
+package com.gtnhrts.features.mining;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+
+import com.gtnhrts.compat.VisualProspectingBridge.Observation;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class VeinPlacementResolverTest {
+    private static VeinRoll attempt(int n, String name, int y) {
+        var type = new VeinDef(name, name, 0, 255, 1, 2, 16,
+                1, "", 0, 2, "", 0, 3, "", 0, 4, "", 0);
+        return new VeinRoll(0, 0, n, 0L, 0L, type, y - 3, 0, 16, 0, 16, 0L);
+    }
+
+    @Test
+    void unknownRemoteSiteKeepsFirstEstimateWithoutReadingWorld() {
+        VeinRoll first = attempt(0, "high", 190);
+        assertSame(first, VeinPlacementResolver.choose(8, i -> {
+            assertEquals(0, i);
+            return first;
+        }, null, null, r -> fail("unloaded area")));
+    }
+
+    @Test
+    void prospectingCanIdentifyLaterAttemptBeforeTerrainLoads() {
+        var observed = new Observation("known", false);
+        var match = VeinPlacementResolver.choose(8, i -> i == 3
+                ? attempt(i, "known", 51) : attempt(i, "other", 140),
+                observed, null, r -> fail("no terrain needed"));
+        assertEquals(3, match.attempt);
+        assertEquals(51, match.centerBlockY());
+    }
+
+    @Test
+    void terrainMayChooseDifferentHeightButCannotOverrideKnownType() {
+        VeinRoll[] rolls = { attempt(0, "high", 200), attempt(1, "wrong", 40), attempt(2, "high", 70) };
+        var result = VeinPlacementResolver.choose(3, i -> rolls[i],
+                new Observation("high", false), r -> r.centerBlockY() < 80, r -> false);
+        assertSame(rolls[2], result);
+    }
+
+    @Test
+    void terrainAllowsFullGtRetryBudgetAndRespectsConfiguredLimit() {
+        var result = VeinPlacementResolver.choose(8, i -> attempt(i, "ore", 80),
+                null, r -> r.attempt == 7, r -> true);
+        assertEquals(7, result.attempt);
+        assertNull(VeinPlacementResolver.choose(4, i -> {
+            assertTrue(i < 4);
+            return attempt(i, "ore", 80);
+        }, null, r -> false, r -> true));
+    }
+
+    @Test
+    void depletedAndIncompatibleSurveysAreNeverReplacedWithFirstGuess() {
+        assertNull(VeinPlacementResolver.choose(8, i -> fail("depleted"),
+                new Observation("coal", true), null, r -> false));
+        assertNull(VeinPlacementResolver.choose(8, i -> attempt(i, "iron", 40),
+                new Observation("coal", false), null, r -> false));
+    }
+
+    @Test
+    void incompleteTerrainPreservesPredictionButConfirmedEmptyBandDoesNot() {
+        VeinRoll first = attempt(0, "ore", 80);
+        assertSame(first, VeinPlacementResolver.choose(1, i -> first, null, r -> false, r -> false));
+        assertNull(VeinPlacementResolver.choose(1, i -> first, null, r -> false, r -> true));
+    }
+
+    @Test
+    void onlyActualPlacementPositionsCanSatisfyTheTerrainProbe() {
+        VeinRoll first = attempt(0, "test", 44);
+        var deposits = new ArrayList<PredictedOre>();
+        GtnhOreSimMath.simulateVeinInChunk(first, 0, 0, deposits);
+        assertFalse(deposits.isEmpty());
+        // 只在不参与这次生成的方块上有石头，不能误判成放矿成功。
+        var positions = new HashSet<Long>();
+        for (var ore : deposits) positions.add(ore.packPos());
+        assertFalse(GtnhOreSimMath.anyOreInChunk(first, 0, 0,
+                (x, y, z, role) -> !positions.contains(GtnhOreSimMath.packBlockPos(x, y, z))));
+        int[] calls = {0};
+        assertTrue(GtnhOreSimMath.anyOreInChunk(first, 0, 0, (x, y, z, role) -> {
+            var expected = deposits.get(calls[0]++);
+            assertEquals(expected.packPos(), GtnhOreSimMath.packBlockPos(x, y, z));
+            assertEquals(expected.role, role);
+            return calls[0] == 3;
+        }));
+        assertEquals(3, calls[0]);
+    }
+
+    @Test
+    void aLateUnplaceableMatchCannotFallBackToTheWrongFirstType() {
+        VeinRoll wrong = attempt(0, "wrong", 40);
+        VeinRoll match = attempt(1, "known", 55);
+        var observed = new Observation("known", false);
+        var chosen = VeinPlacementResolver.choose(2, i -> i == 0 ? wrong : match, observed,
+                r -> false, r -> {
+                    assertSame(match, r);
+                    return false;
+                });
+        assertSame(match, chosen);
+    }
+    @Test
+    void realOreBandCorrectsAValidStoneLayerAndWrongSameOreHeight() {
+        var scan = new GtnhVeinObs(0, "Overworld", 0, 0, "diamond", 9, 17, 38);
+        VeinRoll[] rolls = { attempt(0, "salt", 60), attempt(1, "diamond", 43), attempt(2, "diamond", 13) };
+        assertSame(rolls[2], VeinPlacementResolver.choose(3, i -> rolls[i],
+                null, scan, r -> true, r -> true));
+        assertSame(rolls[0], VeinPlacementResolver.choose(3, i -> rolls[i],
+                new Observation("salt", false), scan, r -> true, r -> true));
+        assertNull(VeinPlacementResolver.choose(3, i -> rolls[i],
+                new Observation("diamond", true), scan, r -> true, r -> true));
+    }
+
+    @Test
+    void lunarBauxiteMustCoverTheWholeScannedBand() {
+        var scan = new GtnhVeinObs(28, "moon", 1, -2, "bauxite", 47, 55, 176);
+        // 同一矿点连续抽到铝土矿，第三次的 54..62 只擦到矿带顶端，第四次才是 47..55。
+        VeinRoll[] rolls = {attempt(0, "bauxite", 36), attempt(1, "bauxite", 65),
+                attempt(2, "bauxite", 58), attempt(3, "bauxite", 51)};
+        var observed = new Observation("bauxite", false);
+        assertSame(rolls[3], VeinPlacementResolver.choose(4, i -> rolls[i], observed, scan, r -> true, r -> false));
+        assertNull(VeinPlacementResolver.choose(3, i -> rolls[i], null, scan, r -> true, r -> false));
+    }
+
+    @Test
+    void aPartiallyMinedBandCanStillFitAFullVein() {
+        var scan = new GtnhVeinObs(29, "mars", 0, 0, "iron", 31, 34, 40);
+        var roll = attempt(0, "iron", 32);
+        assertSame(roll, VeinPlacementResolver.choose(1, i -> roll, null, scan, r -> true, r -> false));
+    }
+}

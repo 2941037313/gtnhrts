@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>RTS Foreman · Telemetry</title>
+<style>
+  :root {
+    --bg: #081017;
+    --panel: #0f1a23;
+    --panel2: #0b141c;
+    --line: #1d303e;
+    --line-soft: #152530;
+    --text: #d9e7f1;
+    --muted: #7c97aa;
+    --dim: #526a7b;
+    --accent: #54e0c6;
+    --blue: #69aefc;
+    --warn: #f2b65b;
+    --danger: #ff7b7b;
+    --purple: #c795ff;
+    --green: #8bdf7d;
+    --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    background:
+      radial-gradient(1100px 500px at 85% -10%, rgba(84, 224, 198, .09), transparent 60%),
+      radial-gradient(800px 450px at -10% 10%, rgba(105, 174, 252, .08), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    padding: 14px 28px;
+    background: rgba(8, 16, 23, .88);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  .brand { font-family: var(--mono); letter-spacing: .06em; font-size: 17px; }
+  .brand b { color: var(--accent); font-weight: 700; }
+  .tag { font-family: var(--mono); font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 2px 7px; margin-left: 10px; vertical-align: 2px; letter-spacing: .14em; }
+  .conn { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 3px rgba(124, 151, 170, .15); }
+  .conn.online .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(84, 224, 198, .16), 0 0 12px rgba(84, 224, 198, .55); }
+  .conn.offline .dot { background: var(--danger); box-shadow: 0 0 0 3px rgba(255, 123, 123, .14); }
+  main { max-width: 1480px; margin: 0 auto; padding: 22px 24px 60px; }
+  .hero { display: grid; grid-template-columns: minmax(300px, 1.2fr) 2fr; gap: 14px; align-items: stretch; }
+  .card { background: linear-gradient(180deg, rgba(17, 30, 41, .96), rgba(13, 24, 33, .96)); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
+  .kicker { font-family: var(--mono); color: var(--dim); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; }
+  .big { font-size: 24px; font-weight: 650; margin-top: 4px; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+  .dim { color: var(--dim); }
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  .stat { background: var(--panel2); border: 1px solid var(--line-soft); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .stat .value { font-family: var(--mono); font-size: 22px; line-height: 1.15; color: var(--text); text-wrap: anywhere; overflow-wrap: anywhere; }
+  .stat .label { color: var(--dim); font-size: 10px; letter-spacing: .12em; margin-top: 4px; font-family: var(--mono); }
+  .stat.hot .value { color: var(--accent); }
+  .stat.warn .value { color: var(--warn); }
+  section { margin-top: 14px; }
+  .cardhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .01em; }
+  .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); text-align: right; }
+  .pill { display: inline-flex; align-items: center; border: 1px solid var(--line); color: var(--muted); border-radius: 4px; padding: 1px 6px; font-family: var(--mono); font-size: 10px; line-height: 1.5; white-space: nowrap; }
+  .pill.accent { border-color: rgba(84, 224, 198, .4); color: var(--accent); }
+  .pill.blue { border-color: rgba(105, 174, 252, .4); color: var(--blue); }
+  .pill.warn { border-color: rgba(242, 182, 91, .4); color: var(--warn); }
+  .pill.danger { border-color: rgba(255, 123, 123, .4); color: var(--danger); }
+  .pill.ok { border-color: rgba(139, 223, 125, .4); color: var(--green); }
+  .pill.purple { border-color: rgba(199, 149, 255, .4); color: var(--purple); }
+  .report-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
+  .report-main { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; }
+  .report-step { margin-top: 6px; color: var(--muted); font-size: 13px; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 12px; }
+  .kv .k { color: var(--dim); font-family: var(--mono); }
+  .kv .v { color: var(--muted); overflow-wrap: anywhere; }
+  .announce { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line-soft); color: var(--muted); font-size: 12px; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; align-items: start; }
+  .list { display: flex; flex-direction: column; gap: 6px; max-height: 480px; overflow: auto; padding-right: 3px; }
+  .qrow { display: flex; gap: 10px; background: var(--panel2); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 10px; }
+  .qrow.selected { border-color: rgba(84, 224, 198, .5); box-shadow: inset 2px 0 0 var(--accent); }
+  .qidx { font-family: var(--mono); color: var(--dim); font-size: 12px; padding-top: 1px; width: 22px; flex: 0 0 auto; text-align: right; }
+  .qmain { min-width: 0; flex: 1; }
+  .qname { font-weight: 600; overflow-wrap: anywhere; }
+  .qsub { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 3px; font-size: 10px; color: var(--dim); }
+  .empty { color: var(--dim); font-size: 12px; padding: 16px 4px; }
+  .progress { height: 7px; background: #071018; border: 1px solid var(--line-soft); border-radius: 5px; overflow: hidden; margin: 10px 0 5px; }
+  .progress > i { display: block; height: 100%; background: linear-gradient(90deg, #2eab99, var(--accent)); }
+  .jobtitle { font-weight: 650; font-size: 17px; }
+  .stage-list { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+  .stage { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: start; padding: 7px 8px; background: var(--panel2); border: 1px solid var(--line-soft); border-radius: 6px; }
+  .stage.running { border-color: rgba(84, 224, 198, .45); }
+  .stage.done { opacity: .62; }
+  .stage .num { font-family: var(--mono); color: var(--dim); font-size: 11px; padding-top: 2px; }
+  .stage .st-title { font-weight: 600; font-size: 12px; overflow-wrap: anywhere; }
+  .stage .st-sub { color: var(--dim); font-family: var(--mono); font-size: 10px; margin-top: 2px; overflow-wrap: anywhere; }
+  .maplayout { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 14px; }
+  .mapwrap { position: relative; min-width: 0; border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; background: #0b1218; }
+  #map { display: block; width: 100%; height: 360px; cursor: crosshair; }
+  .maptip { display: none; position: absolute; pointer-events: none; background: rgba(6, 13, 19, .95); border: 1px solid var(--line); color: var(--text); font-family: var(--mono); font-size: 11px; padding: 6px 8px; border-radius: 5px; white-space: pre-line; z-index: 3; box-shadow: 0 5px 18px rgba(0,0,0,.4); }
+  select#mapLayer { background: #0b141c; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 11px; padding: 1px 4px; }
+  .legend { display: flex; flex-direction: column; gap: 4px; overflow: auto; max-height: 360px; padding-right: 2px; }
+  .legend-item { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; font-family: var(--mono); }
+  .legend-swatch { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+  .stationgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 7px; max-height: 360px; overflow: auto; padding-right: 3px; }
+  .stcard { background: var(--panel2); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 10px; min-width: 0; }
+  .stcard .st-top { display: flex; align-items: center; gap: 7px; }
+  .stcard .st-name { font-weight: 600; font-size: 12px; overflow-wrap: anywhere; flex: 1; }
+  .stcard .st-sub { color: var(--dim); font-size: 10px; font-family: var(--mono); margin-top: 3px; overflow-wrap: anywhere; }
+  details.raw summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  details.raw pre { margin: 12px 0 0; max-height: 420px; overflow: auto; color: #a6c6da; font-family: var(--mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .help { margin-top: 14px; color: var(--dim); font-size: 11px; font-family: var(--mono); }
+  @media (max-width: 1050px) {
+    .hero { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid2 { grid-template-columns: 1fr; }
+    .report-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 700px) {
+    header { padding: 12px 14px; }
+    main { padding: 16px 12px 40px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .maplayout { grid-template-columns: 1fr; }
+    .legend { flex-direction: row; flex-wrap: wrap; max-height: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <span class="brand">RTS <b>FOREMAN</b></span><span class="tag">TELEMETRY</span>
+  </div>
+  <div id="conn" class="conn"><span class="dot"></span><span id="connText">连接中…</span></div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="card">
+      <div class="kicker">Player</div>
+      <div id="playerName" class="big">—</div>
+      <div id="playerCoords" class="mono muted" style="margin-top:5px;">等待遥测…</div>
+      <div id="playerMeta" class="mono dim" style="margin-top:6px;font-size:11px;"></div>
+    </div>
+    <div id="stats" class="stats"></div>
+  </section>
+
+  <section class="card">
+    <div class="cardhead"><h2>实时调度诊断</h2><span id="reportMeta" class="meta"></span></div>
+    <div id="report"></div>
+    <div id="notice" class="announce" style="display:none;"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="cardhead"><h2>调度队列</h2><span id="queueMeta" class="meta"></span></div>
+      <div id="queueList" class="list"></div>
+    </div>
+    <div class="card">
+      <div class="cardhead"><h2>当前生产任务</h2><span id="jobMeta" class="meta"></span></div>
+      <div id="jobView"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="cardhead"><h2>站点地图</h2><span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><select id="mapLayer" title="JourneyMap 图层"><option value="day">day</option></select><span id="mapMeta" class="meta"></span></span></div>
+    <div class="maplayout">
+      <div class="mapwrap">
+        <canvas id="map"></canvas>
+        <div id="maptip" class="maptip"></div>
+      </div>
+      <div id="legend" class="legend"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="cardhead"><h2>已登记站点</h2><span id="stationMeta" class="meta"></span></div>
+    <div id="stations" class="stationgrid"></div>
+  </section>
+
+  <details class="card raw">
+    <summary>原始遥测 JSON</summary>
+    <pre id="raw"></pre>
+  </details>
+
+  <div class="help">GET /rtsforeman/v1/snapshot · local only · 127.0.0.1:25576</div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var API = location.protocol === 'file:'
+    ? 'http://127.0.0.1:25576/rtsforeman/v1/snapshot'
+    : '/rtsforeman/v1/snapshot';
+  var POLL_MS = 1000;
+  var data = null;
+  var online = false;
+  var hoverIdx = -1;
+  var screenPoints = [];
+  var lastErrorText = '';
+  var jmTiles = [];
+  var jmTileCache = {};
+  var jmLayer = 'day';
+  var mapFetchAt = 0;
+
+  var TYPE_COLORS = {
+    GT_MULTIBLOCK: '#69aefc',
+    GT_SINGLEBLOCK: '#54e0c6',
+    STORAGE: '#f2b65b',
+    CRAFTING_STATION: '#8bdf7d',
+    VANILLA_FURNACE: '#e6a46c',
+    TIC_SMELTERY: '#c795ff',
+    TIC_CASTING_TABLE: '#c795ff',
+    TIC_CASTING_BASIN: '#c795ff',
+    PRODUCTION_LINE: '#ff99c8',
+    RAILCRAFT_COKE_OVEN: '#d8b36a',
+    WATER_SOURCE: '#5fb7e6',
+    FLUID_TRASH: '#788999'
+  };
+  var FALLBACK = ['#69aefc', '#54e0c6', '#c795ff', '#f2b65b', '#ff99c8', '#8bdf7d', '#e6a46c'];
+
+  var TASK_STATES = {
+    WORKING: '进行中', WAITING: '等待中', RETRYING: '自动重试',
+    PAUSED: '手动暂停', HELD: '订单暂停', FAILED: '未完成'
+  };
+  var JOB_STATES = { RUNNING: '运行中', COMPLETED: '已完成', FAILED: '失败', CANCELED: '已取消' };
+
+  function $(id) { return document.getElementById(id); }
+  function make(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); }
+  function setText(id, text) { $(id).textContent = text === undefined || text === null ? '' : String(text); }
+  function arrLen(a) { return Array.isArray(a) ? a.length : 0; }
+  function apiOrigin() { return location.protocol === 'file:' ? 'http://127.0.0.1:25576' : ''; }
+  function fmt(n) {
+    if (typeof n !== 'number' || !isFinite(n)) return '—';
+    return (Math.round(n * 100) / 100).toString();
+  }
+  function posText(p) {
+    return Array.isArray(p) && p.length === 3 ? p[0] + ', ' + p[1] + ', ' + p[2] : '—';
+  }
+  function typeColor(type, i) {
+    if (type && TYPE_COLORS[type]) return TYPE_COLORS[type];
+    return FALLBACK[Math.abs(i || 0) % FALLBACK.length];
+  }
+  function taskStateLabel(s) { return TASK_STATES[s] || s || '—'; }
+  function taskStateClass(s) {
+    if (s === 'WORKING') return 'accent';
+    if (s === 'WAITING' || s === 'RETRYING') return 'blue';
+    if (s === 'PAUSED' || s === 'HELD') return 'warn';
+    if (s === 'FAILED') return 'danger';
+    return '';
+  }
+
+  function render(d) {
+    data = d || {};
+    var inWorld = !!data.inWorld;
+    setText('connText', online
+      ? ('在线 · ' + (data.generatedAt ? new Date(data.generatedAt).toLocaleTimeString() : '刚刚'))
+      : ('离线 · 等待游戏（127.0.0.1:25576）' + (lastErrorText ? ' · ' + lastErrorText : '')));
+    $('conn').className = 'conn ' + (online ? 'online' : 'offline');
+
+    var p = inWorld ? (data.player || {}) : null;
+    setText('playerName', p ? (p.name || 'Steve') : '未进入世界');
+    setText('playerCoords', p
+      ? ('XYZ ' + fmt(p.x) + '  ' + fmt(p.y) + '  ' + fmt(p.z) + '   ·   ' + (p.dimName || ('dim ' + p.dim)))
+      : '等待 gtnhrts 遥测…');
+    setText('playerMeta', p
+      ? ('yaw ' + fmt(p.yaw) + '  pitch ' + fmt(p.pitch) + '  HP ' + fmt(p.health) + '  Food ' + fmt(p.food))
+      : 'RTS Foreman · 只读遥测');
+
+    var counts = data.counts || {};
+    var q = Array.isArray(data.queue) ? data.queue : [];
+    var stats = [
+      { label: '队列', value: q.length, hot: q.length > 0 },
+      { label: '站点', value: counts.stations == null ? '—' : counts.stations },
+      { label: '自动控制', value: data.autoActive ? 'ON' : 'OFF', hot: !!data.autoActive, warn: !data.autoActive },
+      { label: '队列连排', value: data.runningQueue ? 'ON' : 'OFF', hot: !!data.runningQueue },
+      { label: '投影 / 拆除', value: (counts.projections == null ? '—' : counts.projections) + ' / ' + (counts.demolitions == null ? '—' : counts.demolitions) },
+      { label: '可读仓储', value: counts.readableStorage == null ? '—' : counts.readableStorage }
+    ];
+    var statsEl = $('stats');
+    clear(statsEl);
+    stats.forEach(function (s) {
+      var c = make('div', 'stat' + (s.hot ? ' hot' : '') + (s.warn ? ' warn' : ''));
+      c.appendChild(make('div', 'value', s.value));
+      c.appendChild(make('div', 'label', s.label));
+      statsEl.appendChild(c);
+    });
+
+    renderReport(data);
+    renderQueue(q, data);
+    renderJob(data.activeJob);
+    renderStations(data, p);
+    $('raw').textContent = JSON.stringify(data, null, 2);
+    drawMap();
+    refreshMapTiles(false);
+  }
+
+  function renderReport(d) {
+    var root = $('report');
+    clear(root);
+    var tr = d.taskReport;
+    setText('reportMeta', d.storageConfig || '');
+    var notice = d.lastNotice;
+    var noticeEl = $('notice');
+    if (notice) {
+      noticeEl.style.display = '';
+      noticeEl.textContent = '最近提示：' + notice;
+    } else {
+      noticeEl.style.display = 'none';
+    }
+    if (!tr) {
+      root.appendChild(make('div', 'empty', d.inWorld
+        ? '当前没有正在运行或等待的操作（taskReport = null）。'
+        : '尚未进入世界，等待 gtnhrts 的客户端状态…'));
+      return;
+    }
+    var grid = make('div', 'report-grid');
+    var left = make('div');
+    var main = make('div', 'report-main');
+    main.appendChild(make('span', 'pill ' + taskStateClass(tr.state), taskStateLabel(tr.state)));
+    main.appendChild(make('span', '', tr.task || '自动操作'));
+    left.appendChild(main);
+    if (tr.step) left.appendChild(make('div', 'report-step', tr.step));
+    if (tr.reason) left.appendChild(make('div', 'report-step', '原因：' + tr.reason));
+    if (tr.advice) left.appendChild(make('div', 'report-step', '建议：' + tr.advice));
+    if (tr.detail) left.appendChild(make('div', 'report-step', tr.detail));
+
+    var right = make('div', 'kv');
+    addKV(right, 'state', tr.state || '—');
+    addKV(right, 'task', tr.task || '—');
+    addKV(right, 'step', tr.step || '—');
+    addKV(right, 'reason', tr.reason || '—');
+    addKV(right, 'advice', tr.advice || '—');
+    addKV(right, 'detail', tr.detail || '—');
+    grid.appendChild(left);
+    grid.appendChild(right);
+    root.appendChild(grid);
+
+    if (d.hasRecoverableJob) {
+      root.appendChild(make('div', 'announce', '可恢复任务：' + (d.recoverySummary || '有')));
+    }
+  }
+
+  function addKV(parent, key, value) {
+    parent.appendChild(make('div', 'k', key));
+    parent.appendChild(make('div', 'v', value));
+  }
+
+  function renderQueue(q, d) {
+    var list = $('queueList');
+    clear(list);
+    setText('queueMeta', q.length
+      ? ('共 ' + q.length + ' 项' + (d.runningQueue ? ' · 连排 ON' : ''))
+      : '');
+    if (!q.length) {
+      list.appendChild(make('div', 'empty', '队列为空。'));
+      return;
+    }
+    q.forEach(function (entry) {
+      var row = make('div', 'qrow' + (entry.selected ? ' selected' : ''));
+      row.appendChild(make('div', 'qidx', '#' + ((entry.index == null ? 0 : entry.index) + 1)));
+      var main = make('div', 'qmain');
+      var name = ((entry.item && entry.item.name) || '?') + ' ×' + (entry.count == null ? '?' : entry.count);
+      main.appendChild(make('div', 'qname', name));
+      var sub = make('div', 'qsub');
+      if (entry.item) sub.appendChild(make('span', 'mono', entry.item.id || ''));
+      if (entry.selected) sub.appendChild(make('span', 'pill accent', '选中'));
+      if (entry.toolUpgrade) sub.appendChild(make('span', 'pill purple', '工具升级'));
+      if (entry.manualTree) sub.appendChild(make('span', 'pill blue', '手动树'));
+      if (entry.pinnedRecipe) sub.appendChild(make('span', 'pill warn', '钉选 ' + entry.pinnedRecipe));
+      if (entry.planSuccess === true) {
+        sub.appendChild(make('span', 'pill ok', '已规划 · ' + entry.planStageCount + ' 段'
+          + (entry.planMissingCount ? ' · 缺 ' + entry.planMissingCount : '')));
+      } else if (entry.planSuccess === false) {
+        sub.appendChild(make('span', 'pill danger', '规划未通过'));
+      }
+      main.appendChild(sub);
+      row.appendChild(main);
+      list.appendChild(row);
+    });
+  }
+
+  function renderJob(job) {
+    var view = $('jobView');
+    clear(view);
+    setText('jobMeta', '');
+    if (!job || typeof job !== 'object') {
+      view.appendChild(make('div', 'empty', '当前没有正在执行的生产任务。'));
+      return;
+    }
+    var total = job.stageCount;
+    if (total == null) total = (job.stages && job.stages.length) || 0;
+    var done = job.completedStages || 0;
+    setText('jobMeta', '阶段 ' + done + ' / ' + total + ' · 运行中机器 ' + (job.runningMachines == null ? '—' : job.runningMachines));
+
+    var head = make('div', 'report-main');
+    if (job.target) head.appendChild(make('span', 'jobtitle', (job.target.name || '?') + ' ×' + (job.targetCount == null ? '?' : job.targetCount)));
+    var stateName = JOB_STATES[job.state] || job.state || '—';
+    head.appendChild(make('span', 'pill ' + (job.state === 'RUNNING' ? 'accent' : (job.state === 'FAILED' ? 'danger' : 'blue')), stateName));
+    if (job.userPaused) head.appendChild(make('span', 'pill warn', '手动暂停'));
+    else if (job.pausedOrSuspended) head.appendChild(make('span', 'pill warn', '挂起'));
+    view.appendChild(head);
+
+    var bar = make('div', 'progress');
+    var fill = make('i');
+    fill.style.width = (total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
+    bar.appendChild(fill);
+    view.appendChild(bar);
+
+    if (job.currentStep) view.appendChild(make('div', 'report-step', job.currentStep));
+    if (job.failureReason) view.appendChild(make('div', 'report-step', '失败原因：' + job.failureReason));
+
+    var stages = Array.isArray(job.stages) ? job.stages : [];
+    if (stages.length) {
+      var stList = make('div', 'stage-list');
+      stages.forEach(function (st) {
+        var row = make('div', 'stage' + (st.running ? ' running' : '') + (st.completed ? ' done' : ''));
+        row.appendChild(make('div', 'num', '#' + ((st.index == null ? 0 : st.index) + 1)));
+        var mid = make('div');
+        var outName = (st.output && st.output.name) || '?';
+        mid.appendChild(make('div', 'st-title', outName + ' ×' + (st.expectedOutputCount == null ? '?' : st.expectedOutputCount)));
+        var subParts = [];
+        if (st.station && st.station.name) subParts.push(st.station.name + (st.station.pos ? ' @ ' + posText(st.station.pos) : ''));
+        else if (st.machineId) subParts.push(st.machineId);
+        if (st.batches != null) subParts.push(st.batches + ' 批');
+        if (st.dependsOn && st.dependsOn.length) subParts.push('依赖 #' + st.dependsOn.map(function (x) { return x + 1; }).join(',#'));
+        mid.appendChild(make('div', 'st-sub', subParts.join(' · ')));
+        if (st.inputs && st.inputs.length) {
+          var inText = st.inputs.map(function (i) { return (i.name || '?') + ' ×' + (i.count == null ? '?' : i.count); }).join('  +  ');
+          mid.appendChild(make('div', 'st-sub', '投料: ' + inText));
+        }
+        row.appendChild(mid);
+        var pillText = st.completed ? '完成' : (st.running ? '进行中' : '等待');
+        var pillCls = st.completed ? 'ok' : (st.running ? 'accent' : '');
+        row.appendChild(make('span', 'pill ' + pillCls, pillText));
+        stList.appendChild(row);
+      });
+      view.appendChild(stList);
+    }
+
+    if (Array.isArray(job.runningRuns) && job.runningRuns.length) {
+      var runs = job.runningRuns.map(function (r) {
+        return '#' + ((r.stageIndex || 0) + 1) + ' ' + ((r.station && r.station.name) || '?');
+      }).join('  ·  ');
+      view.appendChild(make('div', 'announce', '正在跑：' + runs));
+    }
+  }
+
+  function renderStations(d, p) {
+    var list = $('stations');
+    clear(list);
+    var sts = Array.isArray(d.stations) ? d.stations.slice() : [];
+    setText('stationMeta', sts.length ? (sts.length + ' 个站点') : '');
+    if (!sts.length) {
+      list.appendChild(make('div', 'empty', d.inWorld ? '尚未登记站点 —— 玩家放置机器/箱子后会自动记录。' : '尚未进入世界。'));
+      return;
+    }
+    if (p) {
+      sts.sort(function (a, b) {
+        var ax = a.pos ? a.pos[0] - p.x : 0, az = a.pos ? a.pos[2] - p.z : 0;
+        var bx = b.pos ? b.pos[0] - p.x : 0, bz = b.pos ? b.pos[2] - p.z : 0;
+        return (ax * ax + az * az) - (bx * bx + bz * bz);
+      });
+    }
+    sts.forEach(function (st) {
+      var card = make('div', 'stcard');
+      var top = make('div', 'st-top');
+      var sw = make('span', 'legend-swatch');
+      sw.style.background = typeColor(st.type, 0);
+      sw.style.display = 'inline-block';
+      top.appendChild(sw);
+      top.appendChild(make('div', 'st-name', st.name || '站点'));
+      top.appendChild(make('span', 'pill', (st.type || '?').replace(/_/g, ' ')));
+      if (st.online === false) top.appendChild(make('span', 'pill warn', '区块未加载'));
+      card.appendChild(top);
+      var sub = [];
+      if (st.pos) sub.push('@ ' + posText(st.pos));
+      if (st.machineId) sub.push(st.machineId);
+      if (st.tier != null) sub.push('tier ' + st.tier);
+      if (p && st.pos) {
+        var dx = st.pos[0] - p.x, dz = st.pos[2] - p.z;
+        sub.push('d ' + fmt(Math.sqrt(dx * dx + dz * dz)));
+      }
+      card.appendChild(make('div', 'st-sub', sub.join(' · ')));
+      var flags = [];
+      if (st.configuredCircuit >= 0) flags.push('电路 ' + st.configuredCircuit);
+      if (st.heatCapacity) flags.push('炉温 ' + st.heatCapacity);
+      if (st.insideCleanroom) flags.push('洁净室');
+      if (st.underpowered) flags.push('欠压');
+      if (arrLen(st.inputBuses) || arrLen(st.outputBuses)) flags.push('总线 ' + arrLen(st.inputBuses) + '→' + arrLen(st.outputBuses));
+      if (arrLen(st.inputHatches) || arrLen(st.outputHatches)) flags.push('仓 ' + arrLen(st.inputHatches) + '→' + arrLen(st.outputHatches));
+      if (flags.length) card.appendChild(make('div', 'st-sub', flags.join(' · ')));
+      [['输入总线', st.inputBuses], ['输出总线', st.outputBuses], ['输入仓', st.inputHatches], ['输出仓', st.outputHatches]].forEach(function (hl) {
+        if (hl[1] && hl[1].length) {
+          card.appendChild(make('div', 'st-sub', hl[0] + ': ' + hl[1].map(posText).join('  ')));
+        }
+      });
+      list.appendChild(card);
+    });
+  }
+
+  function buildLegend(sts) {
+    var legend = $('legend');
+    clear(legend);
+    var counts = {};
+    (sts || []).forEach(function (s) {
+      var k = s.type || 'UNKNOWN';
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).forEach(function (k) {
+      var item = make('div', 'legend-item');
+      var sw = make('span', 'legend-swatch');
+      sw.style.background = typeColor(k, 0);
+      item.appendChild(sw);
+      item.appendChild(make('span', '', k.replace(/_/g, ' ')));
+      item.appendChild(make('span', 'dim', '×' + counts[k]));
+      legend.appendChild(item);
+    });
+    if (!Object.keys(counts).length) legend.appendChild(make('div', 'empty', '暂无站点'));
+  }
+
+  function drawMap() {
+    var canvas = $('map');
+    var wrap = canvas.parentNode;
+    var W = Math.max(300, Math.floor(wrap.clientWidth));
+    var H = 360;
+    var dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0b1218';
+    ctx.fillRect(0, 0, W, H);
+    screenPoints = [];
+    var sts = (data && Array.isArray(data.stations)) ? data.stations : [];
+    buildLegend(sts);
+    setText('mapMeta', data && data.inWorld
+      ? ('玩家 + ' + sts.length + ' 个站点 · X → / Z ↓')
+      : '等待数据');
+
+    var d = data;
+    if (!d || !d.inWorld || !d.player) {
+      ctx.fillStyle = '#526a7b';
+      ctx.font = '13px ui-monospace, Consolas, monospace';
+      ctx.fillText('尚未连接到世界…', 24, 36);
+      return;
+    }
+    var p = d.player;
+    var xs = [p.x], zs = [p.z];
+    sts.forEach(function (s) { if (s.pos && isFinite(s.pos[0]) && isFinite(s.pos[2])) { xs.push(s.pos[0]); zs.push(s.pos[2]); } });
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+    var minZ = Math.min.apply(null, zs), maxZ = Math.max.apply(null, zs);
+    var MIN_SPAN = 128;
+    if (maxX - minX < MIN_SPAN) { var cx = (maxX + minX) / 2; minX = cx - MIN_SPAN / 2; maxX = cx + MIN_SPAN / 2; }
+    if (maxZ - minZ < MIN_SPAN) { var cz = (maxZ + minZ) / 2; minZ = cz - MIN_SPAN / 2; maxZ = cz + MIN_SPAN / 2; }
+    var pad = 46;
+    var scale = Math.min((W - pad * 2) / (maxX - minX), (H - pad * 2) / (maxZ - minZ));
+    var ox = (W - (maxX - minX) * scale) / 2;
+    var oz = (H - (maxZ - minZ) * scale) / 2;
+    function sx(x) { return ox + (x - minX) * scale; }
+    function sy(z) { return oz + (z - minZ) * scale; }
+
+    // JourneyMap rendered region tiles (512x512 blocks per tile, pixel==block).
+    var drawnTiles = 0;
+    for (var ti = 0; ti < jmTiles.length; ti++) {
+      var tile = jmTiles[ti];
+      var img = jmTileCache[tile.url];
+      if (!img || !img.complete || !img.naturalWidth || img._failed) continue;
+      var tx0 = sx(tile.rx * 512), tz0 = sy(tile.rz * 512);
+      var tsize = 512 * scale;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, tx0, tz0, tsize, tsize);
+      drawnTiles++;
+    }
+    if (jmTiles.length && !drawnTiles) {
+      ctx.fillStyle = '#526a7b';
+      ctx.font = '12px ui-monospace, Consolas, monospace';
+      ctx.fillText('JourneyMap 区域瓦片加载中…', pad / 2, 18);
+    }
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(124, 151, 170, .12)';
+    ctx.fillStyle = '#526a7b';
+    ctx.font = '10px ui-monospace, Consolas, monospace';
+    for (var i = 0; i <= 5; i++) {
+      var gx = pad + (W - pad * 2) * i / 5;
+      ctx.beginPath(); ctx.moveTo(gx, pad / 2); ctx.lineTo(gx, H - pad / 2); ctx.stroke();
+      var gz = pad + (H - pad * 2) * i / 5;
+      ctx.beginPath(); ctx.moveTo(pad / 2, gz); ctx.lineTo(W - pad / 2, gz); ctx.stroke();
+    }
+    ctx.fillText('X ' + Math.round(minX), pad / 2, H - 12);
+    ctx.fillText('Z ' + Math.round(minZ), 4, pad / 2 - 4);
+    ctx.fillText('点: 站点 · 圈: 玩家', W - 150, 16);
+
+    sts.forEach(function (st, idx) {
+      if (!st.pos || !isFinite(st.pos[0]) || !isFinite(st.pos[2])) return;
+      var x = sx(st.pos[0]), y = sy(st.pos[2]);
+      screenPoints.push({ x: x, y: y, kind: 'station', idx: idx, st: st });
+      ctx.beginPath();
+      ctx.arc(x, y, idx === hoverIdx ? 7 : 4.6, 0, Math.PI * 2);
+      ctx.fillStyle = typeColor(st.type, idx);
+      ctx.fill();
+      if (idx === hoverIdx) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+    });
+
+    var px = sx(p.x), py = sy(p.z);
+    screenPoints.push({ x: px, y: py, kind: 'player' });
+    ctx.beginPath();
+    ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#54e0c6';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#eafffb';
+    ctx.fill();
+  }
+
+  function showTip(el) {
+    var tip = $('maptip');
+    if (!el) { tip.style.display = 'none'; return; }
+    var wrap = $('map').parentNode;
+    var text;
+    if (el.kind === 'player') {
+      text = '玩家 @ ' + Math.round(data.player.x) + ', ' + Math.round(data.player.y) + ', ' + Math.round(data.player.z);
+    } else {
+      var st = el.st;
+      text = (st.name || '站点') + '\n' + (st.type || '?') + ' · ' + (st.machineId || '?') + '\n@ ' + posText(st.pos);
+    }
+    tip.textContent = text;
+    tip.style.display = 'block';
+    var left = Math.min(el.x + 14, wrap.clientWidth - tip.offsetWidth - 8);
+    var top = Math.max(4, el.y - 14);
+    tip.style.left = Math.max(4, left) + 'px';
+    tip.style.top = top + 'px';
+  }
+
+  function bindMap() {
+    var canvas = $('map');
+    canvas.addEventListener('mousemove', function (ev) {
+      var r = canvas.getBoundingClientRect();
+      var mx = ev.clientX - r.left, my = ev.clientY - r.top;
+      var best = -1, bestD = 14 * 14;
+      for (var i = 0; i < screenPoints.length; i++) {
+        var p = screenPoints[i];
+        if (p.kind !== 'station') continue;
+        var d = (p.x - mx) * (p.x - mx) + (p.y - my) * (p.y - my);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      var newHover = best >= 0 ? screenPoints[best].idx : -1;
+      if (newHover !== hoverIdx) {
+        hoverIdx = newHover;
+        drawMap();
+      }
+      showTip(best >= 0 ? screenPoints[best] : null);
+    });
+    canvas.addEventListener('mouseleave', function () {
+      hoverIdx = -1;
+      showTip(null);
+      drawMap();
+    });
+    window.addEventListener('resize', function () { if (data) drawMap(); });
+  }
+
+  function populateLayerSelect(layers) {
+    var sel = $('mapLayer');
+    if (!sel) return;
+    var list = (layers && layers.length ? layers : ['day']);
+    if (list.indexOf(jmLayer) < 0) list = [jmLayer].concat(list);
+    var sig = list.join(',');
+    if (sel._sig !== sig) {
+      sel._sig = sig;
+      clear(sel);
+      list.forEach(function (name) {
+        var opt = make('option', '', name);
+        opt.value = name;
+        sel.appendChild(opt);
+      });
+      sel.value = jmLayer;
+    }
+  }
+
+  function refreshMapTiles(force) {
+    var now = Date.now();
+    if (!force && now - mapFetchAt < 2000) return;
+    mapFetchAt = now;
+    fetch(apiOrigin() + '/rtsforeman/v1/map/tiles?layer=' + encodeURIComponent(jmLayer), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return;
+        populateLayerSelect(j.layers || []);
+        var next = j.tiles || [];
+        var same = next.length === jmTiles.length && next.every(function (t, i) { return jmTiles[i] && jmTiles[i].url === t.url; });
+        jmTiles = next;
+        jmTiles.forEach(function (t) {
+          if (!jmTileCache[t.url]) {
+            var img = new Image();
+            img.onload = function () { drawMap(); };
+            img.onerror = function () { img._failed = true; };
+            img.src = t.url;
+            jmTileCache[t.url] = img;
+          }
+        });
+        if (!same) drawMap();
+      })
+      .catch(function () {});
+  }
+
+  function poll() {
+    var ctrl = new AbortController();
+    var timeout = setTimeout(function () { ctrl.abort(); }, 2000);
+    fetch(API, { cache: 'no-store', signal: ctrl.signal })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (json) {
+        online = true;
+        lastErrorText = '';
+        render(json);
+      })
+      .catch(function (e) {
+        online = false;
+        lastErrorText = (e && e.name === 'AbortError') ? 'timeout' : ((e && e.message) || 'unreachable');
+        if (data) render(data); else updateConnOnly();
+      })
+      .then(function () {
+        clearTimeout(timeout);
+        setTimeout(poll, POLL_MS);
+      });
+  }
+
+  function updateConnOnly() {
+    $('conn').className = 'conn offline';
+    setText('connText', '离线 · 等待游戏（127.0.0.1:25576）');
+  }
+
+  bindMap();
+  (function () {
+    var sel = $('mapLayer');
+    if (sel) sel.addEventListener('change', function () {
+      jmLayer = sel.value || 'day';
+      jmTileCache = {};
+      jmTiles = [];
+      refreshMapTiles(true);
+    });
+  })();
+  drawMap();
+  refreshMapTiles(true);
+  poll();
+})();
+</script>
+</body>
+</html>

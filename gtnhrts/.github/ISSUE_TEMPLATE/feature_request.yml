@@ -1,0 +1,26 @@
+name: 功能建议 / Feature Request
+description: 提出新自动化能力、机器适配或交互体验优化建议
+title: "[Feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 期望功能 / Summary
+      placeholder: 简要描述希望新增或改进的功能。
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 使用场景 / Use Case
+      placeholder: 在 GTNH 2.9.0 的什么阶段或场景下会用到该能力？
+    validations:
+      required: true
+  - type: checkboxes
+    id: client_only
+    attributes:
+      label: 纯客户端兼容确认 / Client-Only Check
+      options:
+        - label: 该需求无需安装任何服务端 Mod 即可实现（或已考虑纯客户端替代方案）
+          required: false

@@ -1,0 +1,52 @@
+name: Bug 反馈 / Bug Report
+description: 报告 GTNH RTS Commander 的合成、队列、3D 建造、UI 或兼容问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交 Bug！请尽可能提供清晰的复现步骤与 `logs/fml-client-latest.log`，帮助大家更快定位问题。
+  - type: dropdown
+    id: category
+    attributes:
+      label: 所属模块 / Category
+      options:
+        - 多阶段合成规划 / Production Planner
+        - 任务队列与执行 / Queue & Execution (Craft / Machine / Furnace)
+        - 匠魂自动化 / Tinkers' Construct
+        - 3D 建造与投影 / 3D RTS & Projection
+        - NEI / UI 界面与交互
+        - 农业 / 养蜂 / TC4 / OreSim
+        - 本地 HTTP API / AI 指挥官
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 模组版本与 GTNH 版本 / Mod & GTNH Version
+      placeholder: "例如：gtnhrts v0.1.0 + GTNH 2.9.0 (Java 21/25)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 目标物品 / 站台或所处操作场景：
+        2. 实际操作步骤：
+        3. 预期表现 vs 实际出错表现：
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 (`fml-client-latest.log`) / Relevant Logs
+      description: 建议粘贴 `[gtnhrts]` 附近的 WARN / ERROR 日志片段，可拖拽上传完整日志文件。
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或补充信息 / Screenshots & Extra Context
+      description: 可直接把游戏内截图拖入此处。

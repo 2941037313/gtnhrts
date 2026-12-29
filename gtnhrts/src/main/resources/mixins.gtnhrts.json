@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "package": "com.gtnhrts.mixin.early",
+  "refmap": "mixins.gtnhrts.refmap.json",
+  "compatibilityLevel": "JAVA_8",
+  "client": [
+    "MixinMinecraft",
+    "MixinMinecraftAccessor",
+    "MixinEntityPlayerSP",
+    "MixinEntityLivingBase",
+    "MixinPlayerControllerMP",
+    "MixinPlayerControllerMPGuard",
+    "MixinKeyBinding",
+    "MixinGameSettings",
+    "MixinGuiScreen",
+    "MixinItemRenderer",
+    "MixinNasaClickReceipt"
+  ]
+}

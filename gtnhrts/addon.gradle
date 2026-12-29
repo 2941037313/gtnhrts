@@ -1,0 +1,55 @@
+test {
+    useJUnitPlatform()
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+    // 绕过项目路径包含非 ASCII 字符（如 D:\用户\...）时 Windows ANSI @argfile 解码不匹配的问题
+    doFirst {
+        def hasNonAscii = projectDir.absolutePath.chars().anyMatch { it > 127 }
+        if (hasNonAscii) {
+            def stagingDir = new File(System.getProperty('java.io.tmpdir'), 'gtnhrts-test-cp')
+            stagingDir.deleteDir()
+            stagingDir.mkdirs()
+            def remapped = []
+            int idx = 0
+            classpath.files.each { File f ->
+                if (!f.exists()) return
+                if (f.absolutePath.startsWith(projectDir.absolutePath)) {
+                    if (f.isDirectory()) {
+                        def dest = new File(stagingDir, "dir_${idx++}")
+                        project.copy {
+                            from f
+                            into dest
+                        }
+                        remapped.add(dest)
+                    } else {
+                        def dest = new File(stagingDir, "${idx++}_${f.name}")
+                        java.nio.file.Files.copy(
+                                f.toPath(),
+                                dest.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        remapped.add(dest)
+                    }
+                } else {
+                    remapped.add(f)
+                }
+            }
+            classpath = files(remapped)
+        }
+    }
+    systemProperty 'java.awt.headless', 'true'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+if (project.hasProperty('e2eClient')) {
+    tasks.matching { it.name.startsWith('runClient') }.configureEach {
+        if (it.hasProperty('extraJvmArgs')) {
+            it.extraJvmArgs.add('-Dgtnhrts.e2e=true')
+        } else if (it.hasProperty('jvmArgs')) {
+            it.jvmArgs('-Dgtnhrts.e2e=true')
+        }
+    }
+}
