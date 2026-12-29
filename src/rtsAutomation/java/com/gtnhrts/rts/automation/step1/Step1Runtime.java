@@ -495,7 +495,11 @@ public final class Step1Runtime {
             s.startRequested = false;
             return;
         }
-        if (owner != ControlOwner.PLAYER && owner != ControlOwner.WAITING_PLAYER) return;
+        // Only the GUI-open yield is auto-rearmed for an explicit order/storage command. A manual
+        // takeover (physical input -> PLAYER/MANUAL_INPUT) in the same tick after closing the
+        // screen must win and is never overridden by the pending start intent.
+        if (owner != ControlOwner.WAITING_PLAYER) return;
+        if (control.reason() != PlayerControl.Reason.GUI_OPEN) return;
         if (!worldLayerActive()) return;
         try {
             control.requestAutoAfterPlayer(tick);
