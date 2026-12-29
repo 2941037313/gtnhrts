@@ -455,6 +455,10 @@ public final class PinnedRecipeSpec {
     }
 
     static String computeSuccessfulRouteSignature(RecipeStep step) {
+        return computeSuccessfulRouteSignature(step, true);
+    }
+
+    static String computeSuccessfulRouteSignature(RecipeStep step, boolean specialized) {
         List<String> parts = new ArrayList<>(Arrays.asList(stableRecipeId(step.recipeId), step.machineId, step.kind.name(),
                 step.primaryOutput.canonicalKey(), Integer.toString(step.primaryOutputCount),
                 Integer.toString(step.requiredCircuit), Integer.toString(step.minTier), Integer.toString(step.requiredHeat),
@@ -467,6 +471,12 @@ public final class PinnedRecipeSpec {
         parts.add(joinSignatureParts(inputs));
         if (step.shaped) {
             for (IngredientSpec slot : step.craftingGrid) parts.add(ingredientSignature(slot));
+        }
+        if (specialized) {
+            if (step.toolMaterial() != null) parts.add("material=" + step.toolMaterial());
+            if (!step.controllerItems().isEmpty()) parts.add("controllers=" + joinSignatureParts(step.controllerKeys()));
+            if (!step.optionalProducts().isEmpty()) parts.add("optional=" + joinSignatureParts(
+                    step.optionalProducts().stream().map(ItemKey::canonicalKey).sorted().toList()));
         }
         if (step.primarySlots() > 1) parts.add("primary-slots=" + step.primarySlots());
         List<String> outputs = new ArrayList<>();

@@ -8,6 +8,26 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NavigationConfigTest {
+    @Test void taskPositionRoundTripsAndDefaultsToAutomaticDocking() {
+        int oldX = RtsConfig.taskPanelX, oldY = RtsConfig.taskPanelY;
+        try {
+            var cfg = new Configuration();
+            RtsConfig.readTaskPosition(cfg);
+            assertEquals(-1, RtsConfig.taskPanelX);
+            assertEquals(-1, RtsConfig.taskPanelY);
+            RtsConfig.taskPanelX = 1234;
+            RtsConfig.taskPanelY = 10000;
+            RtsConfig.writeTaskPosition(cfg);
+            RtsConfig.readTaskPosition(new Configuration());
+            RtsConfig.readTaskPosition(cfg);
+            assertEquals(1234, RtsConfig.taskPanelX);
+            assertEquals(10000, RtsConfig.taskPanelY);
+        } finally {
+            RtsConfig.taskPanelX = oldX;
+            RtsConfig.taskPanelY = oldY;
+        }
+    }
+
     @Test void newPlayersUseSmartFlightAndOldSwitchesOnlyMigrateOnce() {
         var fresh = new Configuration();
         assertEquals(MovementStrategy.SMART,RtsConfig.readMovementStrategy(fresh));

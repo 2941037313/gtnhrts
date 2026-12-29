@@ -82,8 +82,9 @@ final class CraftingRecipeReader {
         if (recipes == null) return 0;
         Map<ItemMetaKey, Integer> primaryEndIdx = new HashMap<>();
         Map<ItemMetaKey, Integer> preferredEndIdx = new HashMap<>();
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<IRecipe, Boolean>());
         for (IRecipe recipe : recipes) {
-            if (recipe == null) continue;
+            if (recipe == null || !seen.add(recipe)) continue;
             ItemStack out;
             try {
                 out = recipe.getRecipeOutput();

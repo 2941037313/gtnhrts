@@ -118,11 +118,14 @@ class RecipeTreeCanvasTest {
                 ui.beginFrame();
                 canvas.beginFrame();
                 canvas.options(false, null);
-                canvas.draw(null, row, plan, folds, false, 0, 0, 284, 410, -1, -1, false, chosen::set, station::set);
+                canvas.draw(null, row, plan, folds, false, 0, 73, 284, 337, -1, -1, false, chosen::set, station::set);
+                canvas.drawStatus(0, 0, 284, 36, -1, -1, folds);
+                canvas.drawToolbar(0, 39, 284, -1, -1, folds);
             };
             draw.run();
             var box = viewport.get();
-            assertTrue(ui.handleMouseClicked(box.cx(), box.y() - 12, 0));
+            assertEquals(73, box.y());
+            assertTrue(ui.handleMouseClicked(box.cx(), 18, 0));
             assertTrue(folds.isEmpty());
             assertNull(chosen.get());
             assertNull(station.get());

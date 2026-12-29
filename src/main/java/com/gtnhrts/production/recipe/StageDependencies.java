@@ -88,6 +88,16 @@ final class StageDependencies {
 
             // 1. 不消耗工具/催化剂的前置依赖
             for (ItemKey tool : r.requiredTools) {
+                int needed = java.util.Collections.frequency(r.requiredTools, tool);
+                if (needed > 1 && lots.containsKey(tool)) {
+                    // 只读批次，后续工序仍可复用同一批工具。
+                    for (var lot : lots.get(tool)) {
+                        if (lot.remaining <= 0) continue;
+                        if (lot.producerStageIdx >= 0) deps.add(lot.producerStageIdx);
+                        needed -= lot.remaining;
+                        if (needed <= 0) break;
+                    }
+                }
                 Integer prod = findToolProducer(toolProducer, tool);
                 if (prod != null && prod >= 0 && prod < i) {
                     deps.add(prod);

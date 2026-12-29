@@ -722,7 +722,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static List<RecipeStep> cacheProductionRecipes(RecipeIndexSnapshot snap, String key,
                                                             List<RecipeStep> found, List<RecipeStep> lines) {
-        List<RecipeStep> filtered = Collections.unmodifiableList(RecipeDirection.productionRecipes(found));
+        List<RecipeStep> filtered = Collections.unmodifiableList(ProductionPlanner.uniqueRecipes(RecipeDirection.productionRecipes(found)));
         if (!found.isEmpty() && filtered.isEmpty()) snap.recoveryOnly.add(key);
         if (!filtered.isEmpty()) snap.resolvedCache.put(key, filtered);
         return mergeLineRecipes(lines, filtered);

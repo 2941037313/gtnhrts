@@ -42,6 +42,15 @@ final class TaskIslandPanel {
         page = 0;
     }
 
+    void moveTo(double x, double y) {
+        left = x;
+        top = y;
+    }
+
+    boolean contains(int x, int y) {
+        return visible && x >= left && x < left + width && y >= top && y < top + height;
+    }
+
     void hide() { visible = false; }
     int pageIndex() { return page; }
 
@@ -218,6 +227,7 @@ final class TaskIslandPanel {
             small.drawCentered(label, start + 37.5, ty, pal.trmAccentText());
             String help = zhEn("按 " + chatKey + " 后点箭头", "Press " + chatKey + ", click arrows");
             if (w < 330) help = "[" + chatKey + "] " + zhEn("翻页", "Pages");
+            if (start - x - 25 < small.width(help) + small.width(details.action())) help = "";
             actionEnd = start - small.width(help) - 7;
             small.draw(help, actionEnd, ty, pal.muted);
         }
@@ -265,7 +275,7 @@ final class TaskIslandPanel {
     }
 
     boolean click(int x, int y, int button) {
-        if (!visible || x < left || x >= left + width || y < top || y >= top + height) return false;
+        if (!contains(x, y)) return false;
         if (!compact && (minimized || button == 1 || (x >= left + width - 34 && y < top + 32))) {
             minimized = !minimized;
             return true;

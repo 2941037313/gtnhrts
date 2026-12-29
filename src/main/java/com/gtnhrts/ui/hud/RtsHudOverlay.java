@@ -185,17 +185,16 @@ public final class RtsHudOverlay {
         if (event != null && event.gui != null) render(HudFrame.Source.GUI, event.gui);
     }
 
-    /** 由 {@code MixinGuiScreen} 在 {@code GuiScreen.handleMouseInput} 头部（HEAD）调用，将鼠标点击路由至灵动岛卡片。 */
-    public static boolean handleGuiScreenMouseClick(GuiScreen gui) {
+    /** 由 {@code MixinGuiScreen} 在 {@code GuiScreen.handleMouseInput} 头部（HEAD）调用，将按下、移动和松开事件路由至任务浮窗。 */
+    public static boolean handleGuiScreenMouseInput(GuiScreen gui) {
         if (!RtsConfig.showHud || gui == null) return false;
         if (shouldSuppressIslandOnGui(gui)) return false;
-        if (!Mouse.getEventButtonState()) return false; // 仅在鼠标按键按下时触发
         int button = Mouse.getEventButton();
-        if (button != 0 && button != 1) return false;
+        if (button != -1 && button != 0 && button != 1) return false;
         Minecraft mc = Minecraft.getMinecraft();
         if (!visible(mc) || mc.currentScreen != gui || gui.width <= 0 || gui.height <= 0) return false;
         int mcMx = Mouse.getEventX() * gui.width / Math.max(1, mc.displayWidth);
         int mcMy = gui.height - Mouse.getEventY() * gui.height / Math.max(1, mc.displayHeight) - 1;
-        return RtsDynamicIsland.get().handleMouseClick(mcMx, mcMy, button);
+        return RtsDynamicIsland.get().handleMouseInput(mcMx, mcMy, button, Mouse.getEventButtonState());
     }
 }

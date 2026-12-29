@@ -254,11 +254,17 @@ final class OrderBoard {
         if (over) k.tooltip(RecipeStations.hint(machine));
     }
 
+    static boolean cancelAt(int x, int width, int size, int mouse, Runnable cancel) {
+        if (mouse != 0 || x < width - size || x >= width) return false;
+        cancel.run();
+        return true;
+    }
+
     private void orderRows(CommanderWidgets k, String id, CommanderBounds area, List<QueueEntrySnapshot> items) {
         var p = k.colors;
         int width = area.w() - VIRTUAL_GUTTER;
         int arrow = width >= 240 ? 26 : 21;
-        int right = width - 2 * arrow;
+        int right = width - 3 * arrow;
         int origin = k.window.x() + area.x();
         int pitch = HomeLayout.pendingPitch();
         if (revealOrder != null) {
@@ -285,6 +291,8 @@ final class OrderBoard {
             plus(k, machine, amount, h, over && x >= end && x < amount);
             boolean editable = at >= 0 && !q.getEntries().get(at).isToolUpgrade();
             quantity(k, item, amount, right - amount, h, editable, over && x >= amount && x < right);
+            RtsIcons.draw(Icon.TRASH, width - arrow / 2d, h / 2d, 15, p.trmDanger());
+            if (over && x >= width - arrow) k.tooltip(zhEn("取消任务", "Cancel order"));
             for (int side = 0; side < 2; side++) {
                 int start = right + arrow * side;
                 boolean hover = over && x >= start && x < start + arrow;
@@ -300,6 +308,7 @@ final class OrderBoard {
             int x = host.pointerX() - origin;
             int amount = right - quantityWidth(item, right);
             var machine = machine(item);
+            if (cancelAt(x, width, arrow, mouse, () -> host.cancelOrder(item))) return;
             if (mouse == 0 && machine != null && x >= amount - 24 && x < amount) host.openMachine(machine);
             else if (mouse != 0 || x < amount) orderClick(k.ui, item, mouse);
             else if (x < right) host.editQueueEntryQuantity(item);
@@ -778,7 +787,10 @@ final class OrderBoard {
         }
         if (running) {
             var item = active;
-            var name = b.top(HomeLayout.ACTIVE_ORDER);
+            var line = b.top(HomeLayout.ACTIVE_ORDER);
+            var name = item == null ? line : line.before(28);
+            if (item != null) k.button(line.right(26), "", Icon.TRASH, Style.DANGER,
+                    zhEn("取消任务", "Cancel order"), () -> host.cancelOrder(item));
             var live = item == null ? null : ProductionQueue.get().findByEntryId(item.entryId);
             boolean editable = live != null && !live.isToolUpgrade();
             int editWidth = item == null ? 82 : quantityWidth(item, name.w());
@@ -829,7 +841,7 @@ final class OrderBoard {
         var actions = QueuePanel.Command.values();
         var icons = new Icon[]{Icon.PIN, Icon.CHEVRON_UP, Icon.CHEVRON_DOWN, Icon.TRASH};
         var tips = new String[]{zhEn("置顶", "Move to top"), zhEn("上移", "Move up"),
-                zhEn("下移", "Move down"), zhEn("删除", "Remove")};
+                zhEn("下移", "Move down"), zhEn("取消任务", "Cancel order")};
         int width = k.body.w() - VIRTUAL_GUTTER;
         int cell = Math.max(1, Math.min(28, width / 8));
         int actionsX = width - actions.length * cell;
@@ -852,9 +864,11 @@ final class OrderBoard {
                 boolean hover = over && x >= 0 && x / cell == a;
                 // Top and up share the same first step. Only search for the edge on click.
                 var step = actions[a] == QueuePanel.Command.TOP ? QueuePanel.Command.UP : actions[a];
-                boolean enabled = QueuePanel.destination(ProductionQueue.get(), item.entryId, step) >= 0;
+                boolean enabled = step == QueuePanel.Command.REMOVE
+                        ? ProductionQueue.get().indexOfEntryId(item.entryId) >= 0
+                        : QueuePanel.destination(ProductionQueue.get(), item.entryId, step) >= 0;
                 int color = !enabled ? RtsTheme.withAlpha(p.muted, .35f)
-                        : hover ? icons[a] == Icon.TRASH ? p.trmDanger() : p.accent : p.ink;
+                        : icons[a] == Icon.TRASH ? p.trmDanger() : hover ? p.accent : p.ink;
                 RtsIcons.draw(icons[a], actionsX + cell * (a + .5), h / 2d, 15, color);
                 if (hover) k.tooltip(enabled ? tips[a] : zhEn("当前不可操作", "Unavailable for this order"));
             }
@@ -870,18 +884,12 @@ final class OrderBoard {
 
     private void queueAction(CommanderWidgets k, QueueEntrySnapshot item, QueuePanel.Command action) {
         var queue = ProductionQueue.get();
-        int to = QueuePanel.destination(queue, item.entryId, action);
-        if (to < 0) return;
         if (action == QueuePanel.Command.REMOVE) {
-            var row = queue.findByEntryId(item.entryId);
-            host.confirm(new ActionConfirmation(zhEn("从队列中删除？", "Remove from queue?"),
-                    product(item) + "  " + HomeStatus.count(item.target, item.count), zhEn("删除", "Remove"), true, () -> {
-                if (queue.findByEntryId(item.entryId) == row && row.getCount() == item.count
-                        && QueuePanel.destination(queue, item.entryId, action) >= 0) host.cancelOrder(item);
-                else host.showToast(zhEn("任务已变化，请重新选择", "Order changed. Select it again."));
-            }));
+            host.cancelOrder(item);
             return;
         }
+        int to = QueuePanel.destination(queue, item.entryId, action);
+        if (to < 0) return;
         boolean moved = action == QueuePanel.Command.TOP ? crafting.moveQueueEntryToEdge(item.entryId, true)
                 : crafting.moveQueueEntry(item.entryId, action == QueuePanel.Command.UP ? -1 : 1);
         if (moved) {

@@ -585,6 +585,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         final String editPin = currentPin;
         var indexed = CraftingUiApi.get().treeRecipeChoices(item);
+        var selected = indexed.selected(node.recipe == null ? null : node.recipe.physical(), pinned);
         if (!locked && editPin != null && !editPin.isBlank() && indexed.recipes().stream()
                 .filter(step -> PinnedRecipeSpec.matchesExactRecipe(step, editPin)).findFirst()
                 .map(step -> PatternEditor.hasEditableInput(new PatternInputs(step, indexed.recipes(), editPin),
@@ -645,14 +646,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
             RecipeStep step = indexed.recipes().get(i);
             boolean match = i < indexed.matchingCount();
             var equipment = match ? RecipeMenuRow.Equipment.MATCHED : RecipeMenuRow.Equipment.MISSING;
-            boolean keepSelection = pinned != null && PinnedRecipeSpec.matchesExactRecipe(step, pinned);
+            boolean keepSelection = pinned != null && step == selected;
             String pin = keepSelection ? pinned : PinnedRecipeSpec.encodeMenuChoice(step, null,
                     displayed.initialStockSnapshot);
-            boolean current = keepSelection || pinned == null && node.recipe != null
-                    && PinnedRecipeSpec.matchesExactRecipe(node.recipe.physical(), pin);
             var shown = keepSelection ? PinnedRecipeSpec.narrowStepToPinnedInputs(step, pin) : step;
             var row = RecipeMenuRow.compare(shown, equipment, indexed.station(step), stock, demand);
-            options.add(LiquidWidgets.MenuOption.recipe(row, current,
+            options.add(LiquidWidgets.MenuOption.recipe(row, step == selected,
                     i > 0 && i == indexed.matchingCount(), () -> applyDiagnosticChoice(choice, pin)));
         }
         if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
@@ -1443,9 +1442,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             queue.invalidateAfter(row);
             queue.flushQueue();
             var result = RtsUiApi.crafting().startQueueEntry(index);
-            showResult(result);
-            if (result.ok) navigate(Route.HOME);
-            else replanQueue();
+            finishTreeStart(result);
+            if (!result.ok) replanQueue();
             refreshView();
         }
     }
@@ -1464,15 +1462,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void dispatchDraft(ProductionQueue.QueueEntry draft) {
         ProductionQueue.get().clearLastDiagnosticPlan();
         var result = RtsUiApi.crafting().enqueueDraftOrStart(draft);
-        showResult(result);
         // Dispatch can fail after insertion. Never leave an inserted row editable as a detached draft.
         if (ProductionQueue.get().findByEntryId(draft.entryId) == draft) recipes.selectOrder(draft);
-        if (!result.ok) {
-            replanQueue();
-            return;
-        }
-        navigate(Route.HOME);
-        refreshView();
+        finishTreeStart(result);
+        if (!result.ok) replanQueue();
+    }
+
+    void finishTreeStart(UiActionResult result) {
+        showResult(result);
+        // 走控制台原有的关闭流程，保留光标归还和容器交接保护。
+        if (result.ok) requestAnimatedClose();
     }
 
     private void buildRecipeWorkspace(CommanderWidgets k, RecipeWorkspace.View view) {
@@ -1488,7 +1487,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (view.diagnostic()) start = () -> {
                 if (ProductionQueue.get().getLastDiagnosticEntry() != row) return;
                 int index = ProductionQueue.get().restoreDiagnosticEntry(row);
-                if (index >= 0) showResult(RtsUiApi.crafting().startQueueEntry(index));
+                if (index >= 0) finishTreeStart(RtsUiApi.crafting().startQueueEntry(index));
                 refreshView();
             };
             else if (plan.success || view.locked()) start = () -> {
@@ -1503,7 +1502,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             var rootChoice = new RecipeChoiceContext(row, plan, plan.rootTree);
             savePatternAction = () -> savePattern(rootChoice, null);
         }
-        recipes.build(k, recipeCanvas, (x, y, width, height, mx, my) -> {
+        recipes.build(k, recipeCanvas, collapsedTreePaths, (x, y, width, height, mx, my) -> {
             boolean waiting = view.stalePlan() && (!view.draft() || view.count() != plan.targetCount);
             recipeCanvas.options(view.showSteps(), view.locked() || view.pending() || waiting ? null
                     : node -> cycleRecipe(new RecipeChoiceContext(row, plan, node)));
@@ -2118,7 +2117,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     void startEntry(CraftingUiApi.QueueEntrySnapshot item) {
         int index = indexOfEntry(item);
-        if (index >= 0) showResult(RtsUiApi.crafting().startQueueEntry(index));
+        if (index >= 0) {
+            var result = RtsUiApi.crafting().startQueueEntry(index);
+            if (inTree()) finishTreeStart(result);
+            else showResult(result);
+        }
         lastSnapshotMs = 0;
     }
 

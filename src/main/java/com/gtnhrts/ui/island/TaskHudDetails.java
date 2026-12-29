@@ -7,6 +7,7 @@ import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.island.MuoniumIslandBridge.RtsSummarySnapshot;
 import com.gtnhrts.ui.island.TaskPanelText.Field;
 import com.gtnhrts.ui.island.TaskPanelText.Line;
@@ -22,6 +23,14 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
     record Inspection(String name, String location, String skip, String exclude) {}
     TaskHudDetails(String action, List<Line> lines) { this(action, lines, null); }
     static final TaskHudDetails EMPTY = new TaskHudDetails("", List.of());
+
+    static String retryHint(TaskReport.State state, boolean active, boolean recoverable, boolean queued,
+                            String key, String panel) {
+        if (!active && !recoverable && !queued)
+            return state == TaskReport.State.HELD ? panel + zhEn(" · 检查队列", " · Review queue") : panel;
+        String retry = active && state == TaskReport.State.HELD ? zhEn("处理后重试", "Fix and retry") : zhEn("重试", "Retry");
+        return "[" + key + "] " + retry + "   " + panel;
+    }
 
     static TaskHudDetails capture(Minecraft mc, RtsSummarySnapshot summary, ProjectionStatusSnapshot builds) {
         if (summary.report == null) return EMPTY;
@@ -100,9 +109,8 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
         String action = switch (summary.report.state()) {
             case PAUSED -> job == null ? "[" + RtsKeyHandler.builderKeyLabel() + "] " + zhEn("建造", "Build")
                     : "[" + key + "] " + zhEn("继续", "Resume");
-            case HELD -> job == null ? panel + zhEn(" · 检查队列", " · Review queue")
-                    : "[" + key + "] " + zhEn("处理后继续", "Fix and resume");
-            case FAILED -> panel;
+            case HELD, FAILED -> retryHint(summary.report.state(), job != null, tm.hasRecoverableJob(),
+                    !ProductionQueue.get().isEmpty(), key, panel);
             default -> {
                 if (job != null) yield "[" + key + "] " + zhEn("暂停", "Pause");
                 if (tm.isAutoControlActive() || summary.modeId == RtsSummarySnapshot.MODE_PROJECTION)

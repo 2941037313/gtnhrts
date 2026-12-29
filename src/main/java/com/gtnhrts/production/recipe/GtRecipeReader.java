@@ -70,7 +70,9 @@ final class GtRecipeReader {
         if (!GtMachineInspector.isGregTechLoaded()) return 0;
         int total = 0;
         try {
+            var maps = Collections.newSetFromMap(new java.util.IdentityHashMap<RecipeMap<?>, Boolean>());
             for (RecipeMap<?> map : RecipeMap.ALL_RECIPE_MAPS.values()) {
+                if (!maps.add(map)) continue;
                 if (map == null || map.unlocalizedName == null || map.unlocalizedName.isEmpty()) continue;
                 String mapName = map.unlocalizedName;
                 if (skipsMap(mapName)) continue;
@@ -79,7 +81,9 @@ final class GtRecipeReader {
                 boolean isArcFurnaceMap = mapName.contains("arcfurnace");
                 boolean isCauldronMap = "gt.recipe.cauldron".equals(mapName);
 
+                var seen = Collections.newSetFromMap(new java.util.IdentityHashMap<GTRecipe, Boolean>());
                 for (GTRecipe r : map.getAllRecipes()) {
+                    if (!seen.add(r)) continue;
                     if (!isAvailable(mapName, r, isCauldronMap)) continue;
                     if (isArcFurnaceMap || mapName.contains("macerator")
                             || mapName.contains("extractor") || mapName.contains("hammer") || mapName.contains("alloysmelter")) {

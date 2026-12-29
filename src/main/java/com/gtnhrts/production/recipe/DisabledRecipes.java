@@ -45,7 +45,8 @@ public final class DisabledRecipes {
     public boolean contains(RecipeStep recipe) {
         return !bySignature.isEmpty() && recipe != null && outputs.contains(recipe.primaryOutput.canonicalKey())
                 && (bySignature.containsKey(recipe.successfulRouteSignature())
-                || recipe.beforeToolSplit() != null && bySignature.containsKey(recipe.beforeToolSplit().successfulRouteSignature()));
+                || bySignature.containsKey(recipe.legacySignature())
+                || recipe.beforeToolSplit() != null && contains(recipe.beforeToolSplit()));
     }
 
     DisabledRecipes disable(RecipeStep recipe) {

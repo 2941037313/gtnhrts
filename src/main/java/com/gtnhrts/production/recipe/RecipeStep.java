@@ -363,6 +363,8 @@ public final class RecipeStep {
         return List.copyOf(keys);
     }
 
+    List<ItemKey> optionalProducts() { return products == null ? List.of() : products.optional; }
+
     public boolean isProductOf(Object source) {
         return products != null && products.source == source;
     }
@@ -485,8 +487,17 @@ public final class RecipeStep {
     }
 
     boolean matchesIdentity(String identity) {
-        return successfulRouteSignature().equals(identity)
-                || beforeToolSplit != null && beforeToolSplit.successfulRouteSignature().equals(identity);
+        return successfulRouteSignature().equals(identity) || legacySignature().equals(identity)
+                || beforeToolSplit != null && beforeToolSplit.matchesIdentity(identity);
+    }
+
+    // 旧样板和禁用记录未区分工具材质、控制器物品与概率副产物。新选择只写完整签名。
+    private volatile String legacySignature;
+
+    String legacySignature() {
+        if (toolMaterial == null && controllerItems.isEmpty() && optionalProducts().isEmpty()) return successfulRouteSignature();
+        if (legacySignature == null) legacySignature = PinnedRecipeSpec.computeSuccessfulRouteSignature(this, false);
+        return legacySignature;
     }
 
     RecipeStep beforeToolSplit() { return beforeToolSplit; }
@@ -508,6 +519,12 @@ public final class RecipeStep {
 
     public List<net.minecraft.item.ItemStack> controllerItems() {
         return controllerItems;
+    }
+
+    List<String> controllerKeys() {
+        if (controllerItems.isEmpty()) return List.of();
+        return controllerItems.stream().map(stack -> net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())
+                + "@" + stack.getItemDamage() + "/" + stack.getTagCompound()).sorted().toList();
     }
 
     public boolean sameIndexedRecipe(RecipeStep other) {
@@ -535,6 +552,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.legacySignature = legacySignature();
         copy.appliedSlotSignature = slotSignature;
         copy.primarySlots = primarySlots;
         copy.products = products;
@@ -556,6 +574,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, inputs, craftingGrid, shaped,
                 pinnedOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.legacySignature = legacySignature();
         copy.appliedSlotSignature = appliedSlotSignature;
         copy.primarySlots = primarySlots;
         copy.products = products;

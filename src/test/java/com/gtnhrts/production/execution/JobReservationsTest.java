@@ -20,6 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class JobReservationsTest {
+    @Test void eachSimultaneousToolSlotNeedsItsOwnWithdrawal() {
+        var hammer = ItemKey.of("gregtech:gt.metatool.01", 12);
+        var tools = java.util.List.of(hammer, hammer);
+        assertEquals(Map.of(hammer, 2), StageSupplies.deficits(Map.of(), Map.of(), tools, 1));
+        assertEquals(Map.of(hammer, 1), StageSupplies.deficits(Map.of(hammer, 1), Map.of(), tools, 1));
+        assertTrue(StageSupplies.deficits(Map.of(hammer, 2), Map.of(), tools, 1).isEmpty());
+    }
+
     private static PlannedStage stage(int index, ItemKey input, int amount, ItemKey output) {
         RecipeStep recipe = new RecipeStep("craft-" + index, RecipeStep.Kind.CRAFTING_2X2,
                 "vanilla:crafting_table", 0, -1, 1, Collections.singletonList(IngredientSpec.consumed(input, amount)),

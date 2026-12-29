@@ -21,22 +21,31 @@ class IslandLayoutTest {
     }
 
     @Test
-    void controlHitBoxesTrackThePaintedButtonsAndLeaveDeadSpaceBetweenActions() {
-        int x = 28, y = 74, mid = y + (int) RtsDynamicIsland.Layout.CONTROLS_Y;
-        for (int w : new int[]{150, 210, 284, 348}) {
-            double rightEdge = x;
-            for (int i = 0; i < 5; i++) {
-                double center = RtsDynamicIsland.Layout.expandedCtrlX(x, w, i);
-                double half = RtsDynamicIsland.Layout.controlSize(w, i) / 2;
-                assertTrue(center - half > rightEdge + 2);
-                assertTrue(center + half < x + w);
-                assertEquals(i, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) center, mid));
-                assertEquals(i, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) (center + half), mid));
-                int gap = (int) Math.round((rightEdge + center - half) / 2);
-                assertEquals(-1, RtsDynamicIsland.Layout.controlAt(x, y, w, gap, mid));
-                assertEquals(-1, RtsDynamicIsland.Layout.controlAt(x, y, w, (int) center, y + 25));
-                rightEdge = center + half;
-            }
+    void dragThresholdAndRelativePositionStayInsideTheScreen() {
+        var panel = org.mockito.Mockito.mock(TaskIslandPanel.class);
+        org.mockito.Mockito.when(panel.contains(50, 60)).thenReturn(true);
+        var drag = new TaskPanelDrag();
+        assertFalse(drag.handle(panel, 0, 0, 0, true, 30, 40, 300, 200));
+        assertFalse(drag.handle(panel, 50, 60, -1, false, 30, 40, 300, 200));
+        assertTrue(drag.handle(panel, 50, 60, 0, true, 30, 40, 300, 200));
+        assertTrue(drag.handle(panel, 54, 60, 0, false, 30, 40, 300, 200));
+        org.mockito.Mockito.verify(panel).click(50, 60, 0);
+        assertTrue(drag.handle(panel, 50, 60, 0, true, 30, 40, 300, 200));
+        assertTrue(drag.handle(panel, 900, -1, -1, false, 30, 40, 300, 200));
+        assertEquals(300, drag.x(300));
+        assertEquals(0, drag.y(200));
+        assertEquals(120, drag.x(120));
+        assertEquals(0, drag.y(-1));
+        int oldX = com.gtnhrts.RtsConfig.taskPanelX, oldY = com.gtnhrts.RtsConfig.taskPanelY;
+        try (var config = org.mockito.Mockito.mockStatic(com.gtnhrts.RtsConfig.class)) {
+            assertTrue(drag.handle(panel, 170, 120, 0, false, 30, 40, 300, 200));
+            config.verify(com.gtnhrts.RtsConfig::save);
+            assertEquals(60, drag.x(120));
+            assertEquals(40, drag.y(80));
+            org.mockito.Mockito.verify(panel, org.mockito.Mockito.times(1)).click(50, 60, 0);
+        } finally {
+            com.gtnhrts.RtsConfig.taskPanelX = oldX;
+            com.gtnhrts.RtsConfig.taskPanelY = oldY;
         }
     }
 
@@ -102,13 +111,13 @@ class IslandLayoutTest {
     void noticesAndMusicNeverReplaceOrDuplicateActiveTask() {
         for (boolean music : new boolean[]{false, true}) {
             for (boolean notice : new boolean[]{false, true}) {
-                assertEquals(Surface.TASK, IslandLayout.surface(false, true, notice, music, true));
-                assertEquals(Surface.CONTROLS, IslandLayout.surface(true, true, notice, music, false));
+                assertEquals(Surface.TASK, IslandLayout.surface(true, notice, music, true));
+                assertEquals(Surface.TASK, IslandLayout.surface(true, notice, music, false));
             }
         }
-        assertEquals(Surface.HIDDEN, IslandLayout.surface(false, false, false, true, true));
-        assertEquals(Surface.PILL, IslandLayout.surface(false, false, true, true, true));
-        assertEquals(Surface.PILL, IslandLayout.surface(false, false, false, false, true));
+        assertEquals(Surface.HIDDEN, IslandLayout.surface(false, false, true, true));
+        assertEquals(Surface.PILL, IslandLayout.surface(false, true, true, true));
+        assertEquals(Surface.PILL, IslandLayout.surface(false, false, false, true));
     }
 
     @Test

@@ -6070,7 +6070,7 @@ public final class ProductionJob {
             }
             for (ItemKey tool : s.requiredTools) {
                 if (StorageCapacity.countMatching(chestStock, tool) > 0) {
-                    out.putIfAbsent(tool, 1);
+                    out.merge(tool, Collections.frequency(s.requiredTools, tool), Math::max);
                     matchedAny = true;
                 }
             }
@@ -6604,7 +6604,7 @@ public final class ProductionJob {
                 }
             }
             for (ItemKey tool : ps.requiredTools) {
-                if (tool != null) keep.putIfAbsent(tool, 1);
+                if (tool != null) keep.merge(tool, Collections.frequency(ps.requiredTools, tool), Math::max);
             }
         }
         return keep;
@@ -6726,7 +6726,7 @@ public final class ProductionJob {
             for (var req : required.entrySet()) {
                 int gap = missing.getOrDefault(req.getKey(), 0);
                 if (gap <= 0) continue;
-                int netReq = StageSupplies.add(req.getValue(), s.requiredTools.contains(req.getKey()) ? 1 : 0);
+                int netReq = StageSupplies.add(req.getValue(), Collections.frequency(s.requiredTools, req.getKey()));
                 int have = Math.max(0, netReq - gap);
                 String unit = req.getKey().isFluid() || req.getKey().isSmelteryFluid() ? " mB" : "";
                 missingIn.put(req.getKey(), req.getKey().displayName + " (" + have + unit + "/" + netReq + unit + ")");

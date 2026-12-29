@@ -9,6 +9,27 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskPanelTextTest {
+    @Test void heldAndFailedHintsUseTheBoundRetryKeyOnlyWhenAvailable() {
+        try {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("zh_CN");
+            for (var state : List.of(TaskReport.State.HELD, TaskReport.State.FAILED)) {
+                for (boolean active : List.of(true, false)) for (boolean recoverable : List.of(true, false))
+                    for (boolean queued : List.of(true, false)) {
+                        var action = TaskHudDetails.retryHint(state, active, recoverable, queued, "P", "[O] 主面板");
+                        assertTrue(action.contains("[O] 主面板"));
+                        assertEquals(active || recoverable || queued, action.contains("[P]"));
+                        if (active || recoverable || queued)
+                            assertTrue(action.startsWith(state == TaskReport.State.HELD && active ? "[P] 处理后重试" : "[P] 重试"));
+                    }
+            }
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("en_US");
+            assertEquals("[R] Retry   [K] Main panel",
+                    TaskHudDetails.retryHint(TaskReport.State.FAILED, false, true, false, "R", "[K] Main panel"));
+        } finally {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest(null);
+        }
+    }
+
     @Test
     void longFailureDoesNotPushGuidanceOffTheSummaryAndRemainsReadableInFull() {
         String reason = "没有找到有效路径 " + "X".repeat(180) + " 📦";

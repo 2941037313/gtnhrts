@@ -8,6 +8,24 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExactRecipeTagsTest {
+    @Test void controllerAlternativesKeepDifferentImprintsAndIgnoreRegistrationOrder() {
+        var first = new ItemStack(new Item(), 1, 5);
+        first.setTagCompound(new NBTTagCompound());
+        first.getTagCompound().setInteger("imprint", 1);
+        var second = first.copy();
+        second.getTagCompound().setInteger("imprint", 2);
+        var out = ItemKey.of("test:circuit");
+        java.util.function.Function<ItemStack, RecipeStep> recipe = stack ->
+                new RecipeStep("gt:bw.recipe.cal:0", RecipeStep.Kind.GT_MACHINE, "bw.recipe.cal", 2, -1, 20,
+                        List.of(IngredientSpec.consumed(ItemKey.of("test:board"), 1)), List.of(), false,
+                        out, 1, List.of()).withControllerItems(List.of(stack));
+        var a = recipe.apply(first);
+        var b = recipe.apply(second);
+        var choices = ProductionPlanner.diagnosticRecipeChoices(out, key -> List.of(a, recipe.apply(first.copy()), b));
+        assertEquals(List.of(a, b), choices);
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(a, PinnedRecipeSpec.encodeIndexedChoice(b)));
+    }
+
     @Test void differentNbtNeverCountsAsTheRequestedVariant() {
         Item item = new Item();
         ItemStack a = new ItemStack(item, 1, 4);

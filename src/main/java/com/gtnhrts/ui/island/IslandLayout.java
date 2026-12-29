@@ -5,12 +5,11 @@ public final class IslandLayout {
     private static final double GAP = 10;
     public record Rect(double left, double top, double right, double bottom) {}
     public record Slot(double x, double y, double width, double availableHeight) {}
-    enum Surface { HIDDEN, PILL, TASK, CONTROLS }
+    enum Surface { HIDDEN, PILL, TASK }
 
     private IslandLayout() {}
 
-    static Surface surface(boolean expanded, boolean report, boolean notice, boolean player, boolean idleStatus) {
-        if (expanded) return Surface.CONTROLS;
+    static Surface surface(boolean report, boolean notice, boolean player, boolean idleStatus) {
         if (report) return Surface.TASK;
         if (player && idleStatus && !notice) return Surface.HIDDEN;
         return Surface.PILL;

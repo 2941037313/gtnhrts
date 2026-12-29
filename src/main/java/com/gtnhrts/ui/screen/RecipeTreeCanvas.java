@@ -269,21 +269,15 @@ final class RecipeTreeCanvas {
         draw(mc, row, displayed, collapsed, false, x, y, w, h, mx, my, checking, pick, process);
     }
 
-    static boolean hasTimingBar(ProductionPlan plan, int height) {
-        return height >= 118 && !plan.stages.isEmpty();
-    }
-
     void draw(Minecraft mc, QueueEntry row, ProductionPlan displayed, Set<String> collapsed, boolean missingOnly,
               int left, int top, int width, int height, int mx, int my, boolean checking,
               Consumer<RecipeTreeNode> choose, Consumer<RecipeTreeNode> chooseProcess) {
         visible = true;
         int margin = preview ? 0 : 4;
-        int toolbar = preview || height < 70 ? 0 : 34;
-        int timingBar = !preview && hasTimingBar(displayed, height) ? 24 : 0;
-        int footer = !sideSummary && height >= toolbar + timingBar + (preview ? 242 : 146)
+        int footer = !sideSummary && height >= (preview ? 242 : 146)
                 ? UiDensity.current().station + 47 : 0;
         x = left + margin;
-        y = top + toolbar + timingBar;
+        y = top;
         update(row, displayed, collapsed, missingOnly, Math.max(1, width - 2 * margin),
                 Math.max(1, top + height - y - margin - footer));
         if (restore != null) {
@@ -295,11 +289,6 @@ final class RecipeTreeCanvas {
         RtsTheme.Palette pal = CommanderSkin.palette();
         timing = checking || displayed.stages.isEmpty() ? null : OrderTiming.timeline(displayed);
         running = timing != null && OrderTiming.live(displayed);
-        if (toolbar > 0) drawToolbar(top, mx, my, pal, collapsed);
-        if (timingBar > 0) {
-            if (checking) CommanderWidgets.text(zhEn("正在更新工时…", "Updating timing…"), x, y - timingBar, w, timingBar, 11, pal.muted);
-            else drawTiming(y - timingBar, mx, my, pal, collapsed);
-        }
         CommanderSkin.surface(pal, x, y, w, h, false);
         shelfVisible = footer > 0;
         ui.addHit(x, y, w, h, () -> {
@@ -330,90 +319,9 @@ final class RecipeTreeCanvas {
         if (shelfVisible) drawSummary(new CommanderBounds(x, y + h + 4, w, footer - 4), pal, mx, my, collapsed);
     }
 
-    private void drawTiming(int top, int mx, int my, RtsTheme.Palette pal, Set<String> collapsed) {
-        if (timing == null) return;
-        String eta = OrderTiming.estimate(timing, running);
-        int width = Math.min(w, (int) Math.ceil(RtsTrueTypeFont.bold(12).width(eta)) + 31);
-        RtsIcons.draw(RtsIcons.Icon.CLOCK, x + 11, top + 10, 14, pal.trmAccentText());
-        strong(eta, x + 22, top, width - 23, 20, 12, pal.trmAccentText());
-        int index = timing.bottleneck();
-        int end = x + w;
-        if (running && !stepsVisible) {
-            String progress = OrderTiming.progress(timing);
-            int labelWidth = (int) Math.ceil(RtsTrueTypeFont.bold(11).width(progress)) + 6;
-            if (w - width - labelWidth >= (index < 0 ? 8 : 175)) {
-                end -= labelWidth + 6;
-                strong(progress, end + 6, top, labelWidth, 20, 11, pal.muted);
-            }
-        }
-        if (running) {
-            CommanderSkin.progressBar(pal, x, top + 19, w, 3, timing.workPercent() / 100d, pal.accent, true);
-        }
-        int room = end - x - width;
-        if (index >= 0 && room > 8) {
-            var stage = plan.stages.get(index);
-            var output = stage.recipe.primaryOutput;
-            String detail = OrderTiming.bottleneck(plan, timing);
-            if (RtsTrueTypeFont.bold(11.5f).width(detail) > room - 8) {
-                detail = zhEn("瓶颈 ", "Slowest ") + OrderTiming.duration(timing.step(index).remaining()) + " · " + name(output);
-            }
-            strong(detail, x + width, top, room - 4, 20, 11.5f, pal.trmWarn());
-            ui.addHit(x + width, top, room, 20, () -> locate(output, stage.recipe, collapsed));
-        }
-        if (mx >= x && mx < x + w && my >= top && my < top + 21) {
-            String hint = index >= 0 && mx >= x + width && mx < end
-                    ? zhEn("点击定位瓶颈工序", "Click to locate the bottleneck") : "";
-            String detail = OrderTiming.summary(plan, timing, running);
-            int split = detail.indexOf('\n');
-            ui.deferTooltip(split == -1 ? detail : detail.substring(0, split),
-                    (split == -1 ? "" : detail.substring(split + 1)) + (hint.isEmpty() ? "" : "\n" + hint), mx, my);
-        }
-    }
-
-    private void drawToolbar(int top, int mx, int my, RtsTheme.Palette pal, Set<String> collapsed) {
-        int controls = x + w - 134;
-        ui.icon(controls, top + 3, 26, RtsIcons.Icon.MINUS, "text", zhEn("缩小 · 滚轮向下", "Zoom out · Scroll down"),
-                mx, my, () -> wheel(x + w / 2, y + h / 2, -1));
-        CommanderWidgets.center(zoomPercent() + "%", controls + 26, top + 3, 44, 26, 11.5f, pal.ink);
-        ui.icon(controls + 70, top + 3, 26, RtsIcons.Icon.PLUS, "text", zhEn("放大 · 滚轮向上", "Zoom in · Scroll up"),
-                mx, my, () -> wheel(x + w / 2, y + h / 2, 1));
-        ui.icon(controls + 104, top + 3, 26, RtsIcons.Icon.FIT, "text", zhEn("显示全图", "Fit to view"), mx, my, this::fit);
-        int statusRight = controls - 6;
-        if (w >= 310) {
-            statusRight -= 56;
-            ui.icon(statusRight, top + 3, 26, RtsIcons.Icon.COLLAPSE, "text", zhEn("收起一层", "Fold one level"),
-                    mx, my, () -> step(collapsed, false));
-            ui.icon(statusRight + 27, top + 3, 26, RtsIcons.Icon.EXPAND, "text", zhEn("展开一层", "Unfold one level"),
-                    mx, my, () -> step(collapsed, true));
-        }
-        if (!jumpHistory.isEmpty() && statusRight - x >= 114) {
-            statusRight -= 28;
-            ui.icon(statusRight, top + 3, 26, RtsIcons.Icon.CHEVRON_LEFT, "text",
-                    zhEn("返回上一个位置", "Back to previous branch"), mx, my, () -> {
-                        jumped = jumpHistory.pop();
-                        center(jumped);
-                    });
-        }
-        if (statusRight - x >= 228) {
-            if (search == null) {
-                search = ui.registerInput("tree_find", "", zhEn("查找物品或机器", "Item or machine"), 64);
-                search.onChange = () -> { matchIndex = -1; findNext(); };
-                search.onEnter = this::findNext;
-            }
-            int searchW = Math.min(168, (statusRight - x) / 2);
-            statusRight -= searchW + 4;
-            ui.drawTextInputWithIcon(search, statusRight, top + 3, searchW, 26, RtsIcons.Icon.SEARCH);
-            if (matchIndex < 0 && !search.value.trim().isEmpty()) {
-                LiquidGlassRenderer.drawRoundedOutline(statusRight, top + 3, searchW, 26, 2, 1, pal.trmWarn());
-            }
-            if (mx >= statusRight && mx < statusRight + searchW && my >= top + 3 && my < top + 29) {
-                boolean noMatch = matchIndex < 0 && !search.value.trim().isEmpty();
-                ui.deferTooltip(noMatch ? zhEn("已展开的分支中未找到", "No match in expanded branches")
-                                : zhEn("查找已展开的物品或机器", "Find items or machines in expanded branches"),
-                        zhEn("Enter 定位下一个", "Enter for next match"), mx, my);
-            }
-        }
-
+    void drawStatus(int x, int top, int w, int height, int mx, int my, Set<String> collapsed) {
+        var pal = CommanderSkin.palette();
+        int statusRight = x + w;
         String status;
         int color;
         if (plan.success) {
@@ -442,17 +350,79 @@ final class RecipeTreeCanvas {
             color = pal.trmWarn();
         }
         var machine = openMachine == null ? null : RecipeStations.missing(plan);
-        if (machine != null && statusRight - x >= 52) {
-            statusRight -= 26;
-            ui.icon(statusRight, top + 3, 26, RtsIcons.Icon.PLUS, "text", RecipeStations.hint(machine),
-                    mx, my, () -> openMachine.accept(machine));
+        int size = Math.min(24, height);
+        if (machine != null && w >= size + 24) {
+            statusRight -= size;
+            ui.icon(statusRight, top + (height - size) / 2, size, RtsIcons.Icon.PLUS, "text",
+                    RecipeStations.hint(machine), mx, my, () -> openMachine.accept(machine));
         }
-        strong(status, x + 6, top + 3, statusRight - x - 12, 26, 11.5f, color);
-        if (mx >= x && mx < statusRight && my >= top && my < top + 32) {
-            ui.deferTooltip(status, plan.routeDiagnosticNote.isEmpty()
-                    ? zhEn("点物品选做法，拖动画布平移，滚轮缩放", "Click an item to pick a recipe. Drag to pan, scroll to zoom.")
-                    : plan.routeDiagnosticNote, mx, my);
+        int room = statusRight - x;
+        String detail = plan.routeDiagnosticNote.isEmpty()
+                ? zhEn("点物品选做法，拖动画布平移，滚轮缩放", "Click an item to pick a recipe. Drag to pan, scroll to zoom.")
+                : plan.routeDiagnosticNote;
+        if (timing != null) {
+            String eta = OrderTiming.estimate(timing, running);
+            detail = OrderTiming.summary(plan, timing, running);
+            int index = timing.bottleneck();
+            if (index >= 0) {
+                var stage = plan.stages.get(index);
+                ui.addHit(x, top, room, height, () -> locate(stage.recipe.primaryOutput, stage.recipe, collapsed));
+                if (mx >= x && mx < statusRight && my >= top && my < top + height)
+                    detail += zhEn("\n点击定位瓶颈工序", "\nClick to locate the bottleneck");
+            }
+            if (running) CommanderSkin.progressBar(pal, x, top + height - 2, room, 2,
+                    timing.workPercent() / 100d, pal.accent, true);
+            if (running && !stepsVisible && room > 340) status += " · " + OrderTiming.progress(timing);
+            if (room > 320 && index >= 0) status += " · " + OrderTiming.bottleneck(plan, timing);
+            status = eta + " · " + status;
         }
+        strong(status, x + 2, top, room - 4, height, 11.5f, color);
+        if (mx >= x && mx < statusRight && my >= top && my < top + height)
+            ui.deferTooltip(status, detail, mx, my);
+    }
+
+    void drawToolbar(int left, int top, int width, int mx, int my, Set<String> collapsed) {
+        var pal = CommanderSkin.palette();
+        int pitch = width < 288 ? 22 : 28;
+        int size = pitch - 2;
+        int cy = top + (30 - size) / 2;
+        int percent = width >= 294 ? 44 : 0;
+        int right = left + width;
+        int zoom = right - 3 * pitch - percent;
+        String scale = " · " + zoomPercent() + "%";
+        ui.icon(zoom, cy, size, RtsIcons.Icon.MINUS, "text", zhEn("缩小", "Zoom out") + scale,
+                mx, my, () -> wheel(x + w / 2, y + h / 2, -1));
+        if (percent > 0) CommanderWidgets.center(zoomPercent() + "%", zoom + pitch, cy, percent, size, 11.5f, pal.ink);
+        ui.icon(right - 2 * pitch, cy, size, RtsIcons.Icon.PLUS, "text", zhEn("放大", "Zoom in") + scale,
+                mx, my, () -> wheel(x + w / 2, y + h / 2, 1));
+        ui.icon(right - pitch, cy, size, RtsIcons.Icon.FIT, "text", zhEn("显示全图", "Fit to view"), mx, my, this::fit);
+        ui.icon(zoom - pitch, cy, size, RtsIcons.Icon.EXPAND, "text", zhEn("展开一层", "Unfold one level"),
+                mx, my, () -> step(collapsed, true));
+        ui.icon(zoom - 2 * pitch, cy, size, RtsIcons.Icon.COLLAPSE, "text", zhEn("收起一层", "Fold one level"),
+                mx, my, () -> step(collapsed, false));
+        int end = zoom - 2 * pitch - 4;
+        if (!jumpHistory.isEmpty()) {
+            end -= pitch;
+            ui.icon(end, cy, size, RtsIcons.Icon.CHEVRON_LEFT, "text",
+                    zhEn("返回上一个位置", "Back to previous branch"), mx, my, () -> {
+                        jumped = jumpHistory.pop();
+                        center(jumped);
+                    });
+        }
+        if (search == null) {
+            search = ui.registerInput("tree_find", "", zhEn("查找物品或机器", "Item or machine"), 64);
+            search.onChange = () -> { matchIndex = -1; findNext(); };
+            search.onEnter = this::findNext;
+        }
+        int searchW = Math.min(240, end - left);
+        int sx = end - searchW;
+        ui.drawTextInputWithIcon(search, sx, top + 2, searchW, 26, RtsIcons.Icon.SEARCH);
+        boolean noMatch = matchIndex < 0 && !search.value.trim().isEmpty();
+        if (noMatch) LiquidGlassRenderer.drawRoundedOutline(sx, top + 2, searchW, 26, 2, 1, pal.trmWarn());
+        if (search.contains(mx, my))
+            ui.deferTooltip(noMatch ? zhEn("已展开的分支中未找到", "No match in expanded branches")
+                            : zhEn("查找已展开的物品或机器", "Find items or machines in expanded branches"),
+                    zhEn("Enter 定位下一个", "Enter for next match"), mx, my);
     }
 
     private static String machineName(RecipeTreeNode data) {

@@ -107,6 +107,7 @@ public final class RtsConfig {
     public static boolean uiIosFrostOnly = false;
     public static final int ISLAND_STANDARD = 6, ISLAND_COMPACT = 2;
     public static int uiIslandStyle = ISLAND_STANDARD;
+    public static int taskPanelX = -1, taskPanelY = -1;
     public static boolean uiIslandRotate = true;
     public static boolean uiIslandShowFps = true;
     public static boolean uiIslandShowPing = true;
@@ -194,6 +195,16 @@ public final class RtsConfig {
 
     public static int normalizeIslandStyle(int style) {
         return style == ISLAND_COMPACT ? ISLAND_COMPACT : ISLAND_STANDARD;
+    }
+
+    static void readTaskPosition(Configuration cfg) {
+        taskPanelX = cfg.getInt("taskPanelX", "ui", -1, -1, 10000, "Horizontal position (0-10000), -1 for automatic docking.");
+        taskPanelY = cfg.getInt("taskPanelY", "ui", -1, -1, 10000, "Vertical position (0-10000), -1 for automatic docking.");
+    }
+
+    static void writeTaskPosition(Configuration cfg) {
+        cfg.get("ui", "taskPanelX", -1).set(taskPanelX);
+        cfg.get("ui", "taskPanelY", -1).set(taskPanelY);
     }
 
     static int readIslandStyle(Configuration cfg) {
@@ -369,6 +380,7 @@ public final class RtsConfig {
             uiIosFrostOnly = cfg.getBoolean("uiIosFrostOnly", "ui", false,
                     "iOSMusic frost-only mode (disables 14px RGB dispersion rim).");
             uiIslandStyle = readIslandStyle(cfg);
+            readTaskPosition(cfg);
             uiIslandRotate = cfg.getBoolean("uiIslandRotate", "ui", true,
                     "Rotate status and queue while the task HUD is idle.");
             uiIslandShowFps = cfg.getBoolean("uiIslandShowFps", "ui", true,
@@ -472,6 +484,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiIosTransparency", 76).set(Math.max(15, Math.min(94, uiIosTransparency)));
             cfg.get("ui", "uiIosFrostOnly", false).set(uiIosFrostOnly);
             cfg.get("ui", "uiIslandStyle", ISLAND_STANDARD).set(normalizeIslandStyle(uiIslandStyle));
+            writeTaskPosition(cfg);
             cfg.get("ui", "uiIslandRotate", true).set(uiIslandRotate);
             cfg.get("ui", "uiIslandShowFps", true).set(uiIslandShowFps);
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);

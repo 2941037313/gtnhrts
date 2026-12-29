@@ -348,18 +348,19 @@ public final class ProductionPlanner {
         return "gt.recipe.chemicalreactor".equals(step.machineId) ? 0 : 1;
     }
 
+    // 注册顺序只用于回查原配方。保留首项，避免重复项占用搜索预算。
+    static List<RecipeStep> uniqueRecipes(List<RecipeStep> recipes) {
+        if (recipes == null || recipes.isEmpty()) return List.of();
+        if (recipes.size() == 1 && recipes.get(0) != null) return recipes;
+        Map<String, RecipeStep> choices = new LinkedHashMap<>();
+        for (var step : recipes) if (step != null) choices.putIfAbsent(step.successfulRouteSignature(), step);
+        return choices.size() == recipes.size() ? recipes : List.copyOf(choices.values());
+    }
+
     /** 手动查缺口时也允许选择尚未备料、尚未建造对应机器的路线。 */
     public static List<RecipeStep> diagnosticRecipeChoices(ItemKey item, IRecipeSource source) {
-        Map<String, RecipeStep> choices = new LinkedHashMap<>();
-        List<RecipeStep> recipes = source.enabledProductionRecipes(item);
-        if (recipes != null) {
-            for (RecipeStep step : recipes) {
-                if (step != null && matchesTargetOrToolFamily(step.primaryOutput, item)) {
-                    choices.putIfAbsent(PinnedRecipeSpec.encodeIndexedChoice(step), step);
-                }
-            }
-        }
-        List<RecipeStep> ordered = new ArrayList<>(choices.values());
+        List<RecipeStep> ordered = new ArrayList<>(uniqueRecipes(source.enabledProductionRecipes(item)));
+        ordered.removeIf(step -> !matchesTargetOrToolFamily(step.primaryOutput, item));
         QuestRecipeHints hints = QuestRecipeHints.current();
         Comparator<RecipeStep> order = Comparator.comparingInt(hints::score).reversed();
         if (isMoltenPolyethylene(item)) {
@@ -376,6 +377,19 @@ public final class ProductionPlanner {
         public StationChoices {
             recipes = List.copyOf(recipes);
             stations = Map.copyOf(stations);
+        }
+
+        public RecipeStep selected(RecipeStep current, String pin) {
+            RecipeStep match = null;
+            boolean ambiguous = false;
+            for (var step : recipes) {
+                if (pin != null && !PinnedRecipeSpec.matchesExactRecipe(step, pin)) continue;
+                if (step.sameIndexedRecipe(current)) return step;
+                if (pin == null) continue;
+                if (match != null) ambiguous = true;
+                match = step;
+            }
+            return ambiguous ? null : match;
         }
 
         public StationChoices(List<RecipeStep> recipes, int matchingCount) {

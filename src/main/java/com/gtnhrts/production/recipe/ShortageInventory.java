@@ -21,7 +21,7 @@ final class ShortageInventory {
     private final Map<BlockPos3, Map<ItemKey, Integer>> tanks = new LinkedHashMap<>();
     private final Map<BlockPos3, Map<ItemKey, Integer>> producedMelt = new LinkedHashMap<>();
     private final Map<ItemKey, Integer> remainingUses = new LinkedHashMap<>();
-    private final Set<ItemKey> tools = new LinkedHashSet<>();
+    private final Map<ItemKey, Integer> tools = new LinkedHashMap<>();
     private final Map<ItemKey, Integer> planned = new LinkedHashMap<>();
     private final Set<ItemKey> stockInputs = new LinkedHashSet<>();
     private double stockCost;
@@ -42,13 +42,18 @@ final class ShortageInventory {
         if (strictTanks) tanks.forEach((pos, contents) -> this.tanks.put(pos, new LinkedHashMap<>(contents)));
     }
 
-    /** 工具实物只预留一次。合成台和树场还要扣除每个工序实际占用的耐久。 */
+    /** 每件工具跨工序复用，同一工序的每个槽位各占一件。合成台和树场还要扣除每个工序实际占用的耐久。 */
     RecipeTreeNode takeTool(IngredientSpec spec, int uses) {
         return takeTool(spec, uses, false);
     }
 
     RecipeTreeNode takeTool(IngredientSpec spec, int uses, boolean partial) {
-        for (ItemKey tool : tools) {
+        return takeTool(spec, uses, partial, List.of());
+    }
+
+    RecipeTreeNode takeTool(IngredientSpec spec, int uses, boolean partial, List<ItemKey> occupied) {
+        for (ItemKey tool : tools.keySet()) {
+            if (java.util.Collections.frequency(occupied, tool) >= tools.get(tool)) continue;
             int left = remainingUses.getOrDefault(tool, -1);
             if (partial && spec.accepts(tool) && left > 0 && left < uses) {
                 remainingUses.put(tool, 0);
@@ -61,21 +66,22 @@ final class ShortageInventory {
                 ItemKey key = entry.getKey();
                 if (entry.getValue() <= 0 || !key.matches(pattern)) continue;
                 boolean produced = planned.getOrDefault(key, 0) > 0;
-                if (partial && !produced && !tools.contains(key) && key.remainingCraftUses > 0 && key.remainingCraftUses < uses) {
+                if (partial && !produced && !tools.containsKey(key) && key.remainingCraftUses > 0 && key.remainingCraftUses < uses) {
                     withdraw(key, 1, null, true, null);
-                    tools.add(key);
+                    tools.merge(key, 1, Integer::sum);
                     remainingUses.put(key, 0);
                     return RecipeTreeNode.wornTool(key, key.remainingCraftUses);
                 }
                 // 同一键下多件工具的耐久已在扫描时合计，不能按剩余件数重复领取。
-                if (!produced && (tools.contains(key) || !spendUses(key, uses))) continue;
+                if (!produced && !spendUses(key, uses)) continue;
                 int earlier = withdraw(key, 1, null, true, null);
                 if (produced) reserveProducedTool(key);
-                else tools.add(key);
+                else tools.merge(key, 1, Integer::sum);
                 return RecipeTreeNode.allocated(key, 1, earlier, true);
             }
         }
-        if (partial) for (ItemKey tool : tools) {
+        if (partial) for (ItemKey tool : tools.keySet()) {
+            if (java.util.Collections.frequency(occupied, tool) >= tools.get(tool)) continue;
             if (tool.remainingCraftUses > 0 && spec.accepts(tool)) return RecipeTreeNode.wornTool(tool, 0);
         }
         return null;
@@ -90,7 +96,7 @@ final class ShortageInventory {
     }
 
     void reserveProducedTool(ItemKey tool) {
-        tools.add(tool);
+        tools.merge(tool, 1, Integer::sum);
         // 补做的工具沿用正式规划器的规则，实际耐久留给合成时核对。
         remainingUses.put(tool, -1);
     }
@@ -112,7 +118,7 @@ final class ShortageInventory {
             amount -= FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
                     key.getFluidName(), mirrored, ancestors);
         }
-        if (!tools.contains(key) && RecipeSelection.isProtectedReusableMoldShapeOrTool(key)) amount--;
+        if (!tools.containsKey(key) && RecipeSelection.isProtectedReusableMoldShapeOrTool(key)) amount--;
         return Math.max(0, amount);
     }
 

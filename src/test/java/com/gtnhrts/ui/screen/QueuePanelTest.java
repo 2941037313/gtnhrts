@@ -24,7 +24,7 @@ class QueuePanelTest {
         assertEquals(1000000, OrderSheet.presetCount(water, 999999, 64000, true));
     }
 
-    @Test void panelFitsAboveFooterAndToolbarAlwaysReservesFiveActions() {
+    @Test void panelFitsAboveFooterAndTwoRowsKeepControlsSeparate() {
         for (int width : new int[]{300, 480, 850, 1280}) {
             var window = new CommanderBounds(0, 0, width, 320);
             var frame = CommanderFrame.fit(window, false);
@@ -33,10 +33,24 @@ class QueuePanelTest {
             assertTrue(panel.x() >= 0 && panel.y() >= 0);
             assertTrue(panel.bottom() < button.y());
             assertEquals(button.right(), panel.right());
-            var bar = RecipeWorkspace.toolbar(frame.body().top(33));
-            assertTrue(bar.x() > frame.body().x() + 34);
-            assertEquals(frame.body().right(), bar.right());
-            for (int i = 0; i < 5; i++) assertTrue(bar.cell(i, 5, 3).w() >= 22);
+            for (boolean find : new boolean[]{true, false}) {
+                var body = frame.body();
+                var bar = RecipeWorkspace.layout(body, true, find);
+                var boxes = java.util.List.of(bar.back(), bar.title(), bar.status(), bar.icons(), bar.start(),
+                        bar.more(), bar.amount(), bar.navigation(), bar.toggle(), bar.graph());
+                assertEquals(body.y() + 73, bar.graph().y());
+                assertTrue(bar.start().w() >= 62);
+                assertTrue(bar.icons().cell(0, 4, 2).w() >= 20);
+                assertTrue(bar.title().w() > 40 && bar.status().w() > 40);
+                if (find) assertTrue(bar.navigation().w() >= 220);
+                else assertTrue(bar.amount().w() >= 224);
+                for (var a : boxes) {
+                    if (a.w() == 0) continue;
+                    assertTrue(a.x() >= body.x() && a.right() <= body.right());
+                    for (var b : boxes) if (a != b && b.w() > 0)
+                        assertTrue(a.right() <= b.x() || b.right() <= a.x() || a.bottom() <= b.y() || b.bottom() <= a.y());
+                }
+            }
         }
         assertEquals(0, QueuePanel.reveal(0, 88, 88));
         assertEquals(132, QueuePanel.reveal(4, 0, 88));

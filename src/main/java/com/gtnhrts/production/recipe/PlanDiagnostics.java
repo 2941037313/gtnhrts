@@ -222,36 +222,28 @@ final class PlanDiagnostics {
     private static void collectLeafMissingRecursive(RecipeTreeNode node, Map<String, LeafMissingAcc> out) {
         if (node == null || !node.missing || node.item == null || (node.isLeaf() && node.hasUnverifiedBranch)) return;
         boolean nodeStationMissing = node.isStationMissing();
-        boolean anyMissingChild = false;
-        for (RecipeTreeNode ch : node.children) {
-            if (ch != null && ch.missing) {
-                anyMissingChild = true;
-                break;
-            }
-        }
-
         if (nodeStationMissing) {
             String stKey = "station:" + node.item.canonicalKey() + ":" + node.statusNote;
             if (!out.containsKey(stKey)) {
                 int shortfall = Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
                 out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, false, true));
             }
-            if (anyMissingChild) {
-                for (RecipeTreeNode ch : node.children) {
-                    collectLeafMissingRecursive(ch, out);
-                }
-            }
-            return;
         }
-
-        if (anyMissingChild) {
-            for (RecipeTreeNode ch : node.children) {
-                collectLeafMissingRecursive(ch, out);
+        boolean anyMissingChild = false;
+        Map<ItemKey, Integer> slots = new LinkedHashMap<>();
+        for (var child : node.children) {
+            if (child == null || !child.missing) continue;
+            anyMissingChild = true;
+            collectLeafMissingRecursive(child, out);
+            // 只有真实配方的同层工具格需要同时占用，汇总节点下面的各工序可以复用。
+            if (node.recipe != null && child.catalyst && child.isLeaf() && !child.hasUnverifiedBranch
+                    && child.item != null && !child.isStationMissing()) {
+                int count = slots.merge(child.item, 1, Integer::sum);
+                var gap = out.get("cat:" + child.item.canonicalKey());
+                if (gap != null) gap.missingCount = Math.max(gap.missingCount, count);
             }
-            return;
         }
-
-        if (node.recipe != null || node.isKitRoot()) return;
+        if (anyMissingChild || nodeStationMissing || node.recipe != null || node.isKitRoot()) return;
         int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
         String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
         LeafMissingAcc prev = out.get(key);

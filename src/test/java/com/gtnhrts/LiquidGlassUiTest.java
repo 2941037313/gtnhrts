@@ -258,17 +258,10 @@ public class LiquidGlassUiTest {
 
     @Test
     void pass3UiLayoutAndLightModeRegressionChecks() {
-        // 1. 灵动岛宽度在窄屏分辨率下安全限幅，并保持展开态媒体控制按钮左右对称
+        // 1. 灵动岛宽度在窄屏分辨率下安全限幅
         assertEquals(348.0, RtsDynamicIsland.Layout.clampIslandWidth(348.0, 1280.0), 0.01);
         assertEquals(296.0, RtsDynamicIsland.Layout.clampIslandWidth(520.0, 320.0), 0.01);
         assertEquals(150.0, RtsDynamicIsland.Layout.clampIslandWidth(120.0, 180.0), 0.01);
-        double prevCtrlX = -1.0;
-        for (int i = 0; i < 5; i++) {
-            double cx = RtsDynamicIsland.Layout.expandedCtrlX(100.0, 348.0, i);
-            assertTrue(cx > prevCtrlX + 50.0, "Expanded island controls must stay spaced without overlap");
-            prevCtrlX = cx;
-        }
-        assertEquals(100.0 + 174.0, RtsDynamicIsland.Layout.expandedCtrlX(100.0, 348.0, 2), 0.01);
 
         // 2. 任务浮窗在窄屏缩小可用区域，避开准星和底部快捷栏。
         var wide = IslandLayout.place(1920, 1080, 2, 426, 74, null, null, null);
