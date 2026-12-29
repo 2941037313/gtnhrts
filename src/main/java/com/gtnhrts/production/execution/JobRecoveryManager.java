@@ -346,13 +346,28 @@ public final class JobRecoveryManager {
                     fluidBalances, returns, sharedInventory, intermediates);
         }
 
+        RecoverySnapshot retryChancedOutput(ItemKey output) {
+            if (output == null || ProductionQueue.lookupPinnedValue(recipePins, output) != null
+                    || ProductionQueue.stockOnly(recipePins, output)) return this;
+            var confirmed = new LinkedHashMap<>(confirmedRecipes);
+            var committed = new LinkedHashMap<>(committedRecipes);
+            confirmed.remove(output.canonicalKey());
+            committed.remove(output.canonicalKey());
+            return forEntry(originalCount, recipePins, confirmed, committed);
+        }
+
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
             return forEntry(requested, pins, committedRecipes);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins, Map<String, String> committed) {
+            return forEntry(requested, pins, confirmedRecipes, committed);
+        }
+
+        private RecoverySnapshot forEntry(int requested, Map<String, String> pins,
+                                          Map<String, String> confirmed, Map<String, String> committed) {
             var resized = new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    pins, confirmedRecipes, committed, entryId, confirmedOutput, pendingDeliveries,
+                    pins, confirmed, committed, entryId, confirmedOutput, pendingDeliveries,
                     fluidBalances, returns, sharedInventory, intermediates);
             resized.lineWorld = lineWorld;
             resized.lineRuns = lineRuns;

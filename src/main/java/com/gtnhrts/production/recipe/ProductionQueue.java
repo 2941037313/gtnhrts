@@ -25,6 +25,30 @@ public final class ProductionQueue {
     /** 本单开工时直接取用的库存。只用于恢复，不能写回玩家的样板。 */
     public static final String ORDER_STOCK = "gtnhrts.order-stock";
 
+    /** 仅对本次补方放开“仅样板”，保留现货规则、手选和已有样板。 */
+    public Map<String, String> recipeSearchPins(QueueEntry row) {
+        var pins = new LinkedHashMap<>(getEffectivePinnedRecipes(row));
+        pins.remove(MANUAL_TREE_KEY);
+        return pins;
+    }
+
+    public static Map<String, String> missingChoices(ProductionPlan plan, Map<String, String> pins) {
+        var choices = new LinkedHashMap<String, String>();
+        if (plan.rootTree == null) return choices;
+        var pending = new java.util.ArrayDeque<RecipeTreeNode>();
+        pending.add(plan.rootTree);
+        while (!pending.isEmpty()) {
+            var node = pending.remove();
+            pending.addAll(node.children);
+            var item = node == plan.rootTree ? plan.target : node.item;
+            if (node.recipe == null || item == null || stockOnly(pins, item)
+                    || lookupPinnedValue(pins, item) != null) continue;
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(node.recipe.physical());
+            if (pin != null && !pin.isBlank()) choices.putIfAbsent(item.canonicalKey(), pin);
+        }
+        return choices;
+    }
+
     public static boolean stockOnly(Map<String, String> pins, ItemKey item) {
         if (pins == null || item == null) return false;
         return stockRule(pins, item.canonicalKey()) || item.meta != ItemKey.WILDCARD_META
@@ -144,7 +168,7 @@ public final class ProductionQueue {
         java.util.Set<String> automaticKeys() { return java.util.Set.copyOf(automatic); }
 
         // 保留原有的现货规则。只有玩家明确选方时才把对应自动选择升级为手选。
-        boolean applyRecommendations(long expectedVersion, Map<String, String> choices) {
+        public boolean applyRecommendations(long expectedVersion, Map<String, String> choices) {
             if (editVersion != expectedVersion || isToolUpgrade() || choices.isEmpty()) return false;
             for (String key : choices.keySet()) {
                 if (routePins.containsKey(key) && !automatic.contains(key)

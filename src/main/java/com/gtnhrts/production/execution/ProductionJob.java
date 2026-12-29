@@ -277,6 +277,8 @@ public final class ProductionJob {
     private Map<Integer, Map<String, Integer>> cachedStandingFluidCredits = Collections.emptyMap();
     private State state = State.RUNNING;
     private String failureReason = "";
+    private ItemKey chancedShortfallOutput;
+
     private TaskReport stopReport;
     private TaskReport powerWait;
     private ActiveMachineRun waitingForProtection;
@@ -1000,6 +1002,8 @@ public final class ProductionJob {
     boolean shouldReplanInputStall(int retries, Set<InputStall.Source> reviewed) {
         return state == State.FAILED && inputStall.shouldReplan(hasCompletedProductionStage(), retries, reviewed);
     }
+
+    ItemKey chancedShortfallOutput() { return chancedShortfallOutput; }
 
     public String getFailureReason() {
         return failureReason;
@@ -2334,38 +2338,20 @@ public final class ProductionJob {
         int missingOut = Math.max(1, run.stage.expectedOutputCount - run.collectedOutput);
         int extraBatches = ProductionPlan.computeChancedRetryBatches(
                 missingOut, run.stage.recipe.primaryOutputCount, run.stage.recipe.outputChance);
-        if (run.chancedLocalRetries < 8) {
-            Map<ItemKey, Integer> extraInputs = ProductionPlan.scaleStageInputsForBatches(run.stage, extraBatches);
-            if (!extraInputs.isEmpty()) {
-                Map<ItemKey, Integer> avail = reservations.availableStock(mc);
-                if (StageSupplies.deficits(avail, extraInputs, List.of(), 0).isEmpty()) {
-                    run.recordRetryBatches(extraBatches);
-                    if (run.parallel != null) run.parallel.retry(extraInputs);
-                    for (Map.Entry<ItemKey, Integer> req : extraInputs.entrySet()) {
-                        if (req.getKey().isFluid()) {
-                            run.remainingFluidsToLoad.merge(req.getKey(), req.getValue(), Integer::sum);
-                        } else {
-                            run.remainingItemsToLoad.merge(req.getKey(), req.getValue(), Integer::sum);
-                        }
-                    }
-                    run.chancedShortfall = false;
-                    run.emptyCollectVisits = 0;
-                    run.sawActive = false;
-                    run.everSawActivity = false;
-                    run.chancedLocalRetries++;
-                    GtnhRtsMod.LOG.info("[ParallelJob] Chanced local retry #{}: queuing {} extra batches for {} ({}/{})",
-                            run.chancedLocalRetries, extraBatches, run.stage.recipe.primaryOutput.displayName,
-                            run.collectedOutput, run.stage.expectedOutputCount);
-                    TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
-                            "[GTNH-RTS] 概率产出未凑齐 (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
-                                    + run.stage.recipe.primaryOutput.displayName + ")，自动原地补投 "
-                                    + extraBatches + " 批重试 (#" + run.chancedLocalRetries + ")",
-                            "[GTNH-RTS] Chanced output fell short (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
-                                    + run.stage.recipe.primaryOutput.displayName + "); auto-reloading "
-                                    + extraBatches + " extra batch(es) (#" + run.chancedLocalRetries + ")"));
-                    return;
-                }
-            }
+        int affordableBatches = run.chancedLocalRetries < 8
+                ? queueChancedRetry(run, extraBatches, reservations.availableStock(mc)) : 0;
+        if (affordableBatches > 0) {
+            GtnhRtsMod.LOG.info("[ParallelJob] Chanced local retry #{}: queuing {} extra batches for {} ({}/{})",
+                    run.chancedLocalRetries, affordableBatches, run.stage.recipe.primaryOutput.displayName,
+                    run.collectedOutput, run.stage.expectedOutputCount);
+            TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
+                    "[GTNH-RTS] 概率产出未凑齐 (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
+                            + run.stage.recipe.primaryOutput.displayName + ")，自动原地补投 "
+                            + affordableBatches + " 批重试 (#" + run.chancedLocalRetries + ")",
+                    "[GTNH-RTS] Chanced output fell short (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
+                            + run.stage.recipe.primaryOutput.displayName + "); auto-reloading "
+                            + affordableBatches + " extra batch(es) (#" + run.chancedLocalRetries + ")"));
+            return;
         }
         // 第 2 层：需补做上游中间产物（或本地重试次数已达上限）-> 待并行兄弟工序全部完成后触发完整差额重规划，
         // 从而确保并行分支已产出的物品完好保留在背包中。
@@ -2377,7 +2363,37 @@ public final class ProductionJob {
         }
     }
 
+    static int queueChancedRetry(ActiveMachineRun run, int wanted, Map<ItemKey, Integer> available) {
+        // 沿用投料的向上取整和匹配扣减规则，避免多个替代项重复占用同一份库存。
+        int low = 0, high = wanted;
+        while (low < high) {
+            int trial = low == 0 && high == wanted ? wanted : low + (high - low + 1) / 2;
+            var needs = ProductionPlan.scaleStageInputsForBatches(run.stage, trial);
+            if (needs.isEmpty()) return 0;
+            if (StageSupplies.deficits(available, needs, List.of(), 0).isEmpty()) low = trial;
+            else high = trial - 1;
+        }
+        if (low == 0) return 0;
+        var extraInputs = ProductionPlan.scaleStageInputsForBatches(run.stage, low);
+        run.recordRetryBatches(low);
+        if (run.parallel != null) run.parallel.retry(extraInputs);
+        for (Map.Entry<ItemKey, Integer> req : extraInputs.entrySet()) {
+            if (req.getKey().isFluid()) {
+                run.remainingFluidsToLoad.merge(req.getKey(), req.getValue(), Integer::sum);
+            } else {
+                run.remainingItemsToLoad.merge(req.getKey(), req.getValue(), Integer::sum);
+            }
+        }
+        run.chancedShortfall = false;
+        run.emptyCollectVisits = 0;
+        run.sawActive = false;
+        run.everSawActivity = false;
+        run.chancedLocalRetries++;
+        return low;
+    }
+
     private void triggerChancedDeficitReplan(ActiveMachineRun run) {
+        chancedShortfallOutput = run.stage.recipe.primaryOutput;
         failureReason = "CHANCED_SHORTFALL[" + run.stage.recipe.primaryOutput.displayName
                 + " " + run.collectedOutput + "/" + run.stage.expectedOutputCount + "]";
         GtnhRtsMod.LOG.info("[ParallelJob] Requesting deficit replan due to chanced RNG shortfall: {}", failureReason);

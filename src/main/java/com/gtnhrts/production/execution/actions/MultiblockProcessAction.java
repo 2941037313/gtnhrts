@@ -1542,7 +1542,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (!run.expectedSolidByproducts().isEmpty()) {
                     long beforeExtra = run.receivedByproducts.values().stream().mapToLong(Integer::longValue).sum();
                     Status extra = adjacentOutput.handleByproducts(mc, run, activeHatchPos, open, slots,
-                            slots.machineOutputSlots, clicker, false, true);
+                            slots.machineOutputSlots, clicker, false, true, !sharedPort(Port.OUTPUT_BUS));
                     if (run.receivedByproducts.values().stream().mapToLong(Integer::longValue).sum() > beforeExtra) {
                         collectedSolidByproduct = true;
                         run.emptyCollectVisits = ticksSinceProgress = 0;
@@ -1579,10 +1579,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         int limit = run.remainingBusOutput(activeHatchPos);
                         int take = OutputPickup.amount(outSlot, dst, limit);
                         if (take == 0) continue; // Try another slot or bus before waiting for this pile to change.
-                        beginBusTransfer(mc, slots, stage.recipe.primaryOutput, outSlot,
-                                take == outSt.stackSize ? null : dst, take, false);
-                        OutputPickup.enqueue(clicker, open, outSlot, dst, take, true);
-                        pendingBus.receipt().dispatch(mc, open, clicker);
+                        beginBusPickup(mc, slots, outSlot, dst, take);
                         return Status.RUNNING;
                     }
                 }
@@ -2055,7 +2052,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private boolean sharedPort(Port kind) {
-        if (kind == Port.OUTPUT_HATCH && run.sharedOutputPorts.contains(activeHatchPos)) return true;
+        if ((kind == Port.OUTPUT_HATCH || kind == Port.OUTPUT_BUS) && run.sharedOutputPorts.contains(activeHatchPos)
+                || kind == Port.OUTPUT_BUS && run.sharedFurnaceBuses.containsKey(activeHatchPos)) return true;
         WorldStation owner = portOwner(activeHatchPos);
         if (owner == null || StorageAccessConfig.get().otherBindingCount(owner.pos, activeHatchPos) > 0) return true;
         if (run.parallel == null) return false;
@@ -2165,6 +2163,18 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         }
     }
 
+    private void beginBusPickup(Minecraft mc, ContainerSlotAdapter slots, Slot source, Slot destination, int take) {
+        boolean whole = take == source.getStack().stackSize;
+        beginBusTransfer(mc, slots, stage.recipe.primaryOutput, source, whole ? null : destination, take, false);
+        Container open = window.container();
+        if (whole && !sharedPort(Port.OUTPUT_BUS)) {
+            pendingBus.receipt().output = OutputPickup.shiftPrivate(clicker, open, source);
+        } else {
+            OutputPickup.enqueue(clicker, open, source, destination, take, true);
+        }
+        pendingBus.receipt().dispatch(mc, open, clicker);
+    }
+
     private void beginBusTransfer(Minecraft mc, ContainerSlotAdapter slots, ItemKey key, Slot src,
                                   Slot dst, int requested, boolean loading) {
         if (window.port() != (loading ? Port.INPUT_BUS : Port.OUTPUT_BUS)
@@ -2218,7 +2228,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private Status confirmBusTransfer(Minecraft mc, ContainerSlotAdapter slots) {
         var move = pendingBus;
-        if (++busSettleTicks < 4 && !move.receipt().witnessedTransfer(move.requested())) return Status.RUNNING;
+        if (++busSettleTicks < 4 && move.receipt().output == null
+                && !move.receipt().witnessedTransfer(move.requested())) return Status.RUNNING;
         int playerNow = inventoryStack(mc, move.sample());
         int busNow = countStack(move.loading() ? slots.machineInputSlots : slots.machineOutputSlots, move.sample());
         int direction = move.loading() ? 1 : -1;
@@ -2230,13 +2241,14 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         // A private bus can finish a short recipe before the controller's active flag arrives.
         // A shared bus still needs its owner's activity and the original port checks.
         boolean shared = sharedPort(move.loading() ? Port.INPUT_BUS : Port.OUTPUT_BUS);
+        boolean privatePickup = false;
         if (!move.loading()) {
             int confirmed = receipt.received(mc.thePlayer.inventory, window.container().getSlot(receipt.machineSlot));
             if (confirmed > 0 && confirmed < transferred) transferred = confirmed;
+            privatePickup = !shared && transferred > 0 && (receipt.output != null
+                    ? confirmed == transferred : receipt.witnessedTransfer(transferred));
         }
         boolean witnessed = receipt.witnessedTransfer(transferred) && (ownerWasActive || !shared);
-        boolean privatePickup = !move.loading() && !shared && witnessed
-                && transferred > 0 && transferred <= move.requested();
         if (playerNow != countStack(slots.playerSlots, move.sample())
                 || !(privatePickup || MultiblockTransfers.matched(move.requested(), transferred, atBus, witnessed, perBatch))) {
             if (busSettleTicks < MultiblockTransfers.WAIT_TICKS) return Status.RUNNING;
@@ -2264,7 +2276,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             if (run.parallel != null) run.parallel.accepted(activeHatchPos, move.key(), transferred);
             loadedAnythingThisVisit = true;
         } else {
-            if (!run.canCollectWholeStack(activeHatchPos, transferred)) throw hold("实收超过本批剩余产量");
+            if ((move.receipt().output == null || sharedPort(Port.OUTPUT_BUS))
+                    && !run.canCollectWholeStack(activeHatchPos, transferred)) throw hold("实收超过本批剩余产量");
             recordOutput(transferred);
         }
         pendingBus = null;

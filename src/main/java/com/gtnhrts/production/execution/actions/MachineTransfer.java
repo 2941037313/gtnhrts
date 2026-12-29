@@ -313,8 +313,10 @@ final class MachineTransfer {
         int received(InventoryPlayer inventory, Slot slot) {
             int sign = kind.loading ? 1 : -1;
             int player = -sign * gain(inventory);
-            if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
-                return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
+            if (kind == Kind.OUTPUT && output != null) {
+                if (awaitingAck || output.received() > 0 && player != output.received()) return 0;
+                // S32 只确认点击。机器已经补货时，来源格的减少量不能代表实收。
+                return player >= machineBefore || slot.getHasStack() ? outputGain(inventory, slot, player) : 0;
             }
             if ((kind == Kind.STORE_INPUT || kind == Kind.RETURN_INPUT)
                     && (!witnessedTransfer(player) || slot.slotNumber != machineSlot || slot.getSlotIndex() != index
@@ -328,13 +330,15 @@ final class MachineTransfer {
         }
 
         int receivedOnReopen(InventoryPlayer inventory, Slot slot) {
-            // 旧窗口的回执不会再到。只对已见整组 Shift 的主产物，重新按空来源和背包净增量核账。
-            if (kind == Kind.OUTPUT && output != null && attempted && consistent && witnessed == machineBefore
-                    && inventory.getItemStack() == null && !slot.getHasStack()) {
-                int gain = gain(inventory);
-                if (output.matchesPickup(sample, gain)) return gain;
-            }
+            // 旧窗口的回执不会再到，重开后仍可核销已入包的部分产物。
+            if (kind == Kind.OUTPUT && output != null) return outputGain(inventory, slot, gain(inventory));
             return received(inventory, slot);
+        }
+
+        private int outputGain(InventoryPlayer inventory, Slot slot, int gain) {
+            return attempted && consistent && inventory.getItemStack() == null
+                    && (!slot.getHasStack() || ClickPrediction.sameKind(sample, slot.getStack()))
+                    && gain > 0 && gain <= Math.min(sample.getMaxStackSize(), slot.getSlotStackLimit()) ? gain : 0;
         }
 
         boolean confirmedNoOp(Minecraft mc, Slot slot) {

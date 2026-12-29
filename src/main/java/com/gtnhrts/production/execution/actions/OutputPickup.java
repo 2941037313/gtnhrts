@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
@@ -7,6 +8,13 @@ import net.minecraft.inventory.Slot;
 /** Bounded output collection. An output-only slot cannot accept split leftovers. */
 final class OutputPickup {
     private OutputPickup() {}
+
+    static ClickPrediction.MachineOutput shiftPrivate(GuiClickDriver clicks, Container window, Slot source) {
+        int limit = Math.min(source.getStack().getMaxStackSize(), source.getSlotStackLimit());
+        var output = new ClickPrediction.MachineOutput(limit);
+        clicks.enqueueOutputPickup(window, source.slotNumber, output);
+        return output;
+    }
 
     static int amount(Slot source, Slot destination, int quota) {
         var stack = source.getStack();

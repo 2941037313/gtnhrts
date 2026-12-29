@@ -1,5 +1,16 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import java.util.List;
+import java.util.Map;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Kind;
 import com.gtnhrts.production.execution.actions.MachineTransfer.Solid;
 import com.gtnhrts.interaction.click.ClickPrediction;
@@ -81,6 +92,104 @@ class MachineResyncTest {
         return result;
     }
 
+    private final BlockPos3 bus = new BlockPos3(1, 64, 0);
+
+    private ActiveMachineRun outputRun(ItemKey primary, ItemKey byproduct) {
+        String id = "gt.recipe.centrifuge";
+        var pos = new BlockPos3(0, 64, 0);
+        var station = byproduct == null
+                ? WorldStation.gtMultiblock(pos, id, "Centrifuge", 1, 1, 0, false,
+                        List.of(), List.of(), List.of(bus), List.of(), List.of())
+                : WorldStation.gtMachine(pos, id, "Centrifuge", 1, 1, -1);
+        var recipe = new RecipeStep("spin", RecipeStep.Kind.GT_MACHINE, id, 1, -1, 20,
+                List.of(), List.of(), false, primary, 1,
+                byproduct == null ? List.of() : List.of(new RecipeStep.ItemAmount(byproduct, 1)));
+        return new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 2, 2,
+                Map.of(), List.of()), 0);
+    }
+
+    private void refillDuringShift() {
+        bag.setInventorySlotContents(9, new ItemStack(item, 7));
+        slot.putStack(new ItemStack(item, 2));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"gold", "sodium", "quicklime"})
+    void singleMachineByproductGetsLiveShiftReceipt(String dust) throws Exception {
+        var key = ItemKey.of("test:dust_" + dust);
+        var main = dust.equals("quicklime") ? ItemKey.fluid("water") : ItemKey.of("test:main");
+        var action = new MachineProcessAction(outputRun(main, key), MachineProcessAction.Mode.FULL, false, Map.of());
+        var take = MachineProcessAction.class.getDeclaredMethod("beginTake", Minecraft.class,
+                net.minecraft.inventory.Container.class, Slot.class, Kind.class, ItemKey.class);
+        take.setAccessible(true);
+        bag.setInventorySlotContents(9, new ItemStack(item, 4));
+        slot.putStack(new ItemStack(item, 2));
+        try (var safety = mockStatic(HotItemSafetyHelper.class)) {
+            take.invoke(action, mc, window, slot, Kind.OUTPUT, key);
+        }
+        refillDuringShift();
+        assertEquals(RESYNCED, resync());
+        var field = MachineProcessAction.class.getDeclaredField("solid");
+        field.setAccessible(true);
+        var receipt = (Solid) field.get(action);
+        receipt.accepted();
+        assertEquals(3, receipt.received(bag, slot));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void onlyPrivateBusCreditsConcurrentExtraBeyondOriginalQuota(boolean shared) throws Exception {
+        var run = outputRun(ItemKey.of("test:main"), null);
+        if (shared) run.sharedOutputPorts.add(bus);
+        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.FULL);
+        var port = mock(MultiblockWindow.class);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.OUTPUT_BUS);
+        when(port.container()).thenReturn(window);
+        var type = MultiblockProcessAction.class;
+        for (var entry : Map.of("window", port, "activeHatchPos", bus).entrySet()) {
+            var field = type.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(action, entry.getValue());
+        }
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        slots.machineOutputSlots.clear();
+        slots.machineOutputSlots.add(slot);
+        bag.setInventorySlotContents(9, new ItemStack(item, 4));
+        slot.putStack(new ItemStack(item, 2));
+        try (var access = mockStatic(StorageAccessConfig.class)) {
+            access.when(StorageAccessConfig::get).thenReturn(mock(StorageAccessConfig.class));
+            var take = type.getDeclaredMethod("beginBusPickup", Minecraft.class, ContainerSlotAdapter.class,
+                    Slot.class, Slot.class, int.class);
+            take.setAccessible(true);
+            take.invoke(action, mc, slots, slot, window.getSlot(9), 2);
+            refillDuringShift();
+            assertEquals(shared ? REJECTED : RESYNCED, resync());
+            if (!shared) {
+                var advance = type.getDeclaredMethod("advanceBusClicks", Minecraft.class,
+                        net.minecraft.inventory.Container.class, ContainerSlotAdapter.class);
+                advance.setAccessible(true);
+                advance.invoke(action, mc, window, slots);
+                var confirm = type.getDeclaredMethod("confirmBusTransfer", Minecraft.class, ContainerSlotAdapter.class);
+                confirm.setAccessible(true);
+                confirm.invoke(action, mc, slots);
+            }
+            assertEquals(shared ? 0 : 3, run.collectedOutput);
+        }
+    }
+
+    @Test void privateBusByproductUsesTheResyncedCountInsteadOfThePredictedDebit() {
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        bag.setInventorySlotContents(9, new ItemStack(item, 4));
+        slot.putStack(new ItemStack(item, 2));
+        var pickup = new AdjacentOutput.Pickup(window, bus, ItemKey.of("test:byproduct"),
+                slot, List.of(slot), slots.playerSlots, 2);
+        pickup.output = OutputPickup.shiftPrivate(clicks, window, slot);
+        pickup.balance.dispatch(mc, clicks, false);
+        refillDuringShift();
+        assertEquals(RESYNCED, resync());
+        assertEquals(3, pickup.received(window, bus, List.of(slot), slots.playerSlots));
+        window.windowId++;
+        assertEquals(-1, pickup.received(window, bus, List.of(slot), slots.playerSlots));
+    }
+
     private Solid shiftFrames() {
         bag.setInventorySlotContents(9, new ItemStack(item, 4));
         slot.putStack(new ItemStack(item, 2));
@@ -106,17 +215,41 @@ class MachineResyncTest {
         assertNull(bag.getItemStack());
     }
 
-    @ParameterizedTest @ValueSource(strings = {"limit", "tag", "item", "slot", "cursor", "short"})
+    @ParameterizedTest @ValueSource(ints = {1, 32, 64})
+    void fullStackCanRefillEvenWhenInventoryOnlyAcceptsPart(int space) {
+        slot.putStack(new ItemStack(item, 64));
+        for (int i = 0; i < 36; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
+        bag.setInventorySlotContents(9, space == 64 ? null : new ItemStack(item, 64 - space));
+        var take = new Solid(bag, Kind.OUTPUT, slot, slot.getStack(), null, 64, 0);
+        take.output = OutputPickup.shiftPrivate(clicks, window, slot);
+        take.dispatch(mc, window, clicks);
+        slot.putStack(new ItemStack(item, Math.min(64, 64 - space + 2)));
+        assertEquals(RESYNCED, resync());
+        take.accepted();
+        assertEquals(space, take.received(bag, slot));
+    }
+
+    @Test void reopenedOutputCreditsInventoryEvenWhenTheSameSlotHasRefilled() {
+        var take = shiftFrames();
+        slot.putStack(new ItemStack(item, 6));
+        assertEquals(3, take.receivedOnReopen(bag, slot));
+        bag.setItemStack(new ItemStack(item));
+        assertEquals(0, take.receivedOnReopen(bag, slot));
+        bag.setItemStack(null);
+        tag(slot.getStack());
+        assertEquals(0, take.receivedOnReopen(bag, slot));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"limit", "tag", "item", "slot", "cursor"})
     void cannotCreditAnUnexplainedRefill(String change) {
         var take = shiftFrames();
         slot.putStack(new ItemStack(item, 4));
         switch (change) {
-            case "limit" -> slot.getStack().stackSize++;
+            case "limit" -> bag.mainInventory[9].stackSize = 12;
             case "tag" -> tag(slot.getStack());
             case "item" -> slot.putStack(new ItemStack(new Item()));
             case "slot" -> window.inventorySlots.set(0, new Slot(machine, 0, 0, 0));
             case "cursor" -> bag.setItemStack(new ItemStack(item));
-            case "short" -> bag.mainInventory[9].stackSize = 5;
         }
         assertEquals(REJECTED, resync());
         assertEquals(0, take.output.received());

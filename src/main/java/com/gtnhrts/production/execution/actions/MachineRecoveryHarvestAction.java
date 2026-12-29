@@ -185,18 +185,32 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 && recoveryTile == mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
     }
 
-    /**
-     * 纯 Java 丢窗后收货核验：仅当服务端已确认本次全部点击、玩家光标为空、且背包精确增量等于点击前整组数量时，
-     * 才能无歧义证明整组物品已安全到达背包，允许清掉 Hold 并自动重开机器续收后续槽位。
-     */
-    static int reconcileAcceptedPickupAfterWindowLoss(int sourceBefore,
+    /** 已确认的整组 Shift 可以带回发包期间新增的同种产物。 */
+    static int reconcileAcceptedPickupAfterWindowLoss(int sourceBefore, int limit,
                                                       int inventoryBefore,
                                                       int inventoryNow,
                                                       boolean allAccepted,
                                                       boolean cursorEmpty) {
         if (!allAccepted || !cursorEmpty || sourceBefore <= 0) return 0;
         int gained = inventoryNow - inventoryBefore;
-        return gained == sourceBefore ? gained : 0;
+        return gained >= sourceBefore && gained <= limit ? gained : 0;
+    }
+
+    private void creditPickup(int moved) {
+        itemsExtracted += moved;
+        if (pickingTarget) receivedTarget += moved;
+        if (pickingOutput) {
+            var item = ItemKeyAdapter.fromStack(pickupStack);
+            if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
+            pickingOutput = false;
+        }
+        waitWorkingTicks = 0;
+        pickingTarget = false;
+    }
+
+    private int pickupLimit() {
+        return pickingOutput && !sharedWithOtherOrder
+                ? Math.min(pickupStack.getMaxStackSize(), pickupSource.getSlotStackLimit()) : pickupStack.stackSize;
     }
 
     /** 在服务端已确认点击但随后发生窗口关闭时，通过背包精确增量核验已取物品并静默重开当前机器继续回收。 */
@@ -210,11 +224,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         if (!cursorEmpty) return false;
         if (pickupSource != null && pickupStack != null) {
             int gained = reconcileAcceptedPickupAfterWindowLoss(
-                    pickupStack.stackSize, pickupBefore, countExact(mc), true, true);
+                    pickupStack.stackSize, pickupLimit(), pickupBefore, countExact(mc), true, true);
             if (gained <= 0) return false;
-            itemsExtracted += gained;
-            if (pickingTarget) receivedTarget += gained;
-            pickingTarget = false;
+            creditPickup(gained);
             com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED_AFTER_CLOSE " + currentPos + " slot="
                     + pickupSource.slotNumber + " gained=" + gained);
             pickupSource = null;
@@ -499,22 +511,18 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 if (!failureReason.isEmpty()) return Status.FAILED;
                 if (pickupSource != null) {
                     ItemStack remaining = pickupSource.getStack();
-                    int moved = remaining == null || sameItem(remaining)
-                            ? received(pickupStack.stackSize, remaining == null ? 0 : remaining.stackSize,
-                                    pickupBefore, countExact(mc)) : 0;
+                    int moved = 0;
+                    if (remaining == null || sameItem(remaining)) {
+                        int now = countExact(mc);
+                        moved = received(pickupStack.stackSize, remaining == null ? 0 : remaining.stackSize, pickupBefore, now);
+                        if (pickingOutput && !sharedWithOtherOrder && now > pickupBefore && now - pickupBefore <= pickupLimit())
+                            moved = now - pickupBefore;
+                    }
                     if (moved == 0) {
                         if (++pickupWait < 40) return Status.RUNNING;
                         return blocked("收货槽与背包增量不符，请核对", "Unconfirmed recovery transfer", currentPos);
                     }
-                    itemsExtracted += moved;
-                    if (pickingTarget) receivedTarget += moved;
-                    if (pickingOutput) {
-                        var item = ItemKeyAdapter.fromStack(pickupStack);
-                        if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
-                        pickingOutput = false;
-                    }
-                    waitWorkingTicks = 0;
-                    pickingTarget = false;
+                    creditPickup(moved);
                     com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED " + currentPos + " slot="
                             + pickupSource.slotNumber + " gained=" + moved);
                     pickupSource = null;
@@ -727,7 +735,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             pickupStack = source.getStack().copy();
             pickupBefore = countExact(mc);
             pickupWait = 0;
-            clicker.enqueueShiftClick(open, source.slotNumber);
+            if (pickingOutput && !sharedWithOtherOrder) OutputPickup.shiftPrivate(clicker, open, source);
+            else clicker.enqueueShiftClick(open, source.slotNumber);
             return true;
         }
         if (!harvestOutputsOnlyIfWorking) return false;

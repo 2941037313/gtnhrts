@@ -63,6 +63,27 @@ class RecipeCostGraphTest {
         assertEquals(5, graph.minCost(PRODUCT), 1e-9);
     }
 
+    @Test void onePassGapFillUsesTheLiveStockQuoteForAllChancedBatches() {
+        var small = ItemKey.of("test:small");
+        var full = ItemKey.of("test:full");
+        for (var dust : List.of(small, full)) {
+            recipes.add(new RecipeStep(dust.registryId, RecipeStep.Kind.GT_MACHINE, MAP, 1, -1, 0, false,
+                    false, 200, 20, List.of(consumed(dust, 1)), List.of(), false, PRODUCT, 1, List.of()));
+        }
+        graph = RecipeCostGraph.build(recipes, stations);
+        var queue = new ProductionQueue();
+        queue.setRequirePatterns(true);
+        var row = new ProductionQueue.QueueEntry(PRODUCT, null, 1);
+        var stock = Map.of(small, 6, full, 200);
+        var pins = queue.recipeSearchPins(row);
+        var choices = ProductionQueue.missingChoices(plan(PRODUCT, stock, pins), pins);
+        assertTrue(row.applyRecommendations(row.editVersion(), choices));
+        var replay = plan(PRODUCT, stock, queue.getEffectivePinnedRecipes(row));
+        assertTrue(replay.success, replay::availabilitySummary);
+        assertEquals(Map.of(full, 79), replay.stages.get(0).consumedInputs);
+        assertTrue(queue.patterns().isEmpty());
+    }
+
     @Test void choicesShareOneSlotAndLaterBulkOutputImprovesAnAlreadyPricedVertex() {
         var bulk = ItemKey.of("test:bulk");
         var part = ItemKey.of("test:part");

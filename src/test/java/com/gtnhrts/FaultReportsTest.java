@@ -23,6 +23,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FaultReportsTest {
+    @Test void usesCustomReportDomain() {
+        assertEquals("https://reports.ninchan.asia/v1/reports", FaultReports.ENDPOINT);
+    }
+
     private static BlackBox.Fault tube(String reason) {
         return new BlackBox.Fault("合成执行", "dim=0 player=(48,62,19) container=Solidifier window=12",
                 "order=玻璃管 x4 completed=0/1 action=MachineProcessAction stage=1", reason,

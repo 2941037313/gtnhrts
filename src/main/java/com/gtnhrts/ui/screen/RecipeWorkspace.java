@@ -7,7 +7,6 @@ import com.gtnhrts.compat.nei.NeiPlanExport;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
-import com.gtnhrts.production.recipe.RecipeOptimizer;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
@@ -31,17 +30,15 @@ final class RecipeWorkspace {
         return checking || result < 0 ? Math.max(0, previous) : result;
     }
 
-    private final RecipeOptimizer optimizer = new RecipeOptimizer();
     private record Search(QueueEntry row, long version, ProductionPlan plan, long patterns,
-                          PatternTreeDraft.Environment environment, boolean optimize) {}
+                          PatternTreeDraft.Environment environment,
+                          java.util.concurrent.CompletableFuture<ProductionPlan> result) {}
     private Search search;
-    private RecipeOptimizer.Result proposal;
 
     void cancelSearch() {
         if (search == null) return;
-        optimizer.cancel();
+        search.result.cancel(false);
         search = null;
-        proposal = null;
         host.refreshView();
     }
 
@@ -53,14 +50,13 @@ final class RecipeWorkspace {
                 || ProductionQueue.get().getLastDiagnosticEntry() == v.order));
     }
 
-    private void startSearch(View view, boolean optimize) {
+    private void startSearch(View view) {
         if (!view.equals(current) || !editable(view) || batch != null || search != null) {
             host.showToast(zhEn("请等待重算完成", "Wait for the updated plan"));
             return;
         }
         search = new Search(view.order, view.order.editVersion(), view.plan, ProductionQueue.get().manualPinsRevision(),
-                PatternTreeDraft.Environment.current(), optimize);
-        CraftingUiApi.get().startRecipeSearch(optimizer, view.order, view.plan, optimize);
+                PatternTreeDraft.Environment.current(), CraftingUiApi.get().findRecipes(view.order, view.plan));
         host.refreshView();
     }
 
@@ -77,61 +73,31 @@ final class RecipeWorkspace {
             cancelSearch();
             return;
         }
-        if (proposal != null || optimizer.running()) return;
-        proposal = optimizer.result();
-        if (proposal == null) {
-            host.showToast(optimizer.failed() ? zhEn("配方复算失败，请重试", "Recipe check failed. Try again.")
-                    : optimizer.expired() ? zhEn("已到时间上限，未更改做法", "Time limit reached. Recipes unchanged.")
-                    : search.optimize ? zhEn("当前已是较优方案", "No better plan found")
-                    : zhEn("没有可补齐的做法", "No additional recipes found"));
-            cancelSearch();
-        } else if (search.optimize) host.refreshView();
-        else apply(proposal);
-    }
-
-    private void apply(RecipeOptimizer.Result result) {
-        if (result != proposal || !validSearch() || !optimizer.apply(current.order, result)) {
-            host.showToast(zhEn("方案已过期，请重新计算", "Plan expired. Recalculate first."));
+        if (!search.result.isDone()) return;
+        if (search.result.isCompletedExceptionally()) {
+            host.showToast(zhEn("配方复算失败，请重试", "Recipe check failed. Try again."));
         } else {
-            boolean optimize = search.optimize;
-            host.refreshRoute(current.order, false);
-            host.showToast(optimize ? zhEn("已应用更优方案", "Better plan applied")
-                    : zhEn("已补齐 " + result.choices().size() + " 个做法", "Added " + result.choices().size() + " recipes"));
+            var pins = ProductionQueue.get().recipeSearchPins(search.row);
+            var choices = ProductionQueue.missingChoices(search.result.join(), pins);
+            if (search.row.applyRecommendations(search.version, choices)) {
+                host.refreshRoute(current.order, false);
+                host.showToast(zhEn("已补齐 " + choices.size() + " 个做法", "Added " + choices.size() + " recipes"));
+            } else {
+                host.showToast(zhEn("没有可补齐的做法", "No additional recipes found"));
+            }
         }
         cancelSearch();
     }
 
     private void searchBar(CommanderWidgets k, CommanderBounds bar, View v) {
-        var result = proposal;
-        if (search == null) {
-            boolean missing = v.plan.hasMissingPattern() || !v.order.isKit() && v.plan.rootTree.recipe == null;
-            k.button(bar.cell(0, 2, 4), zhEn("自动找配方", "Find recipes"), null,
-                    missing ? Style.PRIMARY : Style.OUTLINE,
-                    zhEn("只补齐本单，不保存样板", "Fill gaps in this order without saving patterns"),
-                    () -> startSearch(v, false));
-            k.button(bar.cell(1, 2, 4), zhEn("继续寻优", "Optimize"), null, Style.OUTLINE,
-                    v.plan.success ? zhEn("最多比较 48 个方案，4 秒内结束", "Compare up to 48 alternatives in 4 seconds")
-                            : zhEn("请先补齐材料和机器", "Resolve missing materials and machines first"),
-                    v.plan.success ? () -> startSearch(v, true) : null);
-        } else if (result == null) {
-            boolean optimize = search.optimize;
-            k.paint(bar.before(102), (w,h,over) -> strong(optimize
-                    ? zhEn("寻优中 · 已比较 " + optimizer.compared() + " 个方案", "Optimizing · " + optimizer.compared() + " compared")
-                    : zhEn("正在查找配方…", "Finding recipes…"), 2, 0, w - 4, h, 12, k.colors.ink));
-            k.button(bar.right(98), optimize ? zhEn("停止寻优", "Stop") : zhEn("取消", "Cancel"), Style.OUTLINE, this::cancelSearch);
-        } else {
-            var a = result.before();
-            var b = result.after();
-            String change = zhEn("找到更优方案 · ", "Better plan · ") + OrderTiming.duration(a.ticks()) + " → "
-                    + OrderTiming.duration(b.ticks()) + zhEn(" · 工序 ", " · Steps ") + a.steps() + " → " + b.steps()
-                    + zhEn(" · 耗材 ", " · Materials ") + a.materials() + " → " + b.materials();
-            k.paint(bar.before(132), (w,h,over) -> {
-                strong(change, 2, 0, w - 4, h, 12, k.colors.trmOk());
-                if (over) k.tooltip(change);
-            });
-            k.button(bar.right(128).left(62), zhEn("应用", "Apply"), Style.PRIMARY, () -> apply(result));
-            k.button(bar.right(62), zhEn("忽略", "Ignore"), Style.OUTLINE, this::cancelSearch);
+        if (search != null) {
+            k.button(bar, zhEn("取消查找", "Cancel search"), Style.OUTLINE, this::cancelSearch);
+            return;
         }
+        boolean missing = v.plan.hasMissingPattern() || !v.order.isKit() && v.plan.rootTree.recipe == null;
+        k.button(bar, zhEn("自动找配方", "Find recipes"), null, missing ? Style.PRIMARY : Style.OUTLINE,
+                zhEn("只补齐本单，不保存样板", "Fill gaps in this order without saving patterns"),
+                () -> startSearch(v));
     }
 
     private long loadingSince;
@@ -486,16 +452,16 @@ final class RecipeWorkspace {
         k.button(tools.cell(3, 5, 3), "", Icon.PLAY, Style.PRIMARY, tip, v.readOnly() ? null : start);
         k.icon(tools.cell(4, 5, 3), Icon.MORE, zhEn("更多", "More"), more);
         boolean controls = editable(v);
-        boolean inline = controls && search == null && b.w() >= 468 && !v.diagnostic;
+        boolean inline = controls && b.w() >= 366 && !v.diagnostic;
         if (!v.locked && !v.diagnostic) {
             var amount = b.below(35).top(29);
-            quantityControls(k, (inline ? amount.before(228) : amount).left(580), v);
-            if (inline) searchBar(k, amount.right(222), v);
+            quantityControls(k, (inline ? amount.before(126) : amount).left(580), v);
+            if (inline) searchBar(k, amount.right(120), v);
             b = b.below(33);
         }
         if (controls && !inline) {
             var bar = b.below(35).top(29);
-            searchBar(k, search == null ? bar.left(230) : bar, v);
+            searchBar(k, bar.left(120), v);
             b = b.below(33);
         }
         var title = header.after(34).before(tools.w() + 4);

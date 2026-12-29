@@ -43,7 +43,7 @@ final class MultiblockFluidClick {
         requested = unit * units;
         ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
-                unit, units, wholeStack, batchSize <= 0, false);
+                unit, units, wholeStack, batchSize <= 0 && (shared || input != null), false);
         if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH)
             throw hold("输入仓无法确认控制器停机，禁止先存后抽");
         receipt.origin = slot;
@@ -106,7 +106,8 @@ final class MultiblockFluidClick {
             if (!canTransfer || now != receipt.tankBefore && (pouring() ? receipt.tankCapacity - now < requested
                     || receipt.tankCapacity - receipt.tankBefore < requested : now < requested
                     || (ItemKeyAdapter.isPartialFluidContainer(cursor) && receipt.maxPerCell > requested))) {
-                if (batchSize <= 0 || shared) throw hold("发包前液位已变化，请核对容器装量");
+                if (shared || pouring() && batchSize <= 0) throw hold("发包前液位已变化，请核对容器装量");
+                // 私有输出仓尚未发包，先归还原容器，再按最新液位选择装量。
                 receipt.returningCursor = true;
                 return 0;
             }

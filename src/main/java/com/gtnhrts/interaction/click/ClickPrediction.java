@@ -72,7 +72,7 @@ public final class ClickPrediction {
         return received == sample.stackSize;
     }
 
-    /** 仅供取本工序主产物的单次 Shift 使用。数量来自完整重同步，普通确认仍走原来的两端核账。 */
+    /** 仅供机器输出槽的单次 Shift 使用。数量来自完整重同步，普通确认仍走原来的两端核账。 */
     public static final class MachineOutput {
         private final int limit;
         private int predicted, received;
@@ -81,7 +81,7 @@ public final class ClickPrediction {
         public int received() { return received; }
 
         public boolean matchesPickup(ItemStack sample, int gain) {
-            return predicted > 0 && predicted == sample.stackSize && gain >= predicted
+            return predicted > 0 && predicted == sample.stackSize && gain > 0
                     && gain <= limit && gain <= sample.getMaxStackSize();
         }
 
@@ -89,9 +89,9 @@ public final class ClickPrediction {
         private boolean matchesPickup(ItemStack sample, int gain, Slot source) {
             if (!matchesPickup(sample, gain)) return false;
             ItemStack next = source.getStack();
-            return next == null || sameKind(sample, next) && next.stackSize > 0
-                    && next.stackSize <= Math.min(next.getMaxStackSize(), source.getSlotStackLimit())
-                    && next.stackSize <= limit - gain;
+            if (next == null) return gain >= sample.stackSize;
+            return sameKind(sample, next) && next.stackSize > 0
+                    && next.stackSize <= Math.min(next.getMaxStackSize(), source.getSlotStackLimit());
         }
     }
 
@@ -99,9 +99,11 @@ public final class ClickPrediction {
         if (output != null && shiftSource >= 0 && cursor == null && player.getItemStack() == null) {
             Slot source = window.getSlot(shiftSource);
             ItemStack sample = before.get(shiftSource);
-            if (sample != null && !ContainerSlotAdapter.isPlayerInventorySlot(source) && !source.getHasStack()
-                    && sample.stackSize > 0 && sample.stackSize < output.limit
-                    && outputGain(sample) == sample.stackSize) {
+            ItemStack rest = source.getStack();
+            if (sample != null && !ContainerSlotAdapter.isPlayerInventorySlot(source)
+                    && sample.stackSize > 0 && sample.stackSize <= output.limit
+                    && (rest == null || sameKind(sample, rest) && rest.stackSize < sample.stackSize)
+                    && outputGain(sample) == sample.stackSize - (rest == null ? 0 : rest.stackSize)) {
                 // 客户端刚看到第一件时，服务端可能已经产出第二件并一起移入背包。
                 output.predicted = sample.stackSize;
                 receipts.expect(-1, () -> player.getItemStack() == null, false);

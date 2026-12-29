@@ -95,7 +95,7 @@ class ClickPredictionTest {
             assertEquals(PENDING, receipts.poll(link, window, 0));
             receipts.cursorApplied(link, window);
             boolean valid = change.equals("two") || change.equals("merge") || change.equals("split")
-                    || change.equals("unrelated");
+                    || change.equals("unrelated") || change.equals("leftInMachine");
             assertEquals(valid ? RESYNCED : REJECTED, receipts.poll(link, window, 0), change);
             assertEquals(valid ? 2 : 0, pickup.received(), change);
         }

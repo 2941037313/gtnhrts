@@ -3356,12 +3356,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private void beginTake(Minecraft mc, Container open, Slot src, Kind kind, ItemKey key) {
         trackTake(mc, src, kind, key, src.getStack().stackSize);
-        if (kind == Kind.OUTPUT && !stage.recipe.primaryOutput.isFluid()
-                && ItemKeyAdapter.stackMatches(solid.sample, stage.recipe.primaryOutput)) {
-            int remaining = EnderIoMachine.SAG.id.equals(stage.recipe.machineId) ? Integer.MAX_VALUE
-                    : run.pickupLimit();
-            solid.output = new ClickPrediction.MachineOutput(remaining);
-            clicker.enqueueOutputPickup(open, src.slotNumber, solid.output);
+        if (kind == Kind.OUTPUT) {
+            solid.output = OutputPickup.shiftPrivate(clicker, open, src);
         } else {
             clicker.enqueueShiftClick(open, src.slotNumber);
         }

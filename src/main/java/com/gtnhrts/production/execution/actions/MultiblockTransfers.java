@@ -70,8 +70,9 @@ final class MultiblockTransfers {
 
     static boolean matchedFluid(int requested, int amount, int witnessed, int movement, boolean pouring,
                                 boolean shared, boolean active, int batchSize) {
-        if (amount <= 0 || amount != witnessed || amount > requested) return false;
-        if (!shared && !pouring && batchSize > 0) return true; // verified conversion at a private live output
+        if (amount <= 0 || amount != witnessed) return false;
+        // 私有输出仓只按已验证的容器装量变化记账，副产液可能没有固定批量。
+        if (!shared && !pouring) return true;
         return matched(requested, amount, movement, !shared || active, batchSize);
     }
 

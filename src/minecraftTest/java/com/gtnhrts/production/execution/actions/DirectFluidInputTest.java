@@ -637,6 +637,64 @@ class DirectFluidInputTest {
         }
     }
 
+    @Test void privateByproductHatchReturnsLargeTankBeforeReplanningAtHigherLevel() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var open = new ContainerChest(bag, new InventoryBasic("hatch", false, 27));
+        var port = mock(MultiblockWindow.class);
+        when(port.container()).thenReturn(open);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.OUTPUT_HATCH);
+        var backing = new FluidTank(4_000_000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        backing.setFluid(fluid(1000));
+        tank.setValue(fluid(1000), false, false);
+        var clicks = mock(GuiClickDriver.class);
+        when(clicks.isIdle()).thenReturn(true);
+        var source = open.getSlot(27);
+        var item = new PortableTank();
+        var empty = new ItemStack(item);
+        source.putStack(empty);
+        var filled = empty.copy();
+        item.fill(filled, fluid(1000), true);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(open)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenReturn(true);
+            var first = new MultiblockFluidClick(mc, clicks, port, tank, source, tank.getValue(), filled,
+                    1000, false, 0, false);
+            source.putStack(null);
+            bag.setItemStack(empty);
+            backing.setFluid(fluid(2000));
+            tank.setValue(fluid(2000), false, false);
+            assertEquals(0, first.advance(mc, clicks, false));
+            when(clicks.ensureCursorEmpty(mc, open, false, source)).thenAnswer(call -> {
+                source.putStack(bag.getItemStack());
+                bag.setItemStack(null);
+                return true;
+            });
+            assertEquals(-1, first.advance(mc, clicks, false));
+            assertSame(empty, source.getStack());
+            assertNull(bag.getItemStack());
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), never());
+
+            item.fill(filled, fluid(1000), true);
+            var next = new MultiblockFluidClick(mc, clicks, port, tank, source, tank.getValue(), filled,
+                    2000, false, 0, false);
+            source.putStack(null);
+            bag.setItemStack(empty);
+            assertEquals(0, next.advance(mc, clicks, false));
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(1));
+            // 发包后又产出 500 L，实际全部进入大罐。
+            item.fill(empty, fluid(2500), true);
+            backing.setFluid(null);
+            tank.setValue(null, false, false);
+            assertEquals(0, next.advance(mc, clicks, false));
+            assertEquals(0, next.advance(mc, clicks, false));
+            assertEquals(2500, next.advance(mc, clicks, false));
+            assertNull(bag.getItemStack());
+        }
+    }
+
     static class PortableTank extends Cell {
         @Override public int getCapacity(ItemStack s) { return 4_000_000; }
         @Override public int fill(ItemStack s, FluidStack f, boolean commit) {

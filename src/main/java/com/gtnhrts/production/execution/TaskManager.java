@@ -368,6 +368,11 @@ public final class TaskManager {
 
         private StopAndRecoveryPolicy() {}
 
+        static boolean isChancedShortfall(String message, String reason) {
+            return message != null && message.contains("CHANCED_SHORTFALL[")
+                    || reason != null && reason.contains("CHANCED_SHORTFALL[");
+        }
+
         public static boolean shouldPauseAutoBuildOnStop(boolean notify,
                                                          boolean hadActiveProjection,
                                                          boolean autoBuildEnabled,
@@ -980,7 +985,11 @@ public final class TaskManager {
     }
 
     private boolean retryFromInventory(Minecraft mc) {
-        JobRecoveryManager.RecoverySnapshot snap = checkpointJob();
+        return retryFromInventory(mc, null);
+    }
+
+    private boolean retryFromInventory(Minecraft mc, ItemKey chancedOutput) {
+        var snap = checkpointJob().retryChancedOutput(chancedOutput);
         if (!activeJobIsForProjection) rememberOrder(mc, snap);
         else if (activeProjection != null && snap.needsHarvest()) pendingHarvests.put(activeProjection, snap);
         activeJob.closeRecording(mc, "REPLANNED");
@@ -1106,8 +1115,11 @@ public final class TaskManager {
                 JobRecoveryManager.collectPlanBranchPins(plan, request.pins),
                 request.pins,
                 clearedKeys);
+        // 本轮试算用的 pins 还包含自动承诺。分开保存，避免下一次欠产把旧承诺当作手选。
+        var savedPins = ProductionQueue.get().resolveRecoveryPins(request.entry, request.recovery.recipePins,
+                Map.of(), Map.of());
         activeOrder = request.recovery.forEntry(request.entry == null ? request.recovery.originalCount
-                : request.entry.getCount(), request.pins, committed);
+                : request.entry.getCount(), savedPins, committed);
         if (request.entry != null && !clearedKeys.isEmpty()) {
             request.entry.clearRouteClearMarks();
             ProductionQueue.get().flushQueue();
@@ -2973,7 +2985,7 @@ public final class TaskManager {
                 // Bug #107：针对概率产出因随机数（RNG）欠产的自动差额重规划（最多重试 10 轮）
                 // 以及 Bug #83/#9：当 GT 工具损坏或部件加工台/合成材料变化时自动重规划恢复！
                 // 容器超时仍走原有的在途机器回收和库存复核流程，不能直接重放投料动作。
-                boolean isChancedShortfall = failMsg != null && failMsg.contains("CHANCED_SHORTFALL[");
+                boolean isChancedShortfall = StopAndRecoveryPolicy.isChancedShortfall(failMsg, rawFailReason);
                 boolean retryGui = StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
                         rawFailReason, activeJobGuiClosedReplanCount, activeJob.hasCompletedProductionStage());
                 boolean isToolOrMissShortfall = (failMsg != null
@@ -3000,7 +3012,7 @@ public final class TaskManager {
                     GtnhRtsMod.LOG.info("[CraftPlan] Rechecking {} after failure: {}", activeOrder.target, rawFailReason);
                     replanningReport = activeJob.taskReport().retry(activeJobAutoReplanCount
                             + activeJobChancedReplanCount + activeJobGuiClosedReplanCount);
-                    retryFromInventory(mc);
+                    retryFromInventory(mc, isChancedShortfall ? activeJob.chancedShortfallOutput() : null);
                     if (retryInputs && pendingPlan != null) pendingPlan.previousInputStall = rawFailReason;
                     return;
                 }
@@ -3544,7 +3556,7 @@ public final class TaskManager {
                     request.recovery.committedRecipes, committed, request.pins, Collections.emptySet());
         }
         activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false,
-                request.pins, committed);
+                request.recovery == null ? request.pins : request.recovery.recipePins, committed);
         replanningReport = null;
         stoppedReport.clear();
         if (request.recovery != null) activeOrder = activeOrder.withReturns(request.recovery.returns);

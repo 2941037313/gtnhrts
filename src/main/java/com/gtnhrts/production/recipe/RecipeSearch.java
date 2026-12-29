@@ -431,7 +431,7 @@ final class RecipeSearch {
             var carried = choice.recipe();
             if (reachability != null && carried.inputs.stream().anyMatch(input -> input.nonConsumed && !input.isProgrammedCircuit
                     && findExistingAlternative(input) == null && reachability.getIngredientDepth(input) < 0)) continue;
-            int batches = batchesFor(step, quantity);
+            int batches = orderBatches(step, quantity);
             CandidateOption candidate = new CandidateOption(carried, station, batches, 0);
             candidate.cost = OrderCost.estimate(candidate);
             candidate.stockReadiness = scoreDiagnosticStockReadiness(carried, batches, stock);
@@ -766,14 +766,16 @@ final class RecipeSearch {
                 if (!canUseNewOutputs(step, visiting)) continue;
                 reachDepth = 0;
             }
-            int estBatches = batchesFor(step, neededCount);
+            int estBatches = orderBatches(step, neededCount);
             if (pinned == null && GtCraftTools.requiresDisposableProduction(step, estBatches, stock)) continue;
             if (RecipeSelection.hasImmediateCycleInput(step, visiting)) {
                 continue;
             }
             // 二阶祖先环路预过滤（阻断因箱内少量成品使下游配方在 Horn-SAT 变可达后诱发的「书 -> 书架 -> 书」两跳死循环）
             boolean exactPin = pinned != null && PinnedRecipeSpec.matchesExactRecipe(step, pinned);
-            if (!exactPin && !canSatisfyStepWithoutAncestorCycle(step, estBatches, target, visiting, stock, false)) {
+            // 评分按完整备料量，环路检查只要求能启动，不能筛掉只有少量现货的路线。
+            if (!exactPin && !canSatisfyStepWithoutAncestorCycle(step, batchesFor(step, neededCount),
+                    target, visiting, stock, false)) {
                 continue;
             }
             CandidateOption option = new CandidateOption(step, stationFor(choice, estBatches, stock, visiting),
@@ -937,6 +939,9 @@ final class RecipeSearch {
         if (cost.usesSmeltery == bestCost.usesSmeltery && option.needsFluidPreparation != best.needsFluidPreparation) {
             return !option.needsFluidPreparation;
         }
+        // 残料缩批会降低表面工时，不能因此反超同概率、备料更充足的路线。
+        if (option.recipe.outputChance < 10000 && option.recipe.outputChance == best.recipe.outputChance
+                && option.stockReadiness != best.stockReadiness) return option.stockReadiness > best.stockReadiness;
         int cmp = cost.compareTo(bestCost);
         return cmp < 0 || (cmp == 0 && option.questScore > best.questScore);
     }
@@ -1185,7 +1190,7 @@ final class RecipeSearch {
                     continue;
                 }
                 checked++;
-                int subBatches = batchesFor(sub, needed);
+                int subBatches = orderBatches(sub, needed);
                 boolean allInStock = true;
                 for (IngredientSpec subIn : sub.inputs) {
                     if (subIn.isProgrammedCircuit) continue;
@@ -1195,7 +1200,7 @@ final class RecipeSearch {
                             break;
                         }
                     } else {
-                        int subReq = Math.max(1, subIn.count * subBatches);
+                        int subReq = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (long) subIn.count * subBatches));
                         if (countMatchingAny(subIn, subReq, visiting) < subReq) {
                             allInStock = false;
                             break;
@@ -1457,17 +1462,25 @@ final class RecipeSearch {
         // 对于概率产出配方（如高压釜 80%、化学浸洗机 70%、洗矿机 33%、筛选机 15-50%），
         // 适度超额投料以保证高可靠性，同时保持 expectedOutputCount = neededCount，
         // 使实际执行一旦凑够 neededCount 即可提前完成。
-        int batches = minimumBatchesOnly ? minBatches
-                : ChancedRecipePriorityPolicy.computeInitialChancedBatches(minBatches, recipe.outputChance);
-        if (recipe.outputChance < 10000) {
-            // 期望用量只是备料建议。已有原料够开工时，可以先跑手上这批，再按实收补缺口。
+        int batches = orderBatches(recipe, neededCount);
+        if (batches > minBatches) {
             int stockedBatches = batches;
             for (IngredientSpec input : recipe.inputs) {
                 if (input.isProgrammedCircuit || input.nonConsumed || input.count <= 0) continue;
                 int available = countMatchingAny(input, Integer.MAX_VALUE, visiting);
                 stockedBatches = Math.min(stockedBatches, available / input.count);
             }
-            if (stockedBatches >= minBatches) batches = stockedBatches;
+            if (stockedBatches >= minBatches && stockedBatches < batches) {
+                // 现货本身也会使原料在可达图中亮起。用实际缺口试排上游，缺设备、缺矿或成环时退回现货。
+                if (canSatisfyStepWithoutAncestorCycle(recipe, batches, recipe.primaryOutput, visiting, stock, false)) {
+                    Snapshot before = new Snapshot(this);
+                    paddedChance = true;
+                    var full = executeSingleBatchGroup(opt, neededCount, minBatches, batches, depth, visiting);
+                    if (full != null) return full;
+                    before.restore(this);
+                }
+                batches = stockedBatches;
+            }
             paddedChance |= batches > minBatches;
         }
         return executeSingleBatchGroup(opt, neededCount, minBatches, batches, depth, visiting);
@@ -2108,7 +2121,7 @@ final class RecipeSearch {
         if (!RecipeSelection.isStandardMetalIngotKey(opt.recipe.primaryOutput)) {
             return 0;
         }
-        int safeBatches = batchesFor(opt.recipe, neededCount);
+        int safeBatches = orderBatches(opt.recipe, neededCount);
         for (IngredientSpec sp : opt.recipe.inputs) {
             if (sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
             ItemKey first = sp.alternatives.get(0);
@@ -2116,7 +2129,7 @@ final class RecipeSearch {
                 if (InGameRecipeSource.isPolymerOrRubberFluidName(first.getFluidName())) {
                     return 0; // 橡胶棒 / 聚乙烯棒 / 硅橡胶棒的正统生产路线正是流体固化机。
                 }
-                int reqMb = Math.max(1, sp.count * safeBatches);
+                int reqMb = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (long) sp.count * safeBatches));
                 int initHave = 0;
                 for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
                     if (e.getKey() != null && e.getValue() != null && e.getValue() > 0 && e.getKey().matches(first)) {
@@ -3490,7 +3503,7 @@ final class RecipeSearch {
                     && r.kind != RecipeStep.Kind.CHISEL) {
                 continue;
             }
-            int estBatches = batchesFor(r, needed);
+            int estBatches = orderBatches(r, needed);
             if (RecipeSelection.hasImmediateCycleInput(r, visiting)) continue;
             if (inspected++ >= 16) break;
             boolean fallback = r.isTinkersSmelteryRecipe();
@@ -3504,7 +3517,7 @@ final class RecipeSearch {
             int affinityBonus = 0;
             for (IngredientSpec sp : r.inputs) {
                 if (sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
-                int req = Math.max(1, sp.count * estBatches);
+                int req = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (long) sp.count * estBatches));
                 int haveNow = countMatchingAny(sp, req, visiting);
                 boolean isSpecificSubtype = sp.alternatives.size() <= 6;
                 if (isSpecificSubtype) {

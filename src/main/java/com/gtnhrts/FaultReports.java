@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 
 /** Sends bounded, current-task diagnostics. Never opens a log file or reads game objects off-thread. */
 final class FaultReports {
-    static final String ENDPOINT = "https://gtnhrts-reports.gtnhrts.workers.dev/v1/reports";
+    static final String ENDPOINT = "https://reports.ninchan.asia/v1/reports";
     static final int MAX_BYTES = 48 * 1024;
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final Set<String> TYPES = Set.of("合成规划", "合成执行", "合成异常", "合成连续重试", "合成暂停",

@@ -15,7 +15,6 @@ import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
-import com.gtnhrts.production.recipe.RecipeOptimizer;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.QuestRecipeHints;
 import com.gtnhrts.production.recipe.QueuePlanCache;
@@ -526,13 +525,18 @@ public final class CraftingUiApi {
         ItemKey target = draft.target;
         int count = draft.isToolUpgrade() ? 1
                 : Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), requested));
+        return previewOrder(target, count, new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft)),
+                StationRegistry.get().previewStock(Minecraft.getMinecraft().thePlayer));
+    }
+
+    private java.util.concurrent.CompletableFuture<ProductionPlan> previewOrder(
+            ItemKey target, int count, Map<String, String> pins, Map<ItemKey, Integer> inventory) {
         var future = new java.util.concurrent.CompletableFuture<ProductionPlan>();
         Minecraft mc = Minecraft.getMinecraft();
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = new ArrayList<>(registry.previewStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.previewStock(mc.thePlayer));
-        Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>(inventory);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
         boolean submitted = ClientWarmupManager.runWorldAsync("terminal-order:" + (++recipeChoiceSerial), () -> {
@@ -550,15 +554,10 @@ public final class CraftingUiApi {
         return future;
     }
 
-    public void startRecipeSearch(RecipeOptimizer search, ProductionQueue.QueueEntry row,
-                                  ProductionPlan preview, boolean optimize) {
-        var mc = Minecraft.getMinecraft();
-        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        var stations = StationRegistry.get().previewStations(mc.theWorld, feet);
-        var input = RecipeOptimizer.Input.capture(ProductionQueue.get(), row, preview.initialStockSnapshot,
-                stations, InGameRecipeSource.get(), ItemKeyAdapter.getUniversalFluidCellKey(), feet);
-        int world = ClientWarmupManager.currentSessionGeneration();
-        search.start(input, optimize, () -> world != ClientWarmupManager.currentSessionGeneration());
+    public java.util.concurrent.CompletableFuture<ProductionPlan> findRecipes(
+            ProductionQueue.QueueEntry row, ProductionPlan preview) {
+        return previewOrder(row.target, row.getCount(), ProductionQueue.get().recipeSearchPins(row),
+                preview.initialStockSnapshot);
     }
 
     /** 仅供合成树上当前选中的失败订单使用。后台试算不占库存，不写入订单或样板。 */

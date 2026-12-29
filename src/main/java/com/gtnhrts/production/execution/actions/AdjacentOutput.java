@@ -7,6 +7,7 @@ import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
@@ -76,6 +77,8 @@ final class AdjacentOutput {
         final net.minecraft.item.ItemStack stack;
         final int beforePlayer, beforeOutput, requested;
         final StorageTransferBalance balance;
+        private final Slot source;
+        ClickPrediction.MachineOutput output;
 
         Pickup(Container window, BlockPos3 box, ItemKey key, Slot source, List<Slot> outputs,
                List<Slot> players, int requested) {
@@ -84,6 +87,7 @@ final class AdjacentOutput {
             this.box = box;
             this.key = key;
             this.requested = requested;
+            this.source = source;
             stack = source.getStack().copy();
             balance = new StorageTransferBalance(window, box, stack, requested, outputs, players);
             beforePlayer = count(players);
@@ -102,6 +106,13 @@ final class AdjacentOutput {
 
         int received(Container current, BlockPos3 pos, List<Slot> outputs, List<Slot> players) {
             if (current != window || current.windowId != id || !box.equals(pos)) return -1;
+            if (output != null && (balance.verified() || output.received() > 0)) {
+                int gain = count(players) - beforePlayer;
+                if (current.getSlot(source.slotNumber) != source
+                        || source.getHasStack() && MachineTransfer.count(source.getStack(), stack) == 0) return -1;
+                if (output.received() > 0) return gain == output.received() ? gain : 0;
+                return gain > 0 && gain <= Math.min(stack.getMaxStackSize(), source.getSlotStackLimit()) ? gain : 0;
+            }
             if (balance.verified()) return balance.moved(current, box, outputs, players, false);
             int gain = count(players) - beforePlayer;
             int loss = beforeOutput - count(outputs);
@@ -431,7 +442,7 @@ final class AdjacentOutput {
         }
         if (info != null && !run.expectedSolidByproducts().isEmpty()) {
             if (wait < 10) return Status.RUNNING;
-            Status extra = handleByproducts(mc, run, box, window, slots, outputs, clicks, sampling, bus);
+            Status extra = handleByproducts(mc, run, box, window, slots, outputs, clicks, sampling, bus, false);
             if (extra != Status.DONE) return extra;
         }
         if (sampling) {
@@ -474,7 +485,7 @@ final class AdjacentOutput {
     }
 
     Status handleByproducts(Minecraft mc, ActiveMachineRun run, BlockPos3 box, Container open,
-            ContainerSlotAdapter slots, List<Slot> outputs, GuiClickDriver driver, boolean sample, boolean bus) {
+            ContainerSlotAdapter slots, List<Slot> outputs, GuiClickDriver driver, boolean sample, boolean bus, boolean privateBus) {
         if (pendingExtra != null) {
             if (++extraWait < 4) return Status.RUNNING;
             int delta = pendingExtra.received(open, box, outputs, slots.playerSlots);
@@ -521,7 +532,11 @@ final class AdjacentOutput {
             }
             pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra);
             extraWait = 0;
-            OutputPickup.enqueue(driver, open, source, dest, requestedExtra, bus);
+            if (privateBus && requestedExtra == stack.stackSize) {
+                pendingExtra.output = OutputPickup.shiftPrivate(driver, open, source);
+            } else {
+                OutputPickup.enqueue(driver, open, source, dest, requestedExtra, bus);
+            }
             advancePickup(mc, driver);
             return Status.RUNNING;
         }

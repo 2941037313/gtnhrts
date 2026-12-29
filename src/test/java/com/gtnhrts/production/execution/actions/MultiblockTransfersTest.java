@@ -148,10 +148,11 @@ class MultiblockTransfersTest {
         assertTrue(matchedFluid(1000, 1000, 1000, 0, true, true, true, 500));
         for (int delta : new int[]{-17, 6, 823, 1050}) {
             assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, false, 500));
-            assertFalse(matchedFluid(1000, 1000, 1000, delta, false, false, true, 0));
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, true, 0));
             assertFalse(matchedFluid(1000, 1000, 1000, delta, false, true, false, 500));
             assertFalse(matchedFluid(1000, 1000, 0, delta, false, false, true, 500));
-            assertFalse(matchedFluid(900, 1000, 1000, delta, false, false, true, 500));
+            assertTrue(matchedFluid(900, 1000, 1000, delta, false, false, true, 500));
+            assertFalse(matchedFluid(900, 1000, 1000, delta, false, true, true, 500));
         }
     }
 

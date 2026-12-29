@@ -213,9 +213,7 @@ class Round2ExecutionReliabilityTest {
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isProtectedAgainstHazard(
                 false, false, false, false, Boolean.TRUE, false, 0));
 
-        // 3. 抗火药水 / 火焰免疫仅能抵御高温烫伤，绝不能抵御超低温（<= 220K）冻伤！
-        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(77));
-        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(300));
+        // 抗火药水和火焰免疫不能抵御真实冻伤。
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_nitrogen"));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_oxygen"));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_helium"));

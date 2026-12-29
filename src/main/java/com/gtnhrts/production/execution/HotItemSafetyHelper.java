@@ -76,27 +76,22 @@ public final class HotItemSafetyHelper {
      *       （在返回 {@code Boolean.FALSE} 时绝不回退到护甲名称字符串启发式判断）；</li>
      *   <li>从回退隔热护甲启发式规则中排除 IC2 纳米套（{@code "nano"}）；</li>
      *   <li>绝不允许 {@code Potion.fireResistance} 或 {@code isImmuneToFire()} 屏蔽深冷流体/物品
-     *       （{@code <= 220K}，如 {@code liquid_nitrogen}、{@code liquid_oxygen}、{@code liquid_helium}、
+     *       （如 {@code liquid_nitrogen}、{@code liquid_oxygen}、{@code liquid_helium}、
      *       {@code cryotheum}）的冻伤危险防护检查。</li>
      * </ul>
      */
     public static final class ProtectionPolicy {
         private ProtectionPolicy() {}
 
-        public static boolean isCryogenicTemperature(int temperatureKelvin) {
-            return temperatureKelvin <= 220;
-        }
-
         public static boolean isCryogenicFluidName(String fluidName) {
             if (fluidName == null || fluidName.isEmpty()) return false;
-            String fl = fluidName.trim().toLowerCase(Locale.ROOT);
-            return fl.contains("liquid_nitrogen")
-                    || fl.contains("liquid_oxygen")
-                    || fl.contains("liquid_helium")
-                    || fl.contains("liquid_air")
-                    || fl.contains("liquid_hydrogen")
-                    || fl.contains("liquid_argon")
-                    || fl.contains("cryotheum");
+            // Forge 的温度可能是化学熔点，不能据此推断背包冻伤。
+            String fl = fluidName.trim().toLowerCase(Locale.ROOT).replace("_", "").replace(".", "");
+            return fl.contains("liquidnitrogen") || fl.contains("liquidoxygen")
+                    || fl.contains("liquidhelium") || fl.contains("liquidair")
+                    || fl.contains("liquidhydrogen") || fl.contains("liquidargon")
+                    || fl.contains("liquidmethane") || fl.contains("liquidfluorine")
+                    || fl.contains("cryotheum") || fl.contains("supercoolant");
         }
 
         public static boolean isArmorPieceFallbackHeatProtective(String armorClassName, String armorUnlocName) {
@@ -127,7 +122,7 @@ public final class HotItemSafetyHelper {
                                                        int fallbackProtectedArmorPieces) {
             if (creativeMode) return true;
             if (isCryogenic) {
-                // 抗火药水 / 火焰免疫绝不能抵御深冷（<= 220K）冻伤！
+                // 抗火药水 / 火焰免疫绝不能抵御深冷冻伤！
                 if (hazmatReflectResult != null) {
                     return hazmatReflectResult;
                 }
@@ -150,7 +145,7 @@ public final class HotItemSafetyHelper {
          *   <li>当 {@code gtHeatDamageReflectResult != null} 时：若 {@code != 0.0f}（如工业高炉热坎塔尔/热钛/热钨钢锭、
          *       等离子单元、深冷材料）直接判定为危险源；若 {@code == 0.0f}，则说明 GT5u 明确不对其施加背包烫伤，
          *       此时仅当命中 {@code HazardousItems.xml} 的显式岩浆容器（如 {@code clayBucketLava}、{@code lava_bucket}、
-         *       装有 {@code lava} 的流体容器）或深冷流体（{@code <= 220K}）时才判为危险源，
+         *       装有 {@code lava} 的流体容器）或深冷流体时才判为危险源，
          *       彻底杜绝将 {@code TConstruct:buckets@25}（黏性凝胶桶，{@code glue} ~473K）、杂酚油桶等无害温热桶误判为烫手物品！</li>
          *   <li>无反射环境（无头单测）下按 {@code ingotHot*}/{@code cellPlasma*}/12000..12999/显式危险流体规则判定。</li>
          * </ul>
@@ -221,9 +216,6 @@ public final class HotItemSafetyHelper {
                     || isCryogenicFluidName(fl)) {
                 return true;
             }
-            if (temperatureKelvin > 0 && isCryogenicTemperature(temperatureKelvin)) {
-                return true;
-            }
             // 仅将岩浆级超高温（>= 1300K）无名前缀流体视为潜在烫伤源，绝不用 373K（100℃沸水/温胶水）误拦常规化工流体！
             return temperatureKelvin >= 1300;
         }
@@ -241,9 +233,8 @@ public final class HotItemSafetyHelper {
                                                             boolean hasHotOreTag,
                                                             String unlocalizedName,
                                                             String displayName) {
-            if (isCryogenicFluidName(containedFluidName)
-                    || containedFluidTempKelvin > 0 && isCryogenicTemperature(containedFluidTempKelvin)
-                    && !isNonCryogenicRoomTempGasName(containedFluidName)) return true;
+            if (gtHeatDamageReflectResult != null && gtHeatDamageReflectResult < 0.0f
+                    || isCryogenicFluidName(containedFluidName)) return true;
             if (isSafeNonScaldingBucketRegistry(registryId)
                     && !"lava".equalsIgnoreCase(containedFluidName != null ? containedFluidName.trim() : "")) {
                 return false;
@@ -425,7 +416,7 @@ public final class HotItemSafetyHelper {
         return isHotDisplayName(key.displayName);
     }
 
-    /** 判断 {@code key} 是否特指深冷（{@code <= 220K}）冻伤危险源而非高温危险源。 */
+    /** 判断 {@code key} 是否特指深冷冻伤危险源而非高温危险源。 */
     public static boolean isCryogenicKey(ItemKey key) {
         if (key == null || key.isSmelteryFluid()) return false;
         if (key.isFluid()) {
@@ -436,24 +427,12 @@ public final class HotItemSafetyHelper {
             return isCryogenicFluidName(contained);
         }
         for (String tag : key.oreTags) {
-            if (tag != null) {
-                String lt = tag.toLowerCase(Locale.ROOT);
-                if (lt.contains("liquidnitrogen") || lt.contains("liquidoxygen")
-                        || lt.contains("liquidhelium") || lt.contains("liquidair")
-                        || lt.contains("liquidargon") || lt.contains("liquidhydrogen")
-                        || lt.contains("cryotheum")) {
-                    return true;
-                }
-            }
+            if (isCryogenicFluidName(tag)) return true;
         }
-        String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
-        if (ProtectionPolicy.isCryogenicFluidName(reg)) {
-            return true;
-        }
-        return false;
+        return isCryogenicFluidName(key.registryId);
     }
 
-    /** 判断 {@code stack} 是否特指深冷（{@code <= 220K}）冻伤危险物品或容器。 */
+    /** 判断 {@code stack} 是否特指深冷冻伤危险物品或容器。 */
     public static boolean isCryogenicStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         initGtHazmatReflect();
@@ -468,37 +447,17 @@ public final class HotItemSafetyHelper {
         try {
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
-                String fname = fs.getFluid().getName();
-                int temp = fs.getFluid().getTemperature(fs);
-                // FIX-031a：剔除沸点 <= 220K 但常温装在单元内无冻伤的气体（如氟气、氧气、氮气、氢气）
-                if (ProtectionPolicy.isCryogenicFluidName(fname)
-                        || (!ProtectionPolicy.isNonCryogenicRoomTempGasName(fname)
-                                && temp > 0
-                                && ProtectionPolicy.isCryogenicTemperature(temp))) {
-                    return true;
-                }
+                return isCryogenicFluidName(fs.getFluid().getName());
             }
         } catch (Throwable ignored) {}
         return false;
     }
 
-    /** 判断给定的流体注册名是否属于深冷流体（{@code <= 220K}）。 */
     public static boolean isCryogenicFluidName(String fluidName) {
-        if (fluidName == null || fluidName.isEmpty()) return false;
-        if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
-        String fl = fluidName.trim().toLowerCase(Locale.ROOT);
-        // FIX-031a：常温气体虽在 FluidRegistry 中记录了低温沸点，但不属于深冷冻伤流体
-        if (ProtectionPolicy.isNonCryogenicRoomTempGasName(fl)) return false;
-        try {
-            net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
-            if (f != null && ProtectionPolicy.isCryogenicTemperature(f.getTemperature())) {
-                return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
+        return ProtectionPolicy.isCryogenicFluidName(fluidName);
     }
 
-    /** 判断给定的流体注册名是否属于高温熔融/蒸汽/岩浆或深冷冻伤（<= 220K）流体（排除温热胶水/杂酚油等无害流体）。 */
+    /** 判断给定的流体注册名是否属于高温熔融/蒸汽/岩浆或深冷冻伤流体（排除温热胶水/杂酚油等无害流体）。 */
     public static boolean isHotFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
@@ -546,7 +505,7 @@ public final class HotItemSafetyHelper {
     }
 
     /**
-     * 区分危险源类型的玩家防护检查：将深冷（{@code <= 220K}）物品/流体路由至防冻保护检查
+     * 区分危险源类型的玩家防护检查：将深冷物品/流体路由至防冻保护检查
      * （确保 {@code Potion.fireResistance} / {@code isImmuneToFire()} 绝不会误判为免疫冻伤！），
      * 并将高温危险源路由至 {@link #isPlayerHeatProtected(EntityPlayer)}。
      */
