@@ -34,6 +34,51 @@ class ProductionRecorderTest {
         return ProductionPlan.ok(glass, 2, List.of(step), Map.of(sand, 2), Map.of(sand, 2), null);
     }
 
+    @Test void initialStockKeepsOrderInputsToolsCarriersAndAgeButOnlyCountsUnrelatedEntries() {
+        var filter = new ProductionSnapshot.OrderStock();
+        ProductionSnapshot.plan(plan(), filter);
+        filter.include(ItemKey.of("test:tool", ItemKey.WILDCARD_META));
+        filter.include(ItemKey.fluid("water"));
+        var cell = ItemKey.of("IC2:itemFluidCell#fluid=water");
+        var empty = ItemKey.of("IC2:itemFluidCell");
+        var tool = ItemKey.of("test:tool", 42);
+        var stock = new LinkedHashMap<ItemKey, Integer>();
+        stock.put(sand, 1);
+        stock.put(glass, 2);
+        stock.put(cell, 3);
+        stock.put(empty, 4);
+        stock.put(tool, 5);
+        stock.put(ItemKey.of("IC2:itemFluidCell#fluid=oil"), 6);
+        for (int i = 0; i < 5000; i++) stock.put(ItemKey.of("test:other", i), i);
+        var storage = new ProductionSnapshot.Storage(filter);
+        storage.add(pos, stock, true);
+        storage.add(new BlockPos3(0, 0, 0), Map.of(ItemKey.of("test:other"), 1), false);
+        stock.clear();
+        assertEquals(Map.of("locations", 2, "entries", 5007L), storage.totals());
+        assertEquals(1, storage.contents().size());
+        var row = (Map<?, ?>) storage.contents().get(0);
+        assertEquals(true, row.get("olderThan60s"));
+        assertEquals(Map.of(sand.canonicalKey(), 1, glass.canonicalKey(), 2, cell.canonicalKey(), 3,
+                empty.canonicalKey(), 4, tool.canonicalKey(), 5), row.get("items"));
+    }
+
+    @Test void weightStopsAtEachBudgetAndChargesLongKeysInPrecountedAmounts() {
+        var huge = new java.util.AbstractList<>() {
+            public int size() { return 1_000_000; }
+            public Object get(int i) { return fail("oversized list should not be walked"); }
+        };
+        var amounts = ProductionSnapshot.amounts(Map.of(ItemKey.of("test:" + "x".repeat(600000)), 1));
+        for (long budget : new long[]{1L << 20, 2L << 20, 8L << 20}) {
+            assertTrue(ProductionRecorder.weight(huge, budget) > budget);
+            assertTrue(ProductionRecorder.weight(Map.of("outer", huge), budget) > budget);
+            long uncached = ProductionRecorder.weight(Map.copyOf(amounts), budget);
+            long cached = ProductionRecorder.weight(amounts, budget);
+            assertEquals(uncached > budget, cached > budget);
+            if (cached <= budget) assertEquals(uncached, cached);
+        }
+        assertTrue(ProductionRecorder.weight(amounts, 1 << 20) > 1 << 20);
+    }
+
     private List<String> kinds() {
         return events.stream().map(ProductionRecorder.Event::kind).toList();
     }

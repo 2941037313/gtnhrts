@@ -99,16 +99,18 @@ class PausedStorageWithdrawalTest {
     }
 
     private void pickup(int need) {
-        // A delayed receipt puts this connection in single-click mode. This gives
-        // each interruption below a reproducible point *inside* the split.
+        // Two consecutive slow batches put this connection in single-click mode so the
+        // interruption has a reproducible point inside the split.
         Object previous = new Object();
-        receipts.beginOverlay(link, previous, 87);
-        receipts.sent(link, 87, 19, 0, 0, (short) 1);
-        assertTrue(receipts.endOverlay());
-        for (int i = 0; i < 6; i++) assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, previous, 87));
-        receipts.confirmed(link, 87, (short) 1, true);
-        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, previous, 87));
-        receipts.reset();
+        for (short id = 1; id <= 2; id++) {
+            receipts.beginOverlay(link, previous, 87);
+            receipts.sent(link, 87, 19, 0, 0, id);
+            assertTrue(receipts.endOverlay());
+            for (int i = 0; i < 8; i++) assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, previous, 87));
+            receipts.confirmed(link, 87, id, true);
+            assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, previous, 87));
+            receipts.reset();
+        }
         fetch = new StorageFetchAction(pos, Map.of(key, need));
         open(89);
         ChestWindowSync.applied(window, 89, 90);
@@ -116,6 +118,41 @@ class PausedStorageWithdrawalTest {
         assertEquals(1, sent);
         assertEquals(48, bag.getItemStack().stackSize);
         assertNull(chest.getStackInSlot(19));
+    }
+
+    @Test void twoStacksDispatchOnConsecutiveReceiptsAndRefreshOnlyAtWindowBoundaries() {
+        chest.setInventorySlotContents(20, new ItemStack(coal.getItem(), 16));
+        chest.setInventorySlotContents(21, null);
+        chest.setInventorySlotContents(22, null);
+        fetch = new StorageFetchAction(pos, Map.of(key, 64));
+        open(89);
+        ChestWindowSync.applied(window, 89, 90);
+        assertEquals(RUNNING, fetch.tick(mc));
+        assertEquals(1, sent);
+        assertEquals(RUNNING, fetch.tick(mc));
+        assertEquals(1, sent);
+        acknowledge();
+        assertEquals(RUNNING, fetch.tick(mc));
+        assertEquals(2, sent);
+        assertEquals(48, fetch.getTotalFetchedCount());
+        acknowledge();
+        assertEquals(DONE, fetch.tick(mc));
+        assertEquals(64, fetch.getTotalFetchedCount());
+        assertNull(bag.getItemStack());
+        verify(StationRegistry.get(), times(1)).invalidateStorageSnapshot(pos);
+        verify(StationRegistry.get(), times(2)).recordOpenStorageContainer(pos, window);
+    }
+
+    @Test void lastStackInAnAlreadySyncedChestNeedsNoSecondEmptyWindowWait() {
+        for (int i = 20; i <= 22; i++) chest.setInventorySlotContents(i, null);
+        fetch = new StorageFetchAction(pos, Map.of(key, 48));
+        open(89);
+        ChestWindowSync.applied(window, 89, 90);
+        assertEquals(RUNNING, fetch.tick(mc));
+        acknowledge();
+        assertEquals(DONE, fetch.tick(mc));
+        assertEquals(48, fetch.getTotalFetchedCount());
+        assertNull(bag.getItemStack());
     }
 
     @Test void fastOrdinarySplitWaitsForBothRepliesAndCreditsOnlyTheHalfStack() {

@@ -532,9 +532,13 @@ public final class StorageAccessConfig {
         return true;
     }
 
+    public synchronized boolean hasWhitelistBlocks() {
+        return !machineWhitelist.blocks.isEmpty() || !whitelist.blocks.isEmpty();
+    }
+
     /** 仅清理已拆除的显式白名单，保留原框、黑名单和存取限制。同批只保存一次。 */
     synchronized Set<BlockPos3> reconcileWhitelist(Function<BlockPos3, StorageMarks.Presence> probe) {
-        if (machineWhitelist.blocks.isEmpty() && whitelist.blocks.isEmpty()) return Set.of();
+        if (!hasWhitelistBlocks()) return Set.of();
         Set<BlockPos3> removed = new LinkedHashSet<>();
         machineWhitelist.collectDemolished(probe, removed);
         whitelist.collectDemolished(probe, removed);

@@ -187,6 +187,8 @@ public final class ProductionJob {
     private boolean activeStepIsCollect;
     private BlockPos3 highlightedTarget;
     private long jobTick;
+    private final IdleDispatchGate idleGate = new IdleDispatchGate();
+    private QueueSchedule.Context lastQueueContext;
     private ProductionRecorder recorder;
 
     ProductionRecorder.Archive productionArchive() {
@@ -600,6 +602,8 @@ public final class ProductionJob {
     }
 
     void queueContext(QueueSchedule.Context context, boolean hasOtherWork) {
+        if (!context.equals(lastQueueContext)) idleGate.clear();
+        lastQueueContext = context;
         queuePriority = context.earlier();
         queueDemand = context.others();
         incoming = context.incoming();
@@ -800,6 +804,7 @@ public final class ProductionJob {
 
     /** 从 F6 用户手动暂停或熔炉烧制后台自动挂起状态恢复运行。 */
     public void resumeFromPause() {
+        idleGate.clear();
         stopReport = retryReport = powerWait = null;
         retryUntil = 0;
         if (userPaused) dispatch.resetRoutes();
@@ -1264,18 +1269,25 @@ public final class ProductionJob {
                         pending.station() == null ? null : pending.station().pos);
                 return;
             }
-            powerWait = null;
-            waitingForProtection = null;
-            dispatch.beginDispatch(jobTick);
-            if (recorder != null) recorder.beginDecision();
-            dispatchNextAction(mc);
-            if (recorder != null) recorder.guard(() -> recorder.endDecision(
-                    activeStep != null ? activeStep.getClass().getSimpleName()
-                            : pauseNewDispatches ? "DISPATCH_PAUSED"
-                            : powerWait != null ? "POWER" : dispatch.waitingForPeer ? "STATION_BUSY"
-                            : !supplyWaits.isEmpty() ? "SUPPLY_COOLDOWN"
-                            : !runningStages.isEmpty() || !activeSmelteryMelts.isEmpty() ? "IN_FLIGHT" : "NO_ELIGIBLE_STAGE",
-                    activeStep != null));
+            var hotSlots = HotItemSafetyHelper.unprotectedHotSlots(mc);
+            var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            boolean sleep = idleGate.armed(jobTick) && idleGate.sleep(jobTick, idleState(mc, feet),
+                    !hotSlots.isEmpty() || mc.thePlayer.inventory.getItemStack() != null);
+            if (!sleep) {
+                idleGate.clear();
+                powerWait = null;
+                waitingForProtection = null;
+                dispatch.beginDispatch(jobTick);
+                if (recorder != null) recorder.beginDecision();
+                dispatchNextAction(mc, feet, hotSlots);
+                if (recorder != null) recorder.guard(() -> recorder.endDecision(
+                        activeStep != null ? activeStep.getClass().getSimpleName()
+                                : pauseNewDispatches ? "DISPATCH_PAUSED"
+                                : powerWait != null ? "POWER" : dispatch.waitingForPeer ? "STATION_BUSY"
+                                : !supplyWaits.isEmpty() ? "SUPPLY_COOLDOWN"
+                                : !runningStages.isEmpty() || !activeSmelteryMelts.isEmpty() ? "IN_FLIGHT" : "NO_ELIGIBLE_STAGE",
+                        activeStep != null));
+            }
             yieldedDispatch = activeStep == null;
             // 连做结束后不能让空工作台占住窗口，否则调度器无法把角色交给后单。
             if (yieldedDispatch && openCraftingStationPos != null) closeOpenCraftingStationIfAny(mc);
@@ -1321,7 +1333,7 @@ public final class ProductionJob {
                     boolean canSuspend = !queueHasOtherWork && activeSmelteryMelts.isEmpty() && waitingForProtection == null;
                     long maxRemainingTicks = 0L;
                     for (ActiveMachineRun r : runningStages.values()) {
-                        boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
+                        boolean working = r.observedActiveControllers() > 0 || r.isProductionLineRun();
                         anyStillWorking |= working;
                         boolean furnace = r.stage.recipe.kind == RecipeStep.Kind.SMELTING
                                 || r.assignedStation != null && r.assignedStation.type == StationType.VANILLA_FURNACE;
@@ -2305,7 +2317,7 @@ public final class ProductionJob {
         }
         WorldStation openStation = StationRegistry.get().getStationAt(openCraftingStationPos);
         if (openStation != null && openStation.type == StationType.STORAGE) openStation = openStation.craftingView();
-        Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
+        Map<ItemKey, Integer> playerInv = stock.player(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
         ProductionPlan.PlannedStage firstReady = null;
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -2627,8 +2639,27 @@ public final class ProductionJob {
         }
     }
 
-    private void dispatchNextAction(Minecraft mc) {
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+    private IdleDispatchGate.State idleState(Minecraft mc, BlockPos3 feet) {
+        var machines = new ArrayList<IdleDispatchGate.Machine>(runningStages.size());
+        for (var run : runningStages.values()) machines.add(run.idleSignal(mc, jobTick));
+        if (lastQueueContext != null) {
+            for (var peer : lastQueueContext.machines()) {
+                machines.add(new IdleDispatchGate.Machine(peer.stage.stageIndex, peer.observedActiveControllers(),
+                        peer.collectedOutput, 0, false, false, peer.isComplete(), peer.outputBlockedByInventory));
+            }
+        }
+        var melts = new ArrayList<IdleDispatchGate.Melt>(activeSmelteryMelts.size());
+        for (var melt : activeSmelteryMelts.values())
+            melts.add(new IdleDispatchGate.Melt(melt.stage.stageIndex, melt.waveMelting,
+                    melt.itemsLoadedTotal, melt.lastObservedTotalLiquid));
+        return new IdleDispatchGate.State(HotItemSafetyHelper.scannedInventoryRevision(),
+                StationRegistry.get().getStorageRevision(), com.gtnhrts.world.StorageAccessConfig.get().getRevision(),
+                feet, openCraftingStationPos, queueHasOtherWork, pauseNewDispatches, otherMachineCount,
+                completedCount, idleFinishedRunningTicks >= 40, machines, melts);
+    }
+
+    private void dispatchNextAction(Minecraft mc, BlockPos3 feet, Map<Integer, ItemKey> hotSlots) {
+        var stock = new DispatchStock();
         int freeSlots = ProductionInventory.freeSlots(mc);
         if (recorder != null) recorder.choice(-1, "RESOURCES", ProductionSnapshot.fields(
                 "feet", ProductionSnapshot.pos(feet), "freeSlots", freeSlots,
@@ -2645,11 +2676,10 @@ public final class ProductionJob {
         }
 
         // 先处理随身携带的高温或低温物品。已为取料任务预留的物品不能反复卸回箱子。
-        Map<Integer, ItemKey> hotSlots = HotItemSafetyHelper.unprotectedHotSlots(mc);
         if (hotSlots.isEmpty()) {
             hotOffload.reset();
         } else {
-            Map<ItemKey, Integer> hotCheckInv = reservations.playerStock(mc);
+            Map<ItemKey, Integer> hotCheckInv = stock.player(mc);
             boolean criticalHealth = mc.thePlayer.getHealth() <= 6.0F;
             Map<ItemKey, Integer> protectedForTrash = wasteSources.isEmpty()
                     ? Collections.emptyMap() : reservations.protectedIngredients();
@@ -2745,7 +2775,6 @@ public final class ProductionJob {
         }
 
         // Reuse a settled workbench unless a longer path is ready.
-        var stock = new DispatchStock();
         ProductionPlan.PlannedStage openCraftStage = null;
         if (!pauseNewDispatches && openCraftingStationPos != null) {
             if (retainedGrid == null || !retainedGrid.canHandOff(mc)) {
@@ -2757,7 +2786,7 @@ public final class ProductionJob {
         }
 
         // 主调度闭环：构建只读快照 -> 纯调度器 IJobScheduler 决策 -> ActionAssembler 翻译并执行工单。
-        SnapshotContext snapCtx = buildSchedulingSnapshot(mc, feet, freeSlots, openCraftStage, stock);
+        SnapshotContext snapCtx = buildSchedulingSnapshot(mc, feet, freeSlots, openCraftStage, stock, hotSlots.isEmpty());
         SchedulingSnapshot snapshot = snapCtx.snapshot;
         DispatchIntent intent = scheduler.decide(snapshot);
 
@@ -2861,6 +2890,13 @@ public final class ProductionJob {
 
             @Override
             public void onWaitIdle(DispatchIntent.WaitIdle wait) {
+                // Unsampled peer occupancy, power and live protection must still be retried each tick.
+                if (hotSlots.isEmpty() && waitingForProtection == null && powerWait == null
+                        && !dispatch.waitingForPeer && wait.wakeUpJobTick() > jobTick + 1) {
+                    long wake = dispatch.nextRetry(wait.wakeUpJobTick());
+                    for (var supply : supplyWaits.values()) wake = Math.min(wake, supply.until());
+                    idleGate.waitUntil(jobTick, wake, idleState(mc, feet));
+                }
                 if (wait.standbyPos() != null) {
                     highlightedTarget = wait.standbyPos();
                 } else if (!activeSmelteryMelts.isEmpty()) {
@@ -4080,6 +4116,7 @@ public final class ProductionJob {
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
+        idleGate.clear();
         if (step instanceof TinkersSmelteryAction cast && stageIdx >= 0 && cast.getCastFluidName() != null)
             cast.reserveOtherWork(dispatch.reservedRunPorts(), reservations.playerReservationsExcluding(stageIdx));
         if (step instanceof ProductionLineAction line && stageIdx >= 0)
@@ -4253,7 +4290,12 @@ public final class ProductionJob {
 
     /** Shared only within this dispatch decision. Executing a transfer always rechecks live stock. */
     private final class DispatchStock {
-        private Map<ItemKey, Integer> available;
+        private Map<ItemKey, Integer> available, player;
+
+        Map<ItemKey, Integer> player(Minecraft mc) {
+            if (player == null) player = reservations.playerStock(mc);
+            return player;
+        }
 
         Map<ItemKey, Integer> available(Minecraft mc) {
             if (available == null) available = reservations.availableStock(mc);
@@ -4515,7 +4557,7 @@ public final class ProductionJob {
             if (recorder != null) recorder.choice(-1, "NO_READY_DEPENDENCIES", null);
             return views;
         }
-        Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
+        Map<ItemKey, Integer> playerInv = stock.player(mc);
         Map<ItemKey, Integer> totalAvail = stock.available(mc);
         int totalEmptyUfc = FluidContainers.countTotalEmptyUniversalCells(mc);
         boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
@@ -6276,7 +6318,7 @@ public final class ProductionJob {
                                                     BlockPos3 feet,
                                                     int freeSlots,
                                                     ProductionPlan.PlannedStage openCraftStage,
-                                                    DispatchStock stock) {
+                                                    DispatchStock stock, boolean safeBag) {
         RunningSnapshotResult runningResult = collectRunningMachineViews(mc, feet, stock);
         int runningCount = getRunningMachineCount();
         var queue = new SchedulingSnapshot.QueueContext(queuePriority, queueDemand,
@@ -6323,7 +6365,7 @@ public final class ProductionJob {
                 && !runningResult.hasAnyReadyVisit && !hasAnyReadyPending && readySmelteryIdx < 0
                 && freeSlots >= SupplyBatchPlanner.MIN_FREE_SLOTS_FOR_PREPARE_AHEAD
                 && runningResult.minTicksUntilMachineDue >= MIN_MACHINE_SLACK_TICKS_FOR_PREPARE_AHEAD
-                && HotItemSafetyHelper.unprotectedHotSlots(mc).isEmpty();
+                && safeBag;
         boolean wantChestSnapshot = !pauseNewDispatches && (usesUnifiedPlanner() || idlePrepareAheadWindow);
 
         boolean allowPrepareAhead = false;
@@ -6333,7 +6375,7 @@ public final class ProductionJob {
         Map<ItemKey, Integer> playerInv = Map.of();
 
         if (wantChestSnapshot) {
-            playerInv = reservations.playerStock(mc);
+            playerInv = stock.player(mc);
             Set<ItemKey> relevantKeys = collectOrderRelevantSolidKeys();
             if (!relevantKeys.isEmpty()) {
                 rawChestSnap = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);

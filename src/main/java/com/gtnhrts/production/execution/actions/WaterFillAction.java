@@ -11,6 +11,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -442,7 +443,7 @@ public final class WaterFillAction implements IExecutionStep {
             swapWaitTicks--;
             return Status.RUNNING;
         }
-        if (InventoryReturnSync.waiting(mc.thePlayer)) {
+        if (ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer)) {
             return Status.RUNNING;
         }
         int slot = findInputSlot(mc);

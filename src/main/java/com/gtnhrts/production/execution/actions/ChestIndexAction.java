@@ -933,6 +933,7 @@ public final class ChestIndexAction {
             return;
         }
         int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
+        if (res == UnifiedStorageBridge.WIRELESS_WAIT_SYNC) return;
         if (res < 0) {
             failAe2Sync(mc, pos, "没有可打开的已绑定无线终端");
             return;

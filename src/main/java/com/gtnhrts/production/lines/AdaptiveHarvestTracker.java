@@ -31,6 +31,8 @@ public final class AdaptiveHarvestTracker {
     private int consecutiveEmptyProbes;
     private int ticksUntilNextProbe;
     private int totalElapsedTicks;
+    private long observedTick = Long.MIN_VALUE;
+    private boolean probeDue;
 
     public AdaptiveHarvestTracker(Tier tier, double learnedCycleTicks) {
         this.tier = tier;
@@ -81,6 +83,15 @@ public final class AdaptiveHarvestTracker {
 
     public int getTicksUntilNextProbe() {
         return ticksUntilNextProbe;
+    }
+
+    /** Idle observation and dispatch may ask about the same production tick. Advance only once. */
+    public boolean tickAndShouldProbe(long jobTick) {
+        if (observedTick != jobTick) {
+            observedTick = jobTick;
+            probeDue = tickAndShouldProbe();
+        }
+        return probeDue && ticksUntilNextProbe == 0;
     }
 
     /** 推进 1 个客户端 tick；在应当触发探测/检查的那个精确 tick 返回 {@code true}。 */

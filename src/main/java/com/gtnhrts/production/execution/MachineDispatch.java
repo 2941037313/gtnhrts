@@ -183,6 +183,11 @@ final class MachineDispatch {
                 TaskReport.stage(blockedStage, stages, blockedCandidate), reason, hint, clock);
     }
 
+    long nextRetry(long wake) {
+        for (var wait : retryAfter.values()) wake = Math.min(wake, wait.until());
+        return wake;
+    }
+
     void beginDispatch(long now) {
         tick = now;
         destinations.clear();

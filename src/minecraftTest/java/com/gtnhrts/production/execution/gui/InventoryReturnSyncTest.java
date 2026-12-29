@@ -169,6 +169,18 @@ class InventoryReturnSyncTest {
         assertInstanceOf(RtsDummyContainer.class, player.openContainer);
     }
 
+    @Test void aShortExternalWaitNeverReleasesABorrowedHotbarSlot() {
+        fetch(43);
+        assertTrue(InventoryReturnSync.waitingToOpen(player));
+        InventoryReturnSync.slotApplied(new RtsDummyContainer(), 10);
+        assertTrue(InventoryReturnSync.waitingToOpen(player));
+        InventoryReturnSync.slotApplied(grid, 10);
+        assertFalse(InventoryReturnSync.waitingToOpen(player));
+        assertTrue(InventoryReturnSync.waiting(player));
+        InventoryReturnSync.slotApplied(grid, 43);
+        assertFalse(InventoryReturnSync.waiting(player));
+    }
+
     @Test void onlyThisInventoryCanSettleAllSlots() {
         fetch(43);
         InventoryReturnSync.windowApplied(new RtsDummyContainer());
@@ -197,6 +209,7 @@ class InventoryReturnSyncTest {
         var chest = openChest();
         bag.mainInventory[11] = new ItemStack(clay.getItem(), 63, 2);
         InventoryReturnSync.beforeClick(chest, bag);
+        InventoryReturnSync.changed(chest, 11);
         bag.mainInventory[11] = bag.mainInventory[11].copy();
         InventoryReturnSync.closing(player, chest);
         assertFalse(InventoryReturnSync.waiting(player));
@@ -234,7 +247,7 @@ class InventoryReturnSyncTest {
     @Test void missingEchoCannotBlockTheNextCraftForever() {
         fetch(27);
         assertTrue(InventoryReturnSync.waiting(player));
-        player.ticksExisted += 20;
+        player.ticksExisted += 10;
         assertFalse(InventoryReturnSync.waiting(player));
         assertNull(bag.getItemStack());
     }

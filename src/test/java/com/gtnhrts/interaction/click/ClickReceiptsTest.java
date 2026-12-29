@@ -130,19 +130,36 @@ class ClickReceiptsTest {
         assertEquals(UNKNOWN, batch.poll(connection, container, 12));
     }
 
-    @Test void lateRepliesSlowDownThisConnectionOnlyAndRecoverWithoutChangingSettings() {
+    private void acceptedAfter(int age) {
         click(1);
-        for (int i=0;i<6;i++) assertEquals(PENDING,batch.poll(connection,container,12));
-        batch.confirmed(connection,12,(short)1,true);
-        assertEquals(CONFIRMED,batch.poll(connection,container,12));
+        for (int i = 0; i < age; i++) assertEquals(PENDING, batch.poll(connection, container, 12));
+        batch.confirmed(connection, 12, (short) 1, true);
+        assertEquals(CONFIRMED, batch.poll(connection, container, 12));
         batch.reset();
+    }
+
+    @Test void twoConsecutiveSlowBatchesDisableBurstForTwoFastConfirmations() {
+        acceptedAfter(8);
+        acceptedAfter(7);
+        acceptedAfter(9);
+        assertTrue(batch.allowBurst(connection));
+        acceptedAfter(8);
         assertFalse(batch.allowBurst(connection));
         assertTrue(batch.allowBurst(new Object()));
-        for (short i=2;i<=5;i++) {
-            click(i);
-            batch.confirmed(connection,12,i,true);
-            assertEquals(CONFIRMED,batch.poll(connection,container,12));
-            batch.reset();
+        acceptedAfter(0);
+        assertFalse(batch.allowBurst(connection));
+        acceptedAfter(0);
+        assertTrue(batch.allowBurst(connection));
+    }
+
+    @Test void rejectionImmediatelyNeedsFourFastConfirmations() {
+        click(1);
+        batch.confirmed(connection, 12, (short) 1, false);
+        assertFalse(batch.allowBurst(connection));
+        batch.reset();
+        for (int i = 0; i < 4; i++) {
+            assertFalse(batch.allowBurst(connection));
+            acceptedAfter(0);
         }
         assertTrue(batch.allowBurst(connection));
     }

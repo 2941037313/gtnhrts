@@ -284,6 +284,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private int postFetchSettleTicks;
     private boolean fetchedAnything;
     private boolean loggedOpen;
+    private boolean recordedOpen, withdrewFromWindow;
     private int drawerCooldownTicks;
     private int drawerClicksDone;
     private int drawerWalkRestarts;
@@ -1491,6 +1492,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
+                    if (res == UnifiedStorageBridge.WIRELESS_WAIT_SYNC) return Status.RUNNING;
                     if (res < 0) {
                         storageUnavailable = true;
                         failCode = InteractionFailure.OPEN_TIMEOUT;
@@ -1574,6 +1576,7 @@ public final class StorageFetchAction implements IExecutionStep {
         @Override
         public void onWindowReady(Minecraft mc, Container open, GuiClickDriver clicks) {
             fetchWindow = open;
+            recordedOpen = withdrewFromWindow = false;
             binnieSettleTicks = 0;
             verifiedProxySlots = null;
             proxyFailure = null;
@@ -1707,6 +1710,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (!repository.observe(mc, open, chestPos)) return StepState.CONTINUE;
             } else {
                 StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                withdrewFromWindow = false;
             }
             return StepState.COMPLETE;
         }
@@ -1718,6 +1722,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
         @Override
         public InteractionResult buildFailureResult(BlockPos3 targetPos, InteractionFailure failure, String detail) {
+            if (withdrewFromWindow) StationRegistry.get().invalidateStorageSnapshot(chestPos);
             return withWithdrawals(InteractionResult.fail(failure, targetPos, detail));
         }
 
@@ -2166,8 +2171,8 @@ public final class StorageFetchAction implements IExecutionStep {
                 for (Slot s : slots.storageSlots) {
                     if (s.getHasStack()) nonEmptyStorage++;
                 }
-                // 必须等待 S30PacketWindowItems 到达后再判定箱子是否为空，防止提前误清空缓存
-                if (nonEmptyStorage == 0 && !fetchedAnything && syncWaitTicks < 20) {
+                // 首次空箱仍等同步。仅在本窗口的回执和转移守恒都已核实后，直接对账最后一组。
+                if (nonEmptyStorage == 0 && !fetchedAnything && !verifiedStorageMove() && syncWaitTicks < 20) {
                     syncWaitTicks++;
                     return Status.RUNNING;
                 }
@@ -2216,8 +2221,16 @@ public final class StorageFetchAction implements IExecutionStep {
                     pendingBalance = null;
                 }
 
-                // 用实时容器内容刷新本地仓储缓存
-                StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                if (!recordedOpen) {
+                    StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                    recordedOpen = true;
+                }
+                if (remainingToTake.values().stream().noneMatch(n -> n > 0)) {
+                    closeRequested = true;
+                    return Status.RUNNING;
+                }
+                if (ClickReceipts.live().unsettled() || mc.thePlayer.inventory.getItemStack() != null)
+                    return Status.RUNNING;
                 if (!loggedOpen) {
                     loggedOpen = true;
                     GtnhRtsMod.LOG.info("[StorageFetch] Chest@{} container={} storageSlots={} (nonEmpty={}) playerSlots={} need={}",
@@ -2326,7 +2339,11 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                         pendingBalance = new StorageTransferBalance(open, te, st, takeItems, slots.storageSlots, slots.playerSlots);
                         beginStorageMove(key, countInPlayerMainInv(mc, key), takeItems, satisfiedAmount);
-                        StationRegistry.get().invalidateStorageSnapshot(chestPos);
+                        // Hide the pre-withdrawal stock once. Only prepareClose publishes a settled image.
+                        if (!withdrewFromWindow) {
+                            StationRegistry.get().invalidateStorageSnapshot(chestPos);
+                            withdrewFromWindow = true;
+                        }
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
                         // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽；
                         // Binnie ContainerCraftGUI（transferStackInSlot 恒返 null）与匠魂合成站代理同样禁用 Shift。
@@ -2362,7 +2379,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 if (!queuedAny) {
                     postFetchSettleTicks++;
-                    if (postFetchSettleTicks >= 2 || remainingToTake.values().stream().noneMatch(n -> n > 0)) {
+                    if (postFetchSettleTicks >= 2) {
                         closeRequested = true;
                     }
                 }
@@ -2425,14 +2442,18 @@ public final class StorageFetchAction implements IExecutionStep {
         stableSplitTicks = windowSyncTicks = 0;
     }
 
+    private boolean verifiedStorageMove() {
+        return !reconcileSolidMove && pendingBalance != null && pendingBalance.verified();
+    }
+
     /** The move is settled only after the click receipts and the actual inventory increase. */
     Status confirmStorageMove(int inventory) {
         if (unconfirmed) return Status.FAILED;
+        if (ClickReceipts.live().unsettled()) return Status.RUNNING;
         int gained = Math.max(0, inventory - stockBeforeSolidMove);
         int settle = ++windowSyncTicks;
-        boolean confirmed = !reconcileSolidMove && pendingBalance != null && pendingBalance.verified();
-        if ((!confirmed && settle < (reconcileSolidMove ? 5 : 3)) || (gained < lastMoveAmount && settle < 40))
-            return Status.RUNNING;
+        if (gained < lastMoveAmount && settle < 40) return Status.RUNNING;
+        if (!verifiedStorageMove() && settle < (reconcileSolidMove ? 5 : 3)) return Status.RUNNING;
         if (gained == 0) return unknown("仓储取料未确认到账，请核对 " + lastSolidKey.displayName);
         if (directFetch && (gained != lastMoveAmount || gained > demandBeforeSolidMove))
             return unknown("仓储实收与本次移动不符，请核对 " + lastSolidKey.displayName);
@@ -3015,7 +3036,7 @@ public final class StorageFetchAction implements IExecutionStep {
         if (bulk != null) bulk.restore(mc);
         if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (fluidDrawer != null) fluidDrawer.cancel(mc);
-        if (hasPendingTransfer() && ae2LastKey == null && ae2Fluid == null)
+        if (withdrewFromWindow || hasPendingTransfer() && ae2LastKey == null && ae2Fluid == null)
             StationRegistry.get().invalidateStorageSnapshot(chestPos);
         if (requestTable != null) requestTable.cancel(mc);
         else if (containerSession != null) containerSession.cancel(mc);

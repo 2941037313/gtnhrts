@@ -41,7 +41,7 @@ public final class ClickReceipts {
     private Object connection, container;
     private int window, age, accepted;
     // 迟回执自动关闭连点，连续几次正常确认后再恢复。无论是否连点都等完整回执。
-    private int slowWindow;
+    private int slowWindow, consecutiveSlow;
     private java.lang.ref.WeakReference<Object> lastLink = new java.lang.ref.WeakReference<>(null);
 
     synchronized boolean allowBurst(Object link) {
@@ -151,6 +151,9 @@ public final class ClickReceipts {
         sent.put(action, null);
         if (ok) accepted++;
         else {
+            lastLink = new java.lang.ref.WeakReference<>(link);
+            consecutiveSlow = 0;
+            slowWindow = 4;
             rejectedAction = action;
             age = 0;
             state = Outcome.REJECTED;
@@ -180,8 +183,6 @@ public final class ClickReceipts {
             if (id != dispatch || state != Outcome.REJECTED || !cursorApplied) return Outcome.UNKNOWN;
             expected.clear();
             if (!matches) return Outcome.REJECTED;
-            lastLink = new java.lang.ref.WeakReference<>(link);
-            slowWindow = 4;
             if (confirmation != null) confirmation.settled = true;
             return state = Outcome.RESYNCED;
         }
@@ -197,10 +198,16 @@ public final class ClickReceipts {
                 state = Outcome.UNKNOWN;
             } else if (!sent.isEmpty() && accepted == sent.size()) {
                 if (lastLink.get() != link) {
-                    slowWindow = 0;
+                    slowWindow = consecutiveSlow = 0;
                     lastLink = new java.lang.ref.WeakReference<>(link);
                 }
-                slowWindow = age >= 5 ? 4 : Math.max(0, slowWindow - 1);
+                if (age >= 8) {
+                    consecutiveSlow = Math.min(2, consecutiveSlow + 1);
+                    if (consecutiveSlow == 2) slowWindow = Math.max(2, slowWindow);
+                } else {
+                    consecutiveSlow = 0;
+                    slowWindow = Math.max(0, slowWindow - 1);
+                }
                 if (confirmation != null) confirmation.settled = true;
                 state = Outcome.CONFIRMED;
             }

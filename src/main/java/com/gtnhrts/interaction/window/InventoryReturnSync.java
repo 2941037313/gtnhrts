@@ -1,6 +1,7 @@
 package com.gtnhrts.interaction.window;
 
 import com.gtnhrts.interaction.click.ClickPrediction;
+import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
@@ -12,11 +13,10 @@ import java.util.BitSet;
 
 /**
  * 关箱后服务端重新检查窗口 0，会补发取料后的背包槽。若已拿起工具，这些旧值会覆盖本地点击结果。
- * 只在首次背包合成前等本次变动的槽位，不修改背包、光标或点击回执。
+ * 直接操作背包等净变动槽位同步，开外窗只等首个背包回包。两者均不修改背包、光标或点击回执。
  */
 public final class InventoryReturnSync {
-    // 净变化为零或服务端不补发时也必须能继续。超时后仍按实时背包重新选料并逐次核对。
-    private static final int MAX_WAIT_TICKS = 20;
+    private static boolean sawSync;
     // 点击和关窗都在客户端 tick 上执行。关窗后发布的 pending 还会被网络回调访问。
     private static WeakReference<Container> external = new WeakReference<>(null);
     private static ItemStack[] before;
@@ -57,7 +57,7 @@ public final class InventoryReturnSync {
         if (before != null) {
             var stacks = player.inventory.mainInventory;
             for (int i = 0; i < Math.min(stacks.length, before.length); i++) {
-                if (!ClickPrediction.same(before[i], stacks[i])) changedIndices.set(i);
+                changedIndices.set(i, !ClickPrediction.same(before[i], stacks[i]));
             }
             before = null;
         }
@@ -72,13 +72,17 @@ public final class InventoryReturnSync {
         synchronized (InventoryReturnSync.class) {
             inventory = new WeakReference<>(bag);
             closedAt = player.ticksExisted;
+            sawSync = false;
             pending.clear();
             pending.or(slots);
         }
     }
 
     public static synchronized void slotApplied(Container bag, int slot) {
-        if (slot >= 0 && inventory.get() == bag) pending.clear(slot);
+        if (slot >= 0 && inventory.get() == bag) {
+            sawSync = true;
+            pending.clear(slot);
+        }
     }
 
     public static synchronized void windowApplied(Container bag) {
@@ -90,17 +94,28 @@ public final class InventoryReturnSync {
         return waitingAtTick(player.inventoryContainer, player.ticksExisted);
     }
 
+    public static synchronized boolean waitingToOpen(EntityPlayer player) {
+        return player != null && waitingAtTick(player.inventoryContainer, player.ticksExisted, true);
+    }
+
     static synchronized boolean waitingAtTick(Container bag, int currentTick) {
+        return waitingAtTick(bag, currentTick, false);
+    }
+
+    private static boolean waitingAtTick(Container bag, int currentTick, boolean openingExternal) {
         if (bag == null || inventory.get() != bag || pending.isEmpty()) return false;
         int age = currentTick - closedAt;
-        if (age >= 0 && age < MAX_WAIT_TICKS) return true;
-        pending.clear();
-        return false;
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean local = mc != null && mc.isIntegratedServerRunning();
+        // A short opening wait must never release a subsequent hotbar swap.
+        if (!ReturnWaitPolicy.waiting(age, local, false, sawSync)) pending.clear();
+        return ReturnWaitPolicy.waiting(age, local, openingExternal, sawSync);
     }
 
     static synchronized void armForTest(Container bag, int closedAtTick, int... slots) {
         inventory = new WeakReference<>(bag);
         closedAt = closedAtTick;
+        sawSync = false;
         pending.clear();
         for (int slot : slots) {
             if (slot >= 0) pending.set(slot);

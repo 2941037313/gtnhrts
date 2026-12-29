@@ -215,7 +215,9 @@ class WorkAreaPermissionsTest {
     void demolitionRemovesOnlyExplicitAllowEntriesInOneSave(@TempDir Path dir) {
         var path = dir.resolve("demolition.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(path);
+        assertFalse(rules.hasWhitelistBlocks());
         rules.setMachineRule(a, MachineRule.WHITELIST);
+        assertTrue(rules.hasWhitelistBlocks());
         rules.renameMark(MarkList.MACHINE_ALLOW, a, null, "旧机器");
         rules.addMachineRegion(MachineRule.WHITELIST, "车间", a, b);
         rules.addWhitelistBlock(a);
@@ -229,6 +231,7 @@ class WorkAreaPermissionsTest {
         assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
         assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
         assertEquals(Set.of(a, c), rules.reconcileWhitelist(pos -> EMPTY));
+        assertFalse(rules.hasWhitelistBlocks(), "Regions alone require no demolition probes");
         assertEquals(before + 1, rules.getRevision());
         rules.loadFromFile(path);
         assertTrue(rules.getWhitelistPositions().isEmpty());

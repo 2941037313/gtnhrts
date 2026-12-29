@@ -745,10 +745,29 @@ public final class HotItemSafetyHelper {
         return all.isEmpty() ? null : all.get(0);
     }
 
+    // Keep detached NBT (including nested tags), not just a hash or the live stack reference.
+    private static final HazardScan<ItemStack> bagScan = new HazardScan<>(ItemStack::copy,
+            (old, live) -> old.getItem() == live.getItem() && old.stackSize == live.stackSize
+                    && old.getItemDamage() == live.getItemDamage() && ItemStack.areItemStackTagsEqual(old, live),
+            stack -> stack.stackSize > 0 && isHotItem(stack));
+
+    static long scannedInventoryRevision() { return bagScan.revision(); }
+
     /** 扫描时保留槽号。同一种热锭可能同时出现在受保护的快捷栏和可移动的主背包格。 */
     static Map<Integer, ItemKey> unprotectedHotSlots(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return Map.of();
-        return unprotectedHotSlots(mc.thePlayer.inventory.mainInventory, stack -> unprotectedHotKey(mc.thePlayer, stack));
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        bagScan.scan(inventory);
+        Map<Integer, ItemKey> slots = null;
+        for (int i = 0, end = ProductionInventory.limit(inventory); i < end; i++) {
+            if (!bagScan.hazardous(i)) continue;
+            // Armor, Baubles, gloves and potion effects can change even within the same tick.
+            var key = unprotectedHotKey(mc.thePlayer, inventory[i]);
+            if (key == null) continue;
+            if (slots == null) slots = new java.util.LinkedHashMap<>();
+            slots.put(i, key);
+        }
+        return slots == null ? Map.of() : slots;
     }
 
     static Map<Integer, ItemKey> unprotectedHotSlots(ItemStack[] inventory,

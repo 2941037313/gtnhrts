@@ -252,12 +252,19 @@ public final class ContainerInteractionSession implements IInteractionSession {
             }
             ContainerInteractionScript.StepState step = script.tickOpen(mc, window, clicks);
             if (step == ContainerInteractionScript.StepState.CONTINUE) {
-                if (!clicks.isIdle() && !runtime.hasUnsettledReceipts()) {
+                if (ImmediateDispatch.ready(clicks.isIdle(), clicks.isCoolingDown(), runtime.hasUnsettledReceipts())) {
+                    if (!isWindowAndTargetValid(mc)) {
+                        failWindowOrTargetChanged("Container or target changed while scheduling clicks");
+                        return;
+                    }
+                    // Script-owned batches must still validate their slot/cursor snapshots before sending.
                     ContainerInteractionScript.ClickDispatch immediate = script.handlePendingClicks(mc, window, clicks);
                     if (immediate == ContainerInteractionScript.ClickDispatch.FAILED) {
                         abortWithScriptFailure(mc);
-                    } else if (immediate == ContainerInteractionScript.ClickDispatch.UNHANDLED) {
-                        dispatchDefault(mc);
+                    } else if (immediate == ContainerInteractionScript.ClickDispatch.UNHANDLED
+                            && ImmediateDispatch.ready(clicks.isIdle(), clicks.isCoolingDown(), runtime.hasUnsettledReceipts())) {
+                        if (isWindowAndTargetValid(mc)) dispatchDefault(mc);
+                        else failWindowOrTargetChanged("Container or target changed before click dispatch");
                     }
                 }
             } else if (step == ContainerInteractionScript.StepState.COMPLETE) {

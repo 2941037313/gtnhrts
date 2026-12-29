@@ -34,6 +34,24 @@ class StorageObservationTest {
     private final BlockPos3 c = b.offset(1, 0, 0);
     private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
 
+    @Test void fetchViewIsSharedUntilStorageOrAccessChangesAndExclusionsDoNotReplaceIt() {
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, 100);
+        var first = registry.getStorageContentsSnapshot();
+        assertEquals(7, first.get(a).get(iron));
+        assertSame(first, registry.getFetchSnapshot(null));
+        assertSame(first, registry.getFetchSnapshot(Map.of()));
+        assertNotSame(first, registry.getFetchSnapshot(Map.of(iron, java.util.Set.of(a))));
+        assertSame(first, registry.getStorageContentsSnapshot());
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 2), 26, 101);
+        var updated = registry.getStorageContentsSnapshot();
+        assertEquals(2, updated.get(a).get(iron));
+        assertEquals(7, first.get(a).get(iron));
+        StorageAccessConfig.get().clearMemory();
+        assertNotSame(updated, registry.getStorageContentsSnapshot());
+        registry.invalidateStorageSnapshot(a);
+        assertFalse(registry.getStorageContentsSnapshot().containsKey(a));
+    }
+
     @Test void restoredNetworkFeedsPreviewOnceAndRequiresMatchingWirelessLink(@TempDir File dir) {
         var file = new File(dir, "network.dat");
         var radio = WorldStation.AE2_WIRELESS_POS;

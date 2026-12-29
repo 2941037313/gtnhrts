@@ -2652,11 +2652,14 @@ public final class TaskManager {
 
         // 2b. 每 5 tick 将客户端虚影投影及精准拆除队列与实时世界方块状态对账同步
         projectionTickCounter++;
-        if (projectionTickCounter % 20 == 0) ProductionQueue.get().flushQueue();
+        if (projectionTickCounter % 20 == 0) {
+            ProductionQueue.get().flushQueue();
+            if (StorageAccessConfig.get().hasWhitelistBlocks())
+                StationRegistry.get().reconcileWhitelist(mc.theWorld);
+        }
         if (projectionTickCounter % 5 == 0) {
             ProjectionManager.get().reconcileWithWorld(mc.theWorld);
             DemolitionManager.get().reconcileWithWorld(mc.theWorld);
-            StationRegistry.get().reconcileWhitelist(mc.theWorld);
         }
 
         // 接管时只观察玩家打开的窗口。不能被下面的常规让行逻辑挡住，也不驱动寻路或关窗。

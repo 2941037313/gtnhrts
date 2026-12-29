@@ -126,6 +126,7 @@ public final class StationRegistry {
     private static final long STOCK_CACHE_TTL_MS = 250L;
     private static final long CLIENT_SYNCED_REFRESH_TTL_MS = 500L;
     private int storageRevision = 0;
+    private final ReadableStorageCache fetchCache = new ReadableStorageCache();
     private long lastStationScanNanos;
     private long lastMachineCheckNanos;
     private int controllerCursor;
@@ -156,6 +157,7 @@ public final class StationRegistry {
 
     private void bumpStorageRevision() {
         storageRevision++;
+        fetchCache.clear();
         cachedAvailableStock = null;
         cachedAvailableStockReadOnly = null;
     }
@@ -1182,14 +1184,27 @@ public final class StationRegistry {
         });
     }
 
+    /** Read-only for the duration of the callback. Recording an order must not clone a cold ME cache. */
+    public void visitReadableStock(java.util.function.BiConsumer<BlockPos3, Map<ItemKey, Integer>> visitor) {
+        visitReadableStorage(currentPlayerFeet(), null, Map.of(),
+                (pos, items) -> visitor.accept(pos, Collections.unmodifiableMap(items)));
+    }
+
+    /** Immutable at both levels, including the empty-exclusion form of getFetchSnapshot. */
     public Map<BlockPos3, Map<ItemKey, Integer>> getStorageContentsSnapshot() {
         return getFetchSnapshot(Collections.emptyMap());
     }
 
     /** The terminal, order planner and fetcher consume the same physical/network projection. */
     public Map<BlockPos3, Map<ItemKey, Integer>> getFetchSnapshot(Map<ItemKey, Set<BlockPos3>> exhausted) {
+        BlockPos3 feet = currentPlayerFeet();
+        if (exhausted == null || exhausted.isEmpty()) {
+            return fetchCache.snapshot(storageRevision, StorageAccessConfig.get().getRevision(), feet,
+                    visitor -> visitReadableStorage(feet, null, Map.of(), visitor));
+        }
+        // Exclusions can change which terminal represents a network. Never filter the cached winner.
         Map<BlockPos3, Map<ItemKey, Integer>> copy = new LinkedHashMap<>();
-        visitReadableStorage(currentPlayerFeet(), null, exhausted, (pos, items) -> copy.put(pos, new LinkedHashMap<>(items)));
+        visitReadableStorage(feet, null, exhausted, (pos, items) -> copy.put(pos, new LinkedHashMap<>(items)));
         return copy;
     }
 

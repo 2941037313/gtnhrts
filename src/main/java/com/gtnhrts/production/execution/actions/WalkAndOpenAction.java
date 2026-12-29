@@ -374,11 +374,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     handSettle--;
                     return Status.RUNNING;
                 }
-                // 上一个外部容器刚关闭时，等服务端回发完 window=0 背包变动槽再开下一个容器，
-                // 防止迟到的 S2FPacketSetSlot(window=0) 覆盖新容器点击后的本地背包槽（联机服连收相邻熔炉/箱子竞态）。
-                if (InventoryReturnSync.waiting(mc.thePlayer)) {
-                    return Status.RUNNING;
-                }
+                if (ClickReceipts.live().unsettled() || InventoryReturnSync.waitingToOpen(mc.thePlayer)
+                        || mc.thePlayer.inventory.getItemStack() != null) return Status.RUNNING;
                 InputOverrideHandler.AimHit aim = findAim(mc);
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
@@ -398,6 +395,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 刚从箱子取出的物品可能在换位同一帧又同步到手上。等换位确认后再看实际选中格。
                     if (handSettle > 0) return Status.RUNNING;
                     if (!ready) {
+                        if (InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
                         failureReason = coverSide != null ? RtsI18n.zhEn(CoverSpace.FULL, "Free one inventory slot to open the cover")
                                 : RtsI18n.zhEn("请腾出一个可安全开机的快捷栏位置", "Free a safe hotbar slot to open")
                                         + " " + label + " @" + targetPos;
@@ -796,11 +794,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             return Status.FAILED;
         }
-        if (phase == Phase.OPENING && InventoryReturnSync.waiting(mc.thePlayer)) {
-            return Status.RUNNING;
-        }
         if (waitTicks-- > 0) return Status.RUNNING;
         int result = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc, reservedSlot);
+        if (result == UnifiedStorageBridge.WIRELESS_WAIT_SYNC) return Status.RUNNING;
         if (result < 0) {
             failureReason = "Missing linked AE2 wireless terminal";
             return Status.FAILED;
@@ -832,7 +828,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (borrowedSlot >= 0) return false;
         for (int i = 9; i < 36; i++) {
             if (slots[i] != null) continue;
-            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+            if (InventoryReturnSync.waiting(mc.thePlayer) || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
             borrowedSlot = mc.thePlayer.inventory.currentItem;
             parkedSlot = i;
             parkedStack = ItemStack.copyItemStack(slots[i]);
@@ -845,6 +841,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     /** 只还原本次借位，玩家期间动过任一格就不再碰它。 */
     private void restoreBorrowedHand(Minecraft mc) {
         if (borrowedSlot < 0 || parkedStack == null || mc == null || mc.thePlayer == null
+                || ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer)
                 || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)) return;
         ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
         if (ItemStack.areItemStacksEqual(borrowedStack, slots[borrowedSlot])
@@ -902,7 +899,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
-                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+                    if (InventoryReturnSync.waiting(mc.thePlayer) || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
                     if (checkTeamClaim && StorageAccessConfig.get().workChunks().usesClaims()
                             && ItemStack.areItemStacksEqual(st, mc.thePlayer.inventory.getCurrentItem())) {
                         borrowedSlot = mc.thePlayer.inventory.currentItem;

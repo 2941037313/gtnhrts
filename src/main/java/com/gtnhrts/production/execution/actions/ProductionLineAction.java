@@ -705,6 +705,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
+                if (res == UnifiedStorageBridge.WIRELESS_WAIT_SYNC) return Status.RUNNING;
                 if (res < 0) {
                     failureReason = "Missing linked AE2 Wireless Terminal in inventory for line '" + line.name + "'";
                     return Status.FAILED;

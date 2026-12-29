@@ -128,16 +128,21 @@ public final class ProductionRecorder {
         guard(() -> send(File.METADATA, "OPEN", fields("schema", 1, "version", Tags.VERSION,
                 "target", plan.target.canonicalKey(), "requested", requested, "remaining", plan.targetCount,
                 "recovery", recovery, "projection", projection)));
-        guard(() -> send(File.PLAN, "PLAN", plan(plan)));
+        var filter = new OrderStock();
+        guard(() -> send(File.PLAN, "PLAN", plan(plan, filter)));
         guard(() -> lastSlots = slots(mc));
-        guard(() -> send(File.INITIAL, "INITIAL", fields("player", position(mc), "slots", lastSlots,
-                "stations", stations.stream().map(ProductionSnapshot::station).toList(),
-                "cachedStorage", mc == null ? null : cachedStorage())));
+        guard(() -> {
+            var storage = mc == null ? null : cachedStorage(filter);
+            send(File.INITIAL, "INITIAL", fields("player", position(mc), "slots", lastSlots,
+                    "stations", stations.stream().map(ProductionSnapshot::station).toList(),
+                    "cachedStorage", storage == null ? null : storage.contents(),
+                    "storageTotals", storage == null ? null : storage.totals()));
+        });
     }
 
-    private Object cachedStorage() {
+    private Storage cachedStorage(OrderStock filter) {
         try {
-            return storage(StationRegistry.get());
+            return storage(StationRegistry.get(), filter);
         } catch (RuntimeException | LinkageError ignored) {
             dropped++;
             return null;
@@ -147,7 +152,7 @@ public final class ProductionRecorder {
     void revised(ProductionPlan plan) {
         revision++;
         endWait();
-        send(File.CHECKPOINT, "PLAN_CHANGED", plan(plan));
+        send(File.CHECKPOINT, "PLAN_CHANGED", plan(plan, new OrderStock()));
     }
 
     void clock(long tick) { jobTick = tick; }
@@ -263,7 +268,15 @@ public final class ProductionRecorder {
     }
 
     void choice(int index, String reason, Object detail) {
-        if (choices != null) choices.add(fields("index", index, "reason", reason, "detail", detail));
+        if (choices == null) return;
+        if (lastWait != null && choices.size() < lastWait.size()
+                && lastWait.get(choices.size()) instanceof Map<?, ?> previous
+                && Objects.equals(reason, previous.get("reason")) && Integer.valueOf(index).equals(previous.get("index"))
+                && Objects.equals(detail, previous.get("detail"))) {
+            choices.add(previous);
+            return;
+        }
+        choices.add(fields("index", index, "reason", reason, "detail", detail));
     }
 
     void selected(int index, String kind) {
@@ -282,9 +295,12 @@ public final class ProductionRecorder {
     void endDecision(String fallback, boolean started) {
         String reason = !started || selected == null ? fallback : selected;
         if (choices == null) return;
+        if (!started && choices.equals(lastWait) && Objects.equals(reason, lastWaitReason)) {
+            choices = null;
+            return;
+        }
         var considered = List.copyOf(choices);
         choices = null;
-        if (!started && considered.equals(lastWait) && Objects.equals(reason, lastWaitReason)) return;
         endWait();
         if (!started) {
             lastWait = considered;
@@ -298,23 +314,34 @@ public final class ProductionRecorder {
     // candidate lists must not turn a fixed number of events into an unbounded history.
     private static final int MIB = 1024 * 1024;
 
-    private static long weight(Object value) {
+    // Every map entry costs at least 48 + 40 + 40, and every list entry at least 8 + 40.
+    // Reject oversized collections before iteration and pass only the remaining budget down.
+    static long weight(Object value, long budget) {
+        if (budget < 40) return 40;
         if (value instanceof String s) return 40L + 2L * s.length();
-        if (value instanceof Stack stack) return 48 + weight(stack.key());
-        if (value instanceof Hold hold) return 32 + weight(hold.item());
+        if (value instanceof Amounts amounts) return amounts.weight;
+        if (value instanceof Stack stack) return 48 + weight(stack.key(), budget - 48);
+        if (value instanceof Hold hold) return 32 + weight(hold.item(), budget - 32);
         long size = 48;
         if (value instanceof Map<?, ?> map) {
+            if (size + 128L * map.size() > budget) return budget + 1;
             for (var entry : map.entrySet()) {
-                size += 48 + weight(entry.getKey()) + weight(entry.getValue());
-                if (size > 8 * MIB) break;
+                size += 48 + weight(entry.getKey(), budget - size - 48);
+                size += weight(entry.getValue(), budget - size);
+                if (size > budget) break;
             }
         } else if (value instanceof List<?> list) {
+            if (size + 48L * list.size() > budget) return budget + 1;
             for (Object item : list) {
-                size += 8 + weight(item);
-                if (size > 8 * MIB) break;
+                size += 8 + weight(item, budget - size - 8);
+                if (size > budget) break;
             }
         }
         return size;
+    }
+
+    private static long overhead(Event event) {
+        return 160 + weight(event.kind(), MIB);
     }
 
     private static final class Ring {
@@ -338,7 +365,14 @@ public final class ProductionRecorder {
         private final Ring decisions = new Ring(), actions = new Ring(), transfers = new Ring(), machines = new Ring();
 
         synchronized void add(Event e) {
-            long size = 160 + weight(e.kind()) + weight(e.data());
+            long limit = switch (e.file()) {
+                case PLAN -> 8L * MIB;
+                case CHECKPOINT -> "PLAN_CHANGED".equals(e.kind()) ? 8L * MIB : 2L * MIB;
+                case INITIAL -> 2L * MIB;
+                default -> MIB;
+            };
+            long base = overhead(e);
+            long size = base + weight(e.data(), limit - base);
             switch (e.file()) {
                 case METADATA -> metadata = size <= MIB ? e : null;
                 case PLAN -> plan = size <= 8 * MIB ? e : null;
@@ -364,7 +398,8 @@ public final class ProductionRecorder {
         private static Event withoutStorage(Event e) {
             var data = new HashMap<>((Map<?, ?>) e.data());
             data.remove("cachedStorage");
-            if (weight(data) > 2 * MIB) return null;
+            long budget = 2L * MIB - overhead(e);
+            if (weight(data, budget) > budget) return null;
             return new Event(e.order(), e.run(), e.sequence(), e.wallMs(), e.elapsedNanos(), e.clientTick(),
                     e.jobTick(), e.revision(), e.action(), e.stage(), e.file(), e.kind(), Map.copyOf(data), e.dropped());
         }

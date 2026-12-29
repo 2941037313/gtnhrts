@@ -519,7 +519,7 @@ public final class CraftStationAction implements IExecutionStep {
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.RUNNING;
                 }
-                if (InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
+                if (ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
                 opened = mc.thePlayer.inventoryContainer;
                 immediate = true;
                 return Status.OPENED;

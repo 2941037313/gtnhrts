@@ -49,9 +49,9 @@ class InventoryReturnSyncTest {
 
         // 若服务端未回发同步包，超过 MAX_WAIT_TICKS (20t) 后自动超时放行，绝不死锁
         InventoryReturnSync.armForTest(bag, 300, 25);
-        assertTrue(InventoryReturnSync.waitingAtTick(bag, 319));
-        assertFalse(InventoryReturnSync.waitingAtTick(bag, 320));
-        assertFalse(InventoryReturnSync.waitingAtTick(bag, 321));
+        assertTrue(InventoryReturnSync.waitingAtTick(bag, 309));
+        assertFalse(InventoryReturnSync.waitingAtTick(bag, 310));
+        assertFalse(InventoryReturnSync.waitingAtTick(bag, 311));
 
         // 无任何变动槽位时不产生等待
         InventoryReturnSync.armForTest(bag, 400);

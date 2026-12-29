@@ -297,6 +297,39 @@ class ContainerInteractionSessionTest {
         return session;
     }
 
+    @Test void immediateDispatchRechecksWindowAndReceiptsAfterTheScriptQueues() {
+        for (int mode = 0; mode < 4; mode++) {
+            var opener = new StubOpener();
+            opener.opened = fakeWindow();
+            var runtime = new StubRuntime();
+            int scenario = mode;
+            var script = new ContainerInteractionScript() {
+                @Override public StepState tickOpen(Minecraft mc, Container window, GuiClickDriver clicks) {
+                    clicks.enqueueLeftClick(window, 0);
+                    if (scenario == 1) runtime.unsettledReceipts = true;
+                    if (scenario == 2) clicks.setCooldown(1);
+                    if (scenario == 3) window.windowId++;
+                    return StepState.CONTINUE;
+                }
+                @Override public InteractionResult buildSuccessResult(BlockPos3 targetPos) {
+                    return InteractionResult.success(targetPos).build();
+                }
+            };
+            var session = new ContainerInteractionSession(CHEST_POS, opener, script, runtime, 10, 10);
+            session.tick(null);
+            session.tick(null);
+            session.tick(null);
+            if (mode == 1 || mode == 2) {
+                assertTrue(session.clicks().hasQueuedOps());
+                assertEquals(ContainerInteractionSession.Phase.OPERATING, session.phase());
+            } else {
+                // Without a client an attempted dispatch fails immediately. A changed window aborts before it.
+                assertEquals(InteractionFailure.RECEIPT_UNCERTAIN, session.result().failure());
+                assertEquals(mode == 0, session.result().detail().contains("dispatch aborted"));
+            }
+        }
+    }
+
     @Test void normalAndFinalCooldownDoNotCountAsFailedClicks() {
         var runtime = new StubRuntime();
         var session = newSession(runtime, true);

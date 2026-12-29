@@ -1191,13 +1191,36 @@ public final class ActiveMachineRun {
         return now - lastVisitTick >= Math.max(10L, queued * perBatch);
     }
 
+    IdleDispatchGate.Machine idleSignal(Minecraft mc, long nowTick) {
+        int output = 0;
+        if (assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK) {
+            ItemKey key = stage.recipe.primaryOutput;
+            output = key.isFluid()
+                    ? GtMachineInspector.getSingleblockOutputFluidAmount(mc.theWorld, assignedStation.pos, key.getFluidName())
+                    : GtMachineInspector.getSingleblockOutputItemCount(mc.theWorld, assignedStation.pos, key);
+        } else if (assignedStation != null && assignedStation.type == StationType.VANILLA_FURNACE) {
+            var pos = assignedStation.getTelemetryPos();
+            if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) instanceof TileEntityFurnace furnace) {
+                var stack = furnace.getStackInSlot(2);
+                if (stack != null) output = stack.stackSize;
+            }
+        }
+        return new IdleDispatchGate.Machine(stage.stageIndex, activeControllers, collectedOutput, output,
+                isReadyForVisit(mc, nowTick, output), refillWaveDue(nowTick) && !steamStopPending(nowTick),
+                isComplete(), outputBlockedByInventory);
+    }
+
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
+        return isReadyForVisit(mc, nowTick, null);
+    }
+
+    private boolean isReadyForVisit(Minecraft mc, long nowTick, Integer sampledOutput) {
         if (lineOutputsComplete() || outputDrainReceipt != null || interruptedTransfer != null) return true;
         if (awaitingBusSupply && hasDirectSolidsToLoad()) return true;
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }
-        boolean active = isWorkingInWorld(mc);
+        boolean active = sampledOutput == null ? isWorkingInWorld(mc) : activeControllers > 0;
         if (active) {
             sawActive = true;
             everSawActivity = true;
@@ -1245,7 +1268,7 @@ public final class ActiveMachineRun {
                 && sinceVisit >= 40) {
             int neededRem = expectedHarvest() - collectedOutput;
             if (neededRem > 0) {
-                int inTank = GtMachineInspector.getSingleblockOutputFluidAmount(
+                int inTank = sampledOutput != null ? sampledOutput : GtMachineInspector.getSingleblockOutputFluidAmount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput.getFluidName());
                 if (inTank >= neededRem || (stage.recipe.primaryOutputSlotIndex >= 0 && inTank >= 64000)) {
                     return true;
@@ -1260,7 +1283,7 @@ public final class ActiveMachineRun {
                 && sinceVisit >= 40) {
             int neededRem = expectedHarvest() - collectedOutput;
             if (neededRem > 0) {
-                int inOut = GtMachineInspector.getSingleblockOutputItemCount(
+                int inOut = sampledOutput != null ? sampledOutput : GtMachineInspector.getSingleblockOutputItemCount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput);
                 if (shouldVisitForSolidOutputSlot(inOut, neededRem, expectedHarvest(), sinceVisit)) {
                     return true;
@@ -1343,7 +1366,7 @@ public final class ActiveMachineRun {
         if (harvestTracker == null) {
             return sinceVisit >= 40;
         }
-        if (!harvestTracker.tickAndShouldProbe()) {
+        if (!harvestTracker.tickAndShouldProbe(nowTick)) {
             return false;
         }
         // 第 1 级（客户端同步的抽屉 Storage Drawer / 木桶 Barrel / GT 超级箱 Super Chest）：精确增量 delta > 0 前零开箱！

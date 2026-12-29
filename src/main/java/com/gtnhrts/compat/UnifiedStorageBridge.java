@@ -6,6 +6,7 @@ import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -852,9 +853,12 @@ public final class UnifiedStorageBridge {
         return screen.getClass().getName().contains("GuiCraftAmount");
     }
 
+    /** Still waiting for inventory synchronization. No open attempt was made. */
+    public static final int WIRELESS_WAIT_SYNC = -2;
+
     /**
      * 使用 100% 合规的原版 {@code sendUseItem} 右键（或在穿戴于 Baubles 时调用 WCT 官方 {@code PacketOpenGui}）打开玩家已绑定的 AE2 无线终端。
-     * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。
+     * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。等待同步时返回 {@link #WIRELESS_WAIT_SYNC}。
      */
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc) {
         return tryOpenPlayerWirelessTerminal(mc, -1);
@@ -862,12 +866,15 @@ public final class UnifiedStorageBridge {
 
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc, int reservedSlot) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return -1;
+        if (ClickReceipts.live().unsettled() || InventoryReturnSync.waitingToOpen(mc.thePlayer)
+                || mc.thePlayer.inventory.getItemStack() != null) return WIRELESS_WAIT_SYNC;
         ItemStack worn = findLinkedWirelessTerminalInBaubles(mc.thePlayer);
         if (isWirelessCraftingTerminal(worn)
                 && (isWct(worn) ? trySendWctOpenGuiPacket() : openWornUltraTerminal())) return 1;
         int slot = findLinkedWirelessTerminalSlot(mc.thePlayer);
         if (slot < 0 || slot == reservedSlot) return -1;
         if (slot >= 9) {
+            if (InventoryReturnSync.waiting(mc.thePlayer)) return WIRELESS_WAIT_SYNC;
             int targetHotbar = reservedSlot == 8 ? 7 : 8;
             for (int i = 8; i >= 0; i--) {
                 if (i != reservedSlot && mc.thePlayer.inventory.mainInventory[i] == null) {
