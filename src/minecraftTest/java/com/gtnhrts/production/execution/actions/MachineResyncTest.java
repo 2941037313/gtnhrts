@@ -175,6 +175,46 @@ class MachineResyncTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyMachineMayReplaceConsumptionBetweenPickupAndTopOff(boolean busInput) {
+        var source = window.getSlot(9);
+        source.putStack(new ItemStack(item, 64));
+        slot.putStack(new ItemStack(item, 20));
+        int cooldown = com.gtnhrts.RtsConfig.clickCooldownTicks;
+        try {
+            com.gtnhrts.RtsConfig.clickCooldownTicks = 2;
+            if (busInput) clicks.enqueueBusInput(window, source, slot, 44);
+            else clicks.enqueueMachineInput(window, source, slot, 44);
+            for (int i = 0; i < 10 && !clicks.isIdle(); i++) {
+                if (!clicks.tick(mc)) continue;
+                receipts.confirmed(link, 7, id, true);
+                assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+                receipts.reset();
+                if (id == 1) {
+                    assertEquals(64, bag.getItemStack().stackSize);
+                    slot.getStack().stackSize -= 6;
+                }
+            }
+            assertEquals(busInput, clicks.inputDrift());
+            assertEquals(busInput ? 0 : 64, clicks.topUpLimit());
+            assertEquals(busInput ? 0 : 6, clicks.extraInput());
+            if (busInput) {
+                assertEquals(1, id);
+                assertEquals(14, slot.getStack().stackSize);
+                assertEquals(64, bag.getItemStack().stackSize);
+                assertFalse(clicks.returnInput(mc, window, source));
+            } else {
+                assertEquals(3, id);
+                assertEquals(64, slot.getStack().stackSize);
+            }
+            assertEquals(busInput ? 64 : 14, source.getStack().stackSize);
+            assertNull(bag.getItemStack());
+        } finally {
+            com.gtnhrts.RtsConfig.clickCooldownTicks = cooldown;
+        }
+    }
+
     @Test void inputBusSettlesTheActualTopOffAndDebitsTheOrderOnce() throws Exception {
         var source = window.getSlot(9);
         source.putStack(new ItemStack(item, 64));

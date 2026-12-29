@@ -60,7 +60,7 @@ class DirectFluidInputTest {
         return stack;
     }
 
-    private static class Cell extends Item implements IFluidContainerItem {
+    static class Cell extends Item implements IFluidContainerItem {
         public FluidStack getFluid(ItemStack s) {
             int n = s.hasTagCompound() ? s.getTagCompound().getInteger("amount") : 0;
             return n == 0 ? null : fluid(n);

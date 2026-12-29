@@ -344,6 +344,13 @@ public final class GuiClickDriver {
         enqueuePlannedMove(container, src, dst, amount, false, InputMode.WITHDRAWAL);
     }
 
+    /** 背包内拆堆可以从空目标格取回，途中漂移时仍由调用方核对总数并归位。 */
+    public void enqueuePlayerSplit(Minecraft mc, Container container, Slot src, Slot dst, int amount) {
+        boolean reversible = ContainerSlotAdapter.isPlayerInventorySlot(src)
+                && ContainerSlotAdapter.isPlayerInventorySlot(dst) && !dst.getHasStack() && dst.canTakeStack(mc.thePlayer);
+        enqueuePlannedMove(container, src, dst, amount, reversible, InputMode.WITHDRAWAL);
+    }
+
     public static boolean canBatchMoves(Minecraft mc) {
         return RtsConfig.clickCooldownTicks <= 1 && ClickReceipts.live().allowBurst(mc.getNetHandler());
     }
@@ -379,8 +386,13 @@ public final class GuiClickDriver {
             progress = new InputProgress(Math.min(stack.getMaxStackSize(), dst.getSlotStackLimit()), mode == InputMode.MACHINE);
             progress.withdrawal = mode == InputMode.WITHDRAWAL;
         }
+        // 标签不妨碍普通槽按原版规则取半。保留逐拍冷却和每一步的标签核对。
+        boolean standardWithdrawal = mode == InputMode.WITHDRAWAL && src != null
+                && (ContainerSlotAdapter.isOrdinaryStorageSlot(src) || ContainerSlotAdapter.isPlayerInventorySlot(src));
         if (isIdle() && stack != null && dst != null && src != dst && amount > 0 && amount <= stack.stackSize
-                && !isSensitiveStack(stack) && src.isItemValid(stack) && dst.isItemValid(stack)
+                && (mode == InputMode.WITHDRAWAL ? standardWithdrawal && stack.isStackable()
+                        && !stack.isItemStackDamageable() : !isSensitiveStack(stack))
+                && src.isItemValid(stack) && dst.isItemValid(stack)
                 && (prior == null || ClickPrediction.sameKind(stack, prior))) {
             int cap = stack.getMaxStackSize();
             int targetLimit = Math.min(cap, dst.getSlotStackLimit());
@@ -459,7 +471,9 @@ public final class GuiClickDriver {
                     || !matches(move.source.getStack(), move.sample, step.source())
                     || !(move.input == null ? matches(move.target.getStack(), move.sample, step.target())
                             : move.input.accepts(move, step))
-                    || (held == null ? !clicked.canTakeStack(mc.thePlayer) : !clicked.isItemValid(held))) {
+                    || (held == null ? !clicked.canTakeStack(mc.thePlayer) : !clicked.isItemValid(held)
+                            || move.input != null && move.input.withdrawal && clicked.getHasStack()
+                            && !ItemStack.areItemStackTagsEqual(clicked.getStack(), held))) {
                 if (move.retryable()) { cancelInputForRetry(); return; }
                 clear();
                 throw new ClickReceipts.Hold("拆堆途中槽位或光标发生变化，请核对持物");

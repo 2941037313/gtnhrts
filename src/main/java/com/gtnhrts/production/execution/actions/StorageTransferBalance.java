@@ -134,10 +134,16 @@ final class StorageTransferBalance {
     int withdrawalPrefix(Container open, Object liveHost, ItemStack held) {
         if (split == null || depositing || pausedSplit || !consistent || !acknowledgements
                 || !matches(open, liveHost, false) || lastClick != null && !settled()
-                || !matchesStack(held, heldAfter) || open.getSlot(split.source.slotNumber) != split.source
+                || open.getSlot(split.source.slotNumber) != split.source
                 || open.getSlot(split.target.slotNumber) != split.target) return -1;
         long placed = witnessed - heldAfter;
-        if (placed < 0 || placed > requested || count(toSlots) - destination < placed) return -1;
+        if (placed < 0 || placed > requested) return -1;
+        if (!matchesStack(held, heldAfter)) {
+            // S2F 可撤回刚放下的几件。只认原箱、背包和光标同时守恒的已点击部分。
+            int actual = cursorCredit(open, liveHost, held);
+            return actual >= 0 && actual <= placed ? actual : -1;
+        }
+        if (count(toSlots) - destination < placed) return -1;
         return (int) placed;
     }
 

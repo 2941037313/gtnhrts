@@ -1,7 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionJob;
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.world.HazardPolicy;
 import com.gtnhrts.production.execution.RecordedTransfer;
@@ -21,7 +24,10 @@ import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.Item;
@@ -36,6 +42,7 @@ import org.mockito.MockedStatic;
 import java.util.List;
 import java.util.Map;
 
+import static com.gtnhrts.production.execution.actions.DirectFluidInputTest.fluid;
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -99,6 +106,25 @@ class PausedStorageWithdrawalTest {
         player.openContainer = window = new ContainerChest(bag, chest);
         window.windowId = id;
         fetch.bindFetchWindow(window);
+    }
+
+    // 铁箱和储罐窗口都不继承 ContainerChest。
+    private Container slotWindow(InventoryBasic storage, boolean iron) {
+        return new Container() {
+            {
+                for (int i = 0; i < storage.getSizeInventory(); i++)
+                    addSlotToContainer(iron ? new cpw.mods.ironchest.ValidatingSlot(storage, i) : new Slot(storage, i, 0, 0));
+                for (int i = 0; i < 36; i++) addSlotToContainer(new Slot(bag, (i + 9) % 36, 0, 0));
+            }
+            @Override public boolean canInteractWith(EntityPlayer user) { return true; }
+        };
+    }
+
+    private void openSlots(int id, InventoryBasic storage, boolean iron) {
+        player.openContainer = window = slotWindow(storage, iron);
+        window.windowId = id;
+        fetch.bindFetchWindow(window);
+        ChestWindowSync.applied(window, id, window.inventorySlots.size());
     }
 
     private void pickup(int need) {
@@ -345,6 +371,143 @@ class PausedStorageWithdrawalTest {
             if (recovery.tick(mc)) return;
         }
         fail("Return did not finish");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "false,false,0", "false,false,1", "false,true,0", "false,true,1",
+            "true,false,0", "true,false,1", "true,true,0", "true,true,1"
+    })
+    void reboundReplansOnlyUnreceivedCells(boolean iron, boolean filled, int kept) {
+        var cell = new DirectFluidInputTest.Cell();
+        var stack = new ItemStack(cell, 39);
+        stack.setTagCompound(new NBTTagCompound());
+        int units = filled ? 144 : 1;
+        if (filled) cell.fill(stack, fluid(units), true);
+        var storage = iron ? new InventoryBasic("obsidian", false, 108) : chest;
+        storage.setInventorySlotContents(19, stack);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(cell)).thenReturn("IC2:itemFluidCell");
+            var request = filled ? ItemKey.fluid("water") : ItemKeyAdapter.fromStack(stack);
+            fetch = new StorageFetchAction(pos, Map.of(request, 3 * units));
+            if (!filled) fetch.forCellReturn(ItemKeyAdapter::isEmptyFluidContainer);
+            if (iron) openSlots(19, storage, true);
+            else {
+                open(19);
+                ChestWindowSync.applied(window, 19, 90);
+            }
+            for (int i = 0; i < 25 && sent < 2 + kept; i++) {
+                acknowledge();
+                assertEquals(RUNNING, fetch.tick(mc));
+            }
+            acknowledge();
+            assertEquals(38 - kept, bag.getItemStack().stackSize);
+            bag.getItemStack().stackSize++; // 先到光标回包，目标格稍后才撤回最后一次右键。
+            for (int i = 0; i < 10; i++) assertEquals(RUNNING, fetch.tick(mc));
+            assertEquals(2 + kept, sent);
+            assertEquals(kept + 1, bag.mainInventory[9].stackSize);
+            if (--bag.mainInventory[9].stackSize == 0) bag.mainInventory[9] = null;
+            returnHeldItems();
+            assertEquals(kept, fetch.getTotalFetchedCount());
+            assertEquals((3 - kept) * units, fetch.remainingUnits(request));
+            complete();
+            assertEquals(36, storage.getStackInSlot(19).stackSize);
+            assertNull(bag.getItemStack());
+            assertEquals(3, fetch.getTotalFetchedCount());
+            assertEquals(3 * units, StorageFetchAction.countInPlayerMainInv(mc, request));
+            if (filled) assertEquals(Map.of("water", 432), fetch.sessionResult().fluidsDrainedMb());
+            else assertEquals(3, fetch.sessionResult().itemsTakenFromTarget().values().iterator().next());
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"split", "ready", "held", "sent", "drift"})
+    void tankWindowLossDependsOnFluidClickAndCursor(String interruption) {
+        var water = ItemKey.fluid("water");
+        var cell = new DirectFluidInputTest.Cell();
+        bag.mainInventory[9] = new ItemStack(cell, 64);
+        bag.mainInventory[9].setTagCompound(new NBTTagCompound());
+        var backing = new net.minecraftforge.fluids.FluidTank(64000);
+        backing.setFluid(fluid(40000));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        fetch = new StorageFetchAction(pos, Map.of(water, 23000));
+        var ports = new InventoryBasic("tank", false, 2);
+        openSlots(53, ports, false);
+        var walk = mock(WalkAndOpenAction.class);
+        when(walk.tick(mc)).thenAnswer(call -> {
+            player.openContainer = window = slotWindow(ports, false);
+            window.windowId = 54;
+            ChestWindowSync.applied(window, 54, 38);
+            return DONE;
+        });
+        when(StationRegistry.get().findHolderSide(eq(pos), anyMap(), anySet())).thenReturn(-1);
+        try (var bridge = mockStatic(UnifiedStorageBridge.class, CALLS_REAL_METHODS);
+             var storage = mockStatic(GtStorageTank.class, CALLS_REAL_METHODS);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var opener = mockStatic(WalkAndOpenAction.class)) {
+            opener.when(() -> WalkAndOpenAction.storage(eq(pos), anyString(), isNull())).thenReturn(walk);
+            bridge.when(() -> UnifiedStorageBridge.isGtDigitalTank(host)).thenReturn(true);
+            storage.when(() -> GtStorageTank.matchesWindow(any(), same(host))).thenReturn(true);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(any())).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, true)).thenAnswer(call -> {
+                var held = bag.getItemStack();
+                assertEquals(23, held.stackSize);
+                assertEquals(1000, cell.fill(held, tank.getValue(), true));
+                backing.setFluid(fluid(17000));
+                tank.setValue(backing.getFluid(), false, false);
+                return true;
+            });
+            int pause = switch (interruption) {
+                case "held", "drift" -> 1;
+                case "split" -> 2;
+                default -> 7;
+            };
+            for (int tick = 0; tick < 70 && sent < pause; tick++) {
+                assertEquals(RUNNING, fetch.tick(mc), fetch.diagnosticDetail());
+                acknowledge();
+            }
+            assertEquals(pause, sent);
+            assertEquals(40000, tank.getValue().amount);
+            if (interruption.equals("drift")) {
+                assertEquals(32, bag.getItemStack().stackSize);
+                bag.getItemStack().stackSize--;
+                bag.mainInventory[9].stackSize++;
+            } else {
+                if (interruption.equals("sent")) {
+                    for (int tick = 0; tick < 15 && tank.getValue().amount == 40000; tick++) {
+                        assertEquals(RUNNING, fetch.tick(mc));
+                        acknowledge();
+                    }
+                    assertEquals(17000, tank.getValue().amount);
+                    window.slotClick(3, 0, 0, player);
+                }
+                player.openContainer = player.inventoryContainer;
+                if (interruption.equals("held") || interruption.equals("sent")) {
+                    assertEquals(interruption.equals("sent"), bag.getItemStack() == null);
+                    var hold = assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
+                    assertTrue(hold.getMessage().contains("储罐操作中窗口改变"));
+                    verify(walk, never()).tick(mc);
+                    assertEquals(0, fetch.getTotalFetchedCount());
+                    return;
+                }
+                assertNull(bag.getItemStack());
+                assertEquals(RUNNING, fetch.tick(mc));
+                assertFalse(fetch.hasPendingTransfer());
+                assertEquals(23000, fetch.remainingUnits(water));
+            }
+            complete();
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, true), times(1));
+            verify(walk, times(interruption.equals("drift") ? 0 : 1)).tick(mc);
+            if (interruption.equals("ready")) assertEquals(9, sent, "重开后只需拿起和放下");
+            assertEquals(23, fetch.getTotalFetchedCount());
+            assertEquals(Map.of("water", 23000), fetch.sessionResult().fluidsDrainedMb());
+            assertEquals(23000, StorageFetchAction.countInPlayerMainInv(mc, water));
+            assertEquals(17000, tank.getValue().amount);
+            assertEquals(64, java.util.Arrays.stream(bag.mainInventory).filter(java.util.Objects::nonNull)
+                    .mapToInt(s -> s.stackSize).sum());
+            assertNull(bag.getItemStack());
+        }
     }
 
     @Test void serverCorrectedFirstPlacementReturnsOnly47WithoutRepeatingTheWithdrawal() {

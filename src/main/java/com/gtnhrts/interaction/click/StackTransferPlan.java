@@ -18,6 +18,12 @@ public final class StackTransferPlan {
     static List<Step> shortest(int source, int target, int amount, int sourceLimit, int targetLimit, boolean canReturn) {
         if (sourceLimit > 64 || targetLimit > 64 || amount <= 0 || source < amount || source > sourceLimit
                 || target < 0 || target + amount > targetLimit) return List.of();
+        // 整叠或向上取半正好满足需求时，两次点击已是最短路径，无需分配搜索表。
+        int half = (source + 1) / 2;
+        if (amount == source || amount == half) {
+            return List.of(new Step(true, amount == source ? 0 : 1, source, target, 0),
+                    new Step(false, 0, source - amount, target, amount));
+        }
         int total = source + target;
         int width = targetLimit - target + 1;
         int start = source * width;

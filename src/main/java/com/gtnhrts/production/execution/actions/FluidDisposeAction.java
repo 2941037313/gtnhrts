@@ -405,6 +405,10 @@ public final class FluidDisposeAction implements IExecutionStep {
         if (tankClick != null) {
             int stored = tankClick.advance(mc, tankWindow, tile, tankClicks);
             if (stored == 0) return Status.RUNNING;
+            if (stored == GtTankClick.RETRY_SPLIT) {
+                tankClick = null;
+                return Status.RUNNING;
+            }
             if (stored < 0 || stored != (long) tankClick.cellCount() * pendingCellMb)
                 return tankFailed("储罐容量已变化，请核对回存量");
             emptiedCount += tankClick.cellCount();

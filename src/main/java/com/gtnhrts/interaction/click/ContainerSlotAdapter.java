@@ -328,6 +328,11 @@ public final class ContainerSlotAdapter {
         return adapter;
     }
 
+    /** IronChest 的 ValidatingSlot 只附加存入过滤，拾取和拆堆沿用原版规则。 */
+    public static boolean isOrdinaryStorageSlot(Slot slot) {
+        return slot.getClass() == Slot.class || "cpw.mods.ironchest.ValidatingSlot".equals(slot.getClass().getName());
+    }
+
     /**
      * 判断 {@code slot} 是否属于护甲、Baubles 饰品或副手装备槽；此类槽位必须同时排除在
      * 玩家主背包操作与非玩家机器/容器槽位之外。

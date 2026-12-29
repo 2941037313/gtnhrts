@@ -19,11 +19,12 @@ import net.minecraftforge.fluids.FluidStack;
 
 /** 点击 GT 储罐的液面。整组和单个都只点一次，按实际容器转换和背包液量结算。 */
 final class GtTankClick {
+    static final int RETRY_SPLIT = -2;
     private final Container window;
     private final TileEntity tile;
     private final FluidSlotSyncHandler tank;
     private final MachineTransfer.Fluid receipt;
-    private final Slot source;
+    private final Slot source, splitOrigin;
     private final int unit;
     private boolean pickup;
     private int wait;
@@ -107,12 +108,15 @@ final class GtTankClick {
                 unit, cells, cells == sample.stackSize, false, false);
         receipt.origin = source;
         receipt.standingSupply = true;
-        if (source != src) driver.enqueueStorageMove(open, src, source, cells);
+        splitOrigin = source != src ? src : null;
+        if (splitOrigin != null) driver.enqueuePlayerSplit(mc, open, src, source, cells);
     }
+
+    boolean hasSentFluidClick() { return receipt.sent > 0; }
 
     int cellCount() { return receipt.before.original() - afterOriginal; }
 
-    /** 返回 0 表示等待，-1 表示点击前液位已变，正数为已收到的升数。 */
+    /** 返回 0 表示等待，RETRY_SPLIT 表示背包已归位，-1 表示液位已变，正数为已收到的升数。 */
     int advance(Minecraft mc, Container open, TileEntity current, GuiClickDriver driver) {
         if (open != window || tile == null || tile != current || tile.isInvalid() || !GtStorageTank.matchesWindow(open, current)
                 || receipt.reopen(open) != tank || !receipt.sameFluid(tank))
@@ -122,8 +126,21 @@ final class GtTankClick {
             return 0;
         }
         if (!pickup) {
-            if (!source.canTakeStack(mc.thePlayer) || !ClickPrediction.same(source.getStack(), receipt.source)
-                    || mc.thePlayer.inventory.getItemStack() != null)
+            var held = mc.thePlayer.inventory.getItemStack();
+            boolean ready = held == null && ClickPrediction.same(source.getStack(), receipt.source)
+                    && (splitOrigin == null || !driver.inputDrift());
+            if (splitOrigin != null && !ready) {
+                // 光标和背包可能分包更新。总量守恒后才放回同种单元，重新按实时库存选料。
+                if (ClickReceipts.live().unsettled()) return 0;
+                if ((held == null || ClickPrediction.sameKind(held, receipt.source))
+                        && receipt.before.equals(receipt.read(mc))) {
+                    if (!driver.returnInput(mc, open, splitOrigin)) return 0;
+                    driver.clear();
+                    return RETRY_SPLIT;
+                }
+                if (++wait < 40) return 0;
+            }
+            if (!ready || !source.canTakeStack(mc.thePlayer))
                 throw new ClickReceipts.Hold("储罐取放前容器已变化");
             driver.enqueueLeftClick(open, source.slotNumber);
             pickup = true;

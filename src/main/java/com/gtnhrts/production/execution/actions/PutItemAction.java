@@ -352,6 +352,10 @@ public final class PutItemAction implements IExecutionStep {
                     int stored = tankClick.advance(mc, open,
                             mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z), clicker);
                     if (stored == 0) return Status.RUNNING;
+                    if (stored == GtTankClick.RETRY_SPLIT) {
+                        tankClick = null;
+                        return Status.RUNNING;
+                    }
                     if (stored < 0) phase = Phase.CLOSING;
                     else {
                         movedTotal += tankClick.cellCount();
