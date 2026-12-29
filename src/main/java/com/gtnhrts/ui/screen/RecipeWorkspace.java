@@ -7,6 +7,7 @@ import com.gtnhrts.compat.nei.NeiPlanExport;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeOptimizer;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
@@ -28,6 +29,109 @@ final class RecipeWorkspace {
 
     static int displayedSmaller(int result, boolean checking, int previous) {
         return checking || result < 0 ? Math.max(0, previous) : result;
+    }
+
+    private final RecipeOptimizer optimizer = new RecipeOptimizer();
+    private record Search(QueueEntry row, long version, ProductionPlan plan, long patterns,
+                          PatternTreeDraft.Environment environment, boolean optimize) {}
+    private Search search;
+    private RecipeOptimizer.Result proposal;
+
+    void cancelSearch() {
+        if (search == null) return;
+        optimizer.cancel();
+        search = null;
+        proposal = null;
+        host.refreshView();
+    }
+
+    private boolean editable(View v) {
+        return v != null && !v.readOnly() && !v.locked && v.order != null && !v.order.isToolUpgrade()
+                && !TaskManager.get().isQuantityLocked(v.order) && hasTree(v.plan)
+                && (v.draft ? host.patternTree.plan() == v.plan && host.patternTree.entry() == v.order
+                : v.order.getLastPlan() == v.plan && (ProductionQueue.get().findByEntryId(v.order.entryId) == v.order
+                || ProductionQueue.get().getLastDiagnosticEntry() == v.order));
+    }
+
+    private void startSearch(View view, boolean optimize) {
+        if (!view.equals(current) || !editable(view) || batch != null || search != null) {
+            host.showToast(zhEn("请等待重算完成", "Wait for the updated plan"));
+            return;
+        }
+        search = new Search(view.order, view.order.editVersion(), view.plan, ProductionQueue.get().manualPinsRevision(),
+                PatternTreeDraft.Environment.current(), optimize);
+        CraftingUiApi.get().startRecipeSearch(optimizer, view.order, view.plan, optimize);
+        host.refreshView();
+    }
+
+    private boolean validSearch() {
+        return search != null && selection == RecipeTreeSelection.current() && batch == null && editable(current)
+                && current.order == search.row && current.plan == search.plan && search.row.editVersion() == search.version
+                && ProductionQueue.get().manualPinsRevision() == search.patterns
+                && search.environment.equals(PatternTreeDraft.Environment.current());
+    }
+
+    private void checkSearch() {
+        if (search == null) return;
+        if (!validSearch()) {
+            cancelSearch();
+            return;
+        }
+        if (proposal != null || optimizer.running()) return;
+        proposal = optimizer.result();
+        if (proposal == null) {
+            host.showToast(optimizer.failed() ? zhEn("配方复算失败，请重试", "Recipe check failed. Try again.")
+                    : optimizer.expired() ? zhEn("已到时间上限，未更改做法", "Time limit reached. Recipes unchanged.")
+                    : search.optimize ? zhEn("当前已是较优方案", "No better plan found")
+                    : zhEn("没有可补齐的做法", "No additional recipes found"));
+            cancelSearch();
+        } else if (search.optimize) host.refreshView();
+        else apply(proposal);
+    }
+
+    private void apply(RecipeOptimizer.Result result) {
+        if (result != proposal || !validSearch() || !optimizer.apply(current.order, result)) {
+            host.showToast(zhEn("方案已过期，请重新计算", "Plan expired. Recalculate first."));
+        } else {
+            boolean optimize = search.optimize;
+            host.refreshRoute(current.order, false);
+            host.showToast(optimize ? zhEn("已应用更优方案", "Better plan applied")
+                    : zhEn("已补齐 " + result.choices().size() + " 个做法", "Added " + result.choices().size() + " recipes"));
+        }
+        cancelSearch();
+    }
+
+    private void searchBar(CommanderWidgets k, CommanderBounds bar, View v) {
+        var result = proposal;
+        if (search == null) {
+            boolean missing = v.plan.hasMissingPattern() || v.plan.rootTree.recipe == null;
+            k.button(bar.cell(0, 2, 4), zhEn("自动找配方", "Find recipes"), null,
+                    missing ? Style.PRIMARY : Style.OUTLINE,
+                    zhEn("只补齐本单，不保存样板", "Fill gaps in this order without saving patterns"),
+                    () -> startSearch(v, false));
+            k.button(bar.cell(1, 2, 4), zhEn("继续寻优", "Optimize"), null, Style.OUTLINE,
+                    v.plan.success ? zhEn("最多比较 48 个方案，4 秒内结束", "Compare up to 48 alternatives in 4 seconds")
+                            : zhEn("请先补齐材料和机器", "Resolve missing materials and machines first"),
+                    v.plan.success ? () -> startSearch(v, true) : null);
+        } else if (result == null) {
+            boolean optimize = search.optimize;
+            k.paint(bar.before(102), (w,h,over) -> strong(optimize
+                    ? zhEn("寻优中 · 已比较 " + optimizer.compared() + " 个方案", "Optimizing · " + optimizer.compared() + " compared")
+                    : zhEn("正在查找配方…", "Finding recipes…"), 2, 0, w - 4, h, 12, k.colors.ink));
+            k.button(bar.right(98), optimize ? zhEn("停止寻优", "Stop") : zhEn("取消", "Cancel"), Style.OUTLINE, this::cancelSearch);
+        } else {
+            var a = result.before();
+            var b = result.after();
+            String change = zhEn("找到更优方案 · ", "Better plan · ") + OrderTiming.duration(a.ticks()) + " → "
+                    + OrderTiming.duration(b.ticks()) + zhEn(" · 工序 ", " · Steps ") + a.steps() + " → " + b.steps()
+                    + zhEn(" · 耗材 ", " · Materials ") + a.materials() + " → " + b.materials();
+            k.paint(bar.before(132), (w,h,over) -> {
+                strong(change, 2, 0, w - 4, h, 12, k.colors.trmOk());
+                if (over) k.tooltip(change);
+            });
+            k.button(bar.right(128).left(62), zhEn("应用", "Apply"), Style.PRIMARY, () -> apply(result));
+            k.button(bar.right(62), zhEn("忽略", "Ignore"), Style.OUTLINE, this::cancelSearch);
+        }
     }
 
     private long loadingSince;
@@ -72,6 +176,7 @@ final class RecipeWorkspace {
         return QuantityExpression.evaluate(amountInput.value, QueueEntry.maxAllowedCount(order.target));
     }
     private View current;
+    QueueEntry order() { return current == null ? host.patternTree.entry() : current.order; }
     private ProductionPlan shortage;
     private QueueEntry shortageRow;
     private java.util.concurrent.CompletableFuture<Integer> smallerWork;
@@ -231,6 +336,7 @@ final class RecipeWorkspace {
     }
 
     void leave() {
+        cancelSearch();
         if (selection == RecipeTreeSelection.current()) {
             commit(true);
             if (!temporaryDiagnosis) {
@@ -239,7 +345,10 @@ final class RecipeWorkspace {
                 else if (current != null && current.order != null && !current.diagnostic)
                     selection.remember(current.order, true);
             }
-        } else selection = RecipeTreeSelection.current();
+        } else {
+            host.clearParents();
+            selection = RecipeTreeSelection.current();
+        }
         cancelSmaller();
         host.patternTree.clear();
         temporaryDiagnosis = false;
@@ -252,6 +361,7 @@ final class RecipeWorkspace {
 
     void tick() {
         export.tick();
+        checkSearch();
         if (batch != null && System.nanoTime() >= batch.updateAt) commit();
     }
 
@@ -307,6 +417,7 @@ final class RecipeWorkspace {
     }
 
     private void scheduleAmount(View v, int next) {
+        cancelSearch();
         batch = next == v.count ? null : new BatchChange(v.order, v.count, next, System.nanoTime() + 180_000_000L);
     }
 
@@ -314,8 +425,7 @@ final class RecipeWorkspace {
 
     void empty(CommanderWidgets k, View view) {
         var body = k.body;
-        if (host.returnToHistory) k.icon(body.top(33).left(30), Icon.CHEVRON_LEFT,
-                zhEn("返回合成记录", "Back to history"), host::leaveTree);
+        k.icon(body.top(33).left(30), Icon.CHEVRON_LEFT, host.backHint(), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
                 : view.pending && !view.showLoading ? ""
@@ -347,9 +457,7 @@ final class RecipeWorkspace {
         var p = k.colors;
         var b = k.body;
         var header = b.top(33);
-        k.icon(header.left(30), Icon.CHEVRON_LEFT, host.returnToHistory ? zhEn("返回合成记录", "Back to history")
-                : v.draft ? zhEn("返回样板", "Back to patterns")
-                : zhEn("返回总览", "Back to overview"), back);
+        k.icon(header.left(30), Icon.CHEVRON_LEFT, host.backHint(), back);
         var tools = toolbar(header);
         boolean hasSteps = !v.plan.stages.isEmpty();
         boolean editable = savePattern != null && !v.readOnly();
@@ -362,8 +470,7 @@ final class RecipeWorkspace {
                 "Save pattern · Root and modified nodes"), editable ? savePattern : null);
         CommanderBars.queueAdd(k, tools.cell(2, 5, 3), v.order.isToolUpgrade()
                 ? zhEn("工具升级不能重复下单", "Tool upgrades cannot be duplicated")
-                : v.draft ? zhEn("加入队列，不立即启动", "Queue without starting")
-                : zhEn("再加入一份到队尾", "Append another copy"), v.order.isToolUpgrade() ? null : () -> enqueue(v));
+                : OrderSheet.queueHint(), v.order.isToolUpgrade() ? null : () -> enqueue(v));
         String tip = v.diagnostic ? zhEn("重试", "Retry")
                 : v.locked ? zhEn("继续合成", "Resume crafting") : zhEn("开始合成", "Start crafting");
         if (v.displayedSmaller > 0) {
@@ -378,8 +485,17 @@ final class RecipeWorkspace {
         else if (!v.plan.success) tip += " · " + OrderMaterials.issue(v.plan);
         k.button(tools.cell(3, 5, 3), "", Icon.PLAY, Style.PRIMARY, tip, v.readOnly() ? null : start);
         k.icon(tools.cell(4, 5, 3), Icon.MORE, zhEn("更多", "More"), more);
+        boolean controls = editable(v);
+        boolean inline = controls && search == null && b.w() >= 468 && !v.diagnostic;
         if (!v.locked && !v.diagnostic) {
-            quantityControls(k, b.below(35).top(29).left(580), v);
+            var amount = b.below(35).top(29);
+            quantityControls(k, (inline ? amount.before(228) : amount).left(580), v);
+            if (inline) searchBar(k, amount.right(222), v);
+            b = b.below(33);
+        }
+        if (controls && !inline) {
+            var bar = b.below(35).top(29);
+            searchBar(k, search == null ? bar.left(230) : bar, v);
             b = b.below(33);
         }
         var title = header.after(34).before(tools.w() + 4);
@@ -448,6 +564,7 @@ final class RecipeWorkspace {
         amountInput.selectAllOnFocus = true;
         amountInput.onChange = () -> {
             if (current == null || v.order != current.order || current.locked || current.diagnostic) return;
+            cancelSearch();
             var result = readAmount(v.order);
             if (result.valid()) scheduleAmount(current, result.amount());
             else batch = null;
@@ -513,13 +630,14 @@ final class RecipeWorkspace {
                 : queue.findByEntryId(v.order.entryId) != v.order && queue.getLastDiagnosticEntry() != v.order) return;
         commit(true);
         var entry = v.draft ? v.order : v.order.previewWithCount(v.order.getCount());
-        if (!CraftingUiApi.get().enqueueOnly(entry, v.draft || entry.isManualTree())) {
+        boolean first = GuiScreen.isShiftKeyDown();
+        if (!CraftingUiApi.get().enqueueOnly(entry, v.draft || entry.isManualTree(), first)) {
             host.showToast(zhEn("无法加入队列，请核对订单", "Could not queue this order"));
             return;
         }
         selectOrder(entry);
         host.focusQueue();
-        host.showToast(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(entry.displayTarget())
+        host.showToast(OrderSheet.queued(first) + " · " + RecipeLabels.name(entry.displayTarget())
                 + " " + HomeStatus.count(entry.target, entry.getCount()));
     }
 }

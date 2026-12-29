@@ -48,6 +48,12 @@ final class RecipeTreeCanvas {
     void onFocusMaterial(Consumer<ItemKey> action) { focusMaterial = action; }
     private Consumer<RecipeTreeNode> cycle;
     private Consumer<RecipeTreeNode> subtree;
+    private Consumer<ItemKey> openMachine;
+    private RtsTreeLayout.Viewport.State restore;
+
+    void onMachine(Consumer<ItemKey> action) { openMachine = action; }
+    RtsTreeLayout.Viewport.State viewport() { return view.state(); }
+    void restore(RtsTreeLayout.Viewport.State state) { restore = state; }
     void onSubtree(Consumer<RecipeTreeNode> action) { subtree = action; }
     void options(boolean stepsVisible, Consumer<RecipeTreeNode> cycle) {
         preview = false;
@@ -280,6 +286,11 @@ final class RecipeTreeCanvas {
         y = top + toolbar + timingBar;
         update(row, displayed, collapsed, missingOnly, Math.max(1, width - 2 * margin),
                 Math.max(1, top + height - y - margin - footer));
+        if (restore != null) {
+            view.restore(restore);
+            moved = true;
+            restore = null;
+        }
         if (pendingFocus != null) focus(pendingFocus);
         RtsTheme.Palette pal = CommanderSkin.palette();
         timing = checking || displayed.stages.isEmpty() ? null : OrderTiming.timeline(displayed);
@@ -429,6 +440,12 @@ final class RecipeTreeCanvas {
             status = ProductionQueue.get().requiresPatterns() ? zhEn("点 ＋ 选择做法", "Click + to pick a recipe")
                     : zhEn("暂无可用做法", "No usable recipe");
             color = pal.trmWarn();
+        }
+        var machine = openMachine == null ? null : RecipeStations.missing(plan);
+        if (machine != null && statusRight - x >= 52) {
+            statusRight -= 26;
+            ui.icon(statusRight, top + 3, 26, RtsIcons.Icon.PLUS, "text", RecipeStations.hint(machine),
+                    mx, my, () -> openMachine.accept(machine));
         }
         strong(status, x + 6, top + 3, statusRight - x - 12, 26, 11.5f, color);
         if (mx >= x && mx < statusRight && my >= top && my < top + 32) {
@@ -582,6 +599,7 @@ final class RecipeTreeCanvas {
             };
             ui.addShapedHit(process.x(), process.y(), process.w(), process.h(), processPick,
                     n.expandable ? toggle : processPick, middle, this::inside);
+            if (data.isStationMissing()) machineButton(data.recipe, process.x(), process.y(), process.w(), mx, my, pal, true);
         }
         if (!n.hasToggle() || s < .38) return;
         int radius = Math.min(13, Math.max(3, (int) Math.round(s * RtsTreeLayout.FOLD_RADIUS)));
@@ -612,6 +630,21 @@ final class RecipeTreeCanvas {
         if (font.width(value) <= room)
             font.drawCentered(value, cx, y + (height - font.height()) / 2, color);
     }
+
+    private void machineButton(RecipeStep recipe, int left, int top, int size, int mx, int my,
+                               RtsTheme.Palette pal, boolean clipped) {
+        if (openMachine == null || size < 12) return;
+        var item = RecipeStations.craft(recipe);
+        if (item == null) return;
+        int side = Math.min(17, Math.max(10, size / 2));
+        int bx = left + size - side, by = top;
+        boolean over = (!clipped || inside(mx, my)) && mx >= bx && mx < bx + side && my >= by && my < by + side;
+        rect(bx, by, side, side, 3, over ? pal.trmOk() : pal.accent);
+        RtsIcons.draw(RtsIcons.Icon.PLUS, bx + side / 2d, by + side / 2d, side - 1, pal.onAccent());
+        if (over) ui.deferTooltip(RecipeStations.hint(item), mx, my);
+        var open = openMachine;
+        ui.addShapedHit(bx, by, side, side, () -> open.accept(item), null, null,
+                (px, py) -> !clipped || inside(px, py));    }
 
     private void drawProcess(PositionedNode n, CommanderBounds process, boolean route, boolean hover, RtsTheme.Palette pal) {
         int left = process.x(), top = process.y(), side = process.w();
@@ -934,6 +967,8 @@ final class RecipeTreeCanvas {
                 ui.addHit(left, top, size, size + 15, () -> {
                     if (painted == group.first()) locate(key, cell.use() == null ? null : cell.use().recipe(), collapsed);
                 });
+                if (cell.use() != null && cell.use().missing())
+                    machineButton(cell.use().recipe(), left, top, size, mx, my, pal, false);
             }
         }
     }

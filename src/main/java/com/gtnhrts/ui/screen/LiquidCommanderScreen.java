@@ -39,6 +39,8 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.production.recipe.MissingMachineCraft;
+import com.gtnhrts.api.ui.TreeReturnStack;
 import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -755,6 +757,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void refreshDisabledRecipes(ProductionQueue.QueueEntry entry) {
+        recipes.cancelSearch();
         ui.closePopup();
         collapsedTreePaths.clear();
         lastSnapshotMs = 0L;
@@ -770,7 +773,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         refreshRoute(choice.entry, false);
     }
 
-    private void refreshRoute(ProductionQueue.QueueEntry row, boolean saved) {
+    void refreshRoute(ProductionQueue.QueueEntry row, boolean saved) {
+        recipes.cancelSearch();
         boolean draft = row == patternTree.entry();
         if (draft) patternTree.refresh();
         else ProductionQueue.get().invalidateAfter(row);
@@ -799,7 +803,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         lastLocation = new Location(route, aiSubTab, craftSubTab, bpSubTab,
                 workAreaPage.selectedTab(), extraPages.specialTab, extraPages.oreTab,
                 extraPages.crackerObsTab, extraPages.worldSubTab);
-        if (!visitingNei) recipes.close();
+        recipes.cancelSearch();
+        if (!visitingNei) { recipes.close(); clearParents(); }
         dividers.finish();
         commander.release();
         if (visitingNei) {
@@ -974,7 +979,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             target = Route.STORAGE;
         }
         if (target == route && target != Route.INVENTORY) return;
-        if (inTree()) { recipes.leave(); returnToHistory = false; }
+        if (inTree()) { recipes.leave(); clearParents(); returnToHistory = false; }
         if (target == Route.QUEUE) craftSubTab = "tree";
         else if (target == Route.INVENTORY || target == Route.CRAFTING) craftSubTab = "patterns";
         ui.setFocusedInputId(null);
@@ -1292,7 +1297,64 @@ public final class LiquidCommanderScreen extends GuiContainer {
         });
     }
 
+    private record TreePage(Object context, PreviewReturn preview) {}
+    private final TreeReturnStack<TreePage> parents = new TreeReturnStack<>();
+    private Object treeContext;
+    private Route treeOrigin;
+    private PreviewReturn previewReturn;
+    private boolean originHistory;
+
+    record PreviewReturn(ItemKey target, String pin, int amount, String orderId) {}
+
+    void clearParents() {
+        parents.clear();
+        treeContext = null;
+        treeOrigin = null;
+        originHistory = false;
+        previewReturn = null;
+        recipeCanvas.restore(null);
+    }
+
+    Object treeContext() { return treeContext; }
+    void treeContext(Object context) { treeContext = context; }
+
+    void openMachine(ItemKey machine) { openMachine(machine, null); }
+
+    void openMachine(ItemKey machine, PreviewReturn preview) {
+        if (machine == null) return;
+        if (!inTree() || recipes.order() == null) {
+            clearParents();
+            treeOrigin = inTree() ? Route.HOME : route;
+            previewReturn = preview;
+        }
+        openChild(MissingMachineCraft.draft(machine), preview);
+    }
+
+    void openChild(ProductionQueue.QueueEntry draft) { openChild(draft, null); }
+
+    private void openChild(ProductionQueue.QueueEntry draft, PreviewReturn preview) {
+        if (draft == null) return;
+        var parent = recipes.order();
+        if (inTree() && parent != null) {
+            recipes.commit();
+            boolean queued = ProductionQueue.get().findByEntryId(parent.entryId) == parent;
+            if (treeOrigin == null) {
+                treeOrigin = queued ? Route.HOME : Route.CRAFTING;
+                originHistory = returnToHistory;
+            }
+            parents.push(parent, queued, returnToHistory, treeMissingOnly, collapsedTreePaths,
+                    recipeCanvas.viewport(), new TreePage(treeContext, preview));
+        } else if (treeOrigin == null) treeOrigin = route;
+        treeContext = null;
+        showDraft(draft);
+    }
+
     public void openPatternTree(ProductionQueue.QueueEntry draft) {
+        clearParents();
+        showDraft(draft);
+    }
+
+    private void showDraft(ProductionQueue.QueueEntry draft) {
         if (draft == null || draft.target == null || ProductionQueue.get().findByEntryId(draft.entryId) != null) return;
         openCraftingSubTab("tree");
         CraftingUiApi.get().refreshChoiceStations();
@@ -1301,11 +1363,56 @@ public final class LiquidCommanderScreen extends GuiContainer {
         refreshView();
     }
 
+    String backHint() {
+        var queue = ProductionQueue.get();
+        var frame = parents.peek(queue);
+        if (frame != null) return zhEn("返回上一层 · ", "Back one level · ")
+                + RecipeLabels.name(frame.resolve(queue).displayTarget());
+        if (previewReturn != null) return zhEn("返回合成预览", "Back to preview");
+        if (returnToHistory || originHistory) return zhEn("返回合成记录", "Back to history");
+        if (treeOrigin == Route.INVENTORY) return zhEn("返回库存", "Back to inventory");
+        return treeOrigin == Route.CRAFTING || treeOrigin == null && patternTree.entry() != null
+                ? zhEn("返回样板", "Back to patterns") : zhEn("返回总览", "Back to overview");
+    }
+
     void leaveTree() {
-        if (returnToHistory) {
+        var queue = ProductionQueue.get();
+        var frame = parents.pop(queue);
+        if (frame != null) {
+            var row = frame.resolve(queue);
+            if (frame.orderId() == null) recipes.openDraft(row);
+            else recipes.selectOrder(row);
+            returnToHistory = frame.history();
+            treeMissingOnly = frame.missingOnly();
+            collapsedTreePaths.clear();
+            collapsedTreePaths.addAll(frame.folded());
+            treeContext = frame.context().context();
+            recipeCanvas.restore(frame.viewport());
+            restorePreview(frame.context().preview());
+            refreshView();
+        } else if (returnToHistory || originHistory) {
             focusQueue();
             board.openHistory();
+        } else if (treeOrigin != null && treeOrigin != Route.QUEUE) {
+            var preview = previewReturn;
+            navigate(treeOrigin);
+            restorePreview(preview);
         } else openCraftingSubTab(patternTree.entry() == null ? "queue" : "patterns");
+    }
+
+    private void restorePreview(PreviewReturn preview) {
+        if (preview == null) return;
+        if (preview.orderId == null) openQuantityPicker(preview.target, null, preview.pin);
+        else {
+            var row = ProductionQueue.get().findByEntryId(preview.orderId);
+            if (row == null) return;
+            overlays.openQueueQuantityEditor(ui, row, this::refreshView);
+        }
+        overlays.prefillQuantity(preview.amount);
+    }
+
+    private boolean hasParent() {
+        return inTree() && (parents.peek(ProductionQueue.get()) != null || previewReturn != null);
     }
 
     /** 部分开工只提交已核实的数量。草稿不产生尾单，已有队列项也绝不重复插入。 */
@@ -1395,7 +1502,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             Consumer<RecipeTreeNode> pick = waiting
                     ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
                     : node -> openRecipeChoices(row, plan, node, mx, my);
-            recipeCanvas.onSubtree(waiting ? pick : node -> openPatternTree(
+            recipeCanvas.onMachine(waiting ? null : this::openMachine);
+            recipeCanvas.onSubtree(waiting ? pick : node -> openChild(
                     ProductionQueue.childDraft(row, plan.rootTree, node)));
             recipeCanvas.draw(mc, row, plan, collapsedTreePaths, treeMissingOnly, x, y, width, height, mx, my,
                     false, pick, pick);
@@ -1465,8 +1573,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         refreshView();
                     } else if (mouse == 1 || mouse == 0) navigationOptions();
                 });
-        CommanderBars.button(k, left.move(pitch, 0), Icon.CHEVRON_LEFT, zhEn("后退", "Back"), Tone.PLAIN,
-                histIdx > 0 ? () -> travel(-1) : null);
+        boolean nested = hasParent();
+        CommanderBars.button(k, left.move(pitch, 0), Icon.CHEVRON_LEFT,
+                nested ? backHint() : zhEn("后退", "Back"), Tone.PLAIN,
+                nested ? this::leaveTree : histIdx > 0 ? () -> travel(-1) : null);
         CommanderBars.button(k, left.move(pitch * 2, 0), Icon.CHEVRON_RIGHT, zhEn("前进", "Forward"), Tone.PLAIN,
                 histIdx + 1 < history.size() ? () -> travel(1) : null);
         k.content(frame.search(), (x, y, w, height, mx, my) -> drawGlobalSearchBox(x, y, w, height));
@@ -2008,6 +2118,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     public void openSelectedOrderTree() {
+        clearParents();
         openCraftingSubTab("tree");
         var order = ProductionQueue.get().getSelectedEntry();
         if (order != null) recipes.selectOrder(order);
@@ -2016,6 +2127,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     public void showTreeDiagnosis() {
+        clearParents();
         recipes.diagnose();
         recipeCanvas.fit();
         refreshView();
@@ -2396,7 +2508,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         Consumer<RecipeTreeNode> pick = stale
                 ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
                 : node -> openRecipeChoices(row, plan, node, mx, my);
-        recipeCanvas.onSubtree(stale ? pick : node -> openPatternTree(
+        recipeCanvas.onMachine(stale ? null : this::openMachine);
+        recipeCanvas.onSubtree(stale ? pick : node -> openChild(
                 ProductionQueue.childDraft(row, plan.rootTree, node)));
         recipeCanvas.preview(mc, row, plan, folded, checking, x, y, w, h, mx, my, pick, pick);
     }
@@ -3204,6 +3317,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     && workAreaPage.stepSelection(keyCode == Keyboard.KEY_LEFT ? -1 : 1)) return;
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.STORAGE && workAreaPage.back()) return;
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.HOME && board.back()) return;
+            if (keyCode == Keyboard.KEY_ESCAPE && !ui.hasFocusedInput() && hasParent()) {
+                leaveTree();
+                return;
+            }
             if (keyCode == Keyboard.KEY_ESCAPE && craftingDesk()) {
                 if (recipesVisible && terminal.patterns().back()) return;
             }

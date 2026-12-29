@@ -70,6 +70,26 @@ public final class ProductionQueue {
         private final Map<String, String> routePins = new LinkedHashMap<>();
         private final java.util.Set<String> clearedRouteKeys = new java.util.LinkedHashSet<>();
         private volatile ProductionPlan lastPlan;
+        private long editVersion;
+        private final java.util.Set<String> automatic = new java.util.LinkedHashSet<>();
+
+        public long editVersion() { return editVersion; }
+        java.util.Set<String> automaticKeys() { return java.util.Set.copyOf(automatic); }
+
+        // 保留原有的现货规则。只有玩家明确选方时才把对应自动选择升级为手选。
+        boolean applyRecommendations(long expectedVersion, Map<String, String> choices) {
+            if (editVersion != expectedVersion || isToolUpgrade() || choices.isEmpty()) return false;
+            for (String key : choices.keySet()) {
+                if (routePins.containsKey(key) && !automatic.contains(key)
+                        || pinnedRecipeOverride != null && target.canonicalKey().equals(key)) return false;
+            }
+            routePins.putAll(choices);
+            automatic.addAll(choices.keySet());
+            clearedRouteKeys.removeAll(choices.keySet());
+            editVersion++;
+            lastPlan = null;
+            return true;
+        }
 
         public static final int MAX_SOLID_COUNT = 9999;
         public static final int MAX_FLUID_COUNT = 1_000_000;
@@ -105,6 +125,7 @@ public final class ProductionQueue {
             preview.manualTree = manualTree;
             preview.replacements = replacements;
             preview.routePins.putAll(routePins);
+            preview.automatic.addAll(automatic);
             preview.clearedRouteKeys.addAll(clearedRouteKeys);
             return preview;
         }
@@ -140,6 +161,7 @@ public final class ProductionQueue {
             int next = Math.max(1, Math.min(maxAllowedCount(target), count));
             if (next == this.count) return;
             this.count = next;
+            editVersion++;
             lastPlan = null;
         }
 
@@ -167,6 +189,7 @@ public final class ProductionQueue {
             }
             if (java.util.Objects.equals(next, pinnedRecipeOverride)) return;
             pinnedRecipeOverride = next;
+            editVersion++;
             lastPlan = null;
         }
 
@@ -184,6 +207,8 @@ public final class ProductionQueue {
             String key = item.canonicalKey();
             clearedRouteKeys.remove(key);
             routePins.remove(key);
+            automatic.remove(key);
+            editVersion++;
             routePins.put(STOCK_ONLY + key, enabled ? "1" : "0");
             lastPlan = null;
         }
@@ -191,6 +216,7 @@ public final class ProductionQueue {
         /** 只改本单材料的取用方式。重新勾选仍沿用刚选好的做法补缺。 */
         public void setUseStock(ItemKey item, boolean enabled) {
             if (item == null || item.equals(target) || isToolUpgrade()) return;
+            editVersion++;
             routePins.put(STOCK_ONLY + item.canonicalKey(), enabled ? "0" : MAKE_NEW);
             lastPlan = null;
         }
@@ -207,6 +233,8 @@ public final class ProductionQueue {
             if (item.equals(target)) setPinnedRecipeOverride(null);
             String key = item.canonicalKey();
             pin = normalizePin(pin);
+            editVersion++;
+            automatic.remove(key);
             boolean hadCleared = clearedRouteKeys.contains(key);
             String previous;
             if (pin == null) {
@@ -266,7 +294,7 @@ public final class ProductionQueue {
         int count;
         boolean manual;
         Map<String, String> pins = new LinkedHashMap<>();
-        List<String> cleared;
+        List<String> cleared, automatic;
         List<String> results = new ArrayList<>(), upgrades = new ArrayList<>();
 
         SavedEntry() {}
@@ -280,6 +308,7 @@ public final class ProductionQueue {
             manual = entry.manualTree;
             override = entry.pinnedRecipeOverride;
             pins.putAll(entry.routePins);
+            if (!entry.automatic.isEmpty()) automatic = new ArrayList<>(entry.automatic);
             if (!entry.clearedRouteKeys.isEmpty()) cleared = new ArrayList<>(entry.clearedRouteKeys);
             for (var replacement : entry.replacements) {
                 results.add(replacement.result().canonicalKey());
@@ -295,6 +324,9 @@ public final class ProductionQueue {
             var entry = new QueueEntry(id, new ItemKey(key.registryId, key.meta, display, tags), null, count, override);
             entry.manualTree = manual;
             if (pins != null) pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
+            if (automatic != null) {
+                for (String k : automatic) if (entry.routePins.containsKey(k)) entry.automatic.add(k);
+            }
             if (cleared != null) {
                 for (String ck : cleared) {
                     if (ck != null && !ck.isBlank()) entry.clearedRouteKeys.add(ck);
@@ -787,12 +819,19 @@ public final class ProductionQueue {
     }
 
     public int enqueueDraft(QueueEntry draft, boolean manualTree) {
+        return enqueueDraft(draft, manualTree, false);
+    }
+
+    public int enqueueDraft(QueueEntry draft, boolean manualTree, boolean pinToTop) {
         if (draft == null || draft.target == null || draft.isToolUpgrade() || findByEntryId(draft.entryId) != null)
             return -1;
         draft.manualTree = manualTree;
         draft.setLastPlan(null);
-        entries.add(draft);
-        selectedIndex = entries.size() - 1;
+        int index = pinToTop ? 0 : entries.size();
+        while (index < entries.size() && isEntryProtected(index)) index++;
+        entries.add(index, draft);
+        selectedIndex = index;
+        invalidateFrom(index + 1);
         return selectedIndex;
     }
 
@@ -862,6 +901,7 @@ public final class ProductionQueue {
                 child.routePins.put(STOCK_ONLY + key, source.routePins.get(STOCK_ONLY + key));
             if (source != null && source.routePins.containsKey(key)) {
                 child.routePins.put(key, source.routePins.get(key));
+                if (source.automatic.contains(key)) child.automatic.add(key);
             } else if (source != null && source.clearedRouteKeys.contains(key)) {
                 child.clearedRouteKeys.add(key);
             } else if (node.recipe != null && !"1".equals(child.routePins.get(STOCK_ONLY + key))
@@ -869,6 +909,7 @@ public final class ProductionQueue {
                 String pin = PinnedRecipeSpec.encodeIndexedChoice(node.recipe.physical());
                 String focused = PinnedRecipeSpec.patternFromTree(node, pin);
                 child.routePins.put(key, focused == null ? pin : focused);
+                child.automatic.add(key);
             }
         }
         for (var input : node.children) inheritBranch(source, child, input, inside);

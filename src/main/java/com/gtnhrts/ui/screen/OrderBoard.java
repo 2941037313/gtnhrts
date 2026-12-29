@@ -243,6 +243,16 @@ final class OrderBoard {
         revealOrder = selected == null ? null : selected.entryId;
     }
 
+    private ItemKey machine(QueueEntrySnapshot item) {
+        return states.get(item.entryId) == State.STATION ? RecipeStations.missing(item.lastPlan) : null;
+    }
+
+    private void plus(CommanderWidgets k, ItemKey machine, int right, int h, boolean over) {
+        if (machine == null) return;
+        RtsIcons.draw(Icon.PLUS, right - 12, h / 2d, 17, over ? k.colors.trmOk() : k.colors.accent);
+        if (over) k.tooltip(RecipeStations.hint(machine));
+    }
+
     private void orderRows(CommanderWidgets k, String id, CommanderBounds area, List<QueueEntrySnapshot> items) {
         var p = k.colors;
         int width = area.w() - VIRTUAL_GUTTER;
@@ -268,7 +278,10 @@ final class OrderBoard {
             if (over || item.selected) rect(0, 0, w, h - 1, 4, over ? p.hover : p.accentSoft());
             rect(0, h - 1, w, 1, 0, p.trmHairline());
             int amount = right - quantityWidth(item, right);
-            paintOrder(k, item, states.getOrDefault(item.entryId, State.QUEUED), amount, h, over && x < amount);
+            var machine = machine(item);
+            int end = machine == null ? amount : amount - 24;
+            paintOrder(k, item, states.getOrDefault(item.entryId, State.QUEUED), end, h, over && x < end);
+            plus(k, machine, amount, h, over && x >= end && x < amount);
             boolean editable = at >= 0 && !q.getEntries().get(at).isToolUpgrade();
             quantity(k, item, amount, right - amount, h, editable, over && x >= amount && x < right);
             for (int side = 0; side < 2; side++) {
@@ -284,7 +297,10 @@ final class OrderBoard {
         }, (i, mouse) -> {
             var item = items.get(i);
             int x = host.pointerX() - origin;
-            if (mouse != 0 || x < right - quantityWidth(item, right)) orderClick(k.ui, item, mouse);
+            int amount = right - quantityWidth(item, right);
+            var machine = machine(item);
+            if (mouse == 0 && machine != null && x >= amount - 24 && x < amount) host.openMachine(machine);
+            else if (mouse != 0 || x < amount) orderClick(k.ui, item, mouse);
             else if (x < right) host.editQueueEntryQuantity(item);
             else {
                 int delta = x < right + arrow ? -1 : 1;
@@ -821,10 +837,13 @@ final class OrderBoard {
             var state = states.getOrDefault(item.entryId, State.QUEUED);
             int x = host.pointerX() - origin;
             if (over) rect(0,0,w,h - 1,4,p.hover);
-            strong(product(item), 34,0,actionsX - 36,22,13,p.ink);
+            var machine = machine(item);
+            int end = machine == null ? actionsX : actionsX - 24;
+            strong(product(item), 34,0,end - 36,22,13,p.ink);
             String detail = HomeStatus.queueCount(item.target, item.count) + " · " + state.label();
-            text(detail,34,21,actionsX - 36,21,11,state.ink(p));
-            if (over && x < 0) k.tooltip(product(item) + " · " + detail);
+            text(detail,34,21,end - 36,21,11,state.ink(p));
+            if (over && x < end - actionsX) k.tooltip(product(item) + " · " + detail);
+            plus(k, machine, actionsX, h, over && x >= -24 && x < 0);
             for (int a = 0; a < actions.length; a++) {
                 boolean hover = over && x >= 0 && x / cell == a;
                 // Top and up share the same first step. Only search for the edge on click.
@@ -837,7 +856,10 @@ final class OrderBoard {
             }
         }, (i, button) -> {
             int x = host.pointerX() - origin;
-            if (button == 0 && x >= 0 && x < actions.length * cell)
+            if (button == 0 && x >= -24 && x < 0 && machine(items.get(i)) != null) {
+                close.run();
+                host.openMachine(machine(items.get(i)));
+            } else if (button == 0 && x >= 0 && x < actions.length * cell)
                 queueAction(k, items.get(i), actions[x / cell]);
         });
     }

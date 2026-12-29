@@ -15,6 +15,7 @@ import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.PlanStock;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.RecipeOptimizer;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.QuestRecipeHints;
 import com.gtnhrts.production.recipe.QueuePlanCache;
@@ -544,6 +545,17 @@ public final class CraftingUiApi {
         });
         if (!submitted) future.cancel(false);
         return future;
+    }
+
+    public void startRecipeSearch(RecipeOptimizer search, ProductionQueue.QueueEntry row,
+                                  ProductionPlan preview, boolean optimize) {
+        var mc = Minecraft.getMinecraft();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var stations = StationRegistry.get().previewStations(mc.theWorld, feet);
+        var input = RecipeOptimizer.Input.capture(ProductionQueue.get(), row, preview.initialStockSnapshot,
+                stations, InGameRecipeSource.get(), ItemKeyAdapter.getUniversalFluidCellKey(), feet);
+        int world = ClientWarmupManager.currentSessionGeneration();
+        search.start(input, optimize, () -> world != ClientWarmupManager.currentSessionGeneration());
     }
 
     /** 仅供合成树上当前选中的失败订单使用。后台试算不占库存，不写入订单或样板。 */
@@ -1100,10 +1112,14 @@ public final class CraftingUiApi {
         return orderResult(TaskManager.get().enqueueDraftOrStart(draft));
     }
 
-    /** 只追加独立订单，既不唤醒暂停的队列，也不改动当前派工顺序。 */
     public boolean enqueueOnly(ProductionQueue.QueueEntry draft, boolean manualTree) {
+        return enqueueOnly(draft, manualTree, false);
+    }
+
+    /** 插入独立订单，不唤醒暂停的队列。 */
+    public boolean enqueueOnly(ProductionQueue.QueueEntry draft, boolean manualTree, boolean pinToTop) {
         var queue = ProductionQueue.get();
-        if (queue.enqueueDraft(draft, manualTree) < 0) return false;
+        if (queue.enqueueDraft(draft, manualTree, pinToTop) < 0) return false;
         queue.clearLastDiagnosticPlan();
         queue.flushQueue();
         requestQueuePreview();

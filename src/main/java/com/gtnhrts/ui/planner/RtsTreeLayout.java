@@ -307,6 +307,17 @@ public final class RtsTreeLayout {
         private double scale = 1;
         private double minScale = 0.25;
 
+        public record State(double x, double y, double scale, double minScale) {}
+
+        public State state() { return new State(offsetX, offsetY, scale, minScale); }
+
+        public void restore(State state) {
+            offsetX = state.x;
+            offsetY = state.y;
+            scale = state.scale;
+            minScale = state.minScale;
+        }
+
         public void fit(TreeVolume tree, int width, int height) {
             int left = tree.getMinLeft();
             int right = tree.getMaxRight();

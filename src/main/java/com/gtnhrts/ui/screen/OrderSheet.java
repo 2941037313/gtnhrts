@@ -19,6 +19,7 @@ final class OrderSheet {
         void preset(int amount);
         void editPattern();
         void openTree();
+        default void machine(ItemKey item) {}
         void enqueue();
         void submit();
         void retry();
@@ -176,7 +177,11 @@ final class OrderSheet {
         };
         var state = b.top(compact ? 26 : 30);
         boolean retry = !ready && !updating && status != OrderMaterials.Status.CHECKING && data.amount > 0;
-        var info = retry ? state.before(32) : state;
+        var machine = updating ? null : RecipeStations.missing(plan);
+        var space = retry ? state.before(32) : state;
+        if (machine != null) k.icon(space.right(28), RtsIcons.Icon.PLUS, RecipeStations.hint(machine),
+                () -> events.machine(machine));
+        var info = machine == null ? space : space.before(32);
         k.paint(info, (w,h,over) -> {
             int color = switch (status) {
                 case READY -> p.trmOk();
@@ -229,14 +234,22 @@ final class OrderSheet {
                 zhEn("指定当前做法和材料", "Edit method and materials for this item"), events::editPattern);
         k.button(edit.cell(1, 2, 6), zhEn("合成树", "Craft tree"), icons ? RtsIcons.Icon.TREE : null, Style.OUTLINE,
                 zhEn("查看并调整整条合成链", "Open and adjust the full crafting tree"), valid ? events::openTree : null);
-        queueButton(k, order.cell(0, 2, 6), valid ? events::enqueue : null, data.error);
+        queueButton(k, order.cell(0, 2, 6), valid ? events::enqueue : null, valid ? queueHint() : data.error);
         k.button(order.cell(1, 2, 6), zhEn("开始合成", "Start crafting"), icons ? RtsIcons.Icon.PLAY : null, Style.PRIMARY,
                 startTip, valid && ready ? events::submit : null);
     }
 
-    static void queueButton(CommanderWidgets k, CommanderBounds area, Runnable enqueue, String error) {
+    static String queueHint() {
+        return zhEn("左键加入队尾 · Shift+左键置顶插队", "Left-click to append · Shift+left-click for first pending slot");
+    }
+
+    static String queued(boolean first) {
+        return first ? zhEn("已置顶到待办首位", "First in pending queue") : zhEn("已加入队列", "Added to queue");
+    }
+
+    static void queueButton(CommanderWidgets k, CommanderBounds area, Runnable enqueue, String hint) {
         k.button(area, zhEn("加入队列", "Queue"), area.w() >= 94 ? RtsIcons.Icon.QUEUE_ADD : null, Style.OUTLINE,
-                enqueue == null ? error : zhEn("排到队尾，不启动队列", "Append without starting the queue"), enqueue);
+                hint == null ? zhEn("排到队尾，不启动队列", "Append without starting the queue") : hint, enqueue);
     }
 
     private static void drawSignal(OrderMaterials.Status status, int x, int y, int color) {

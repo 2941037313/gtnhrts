@@ -702,6 +702,11 @@ public final class LiquidOverlays {
     }
 
     private void confirmQuantityPicker(LiquidWidgets ui, QuantityMath.ConfirmAction action, Consumer<String> toast) {
+        confirmQuantityPicker(ui, action, toast, false);
+    }
+
+    private void confirmQuantityPicker(LiquidWidgets ui, QuantityMath.ConfirmAction action, Consumer<String> toast,
+                                       boolean first) {
         if (qtyKey == null) {
             close(ui);
             return;
@@ -750,13 +755,13 @@ public final class LiquidOverlays {
                         name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
             } catch (Throwable ignored) {}
         } else {
-            if (!RtsUiApi.crafting().enqueueOnly(new ProductionQueue.QueueEntry(qtyKey, stack, qty, qtyRecipePin), false)) return;
-            msg = RtsI18n.zhEn(
-                    "已加入队列 · " + name + " " + qtyLabel + (hasPin ? "（已指定做法）" : ""),
-                    "Added to queue: " + name + " " + qtyLabel + (hasPin ? " (Recipe Pinned)" : ""));
+            if (!RtsUiApi.crafting().enqueueOnly(new ProductionQueue.QueueEntry(qtyKey, stack, qty, qtyRecipePin),
+                    false, first)) return;
+            msg = OrderSheet.queued(first) + " · " + name + " " + qtyLabel
+                    + (hasPin ? RtsI18n.zhEn("（已指定做法）", " (Recipe pinned)") : "");
             try {
                 MuoniumIslandBridge.publishNotice(
-                        RtsI18n.zhEn("已加入队列", "Added to Queue"), name + " " + qtyLabel, "ok");
+                        OrderSheet.queued(first), name + " " + qtyLabel, "ok");
             } catch (Throwable ignored) {}
         }
         Runnable cb = this.qtyOnMutated;
@@ -886,8 +891,15 @@ public final class LiquidOverlays {
                     public void openTree() {
                         confirmQuantityPicker(ui, QuantityMath.ConfirmAction.OPEN_RECIPE_TREE, toast);
                     }
+                    public void machine(ItemKey machine) {
+                        if (plan == null || plan != displayedQuantity || plan.targetCount != qty) return;
+                        var source = new LiquidCommanderScreen.PreviewReturn(qtyKey, qtyRecipePin, qty, editQueueEntryId);
+                        close();
+                        openCommander(LiquidCommanderScreen.Route.HOME).openMachine(machine, source);
+                    }
                     public void enqueue() {
-                        if (editQueueEntryId == null) confirmQuantityPicker(ui, QuantityMath.ConfirmAction.QUEUE_ONLY, toast);
+                        if (editQueueEntryId == null) confirmQuantityPicker(ui, QuantityMath.ConfirmAction.QUEUE_ONLY,
+                                toast, GuiScreen.isShiftKeyDown());
                     }
                     public void submit() {
                         if (editQueueEntryId != null) {
