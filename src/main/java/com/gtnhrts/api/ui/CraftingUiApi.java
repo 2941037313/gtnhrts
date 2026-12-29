@@ -1098,7 +1098,7 @@ public final class CraftingUiApi {
     }
 
     public UiActionResult startQueueEntry(int index) {
-        boolean busy = TaskManager.get().terminalBusy();
+        boolean busy = TaskManager.get().willQueueEntryWait();
         boolean ok = TaskManager.get().startQueueEntry(index);
         return ok
                 ? UiActionResult.ok(busy ? RtsI18n.zhEn("已排到下一项", "Will craft next")

@@ -21,6 +21,10 @@ final class QueueSchedule {
 
     private record Held(String reason, Map<ItemKey, Integer> stock, List<ActiveMachineRun> machines) {}
     private final Map<String, Worker> parked = new LinkedHashMap<>();
+    // 手动暂停只保留机器归属，不参与后台轮询、备料或自动派工。
+    private final Set<String> userPausedEntries = new java.util.HashSet<>();
+    private final Map<String, List<ActiveMachineRun>> heldMachines = new LinkedHashMap<>();
+    private Context singleOrder;
     private final Map<String, Held> blocked = new LinkedHashMap<>();
     private final Map<String, Long> probeAfter = new LinkedHashMap<>();
     private long tick;
@@ -29,9 +33,24 @@ final class QueueSchedule {
     Worker take(String id) { return parked.remove(id); }
     Worker get(String id) { return parked.get(id); }
     boolean hasWorkers() { return !parked.isEmpty(); }
-    boolean scheduled(String id) { return parked.containsKey(id) || blocked.containsKey(id); }
-    boolean blocked(String id) { return blocked.containsKey(id); }
-    String reason(String id) { return blocked(id) ? java.util.Objects.toString(blocked.get(id).reason, "") : ""; }
+    void pause(String id, List<ActiveMachineRun> machines) {
+        remove(id);
+        userPausedEntries.add(id);
+        if (!machines.isEmpty()) {
+            heldMachines.put(id, List.copyOf(machines));
+            singleOrder = null;
+        }
+    }
+    // 忙时点继续，该单可参与派工，但到真正接手恢复前仍占有原机。
+    void requestResume(String id) { userPausedEntries.remove(id); }
+    void resume(String id) {
+        requestResume(id);
+        if (heldMachines.remove(id) != null) singleOrder = null;
+    }
+    boolean paused(String id) { return userPausedEntries.contains(id); }
+    boolean scheduled(String id) { return parked.containsKey(id) || blocked(id); }
+    boolean blocked(String id) { return paused(id) || blocked.containsKey(id); }
+    String reason(String id) { return blocked.containsKey(id) ? java.util.Objects.toString(blocked.get(id).reason, "") : ""; }
     List<Worker> workers() { return List.copyOf(parked.values()); }
 
     void hold(String id, String reason, Map<ItemKey, Integer> stock, List<ActiveMachineRun> machines) {
@@ -40,12 +59,20 @@ final class QueueSchedule {
     }
 
     void remove(String id) {
+        resume(id);
         parked.remove(id);
         blocked.remove(id);
         probeAfter.remove(id);
     }
 
     void reset() {
+        userPausedEntries.clear();
+        heldMachines.clear();
+        singleOrder = null;
+        resetWorkers();
+    }
+
+    void resetWorkers() {
         parked.clear();
         blocked.clear();
         probeAfter.clear();
@@ -69,13 +96,19 @@ final class QueueSchedule {
             probeAfter.remove(id);
             return id;
         }
-        if (current != null) return current;
-        for (var id : ids) if (parked.containsKey(id)) return id;
+        if (current != null && !blocked(current)) return current;
+        for (var id : ids) if (!blocked(id) && parked.containsKey(id)) return id;
         return null;
     }
 
     record Context(Map<ItemKey, Integer> earlier, Map<ItemKey, Integer> others,
                    List<ActiveMachineRun> machines, Set<ItemKey> incoming, int running) {}
+
+    Context singleOrder() {
+        if (singleOrder == null) singleOrder = new Context(Map.of(), Map.of(),
+                heldMachines.values().stream().flatMap(List::stream).toList(), Set.of(), 0);
+        return singleOrder;
+    }
 
     /** 所有控制器及仓室互斥。前单原料有优先权，后单原料只用于防止清包时把在途材料存走。 */
     Context context(List<String> ids, String selected) {
@@ -91,6 +124,7 @@ final class QueueSchedule {
                 continue;
             }
             Map<ItemKey, Integer> reserve;
+            machines.addAll(heldMachines.getOrDefault(id, List.of()));
             var worker = parked.get(id);
             if (worker != null) {
                 reserve = worker.job.outstanding();

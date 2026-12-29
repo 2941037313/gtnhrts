@@ -262,9 +262,7 @@ public final class CraftStationAction implements IExecutionStep {
             if (first == null) first = cell;
             ItemStack stack = cell.getStack();
             if (HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, stack)
-                    || HotItemSafetyHelper.unprotectedHotKey(mc.thePlayer, stack) != null
-                    || ItemKeyAdapter.fromStack(stack).oreTags.stream().anyMatch(tag -> tag.startsWith("wireGt"))
-                        && !HotItemSafetyHelper.navigationProtection(mc.thePlayer).electrical()) {
+                    || HotItemSafetyHelper.unprotectedHotKey(mc.thePlayer, stack) != null) {
                 occupiedTerminal = RtsI18n.zhEn("AE2 合成格有物品未能退回 ME，缺少防护，无法安全收进背包。请手动清格或提供空闲工作台",
                         "ME could not take all grid items. Carrying them requires protection. Clear the grid or provide a free workbench.");
                 return rejectOccupiedGrid();

@@ -310,10 +310,21 @@ final class MachineTransfer {
                     && rereadOutput(wait, requested, witnessed, machineBefore, gain(inventory), witnessedTransfer(witnessed));
         }
 
+        private int residueGain(InventoryPlayer inventory, Slot slot) {
+            if (kind != Kind.RESIDUE || output == null || !attempted || awaitingAck
+                    || inventory.getItemStack() != null) return -1;
+            return OutputPickup.inputGain(sample, gain(inventory), slot);
+        }
+
+        boolean consumedResidue(InventoryPlayer inventory, Slot slot) {
+            return residueGain(inventory, slot) == 0;
+        }
+
         int received(InventoryPlayer inventory, Slot slot) {
+            if (kind == Kind.RESIDUE && output != null) return Math.max(0, residueGain(inventory, slot));
             int sign = kind.loading ? 1 : -1;
             int player = -sign * gain(inventory);
-            if (kind == Kind.OUTPUT && output != null) {
+            if ((kind == Kind.OUTPUT || kind == Kind.OVEN_FILLED) && output != null) {
                 if (awaitingAck || output.received() > 0 && player != output.received()) return 0;
                 // S32 只确认点击。机器已经补货时，来源格的减少量不能代表实收。
                 return player >= machineBefore || slot.getHasStack() ? outputGain(inventory, slot, player) : 0;
@@ -331,7 +342,8 @@ final class MachineTransfer {
 
         int receivedOnReopen(InventoryPlayer inventory, Slot slot) {
             // 旧窗口的回执不会再到，重开后仍可核销已入包的部分产物。
-            if (kind == Kind.OUTPUT && output != null) return outputGain(inventory, slot, gain(inventory));
+            if ((kind == Kind.OUTPUT || kind == Kind.OVEN_FILLED) && output != null)
+                return outputGain(inventory, slot, gain(inventory));
             return received(inventory, slot);
         }
 

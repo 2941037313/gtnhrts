@@ -12,6 +12,8 @@ import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.execution.actions.MachineProcessAction.Mode;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.interaction.window.IntegratedMachineSync;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -21,6 +23,7 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.Loader;
@@ -111,6 +114,133 @@ class MachineInputVisitTest {
         gt.close();
         access.close();
         loader.close();
+    }
+
+    private void captureShift() {
+        var receipts = ClickReceipts.live();
+        receipts.reset();
+        ClickReceipts.enterDispatch();
+        when(mc.playerController.windowClick(eq(5), anyInt(), eq(0), eq(1), same(player))).thenAnswer(call -> {
+            int slot = call.getArgument(1);
+            var result = window.slotClick(slot, 0, 1, player);
+            receipts.sent(link, 5, slot, 0, 1, (short) 1);
+            return result;
+        });
+    }
+
+    private void resync(int gain) {
+        var receipts = ClickReceipts.live();
+        receipts.confirmed(link, 5, (short) 1, false);
+        assertNotNull(bag.mainInventory[0]);
+        if (gain == 0) bag.setInventorySlotContents(0, null);
+        else bag.mainInventory[0].stackSize = gain;
+        receipts.windowApplied(link, window, 5);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.RESYNCED, receipts.poll(link, window, 5));
+    }
+
+    @ParameterizedTest @ValueSource(ints = {0, 31, 32})
+    void recoverySettlesOnlySandActuallyReturnedAfterMachineConsumption(int gain) throws Exception {
+        try (var registry = mockStatic(StationRegistry.class)) {
+            var action = recovery(registry);
+            machine.setInventorySlotContents(0, new ItemStack(new Item(), 32));
+            captureShift();
+            try {
+                assertEquals(RUNNING, action.tick(mc));
+                resync(gain);
+            } finally {
+                ClickReceipts.leaveDispatch();
+                ClickReceipts.live().reset();
+            }
+            var status = RUNNING;
+            for (int t = 0; t < 25 && status == RUNNING; t++) status = action.tick(mc);
+            assertEquals(DONE, status, action::getFailureReason);
+            assertEquals(gain, action.getItemsExtracted());
+            assertTrue(action.getFailureReason().isEmpty());
+            verify(player).closeScreen();
+        }
+    }
+
+    private MachineRecoveryHarvestAction recovery(MockedStatic<StationRegistry> registry) throws Exception {
+        var stations = mock(StationRegistry.class);
+        registry.when(StationRegistry::get).thenReturn(stations);
+        when(stations.getRecoveryStation(pos)).thenReturn(station);
+        var action = new MachineRecoveryHarvestAction(List.of(pos), true);
+        for (var pair : Map.<String, Object>of("phase", "CLEAN_OPEN_GUI", "currentPos", pos,
+                "currentStation", station, "recoveryWindow", window, "recoveryWindowId", 5, "openTicks", 10,
+                "recoveryTile", host, "recoveryConnection", link, "targetIdx", 1).entrySet()) {
+            var field = MachineRecoveryHarvestAction.class.getDeclaredField(pair.getKey());
+            field.setAccessible(true);
+            field.set(action, field.getType().isEnum() ? Arrays.stream(field.getType().getEnumConstants())
+                    .filter(v -> v.toString().equals(pair.getValue())).findFirst().orElseThrow() : pair.getValue());
+        }
+        return action;
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void unblockingFullOutputWaitsForRestartBeforeTakingInputs(boolean restart) throws Exception {
+        try (var registry = mockStatic(StationRegistry.class)) {
+            var action = recovery(registry);
+            machine.setInventorySlotContents(0, new ItemStack(new Item(), 32));
+            machine.setInventorySlotContents(1, new ItemStack(new Item(), 64));
+            assertEquals(RUNNING, action.tick(mc));
+            assertNull(machine.getStackInSlot(1));
+            for (int i = 0; i < 5; i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(32, machine.getStackInSlot(0).stackSize);
+            if (restart) {
+                machine.getStackInSlot(0).stackSize--;
+                gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+            }
+            for (int i = 0; i < 10; i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(restart ? 64 : 96, action.getItemsExtracted());
+            if (restart) assertEquals(31, machine.getStackInSlot(0).stackSize);
+            else assertNull(machine.getStackInSlot(0));
+        }
+    }
+
+    @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({"RESIDUE,31", "RESIDUE,0", "OVEN_FILLED,33", "OUTPUT,33"})
+    void privateMachineShiftSettlesActualReceipt(MachineTransfer.Kind kind, int gain) throws Exception {
+        var action = visit(run(1), Mode.FULL);
+        int slot = kind == MachineTransfer.Kind.RESIDUE ? 0 : 1;
+        machine.setInventorySlotContents(slot, new ItemStack(new Item(), 32));
+        var begin = MachineProcessAction.class.getDeclaredMethod("beginTake", Minecraft.class, Container.class,
+                Slot.class, MachineTransfer.Kind.class, ItemKey.class);
+        begin.setAccessible(true);
+        captureShift();
+        try {
+            begin.invoke(action, mc, window, window.getSlot(slot), kind, null);
+            resync(gain);
+            var field = MachineProcessAction.class.getDeclaredField("solid");
+            field.setAccessible(true);
+            var move = (MachineTransfer.Solid) field.get(action);
+            move.accepted();
+            assertEquals(gain, move.received(bag, window.getSlot(slot)));
+            assertEquals(gain == 0, move.consumedResidue(bag, window.getSlot(slot)));
+        } finally {
+            ClickReceipts.leaveDispatch();
+            ClickReceipts.live().reset();
+        }
+    }
+
+    @Test void privateIdleCleanupAcceptsOneMoreOutputProducedDuringShift() {
+        var action = new IdleOutputCleanup();
+        var clicks = new GuiClickDriver();
+        var run = run(1);
+        var slots = ContainerSlotAdapter.inspect(window, station, host);
+        machine.setInventorySlotContents(1, new ItemStack(new Item(), 32));
+        captureShift();
+        try {
+            assertEquals(RUNNING, action.tick(mc, window, slots, clicks, pos, run));
+            resync(33);
+        } finally {
+            ClickReceipts.leaveDispatch();
+            ClickReceipts.live().reset();
+        }
+        var status = RUNNING;
+        for (int i = 0; i < 10 && status == RUNNING; i++) status = action.tick(mc, window, slots, clicks, pos, run);
+        assertEquals(DONE, status, action.failure);
+        assertEquals(33, bag.mainInventory[0].stackSize);
+        assertFalse(action.hasPendingTransfer());
     }
 
     private ActiveMachineRun run(int perBatch) {
@@ -385,7 +515,7 @@ class MachineInputVisitTest {
                     same(player), any(ItemStack.class))).thenReturn(!scenario.equals("unsafe"));
             machine.setInventorySlotContents(0, old.copy());
             if (scenario.equals("wire")) {
-                var wire = new ItemKey("demo:wire", 0, "wire", java.util.Set.of("wireGt01Copper"));
+                var wire = new ItemKey("demo:wire", 0, "wire", java.util.Set.of("wireGt01AnnealedCopper"));
                 adapter.when(() -> ItemKeyAdapter.fromStack(machine.getStackInSlot(0))).thenReturn(wire);
                 safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.navigationProtection(player))
                         .thenReturn(com.gtnhrts.world.HazardPolicy.UNPROTECTED);
@@ -394,10 +524,8 @@ class MachineInputVisitTest {
             if (scenario.equals("active")) gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
             var load = visit(run, Mode.LOAD_ONLY);
             load.withInputLoans(loans, () -> scenario.equals("spare"), Map::of);
-            if (scenario.equals("unsafe") || scenario.equals("wire")) {
-                var warning = assertThrows(ClickReceipts.Hold.class, () -> finish(load));
-                if (scenario.equals("wire")) assertTrue(warning.getMessage().contains("电击")
-                        || warning.getMessage().contains("Electrical"));
+            if (scenario.equals("unsafe")) {
+                assertThrows(ClickReceipts.Hold.class, () -> finish(load));
                 assertFalse(loans.pending());
                 verifyNoInteractions(mc.playerController);
                 return;
@@ -429,7 +557,7 @@ class MachineInputVisitTest {
             player.openContainer = window;
             var restore = visit(run, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
             restore.withInputLoans(loans, () -> false, Map::of);
-            boolean success = scenario.equals("restore");
+            boolean success = scenario.equals("restore") || scenario.equals("wire");
             assertEquals(success ? DONE : FAILED, finish(restore), restore.getFailureReason());
             assertEquals(success, restore.inputRestored());
             assertEquals(success ? 0 : 12, MachineTransfer.carried(bag, old));

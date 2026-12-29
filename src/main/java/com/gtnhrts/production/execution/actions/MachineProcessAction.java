@@ -879,9 +879,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 throw unresolved("原输入槽不可安全取放，已保留原物品");
             if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack))
                 throw unresolved(HotItemSafetyHelper.carrierWarning(stack));
-            if (key.oreTags.stream().anyMatch(tag -> tag != null && tag.startsWith("wireGt"))
-                    && !HotItemSafetyHelper.navigationProtection(mc.thePlayer).electrical())
-                throw unresolved(RtsI18n.zhEn("输入槽有裸电线，请先穿好防电击装备", "Electrical protection required for bare wire"));
             if (!CraftGridBatch.canReclaim(List.of(item), slots.playerSlots)) {
                 oldOutputs.needsSpace = true;
                 failureReason = RtsI18n.zhEn("暂挪物品需要背包空间", "Free inventory space for displaced inputs");
@@ -3356,8 +3353,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private void beginTake(Minecraft mc, Container open, Slot src, Kind kind, ItemKey key) {
         trackTake(mc, src, kind, key, src.getStack().stackSize);
-        if (kind == Kind.OUTPUT) {
+        if (kind == Kind.OUTPUT || kind == Kind.OVEN_FILLED) {
             solid.output = OutputPickup.shiftPrivate(clicker, open, src);
+        } else if (kind == Kind.RESIDUE) {
+            solid.output = OutputPickup.shiftPrivateInput(clicker, open, src);
         } else {
             clicker.enqueueShiftClick(open, src.slotNumber);
         }
@@ -3484,7 +3483,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         };
         if (solid.wait++ < delay) return true;
         int amount = solid.received(mc.thePlayer.inventory, slot);
-        if (amount > 0) {
+        if (amount > 0 || solid.consumedResidue(mc.thePlayer.inventory, slot)) {
             settleSolid(mc, amount);
             return false;
         }
@@ -3664,7 +3663,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             Slot slot = open.getSlot(solid.machineSlot);
             if (!solid.matches(slots, slot)) return false;
             int amount = solid.receivedOnReopen(mc.thePlayer.inventory, slot);
-            if (amount == 0) return false;
+            if (amount == 0 && !solid.consumedResidue(mc.thePlayer.inventory, slot)) return false;
             settleSolid(mc, amount);
         }
         if (fluid != null) {

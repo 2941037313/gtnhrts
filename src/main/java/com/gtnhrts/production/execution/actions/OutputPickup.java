@@ -4,10 +4,24 @@ import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
 
 /** Bounded output collection. An output-only slot cannot accept split leftovers. */
 final class OutputPickup {
     private OutputPickup() {}
+
+    static ClickPrediction.MachineOutput shiftPrivateInput(GuiClickDriver clicks, Container window, Slot source) {
+        var input = ClickPrediction.MachineOutput.privateInput(source.getStack().stackSize);
+        clicks.enqueueOutputPickup(window, source.slotNumber, input);
+        return input;
+    }
+
+    /** -1 表示尚未核实。空槽且实收为零表示机器已吃完，不能按原堆叠数入账。 */
+    static int inputGain(ItemStack sample, int gain, Slot source) {
+        var rest = source.getStack();
+        return ClickPrediction.MachineOutput.inputBalance(sample, gain, rest) && (gain > 0 || rest == null)
+                ? gain : -1;
+    }
 
     static ClickPrediction.MachineOutput shiftPrivate(GuiClickDriver clicks, Container window, Slot source) {
         int limit = Math.min(source.getStack().getMaxStackSize(), source.getSlotStackLimit());

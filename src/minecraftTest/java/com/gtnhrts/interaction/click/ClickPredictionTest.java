@@ -12,6 +12,37 @@ import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClickPredictionTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "31,0,false,true", "0,0,false,true", "18,13,false,true", "32,0,false,true",
+            "33,0,false,false", "31,2,false,false", "31,0,true,false", "0,-1,false,false"})
+    void privateInputMayBeConsumedDuringShift(int gain, int rest, boolean cursor, boolean valid) {
+        var player = new InventoryPlayer(null);
+        var tile = new TileEntityFurnace();
+        var window = new ContainerFurnace(player, tile);
+        var link = new Object();
+        var receipts = new ClickReceipts();
+        var sand = new Item();
+        tile.setInventorySlotContents(0, new ItemStack(sand, 32));
+        assertTrue(receipts.arm(link, window, 0, 0, 0, 1));
+        var prediction = new ClickPrediction(player, window, 0, 1);
+        tile.setInventorySlotContents(0, null);
+        player.setInventorySlotContents(10, new ItemStack(sand, 32));
+        var input = ClickPrediction.MachineOutput.privateInput(32);
+        receipts.sent(link, 0, 0, 0, 1, (short) 1);
+        prediction.record(receipts, input);
+        assertTrue(receipts.finishSend(true));
+        receipts.confirmed(link, 0, (short) 1, false);
+        player.setInventorySlotContents(10, gain == 0 ? null : new ItemStack(sand, gain));
+        if (rest != 0) tile.setInventorySlotContents(0, rest < 0 ? new ItemStack(new Item()) : new ItemStack(sand, rest));
+        if (cursor) player.setItemStack(new ItemStack(sand));
+        receipts.windowApplied(link, window, 0);
+        assertEquals(PENDING, receipts.poll(link, window, 0));
+        receipts.cursorApplied(link, window);
+        assertEquals(valid ? RESYNCED : REJECTED, receipts.poll(link, window, 0));
+        if (valid) assertEquals(gain, input.received());
+    }
+
     @Test void serverOnlyStorageShiftWaitsForTheWholeWindowAndCursorAndCreditsOnlyMatchingDelivery() {
         for (String change : new String[]{"take", "deposit", "cursor", "unmoved", "tags", "missing", "extra", "renumbered"}) {
             var player = new InventoryPlayer(null);

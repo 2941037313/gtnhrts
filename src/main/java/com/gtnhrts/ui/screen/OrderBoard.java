@@ -90,7 +90,8 @@ final class OrderBoard {
             boolean stale = plan != null && !plan.success && (crafting.showingPreviousSnapshot() || crafting.showPreviewLoading(plan));
             var background = executing ? null : tasks.jobFor(row);
             var state = state(executing, tasks.isQuantityLocked(row), job, report, stale ? null : plan);
-            if (!tasks.heldReason(item.entryId).isBlank()) state = problem(plan);
+            if (tasks.userPaused(item.entryId)) state = State.PAUSED;
+            else if (!tasks.heldReason(item.entryId).isBlank()) state = problem(plan);
             else if (background != null) state = job != null && job.isPausedOrSuspended() ? State.PAUSED
                     : background.taskReport().alert() || background.getRunningMachineCount() == 0 ? State.WAIT : State.RUN;
             else if (tasks.plannedForQueue(item.entryId)) state = State.QUEUED;
@@ -346,7 +347,10 @@ final class OrderBoard {
         if (delivery != null) options.add(LiquidWidgets.MenuOption.action(zhEn("已手动收货，按当前库存继续",
                 "Collected manually, resume from stock"), Icon.CHECK, false, () -> host.confirmDelivery(delivery)));
         var currentJob = tasks.getActiveJob();
-        if (tasks.isExecutingEntry(row) && currentJob != null) {
+        if (tasks.userPaused(row.entryId) && !tasks.foreground(row)) {
+            options.add(LiquidWidgets.MenuOption.action(zhEn("继续合成", "Resume"), Icon.PLAY, false,
+                    () -> { ui.closePopup(); host.startEntry(item); }));
+        } else if (tasks.foreground(row) && currentJob != null) {
             boolean paused = currentJob.isPausedOrSuspended();
             options.add(LiquidWidgets.MenuOption.action(
                     paused ? zhEn("继续合成", "Resume") : zhEn("暂停合成", "Pause"),
@@ -747,7 +751,7 @@ final class OrderBoard {
                 k.ui.openPointerMenu("home_queue_actions", zhEn("合成队列", "Craft queue"), options);
             });
             bar = bar.before(unit + 2);
-            if (!pending.isEmpty() && !tasks.isRunningQueue()) {
+            if (!tasks.isRunningQueue() && pending.stream().anyMatch(row -> !tasks.userPaused(row.entryId))) {
                 int startW = bar.w() >= 230 ? 78 : unit;
                 k.button(bar.right(startW), startW == unit ? "" : zhEn("全部开始", "Start all"),
                         Icon.PLAY, Style.OUTLINE, zhEn("全部开始", "Start all"), host::startAllOrders);

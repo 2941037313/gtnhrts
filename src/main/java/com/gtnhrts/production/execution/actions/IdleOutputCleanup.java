@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.world.BlockPos3;
@@ -20,6 +21,8 @@ final class IdleOutputCleanup {
     IdleOutputCleanup() { this(false); }
     IdleOutputCleanup(boolean finishing) { this.finishing = finishing; }
     private ItemStack pending;
+    private Slot sourceSlot;
+    private ClickPrediction.MachineOutput output;
     private int beforePlayer, beforeOutput, wait;
     private Container window;
     private int windowId;
@@ -70,7 +73,12 @@ final class IdleOutputCleanup {
             if (++wait < 4) return Status.RUNNING;
             int received = count(slots.playerSlots, pending) - beforePlayer;
             int removed = beforeOutput - outputCount(slots, pending);
-            if (!transferConfirmed(received, removed, pending.stackSize)) {
+            boolean confirmed = output == null ? transferConfirmed(received, removed, pending.stackSize)
+                    : open.getSlot(sourceSlot.slotNumber) == sourceSlot
+                    && (!sourceSlot.getHasStack() || ClickPrediction.sameKind(pending, sourceSlot.getStack()))
+                    && (output.received() > 0 ? received == output.received()
+                            : transferConfirmed(received, removed, pending.stackSize) || output.matchesPickup(pending, received));
+            if (!confirmed) {
                 if (wait < 30) return Status.RUNNING;
                 return fail("未确认收取旧产物 " + pending.getDisplayName() + "，点击 " + pending.stackSize
                         + "，输出减少 " + removed + "，背包增加 " + received, pos);
@@ -80,6 +88,8 @@ final class IdleOutputCleanup {
             if (finishing) com.gtnhrts.FailureLog.event("完工收取 @" + pos + " " + pending.getDisplayName() + " × " + received
                     + " recipe=" + run.stage.recipe.recipeId);
             pending = null;
+            sourceSlot = null;
+            output = null;
             window = null;
         }
         Slot source = slots.fluidContainerOutSlot;
@@ -115,7 +125,11 @@ final class IdleOutputCleanup {
         wait = 0;
         window = open;
         windowId = open.windowId;
-        clicks.enqueueShiftClick(open, source.slotNumber);
+        sourceSlot = source;
+        if (run.sharedOutputPorts.contains(pos) || run.sharedFurnaceBuses.containsKey(pos))
+            clicks.enqueueShiftClick(open, source.slotNumber);
+        else output = OutputPickup.shiftPrivate(clicks, open, source);
+        clicks.tick(mc);
         return Status.RUNNING;
     }
 

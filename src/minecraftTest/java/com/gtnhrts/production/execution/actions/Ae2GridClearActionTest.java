@@ -215,13 +215,15 @@ class Ae2GridClearActionTest {
         }
     }
 
-    @Test void unprotectedBareWireCannotEnterTheBackpack() {
+    @Test void unprotectedBareWireReturnsToTheBackpack() {
         access.setTransferMode(station.pos, StorageAccessConfig.TransferMode.FETCH_ONLY);
-        try (var keys = mockStatic(ItemKeyAdapter.class); var safety = mockStatic(HotItemSafetyHelper.class)) {
+        try (var keys = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS); var safety = mockStatic(HotItemSafetyHelper.class)) {
             keys.when(() -> ItemKeyAdapter.fromStack(original))
-                    .thenReturn(new ItemKey("test:wire", 0, "Wire", Set.of("wireGt01Copper")));
+                    .thenReturn(new ItemKey("test:wire", 0, "Wire", Set.of("wireGt01AnnealedCopper")));
             safety.when(() -> HotItemSafetyHelper.navigationProtection(mc.thePlayer)).thenReturn(HazardPolicy.UNPROTECTED);
-            assertBlocked();
+            var expected = original.copy();
+            untilFill();
+            assertTrue(ItemStack.areItemStacksEqual(expected, bag.mainInventory[9]));
         }
     }
 

@@ -72,13 +72,26 @@ public final class ClickPrediction {
         return received == sample.stackSize;
     }
 
-    /** 仅供机器输出槽的单次 Shift 使用。数量来自完整重同步，普通确认仍走原来的两端核账。 */
+    /** 私有机器槽的单次 Shift。输出可能增加，输入只允许被机器消耗。 */
     public static final class MachineOutput {
         private final int limit;
+        private final boolean input;
         private int predicted, received;
 
-        public MachineOutput(int limit) { this.limit = limit; }
+        public MachineOutput(int limit) { this(limit, false); }
+
+        private MachineOutput(int limit, boolean input) {
+            this.limit = limit;
+            this.input = input;
+        }
+
+        public static MachineOutput privateInput(int limit) { return new MachineOutput(limit, true); }
         public int received() { return received; }
+
+        public static boolean inputBalance(ItemStack sample, int gain, ItemStack rest) {
+            return gain >= 0 && gain <= sample.stackSize && (rest == null || sameKind(sample, rest)
+                    && rest.stackSize > 0 && rest.stackSize <= sample.stackSize - gain);
+        }
 
         public boolean matchesPickup(ItemStack sample, int gain) {
             return predicted > 0 && predicted == sample.stackSize && gain > 0
@@ -87,6 +100,7 @@ public final class ClickPrediction {
 
         // 收货和整窗同步之间可能又做完一批。新产物仍留在机器里，只核销背包实收。
         private boolean matchesPickup(ItemStack sample, int gain, Slot source) {
+            if (input) return inputBalance(sample, gain, source.getStack());
             if (!matchesPickup(sample, gain)) return false;
             ItemStack next = source.getStack();
             if (next == null) return gain >= sample.stackSize;
@@ -102,7 +116,8 @@ public final class ClickPrediction {
             ItemStack rest = source.getStack();
             if (sample != null && !ContainerSlotAdapter.isPlayerInventorySlot(source)
                     && sample.stackSize > 0 && sample.stackSize <= output.limit
-                    && (rest == null || sameKind(sample, rest) && rest.stackSize < sample.stackSize)
+                    && (rest == null || sameKind(sample, rest) && (rest.stackSize < sample.stackSize
+                            || output.input && rest.stackSize == sample.stackSize))
                     && outputGain(sample) == sample.stackSize - (rest == null ? 0 : rest.stackSize)) {
                 // 客户端刚看到第一件时，服务端可能已经产出第二件并一起移入背包。
                 output.predicted = sample.stackSize;

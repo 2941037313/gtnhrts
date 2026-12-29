@@ -631,6 +631,8 @@ public final class TaskManager {
 
     public String heldReason(String id) { return schedule.reason(id); }
 
+    public boolean userPaused(String id) { return schedule.paused(id); }
+
     public boolean plannedForQueue(String id) { return schedule.get(id) != null; }
 
     public boolean foreground(ProductionQueue.QueueEntry row) {
@@ -778,7 +780,7 @@ public final class TaskManager {
             }
             activeJob.pauseByUser(mc);
         }
-        if (!activeJobIsForProjection && mc != null) rememberOrder(mc, checkpointJob());
+        rememberPause(mc);
         String msg = RtsI18n.zhEn("任务已暂停：", "Task paused: ") + activeJob.getPlan().target.displayName;
         setNotice(msg);
         GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
@@ -816,7 +818,7 @@ public final class TaskManager {
                             "用户快捷键暂停运行中任务（附当前状态快照）");
                 }
                 activeJob.pauseByUser(mc);
-                if (!activeJobIsForProjection) rememberOrder(mc, checkpointJob());
+                rememberPause(mc);
                 String msg = RtsI18n.zhEn(
                         "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）",
                         "Task paused · Press [" + keyLbl + "] to resume (Shift+" + keyLbl + " to hard stop)");
@@ -908,6 +910,7 @@ public final class TaskManager {
             NavigationEngine.get().cancel();
         } else if (terminalBusy()) return false;
         var updated = currentTotal(saved).deliveriesReceived();
+        schedule.resume(saved.entryId);
         runningQueue = updated.queueMode;
         resetOrderRetries();
         rememberOrder(mc, updated);
@@ -939,6 +942,7 @@ public final class TaskManager {
             return false;
         }
         stopAll(false);
+        schedule.resume(snap.entryId);
         runningQueue = snap.queueMode;
         return beginRecovery(mc, snap);
     }
@@ -961,6 +965,7 @@ public final class TaskManager {
     }
 
     private boolean refreshPausedOrder(Minecraft mc) {
+        schedule.resume(activeQueueEntryId);
         // The output may have been collected while the live job was paused.
         var saved = activeOrder == null ? null : pendingDelivery(activeOrder.entryId);
         if (saved != null && saved.pendingDeliveries.stream().allMatch(d -> missingDelivery(mc, d) == 0)
@@ -971,9 +976,20 @@ public final class TaskManager {
         return true; // 旧任务已经交给恢复流程，即使仍需手动核对也不能恢复原动作。
     }
 
+    private boolean pausedProduction() {
+        return activeJob != null && activeJob.isUserPaused() && !activeJobIsForProjection && activeQueueEntryId != null;
+    }
+
+    private void rememberPause(Minecraft mc) {
+        if (activeJobIsForProjection) return;
+        if (activeQueueEntryId != null) schedule.pause(activeQueueEntryId, activeJob.recoveryRuns());
+        rememberOrder(mc, checkpointJob());
+    }
+
     private void rememberOrder(Minecraft mc, JobRecoveryManager.RecoverySnapshot snap) {
         if (snap.entryId != null) heldOrders.put(snap.entryId, snap);
-        if (runningQueue && snap.entryId != null) JobRecoveryManager.get().saveParked(mc, snap);
+        if (snap.entryId != null && (runningQueue || schedule.paused(snap.entryId)))
+            JobRecoveryManager.get().saveParked(mc, snap);
         JobRecoveryManager.get().saveSnapshotDirect(mc, snap);
     }
 
@@ -1464,13 +1480,20 @@ public final class TaskManager {
             return false;
         }
         if (!canResumeOrder()) return false;
-        if (activeJob != null || pendingPlan != null || pendingResumeSnapshot != null || entryIdAfterStorageIndex != null) {
+        if (!pausedProduction() && (activeJob != null || pendingPlan != null || pendingResumeSnapshot != null
+                || entryIdAfterStorageIndex != null)) {
             runningQueue = true;
             return activeJob == null || !activeJob.isPausedOrSuspended() || resumeInterruptedJob();
         }
-        stopAll(false);
-        runningQueue = true;
-        return launchQueueEntry(0, true);
+        var entries = ProductionQueue.get().getEntries();
+        for (int index = 0; index < entries.size(); index++) {
+            if (schedule.paused(entries.get(index).entryId)) continue;
+            stopAll(false);
+            runningQueue = true;
+            return launchQueueEntry(index, true);
+        }
+        setNotice(RtsI18n.zhEn("请在暂停的订单上选择继续合成", "Resume a paused order to continue"));
+        return false;
     }
 
     /** 注魔临时让出操作权，只执行补罐单，不停止上层任务，也不启动已有的手动订单。 */
@@ -1491,6 +1514,12 @@ public final class TaskManager {
         }
     }
 
+    /** 点名启动只在其他任务占用角色时排队。其他终端操作仍遵守 terminalBusy。 */
+    public boolean willQueueEntryWait() {
+        return !pausedProduction() && QueueDispatchLogic.decideOnAdd(terminalBusy())
+                == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE;
+    }
+
     /**
      * 启动 {@link ProductionQueue} 中单个指定条目的生产流程。
      * 若当前已有其他任务正在运行，则保留当前运行任务并开启自动顺延，绝不强行掐断在途任务。
@@ -1500,12 +1529,16 @@ public final class TaskManager {
             setNotice(RtsI18n.tr("gtnhrts.notice.no_target", "No target selected"));
             return false;
         }
+        var queued = ProductionQueue.get().getEntries().get(index);
+        if (pausedProduction()) {
+            if (queued.entryId.equals(activeQueueEntryId)) return resumeInterruptedJob();
+            if (!canResumeOrder()) return false;
+        }
+        schedule.requestResume(queued.entryId);
         wakeSuspendedFurnaceForQueue();
         // FIX-030：若当前有活动控制或已有备妥材料的待放置投影/待拆除方块，则将生产订单排入运行队列等待其收尾后自动接续
-        if (QueueDispatchLogic.decideOnAdd(terminalBusy())
-                == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
+        if (willQueueEntryWait()) {
             runningQueue = true;
-            ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
             if (!queued.entryId.equals(activeQueueEntryId)) nextRequestedEntryId = queued.entryId;
             String qmsg = RtsI18n.zhEn(
                     "已加入队列，共 " + ProductionQueue.get().size() + " 项 · "
@@ -1526,14 +1559,15 @@ public final class TaskManager {
         return launchQueueEntry(index, true);
     }
 
-    /** 新单按下单顺序执行。已有订单即使暂未开工，也不能被新单替换或越过。 */
+    /** 手动暂停后点名的新单独立执行。空闲时只计算可自动接续的前单。 */
     public boolean willAppendOrder() {
-        return QueueDispatchLogic.decideOnAdd(terminalBusy(), ProductionQueue.get().size())
-                == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE;
+        return !pausedProduction() && (terminalBusy() || ProductionQueue.get().getEntries().stream()
+                .anyMatch(row -> !schedule.paused(row.entryId)));
     }
 
     public boolean enqueueOrStart(ItemKey target, ItemStack iconStack, int count, String pinnedMachineId) {
         if (target == null || count <= 0) return false;
+        if (pausedProduction() && !canResumeOrder()) return false;
         boolean append = willAppendOrder();
         int idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(target, iconStack, count, pinnedMachineId);
         return dispatchNewOrder(idx, append);
@@ -1542,6 +1576,7 @@ public final class TaskManager {
     /** 保留整棵合成树的本单选择，与普通下单共用同一套派工顺序。 */
     public boolean enqueueDraftOrStart(ProductionQueue.QueueEntry draft) {
         if (draft == null || draft.target == null || draft.getCount() <= 0) return false;
+        if (pausedProduction() && !canResumeOrder()) return false;
         boolean append = willAppendOrder();
         return dispatchNewOrder(ProductionQueue.get().enqueueDraft(draft), append);
     }
@@ -1569,6 +1604,7 @@ public final class TaskManager {
             sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + qmsg);
             return true;
         }
+        if (pausedProduction()) stopAll(false);
         runningQueue = StopAndRecoveryPolicy.shouldAutoAdvanceAfterSingleEntryStart(false);
         return launchQueueEntry(idx, true);
     }
@@ -1585,6 +1621,7 @@ public final class TaskManager {
         var result = new java.util.ArrayList<QueueWorkPlan.Order>();
         for (int i = first; i < rows.size(); i++) {
             var row = rows.get(i);
+            if (schedule.paused(row.entryId)) continue;
             if (row.isToolUpgrade() || schedule.scheduled(row.entryId) || heldOrders.containsKey(row.entryId)
                     || JobRecoveryManager.get().loadForOrder(mc, row.entryId) != null) break;
             var pins = queue.getEffectivePinnedRecipes(row);
@@ -1673,7 +1710,11 @@ public final class TaskManager {
 
     /** 机器可以并行运行，但跨单切换只发生在光标清空、窗口关闭且本单无可派工序时。 */
     private boolean dispatchQueue(Minecraft mc) {
-        if (!runningQueue || activeJobIsForProjection || activeQueueEntryId == null || activeJob.isUserPaused()) return true;
+        if (activeJobIsForProjection || activeQueueEntryId == null || activeJob.isUserPaused()) return true;
+        if (!runningQueue) {
+            activeJob.queueContext(schedule.singleOrder(), false);
+            return true;
+        }
         schedule.advance(mc);
         if (!activeJob.freeForQueue() || ClickReceipts.live().unsettled()
                 || HeadlessContainerHelper.isServerContainerOpen(mc) || mc.thePlayer.inventory.getItemStack() != null)
@@ -1826,12 +1867,14 @@ public final class TaskManager {
             return false;
         }
 
+        ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(index);
+        if (schedule.paused(entry.entryId)) return false;
+        schedule.resume(entry.entryId);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         // Anchoring a following range at these same feet changes its revision but
         // not its cells. Check the last preview scan before locking the range.
         boolean recent = StationRegistry.get().hasRecentStationScan(feet);
         StorageAccessConfig.get().beginProductionRange(feet);
-        ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(index);
         stoppedReport.clear();
         replanningReport = null;
         JobRecoveryManager.RecoverySnapshot saved = heldOrders.get(entry.entryId);
@@ -1985,6 +2028,7 @@ public final class TaskManager {
                 JobRecoveryManager.get().clearForOrder(mc, id, request.target);
                 if (request.entry != null) {
                     heldOrders.remove(request.entry.entryId);
+                    schedule.remove(request.entry.entryId);
                     queue.finishEntry(request.entry.entryId, ProductionHistory.Result.COMPLETED);
                 }
                 activeQueueEntryIndex = -1;
@@ -2245,8 +2289,12 @@ public final class TaskManager {
                 heldOrders.put(snap.entryId, snap);
                 JobRecoveryManager.get().saveParked(mc, snap);
             }
-        }
-        schedule.reset();
+            schedule.resetWorkers();
+            if (!notify && pausedProduction()) {
+                schedule.pause(activeQueueEntryId, activeJob.recoveryRuns());
+                activeOrder = activeOrder.sharingInventory();
+            }
+        } else schedule.reset();
         boolean wasJobForProjection = this.activeJobIsForProjection;
         boolean hadActiveProjection = (this.activeProjection != null
                 || this.activeProjectionStep != null
@@ -2366,6 +2414,7 @@ public final class TaskManager {
         if (StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(notify, wasJobForProjection)) {
             if (cancellingEntryId != null || cancellingEntryIdx >= 0) {
                 heldOrders.remove(cancellingEntryId);
+                schedule.remove(cancellingEntryId);
                 finishQueueEntry(cancellingEntryId, cancellingEntryIdx, ProductionHistory.Result.CANCELLED);
             }
             if (cancellingTarget != null) {
@@ -2504,6 +2553,7 @@ public final class TaskManager {
             if (hasActiveWorkspaceOperation() || entryIdAfterStorageIndex != null)
                 stopAll(false);
             heldOrders.clear();
+            schedule.reset();
             pendingHarvests.clear();
             JobRecoveryManager.get().clearMemoryCache();
             ProductionHotbar.forget();

@@ -1,6 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.world.HazardPolicy;
 import com.gtnhrts.production.execution.RecordedTransfer;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.ClickReceipts;
@@ -141,6 +144,53 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
         verify(StationRegistry.get(), times(1)).invalidateStorageSnapshot(pos);
         verify(StationRegistry.get(), times(2)).recordOpenStorageContainer(pos, window);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"chest", "me", "hot"})
+    void ordinaryWireNeedsNoArmorAndMeReportsActualThermalWarning(String source) {
+        var sample = chest.getStackInSlot(19);
+        var wire = new ItemKey(key.registryId, key.meta, "1x退火铜导线", java.util.Set.of("wireGt01AnnealedCopper"));
+        fetch = new StorageFetchAction(pos, Map.of(wire, 48));
+        open(89);
+        ChestWindowSync.applied(window, 89, 90);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(HotItemSafetyHelper.class)) {
+            adapter.when(() -> ItemKeyAdapter.fromStack(sample)).thenReturn(wire);
+            safety.when(() -> HotItemSafetyHelper.navigationProtection(player)).thenReturn(HazardPolicy.UNPROTECTED);
+            if (source.equals("chest")) {
+                complete();
+                assertNull(chest.getStackInSlot(19));
+            } else try (var bridge = mockStatic(UnifiedStorageBridge.class)) {
+                if (source.equals("hot")) {
+                    safety.when(() -> HotItemSafetyHelper.unsafeCarrier(player, sample)).thenReturn(true);
+                    safety.when(() -> HotItemSafetyHelper.carrierWarning(sample)).thenReturn("heat protection");
+                }
+                bridge.when(() -> UnifiedStorageBridge.isAe2MonitorableContainer(window)).thenReturn(true);
+                bridge.when(() -> UnifiedStorageBridge.openedTerminal(mc, window, null)).thenReturn(pos);
+                bridge.when(() -> UnifiedStorageBridge.readAe2Snapshot(mc, window)).thenAnswer(c ->
+                        bag.mainInventory[11] == null ? new UnifiedStorageBridge.Ae2Snapshot(
+                                UnifiedStorageBridge.Ae2Status.AVAILABLE, List.of(new UnifiedStorageBridge.StoredEntry(sample, 48)), 1)
+                                : new UnifiedStorageBridge.Ae2Snapshot(UnifiedStorageBridge.Ae2Status.EMPTY, List.of(), 2));
+                bridge.when(() -> UnifiedStorageBridge.requestAe2Items(same(mc), same(window), eq(wire), anyBoolean(),
+                        eq(48), any(), anyInt(), anyBoolean(), anyBoolean())).thenAnswer(c -> {
+                    if (!c.<java.util.function.Predicate<ItemStack>>getArgument(5).test(sample)) return null;
+                    bag.setInventorySlotContents(11, sample.copy());
+                    return new UnifiedStorageBridge.Ae2Transfer(sample, 1, 48, false);
+                });
+                var status = RUNNING;
+                for (int tick = 0; tick < 300 && status == RUNNING; tick++) status = fetch.tick(mc);
+                if (source.equals("hot")) {
+                    assertTrue(fetch.getFailureReason().contains("heat protection"), fetch::getFailureReason);
+                    assertTrue(fetch.getFailureReason().contains(wire.displayName), fetch::getFailureReason);
+                    assertEquals(0, fetch.getTotalFetchedCount());
+                    return;
+                }
+                assertEquals(DONE, status, fetch::getFailureReason);
+            }
+            assertEquals(48, fetch.getTotalFetchedCount(), fetch::diagnosticDetail);
+            assertNull(bag.getItemStack());
+        }
     }
 
     @Test void lastStackInAnAlreadySyncedChestNeedsNoSecondEmptyWindowWait() {

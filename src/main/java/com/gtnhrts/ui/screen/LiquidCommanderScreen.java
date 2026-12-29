@@ -1484,7 +1484,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         Runnable start = null;
         if (row != patternTree.entry()
-                && !TaskManager.get().isExecutingEntry(row)) {
+                && (!TaskManager.get().isExecutingEntry(row) || TaskManager.get().userPaused(row.entryId))) {
             if (view.diagnostic()) start = () -> {
                 if (ProductionQueue.get().getLastDiagnosticEntry() != row) return;
                 int index = ProductionQueue.get().restoreDiagnosticEntry(row);

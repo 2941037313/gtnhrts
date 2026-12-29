@@ -135,6 +135,42 @@ class QueueWorkPlanTest {
         return new QueueSchedule.Worker(new ProductionJob(work.execution()), snap);
     }
 
+    @Test void pausedOrderKeepsItsMachineButCannotRunUntilExplicitlyResumed() {
+        var schedule = new QueueSchedule();
+        var first = worker(order("press", 4, "kanthal"));
+        var second = worker(order("wire", 6, "kanthal"));
+        var ids = List.of("press", "wire");
+        var run = new ActiveMachineRun(first.job().getPlan().stages.get(0), 0);
+        schedule.pause("press", List.of(run));
+        schedule.resetWorkers();
+        assertTrue(schedule.scheduled("press"));
+        assertNull(schedule.next(ids, "press"));
+        var dispatch = new MachineDispatch(second.job().getPlan(), new boolean[3], Map.of());
+        dispatch.queueMachines(schedule.context(ids, "wire").machines());
+        assertTrue(dispatch.isOccupied(EBF.pos));
+        for (int tick = 0; tick < 40; tick++) {
+            schedule.advance(null);
+            schedule.observed("wire", true, false);
+            assertEquals("wire", schedule.next(ids, "wire"));
+        }
+        schedule.remove("wire");
+        assertNull(schedule.next(List.of("press"), null));
+        assertTrue(schedule.paused("press"));
+        assertEquals(List.of(run), schedule.singleOrder().machines());
+        schedule.requestResume("press");
+        assertFalse(schedule.scheduled("press"));
+        assertEquals(List.of(run), schedule.context(ids, "wire").machines());
+        schedule.resume("press");
+        assertTrue(schedule.singleOrder().machines().isEmpty());
+        assertEquals("press", schedule.next(List.of("press"), "press"));
+        schedule.pause("press", List.of(run));
+        schedule.remove("press");
+        assertFalse(schedule.paused("press"));
+        schedule.pause("press", List.of(run));
+        schedule.reset();
+        assertFalse(schedule.paused("press"));
+    }
+
     @Test void checkCurrentTreeFirstThenUseAnotherMachineAndReturnToEarlierWorkAfterProgress() {
         var schedule = new QueueSchedule();
         var ids = List.of("press", "wire", "reactor");

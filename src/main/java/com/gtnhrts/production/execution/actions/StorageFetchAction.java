@@ -687,13 +687,6 @@ public final class StorageFetchAction implements IExecutionStep {
 
     /** 检查即将进入背包的实物。退回光标物品仍用原权限规则，防止把危险单元困在手上。 */
     private boolean canCarry(Minecraft mc, ItemStack filled) {
-        ItemKey key = ItemKeyAdapter.fromStack(filled);
-        if (key != null && key.oreTags.stream().anyMatch(tag -> tag != null && tag.startsWith("wireGt"))
-                && !HotItemSafetyHelper.navigationProtection(mc.thePlayer).electrical()) {
-            thermalWarning = RtsI18n.zhEn("取裸电线需要防电击装备", "Electrical protection required for bare wire")
-                    + " @" + chestPos;
-            return false;
-        }
         if (!HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, filled)) return true;
         thermalWarning = HotItemSafetyHelper.carrierWarning(filled) + " @" + chestPos;
         return false;
@@ -701,7 +694,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private Status thermalFailure() {
         storageUnavailable = !directFetch && requestingStage >= 0 && !hasPendingTransfer();
-        failureReason = thermalWarning;
+        // ME 同步结束时已经附上了具体的缺料项。
+        if (!failureReason.startsWith(thermalWarning)) failureReason = thermalWarning;
         return Status.FAILED;
     }
 
@@ -1991,12 +1985,11 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (req.getValue() <= 0) continue;
                         // ME 列表可能分多包到达；等到同步窗口结束再报告缺少的实物。
                         if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
-                        if (rejectedPortion && req.getKey().isFluid()) {
-                            storageUnavailable = true;
+                        storageUnavailable = true;
+                        if (!thermalWarning.isEmpty() || readDenied || rejectedPortion) {
                             failureReason = skipReason() + " · " + req.getKey().displayName;
                             break;
                         }
-                        storageUnavailable = true;
                         failureReason = req.getKey().displayName + " · " + (beforeRead.fluids().containsKey(req.getKey())
                                 ? RtsI18n.zhEn("ME 内有流体，请检查兼容空容器、背包空间和本批所需装量",
                                         "Fluid in ME. Check empty containers, inventory space and required volume")

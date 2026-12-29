@@ -158,6 +158,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
     private Container recoveryWindow;
     private int recoveryWindowId, openTicks, settledTicks;
+    private boolean afterOutput, pickingPrivateInput;
     private Object recoveryConnection;
     private TileEntity recoveryTile;
     private int reopens;
@@ -200,6 +201,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         itemsExtracted += moved;
         if (pickingTarget) receivedTarget += moved;
         if (pickingOutput) {
+            afterOutput = true;
             var item = ItemKeyAdapter.fromStack(pickupStack);
             if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
             pickingOutput = false;
@@ -456,6 +458,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     recoveryWindowId = recoveryWindow == null ? -1 : recoveryWindow.windowId;
                     recoveryTile = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
                     openTicks = settledTicks = 0;
+                    afterOutput = false;
                     boundPort = null;
                     sharedWithOtherOrder = false;
                     emptyTicks = 0;
@@ -511,14 +514,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 if (!failureReason.isEmpty()) return Status.FAILED;
                 if (pickupSource != null) {
                     ItemStack remaining = pickupSource.getStack();
-                    int moved = 0;
-                    if (remaining == null || sameItem(remaining)) {
+                    int moved = -1;
+                    if (pickingPrivateInput) {
+                        moved = OutputPickup.inputGain(pickupStack, countExact(mc) - pickupBefore, pickupSource);
+                    } else if (remaining == null || sameItem(remaining)) {
                         int now = countExact(mc);
                         moved = received(pickupStack.stackSize, remaining == null ? 0 : remaining.stackSize, pickupBefore, now);
                         if (pickingOutput && !sharedWithOtherOrder && now > pickupBefore && now - pickupBefore <= pickupLimit())
                             moved = now - pickupBefore;
                     }
-                    if (moved == 0) {
+                    if (moved < 0 || moved == 0 && !pickingPrivateInput) {
                         if (++pickupWait < 40) return Status.RUNNING;
                         return blocked("收货槽与背包增量不符，请核对", "Unconfirmed recovery transfer", currentPos);
                     }
@@ -573,6 +578,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                             slot != slots.circuitSlot && slot.getHasStack() && !resident(slot.getStack())
                                     && MachineCleanupHelper.findAnyNonCircuitItemSlot(List.of(slot), slots.circuitSlot) != null)
                             .findFirst().orElse(null);
+                    // 清掉堵机产物后机器可能立即吃料，先让工作状态同步。每刻仍先查输出和 working。
+                    if (harvestOutputsOnlyIfWorking && afterOutput && residualIn != null && settledTicks < 6) {
+                        settledTicks++;
+                        return Status.RUNNING;
+                    }
                     if (takeOrMakeRoom(mc, open, slots, residualIn)) return Status.RUNNING;
                     Slot residualGrid = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.craftGridSlots, slots.circuitSlot);
                     if (takeOrMakeRoom(mc, open, slots, residualGrid)) return Status.RUNNING;
@@ -729,6 +739,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {
             settledTicks = 0;
             pickingOutput = slots.machineOutputSlots.contains(source) || slots.fluidContainerOutSlot == source;
+            pickingPrivateInput = !pickingOutput && !sharedWithOtherOrder && slots.machineInputSlots.contains(source);
+            afterOutput = false;
             pickingTarget = pickingOutput && orderTarget != null && !orderTarget.isFluid() && !orderTarget.isSmelteryFluid()
                     && ItemKeyAdapter.stackMatches(source.getStack(), orderTarget);
             pickupSource = source;
@@ -736,7 +748,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             pickupBefore = countExact(mc);
             pickupWait = 0;
             if (pickingOutput && !sharedWithOtherOrder) OutputPickup.shiftPrivate(clicker, open, source);
+            else if (pickingPrivateInput) OutputPickup.shiftPrivateInput(clicker, open, source);
             else clicker.enqueueShiftClick(open, source.slotNumber);
+            clicker.tick(mc);
             return true;
         }
         if (!harvestOutputsOnlyIfWorking) return false;
