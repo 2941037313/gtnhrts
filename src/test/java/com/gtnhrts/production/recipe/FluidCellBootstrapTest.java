@@ -82,4 +82,88 @@ class FluidCellBootstrapTest {
         assertFalse(choices.accepts(ItemKey.of("IC2:itemCellEmpty", 1, "水单元")));
         assertFalse(choices.accepts(ItemKey.of("IC2:itemFluidCell#fluid=steam", 0, "蒸汽")));
     }
+
+    private static ItemKey tank(String name, int amount) {
+        return ItemKey.of("test:tank#fluid=" + name).withBulkContents(4_000_000, amount, 1);
+    }
+
+    private static RecipeSearch.RawStage output(ItemKey fluid, int amount, RecipeStep.ItemAmount... extras) {
+        var recipe = new RecipeStep("test:out", RecipeStep.Kind.GT_MACHINE, MACHINE, 1, -1, 10,
+                List.of(), List.of(), false, fluid, amount, List.of(extras));
+        return new RecipeSearch.RawStage(recipe, null, 1, amount, Map.of(), Map.of(), List.of(), Set.of());
+    }
+
+    @Test void onlyMeasuredSameFluidSpaceCountsIncludingExactBoundary() {
+        var water = ItemKey.fluid("water");
+        var stages = List.of(output(water, 2_500_000));
+        assertTrue(FluidCellBootstrap.quantities(stages, List.of(), Map.of(), Map.of(tank("water", 1_500_000), 1), UFC).isEmpty());
+        for (ItemKey bad : List.of(tank("water", 1_500_001), tank("steam", 1), tank("water", 4_000_000),
+                ItemKey.of("test:tank#fluid=water"), water)) {
+            assertFalse(FluidCellBootstrap.quantities(stages, List.of(), Map.of(), Map.of(bad, 1), UFC).isEmpty());
+        }
+        assertFalse(FluidCellBootstrap.quantities(stages, List.of(), Map.of(), Map.of(), UFC).isEmpty());
+    }
+
+    @Test void aggregateActualReadingsAcrossBagAndChestWithoutChangingIdentity() {
+        var stock = new LinkedHashMap<ItemKey, Integer>();
+        ItemKey.mergeStock(stock, tank("water", 3_999_000), 1);
+        ItemKey.mergeStock(stock, tank("water", 3_998_000), 1);
+        assertEquals(2, stock.get(ItemKey.of("test:tank#fluid=water")));
+        assertTrue(FluidCellBootstrap.hasPortableCapacity(List.of(output(ItemKey.fluid("water"), 3000)), stock));
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(List.of(output(ItemKey.fluid("water"), 3001)), stock));
+        assertFalse(ItemKey.sameObservedStock(stock, Map.of(tank("water", 1), 2)));
+        stock.replaceAll((key, n) -> 1);
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(List.of(output(ItemKey.fluid("water"), 3000)), stock));
+    }
+
+    @Test void filledSupplyAndSeparateDrainAvoidTinEvenWithByproducts() {
+        var recipe = assemble(consumed(SOLDER, 144), new RecipeStep.ItemAmount(ItemKey.fluid("water"), 17000));
+        var stock = Map.of(SOLDER, 500, tank(SOLDER.getFluidName(), 500), 1, tank("water", 10), 1, TIN, 64);
+        assertEquals(0, craftedCells(plan(recipe, stock)));
+        assertTrue(craftedCells(plan(recipe, Map.of(SOLDER, 500, tank(SOLDER.getFluidName(), 500), 1, TIN, 64))) > 0);
+    }
+
+    @Test void oneEmptyTankCannotHoldTwoProductsAndSmallestFittingTankIsUsed() {
+        var water = ItemKey.fluid("water");
+        var stages = List.of(output(water, 1000, new RecipeStep.ItemAmount(SOLDER, 16000)));
+        var empty = ItemKey.of("test:empty");
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(stages, Map.of(empty, 1), (key, fluid) -> 1_000_000));
+        assertTrue(FluidCellBootstrap.hasPortableCapacity(stages, Map.of(empty, 2), (key, fluid) -> 16000));
+        assertTrue(FluidCellBootstrap.hasPortableCapacity(stages, Map.of(empty, 1, tank("water", 100), 1),
+                (key, fluid) -> 16000));
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(stages, Map.of(empty, 2),
+                (key, fluid) -> fluid.equals(water) ? 16000 : 0));
+    }
+
+    @Test void intermediateLiquidDoesNotNeedSpaceTwice() {
+        var make = output(SOLDER, 2000);
+        var consume = new RecipeSearch.RawStage(assemble(consumed(SOLDER, 2000)), null, 1, 1,
+                Map.of(SOLDER, 2000), Map.of(), List.of(), Set.of());
+        var stock = Map.of(tank(SOLDER.getFluidName(), 3_998_000), 1);
+        assertTrue(FluidCellBootstrap.hasPortableCapacity(List.of(make, consume, make), stock));
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(List.of(make, make, consume), stock));
+    }
+
+    @Test void meteredSupplyDoesNotNeedAnExtraEmptyTankAlongsideADifferentOutput() {
+        var stage = new RecipeSearch.RawStage(assemble(consumed(SOLDER, 144),
+                new RecipeStep.ItemAmount(ItemKey.fluid("water"), 3000)), null, 1, 1,
+                Map.of(SOLDER, 144), Map.of(), List.of(), Set.of());
+        var initial = Map.of(SOLDER.withCarriedGtCell(144), 144);
+        var space = Map.of(tank("water", 3_997_000), 1);
+        assertTrue(FluidCellBootstrap.quantities(List.of(stage), List.of(), initial, space, UFC).isEmpty());
+        assertFalse(FluidCellBootstrap.quantities(List.of(stage), List.of(), initial, Map.of(), UFC).isEmpty());
+        assertFalse(FluidCellBootstrap.quantities(List.of(stage), List.of(), Map.of(SOLDER, 144), space, UFC).isEmpty());
+    }
+
+    @Test void reserveTheOnlyHeatResistantTankForTheSmallerHotOutput() {
+        var water = ItemKey.fluid("water");
+        var stages = List.of(output(water, 16000, new RecipeStep.ItemAmount(SOLDER, 1000)));
+        var heatProof = ItemKey.of("test:steel");
+        var ordinary = ItemKey.of("test:plastic");
+        var stock = new LinkedHashMap<ItemKey, Integer>();
+        stock.put(heatProof, 1);
+        stock.put(ordinary, 1);
+        assertTrue(FluidCellBootstrap.hasPortableCapacity(stages, stock,
+                (key, fluid) -> key.equals(heatProof) || fluid.equals(water) ? 16000 : 0));
+    }
 }

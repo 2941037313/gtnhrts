@@ -81,6 +81,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public static final class FurnaceFuelLogic {
         private FurnaceFuelLogic() {}
 
+        public static boolean coalFuel(ItemKey key) {
+            if (key == null) return false;
+            return switch (key.registryId.toLowerCase(java.util.Locale.ROOT)) {
+                case "minecraft:coal" -> key.meta == 0 || key.meta == 1;
+                case "railcraft:fuel.coke" -> key.meta == 0;
+                case "gregtech:gt.metaitem.01" -> key.meta == 32539;
+                default -> key.oreTags.contains("fuelCoke") || key.oreTags.contains("itemCoalCoke");
+            };
+        }
+
+        public static int startingShortage(int need, boolean untouched, boolean attempted, int syncTicks) {
+            return untouched && !attempted && syncTicks >= 10 ? Math.max(0, need) : 0;
+        }
+
         public static int computeNeededBurnTicks(int remainingItems) {
             return computeDeficitBurnTicks(remainingItems, 0, 0, 0);
         }
@@ -810,7 +824,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         boolean working = station.type == StationType.VANILLA_FURNACE
                 ? FurnaceWindow.read(slots, te, isLitFurnace(mc, station.getTelemetryPos())).cooking()
                 : run.isWorkingInWorld(mc);
-        var other = station.type == StationType.GT_SINGLEBLOCK ? unrelatedInputTank(open) : null;
+        var other = station.type == StationType.GT_SINGLEBLOCK ? conflictingInputTank(open) : null;
         boolean fluidConflict = other != null && !MachineTransfer.leftByUs(te, open, other);
         Slot conflict = slots.machineInputSlots.stream().filter(s -> s != slots.circuitSlot && s != slots.fuelSlot
                 && s.getHasStack() && !stage.recipe.resident(s.getStack()) && !isInstalledTool(s.getStack())
@@ -830,6 +844,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private boolean occupiedBeforeLoad;
     private final IdleOutputCleanup oldOutputs = new IdleOutputCleanup();
     private int furnaceSyncTicks;
+    private int startingFuelTicks;
+    private boolean fetchedStartingFuel;
+
+    public int needsStartingFuelTicks() { return startingFuelTicks; }
+
+    public MachineProcessAction afterFuelFetch(Map<ItemKey, Integer> reserved) {
+        var next = new MachineProcessAction(run, mode, allowLeaveEarly, reserved).withNextTargetHint(nextTargetHint);
+        next.fetchedStartingFuel = true;
+        return next;
+    }
     private int enderIoSyncTicks;
 
     private Status checkEnderIo(Container open, TileEntity tile, ContainerSlotAdapter slots) {
@@ -872,13 +896,16 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         var reserve = buildLiveReservedSolidItems();
         for (Slot slot : slots.playerSlots) {
             ItemStack st = slot.getStack();
-            if (!isSafeFurnaceFuelStack(st)) continue;
+            if (!isSafeFurnaceFuelStack(st) || fuel != null && !canStacksMerge(fuel, st)) continue;
             int keep = ProductionJob.FluidContainerReservationPolicy.consumeMatchingReservation(
                     reserve, ItemKeyAdapter.fromStack(st), st.stackSize);
             need = (int) Math.max(0L, need - (long) (st.stackSize - keep) * TileEntityFurnace.getItemBurnTime(st));
             if (need == 0) return Status.DONE;
         }
         if (++furnaceSyncTicks < 10) return Status.RUNNING;
+        startingFuelTicks = FurnaceFuelLogic.startingShortage(need,
+                fuel == null && slots.fuelSlot != null && run.hasUntouchedInputs() && !hasPendingTransfer(),
+                fetchedStartingFuel, furnaceSyncTicks);
         failureReason = "熔炉 @" + station.pos + " 首次投料前还缺 " + need + " tick 可用燃料，已保留原料";
         return Status.FAILED;
     }
@@ -1344,14 +1371,14 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
-                Status enderIo = checkEnderIo(open, te, slots);
-                if (enderIo != Status.DONE) return enderIo;
                 if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
                         && !RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)) {
                     failureReason = "岩破机周围方块不符合配方 @" + tpos + " " + stage.recipe.recipeId;
                     return Status.FAILED;
                 }
                 if (deferOccupiedMachine(mc, open, slots, te)) return Status.FAILED;
+                Status enderIo = checkEnderIo(open, te, slots);
+                if (enderIo != Status.DONE) return enderIo;
                 Status cleanup = clearOldOutputs(mc, open, slots);
                 if (cleanup != Status.DONE) return cleanup;
                 if (!loggedOpen) {
@@ -1423,8 +1450,6 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
-                Status enderIo = checkEnderIo(open, te, slots);
-                if (enderIo != Status.DONE) return enderIo;
                 if (slots.machineInputSlots.isEmpty() && slots.specialSlot == null && run.remainingFluidsToLoad.isEmpty()) {
                     failureReason = "Could not detect input slots on " + station.displayName;
                     phase = Phase.CLOSING;
@@ -1432,6 +1457,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 }
 
                 if (deferOccupiedMachine(mc, open, slots, te)) return Status.FAILED;
+                Status enderIo = checkEnderIo(open, te, slots);
+                if (enderIo != Status.DONE) return enderIo;
                 Status cleanup = clearOldOutputs(mc, open, slots);
                 if (cleanup != Status.DONE) return cleanup;
                 if (station.type == StationType.GT_SINGLEBLOCK && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)
@@ -1485,7 +1512,15 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (initialVisit() && !loadedAnythingThisVisit) {
                     Slot residualIn = MachineCleanupHelper.findConflictingInputSlot(
                             slots.machineInputSlots, stage.consumedInputs, stage.requiredTools, slots.circuitSlot);
-                    if (residualIn != null && !stage.recipe.resident(residualIn.getStack()) && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
+                    if (residualIn != null && !stage.recipe.resident(residualIn.getStack())
+                            && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
+                        if (com.gtnhrts.RtsConfig.avoidBusyMachines && !mayHaveInputsInMachine()
+                                && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.VANILLA_FURNACE
+                                || station.type == StationType.ENDER_IO)) {
+                            occupiedBeforeLoad = true;
+                            failureReason = RtsI18n.zhEn("输入槽内有其他物品，等待空闲", "Conflicting item in input slot") + " @" + station.pos;
+                            return Status.FAILED;
+                        }
                         GtnhRtsMod.LOG.info("[MachineProcess] Clearing leftover input {}x {} from {} before next craft",
                                 residualIn.getStack().stackSize, residualIn.getStack().getDisplayName(), station.displayName);
                         beginTake(mc, open, residualIn, Kind.RESIDUE, null);
@@ -2904,13 +2939,18 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private FluidSlotSyncHandler unrelatedInputTank(Container open) {
         if (!needsInputSpace(run, name -> FluidGuiHelper.findInputTankFor(open, name) != null)) return null;
+        return conflictingInputTank(open);
+    }
+
+    private FluidSlotSyncHandler conflictingInputTank(Container open) {
         FluidSlotSyncHandler locked = null;
         for (var tank : FluidGuiHelper.findFluidHandlers(open)) {
             if (!tank.canFillSlot()) continue;
             FluidStack current = tank.getValue();
             if (current == null || current.getFluid() == null || current.amount <= 0) continue;
             String name = current.getFluid().getName();
-            if (stage.recipe.piped(name) || run.remainingFluidsToLoad.keySet().stream()
+            if (isCokeOvenBucketRecipe() && name.equalsIgnoreCase(resolveCokeOvenBucketFluidName())) continue;
+            if (stage.recipe.piped(name) || stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid)
                     .anyMatch(input -> name.equalsIgnoreCase(input.getFluidName()))) continue;
             if (tank.canDrainSlot()) return tank;
             locked = tank;
@@ -4075,7 +4115,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (existingFuel != null && existingFuel.stackSize >= existingFuel.getMaxStackSize()) {
             return null;
         }
-        // 优先级 1：专用高效燃料（煤炭、木炭、焦煤、烈焰棒、岩浆桶）
+        // 优先级 1：专用高效燃料（煤炭、木炭、焦煤）
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || !TileEntityFurnace.isItemFuel(st)) continue;
@@ -4173,11 +4213,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     /** Tie-break among accepted fuels only. A positive match does not by itself permit burning an item. */
     public static boolean isDedicatedFuel(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        String unloc = stack.getItem().getUnlocalizedName(stack);
-        if (unloc == null) return false;
-        String lower = unloc.toLowerCase();
-        return lower.contains("coal") || lower.contains("charcoal") || lower.contains("coke")
-                || lower.contains("blaze") || lower.contains("lava");
+        return !stack.hasDisplayName() && FurnaceFuelLogic.coalFuel(ItemKeyAdapter.fromStack(stack));
     }
 
     /**
@@ -4356,5 +4392,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             }
         }
         return 0;
+    }
+
+    @Override public boolean needsEmptySlotForCover() {
+        return walkAction != null && walkAction.needsEmptySlotForCover();
     }
 }

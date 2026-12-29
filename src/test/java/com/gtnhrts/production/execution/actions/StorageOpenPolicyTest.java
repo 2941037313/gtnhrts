@@ -36,4 +36,27 @@ class StorageOpenPolicyTest {
         assertEquals(200, slow.timeout(5));
         assertFalse(slow.retry(6, false));
     }
+
+    @Test void fullCoverVisitRequestsOneSafeDetourAndNeverLoops() {
+        var space = new WalkAndOpenAction.CoverSpace();
+        assertTrue(WalkAndOpenAction.CoverSpace.FULL.contains("请腾出一格"));
+        var running = IExecutionStep.Status.RUNNING;
+        var failed = IExecutionStep.Status.FAILED;
+        assertEquals(failed, space.blocked(false, true, true));
+        assertEquals(failed, space.blocked(true, false, true));
+        assertEquals(failed, space.blocked(true, true, false));
+        assertEquals(running, space.blocked(true, true, true));
+        assertEquals(failed, space.blocked(true, true, true));
+        space.ready();
+        assertEquals(running, space.blocked(true, true, true));
+    }
+
+    @Test void coverOffloadLeavesToolsCarriersFuelAndAllOrderInputsInPlace() {
+        assertTrue(StorageDepositAction.coverJunk(9, false, false, false, false, false));
+        assertFalse(StorageDepositAction.coverJunk(8, false, false, false, false, false));
+        assertFalse(StorageDepositAction.coverJunk(36, false, false, false, false, false));
+        for (int i = 0; i < 5; i++) {
+            assertFalse(StorageDepositAction.coverJunk(35, i == 0, i == 1, i == 2, i == 3, i == 4));
+        }
+    }
 }

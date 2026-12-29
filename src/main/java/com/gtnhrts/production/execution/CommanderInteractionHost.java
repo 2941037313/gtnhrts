@@ -73,6 +73,11 @@ public enum CommanderInteractionHost implements InteractionHost {
     }
 
     @Override
+    public boolean reservedInventorySlot(int slot) {
+        return ProductionHotbar.isReserved(slot);
+    }
+
+    @Override
     public int chooseHotbarSwapSlot(int preferred, boolean[] occupied) {
         return ProductionHotbar.chooseSwapSlot(preferred, occupied);
     }

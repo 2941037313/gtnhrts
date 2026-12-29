@@ -111,4 +111,30 @@ class StationRouteScenarioTest {
         run.recordPouredInputFluid("water",100);
         assertFalse(HatchOrderPolicy.canReroute(Mode.LOAD_ONLY,run,false,false));
     }
+
+    @Test void occupiedSingleBlockYieldsToCompatiblePeerThenWaitsUntilCooldownEnds(@TempDir Path dir) {
+        var access = StorageAccessConfig.createIsolatedForTest(dir.resolve("stations.properties").toFile());
+        access.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        var near = WorldStation.gtMachine(FEET.offset(1,0,0), MACERATOR, "A", 1, 301, -1);
+        var far = WorldStation.gtMachine(FEET.offset(9,0,0), MACERATOR, "B", 1, 301, -1);
+        var other = WorldStation.gtMachine(FEET.offset(2,0,0), "gt.recipe.compressor", "C", 1, 302, -1);
+        var machines = List.of(near, far, other);
+        var step = stage(near, 0);
+        var plan = ProductionPlan.ok(DUST,12,List.of(step),step.consumedInputs,step.consumedInputs,null);
+        var dispatch = new MachineDispatch(plan, new boolean[1], new HashMap<>());
+        dispatch.beginDispatch(10);
+        assertSame(near, dispatch.findMachine(step, FEET, null, machines, access));
+        dispatch.deferOccupied(near, 20, "unrelated input");
+        dispatch.beginDispatch(21);
+        assertSame(far, dispatch.findMachine(step, FEET, null, machines, access));
+        assertFalse(dispatch.waitingForPeer);
+        dispatch.deferOccupied(far, 120, "busy");
+        dispatch.beginDispatch(219);
+        assertNull(dispatch.findMachine(step, FEET, null, machines, access));
+        assertTrue(dispatch.waitingForPeer);
+        assertFalse(dispatch.routeFailed(step, near.pos));
+        dispatch.beginDispatch(220);
+        assertSame(near, dispatch.findMachine(step, FEET, null, machines, access));
+        assertFalse(dispatch.waitingForPeer);
+    }
 }

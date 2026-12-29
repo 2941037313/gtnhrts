@@ -197,6 +197,16 @@ final class MachineDispatch {
         retryAfter.put(pos, new Deferred(failureTick + 60, reason));
     }
 
+    void deferOccupied(WorldStation station, long failureTick, String reason) {
+        if (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.VANILLA_FURNACE
+                || station.type == StationType.ENDER_IO) {
+            // 给走到备用机、等待开窗和取料留出时间，避免最近的一台反复抢回工序。
+            retryAfter.put(station.pos, new Deferred(failureTick + 200, reason));
+        } else {
+            defer(station.pos, failureTick, reason);
+        }
+    }
+
     long retryDelay(BlockPos3 pos) {
         var deferred = retryAfter.get(pos);
         return deferred == null ? 0L : Math.max(0L, deferred.until() - tick);

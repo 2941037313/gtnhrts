@@ -258,7 +258,7 @@ final class StageSupplies {
             }
         }
 
-        // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
+        // 原版熔炉燃料补充（焦煤 / 煤炭 / 木炭 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
             addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false);
         }
@@ -384,7 +384,6 @@ final class StageSupplies {
                 ItemKey.of("Railcraft:fuel.coke", 0, "Coal Coke"),
                 ItemKey.of("gregtech:gt.metaitem.01", 32539, "Coal Coke"),
                 ItemKey.of("minecraft:coal", ItemKey.WILDCARD_META, "Coal"),
-                ItemKey.of("minecraft:blaze_rod", 0, "Blaze Rod"),
                 ItemKey.of("minecraft:log", ItemKey.WILDCARD_META, "Wood"),
                 ItemKey.of("minecraft:log2", ItemKey.WILDCARD_META, "Wood"),
                 ItemKey.of("minecraft:planks", ItemKey.WILDCARD_META, "Planks")

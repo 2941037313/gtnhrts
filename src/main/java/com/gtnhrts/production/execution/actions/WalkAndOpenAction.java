@@ -221,6 +221,23 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return nextTargetHint;
     }
 
+    private final CoverSpace coverSpace = new CoverSpace();
+
+    @Override public boolean needsEmptySlotForCover() { return coverSpace.requested; }
+
+    static final class CoverSpace {
+        static final String FULL = "打开覆盖板需要一个空背包格，请腾出一格";
+        private boolean requested;
+
+        Status blocked(boolean cover, boolean full, boolean safe) {
+            if (!cover || !full || !safe || requested) return Status.FAILED;
+            requested = true;
+            return Status.RUNNING;
+        }
+
+        void ready() { requested = false; }
+    }
+
     public BlockPos3 getTargetPos() {
         return targetPos;
     }
@@ -381,11 +398,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 刚从箱子取出的物品可能在换位同一帧又同步到手上。等换位确认后再看实际选中格。
                     if (handSettle > 0) return Status.RUNNING;
                     if (!ready) {
-                        failureReason = coverSide != null ? "打开覆盖板需要一个空背包格，请腾出一格"
+                        failureReason = coverSide != null ? RtsI18n.zhEn(CoverSpace.FULL, "Free one inventory slot to open the cover")
                                 : RtsI18n.zhEn("请腾出一个可安全开机的快捷栏位置", "Free a safe hotbar slot to open")
                                         + " " + label + " @" + targetPos;
-                        return Status.FAILED;
+                        Status blocked = coverSpace.blocked(coverSide != null,
+                                mc.thePlayer.inventory.getFirstEmptyStack() < 0,
+                                borrowedSlot < 0 && openRetries == 0 && mc.thePlayer.inventory.getItemStack() == null);
+                        if (blocked == Status.RUNNING) phase = Phase.INIT;
+                        return blocked;
                     }
+                    if (coverSpace.requested) failureReason = "";
+                    coverSpace.ready();
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                     if (storage != null && GtMachineInspector.usesSeparatePorts(openingTe)) {
                         failureReason = RtsI18n.zhEn("主控制器不是仓储，请选择进出料口 ", "Select an I/O port, not the controller ") + targetPos;

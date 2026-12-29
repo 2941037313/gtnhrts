@@ -17,6 +17,13 @@ public class MixinKeyBinding {
      */
     @Inject(method = "getIsKeyPressed", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$overrideKeyPressed(CallbackInfoReturnable<Boolean> cir) {
+        // 只维持已经开始的这一口。结束、换手或取消后不能触发下一次使用。
+        var mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (mc != null && mc.gameSettings != null && (Object) this == mc.gameSettings.keyBindUseItem
+                && com.gtnhrts.features.bloodmagic.BloodMagicAutoController.get().holdingFood(mc)) {
+            cir.setReturnValue(true);
+            return;
+        }
         if (NavigationInputBridge.isActive()) {
             Boolean forced = NavigationInputBridge.getForcedKeyBinding(this);
             if (forced != null && AutoInputGuard.shouldAllowNavigationKeyOverride((KeyBinding) (Object) this)) {

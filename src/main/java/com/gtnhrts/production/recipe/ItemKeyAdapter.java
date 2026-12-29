@@ -525,6 +525,30 @@ public final class ItemKeyAdapter {
         return false;
     }
 
+    /** 仓库同键大罐的实测装量只用于模拟。普通 toStack 会按物品上限装满。 */
+    public static void visitRefillableTanks(ItemKey key, int count, java.util.function.ObjIntConsumer<ItemStack> visit) {
+        if (key == null || key.bulkContents().isEmpty()
+                || key.bulkContents().stream().mapToLong(ItemKey.CarriedCell::count).sum() > count) return;
+        String name = MatchLogic.extractFluidNameFromKey(key);
+        int suffix = key.registryId.indexOf("#fluid=");
+        if (name == null || suffix < 1) return;
+        var empty = ItemKey.of(key.registryId.substring(0, suffix), key.meta);
+        for (var cell : key.bulkContents()) {
+            if (cell.amount() >= cell.capacity()) continue;
+            var stack = toStack(empty);
+            if (!isBulkFluidCarrier(stack) || getContainerCapacity(stack) != cell.capacity()) continue;
+            try {
+                var sample = toFluidStack(ItemKey.fluid(name), cell.amount());
+                if (sample == null || ((IFluidContainerItem) stack.getItem()).fill(stack, sample, true) != cell.amount()) continue;
+                var held = getContainedFluid(stack);
+                if (held == null || !sample.isFluidEqual(held) || held.amount != cell.amount()) continue;
+            } catch (RuntimeException | LinkageError unsupported) {
+                continue;
+            }
+            visit.accept(stack, cell.count());
+        }
+    }
+
     public static boolean canSupplyMachineFluid(ItemStack stack) {
         return !isDedicatedFluidComponentStack(stack) || isBulkFluidCarrier(stack);
     }

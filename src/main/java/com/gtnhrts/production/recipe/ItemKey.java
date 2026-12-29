@@ -40,11 +40,25 @@ public final class ItemKey {
     public final Set<String> oreTags;
     /** Total usable crafts observed in this stock entry, never part of recipe identity. */
     public final int remainingCraftUses;
-    // 只随本次背包观测传递，数量已经包含在 fluid:<name> 总数里。不影响物品身份或存档。
-    record CarriedCell(int amount, int count, boolean largeGt) {}
+    // 流体键记录背包分装，实体键记录实测大罐。两者均不影响身份、存档或流体总数。
+    record CarriedCell(int amount, int count, boolean largeGt, int capacity) {
+        CarriedCell(int amount, int count, boolean largeGt) { this(amount, count, largeGt, 0); }
+    }
+
+    public ItemKey withBulkContents(int capacity, int amount, int count) {
+        if (isFluid() || !registryId.contains("#fluid=") || registryId.endsWith("#fluid=")
+                || capacity <= 1000 || amount <= 0 || amount > capacity || count <= 0)
+            return this;
+        return new ItemKey(registryId, meta, displayName, oreTags, remainingCraftUses,
+                List.of(new CarriedCell(amount, count, false, capacity)), damageOnly);
+    }
+
+    List<CarriedCell> bulkContents() {
+        return isFluid() || carriedCells == null ? List.of() : carriedCells;
+    }
     // 装量相同时先用普通单元，让后续工序仍有可控量的 GT 大单元。
     private static final Comparator<CarriedCell> BY_AMOUNT = Comparator.comparingInt(CarriedCell::amount)
-            .thenComparingInt(cell -> cell.largeGt ? 1 : 0);
+            .thenComparingInt(cell -> cell.largeGt ? 1 : 0).thenComparingInt(CarriedCell::capacity);
     private final transient List<CarriedCell> carriedCells;
 
     public ItemKey withCraftUses(int uses) {
@@ -74,7 +88,7 @@ public final class ItemKey {
 
     /** 执行器选能一次供足的最小单元，不把多只小单元的读数相加。 */
     private int supplyingCell(int required, int perBatch) {
-        if (carriedCells != null && required > 0) {
+        if (isFluid() && carriedCells != null && required > 0) {
             for (int i = 0; i < carriedCells.size(); i++) {
                 var cell = carriedCells.get(i);
                 if (cell.amount > SolidifierCycle.MAX_CELL_MB) break;
@@ -154,7 +168,8 @@ public final class ItemKey {
         }
         // 任意来源未提供总耐久时保持未知。普通 put 会保留第一个相等键上的旧耐久。
         // 仓储补入同名液体时只加总量，保留先放入的随身单元观测。
-        if (previous > 0 && (!key.isFluid() || key.carriedCells != null)) counts.remove(key);
+        boolean keepObservation = key.carriedCells == null && (key.isFluid() || key.registryId.contains("#fluid="));
+        if (previous > 0 && !keepObservation) counts.remove(key);
         counts.put(key, (int) Math.min(1_000_000_000L, (long) previous + count));
     }
 

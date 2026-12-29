@@ -1780,4 +1780,9 @@ public final class ProductionLineAction implements IExecutionStep {
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
+
+    @Override public boolean needsEmptySlotForCover() {
+        return activeWalk != null && activeWalk.needsEmptySlotForCover()
+                || tankHarvest != null && tankHarvest.needsEmptySlotForCover();
+    }
 }

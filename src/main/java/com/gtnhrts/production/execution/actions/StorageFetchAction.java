@@ -3025,4 +3025,8 @@ public final class StorageFetchAction implements IExecutionStep {
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         if (containerSession == null) HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
+
+    @Override public boolean needsEmptySlotForCover() {
+        return walkAction != null && walkAction.needsEmptySlotForCover();
+    }
 }

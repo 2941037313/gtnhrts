@@ -21,6 +21,9 @@ public interface IExecutionStep {
 
     Status tick(Minecraft mc);
 
+    /** 尚未发出开窗请求，可以先腾格再继续本次访问。 */
+    default boolean needsEmptySlotForCover() { return false; }
+
     /** Only a step with a matching item and a way to reconcile its original transfer may resume. */
     default CursorReturn recoverCursor(Minecraft mc) { return null; }
 

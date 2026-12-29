@@ -23,6 +23,28 @@ final class MiningApproach {
     boolean ready;
     private final TargetProgress progress = new TargetProgress();
     private int shaftEndY;
+    private static final int MAX_DROP = 8;
+    private int lowestY = Integer.MAX_VALUE;
+    private int failedDescents;
+    private final Set<BlockPos3> blockedLandings = new HashSet<>();
+
+    private void observeDepth(int y) {
+        if (y >= lowestY) return;
+        lowestY = y;
+        failedDescents = 0;
+        blockedLandings.clear();
+    }
+
+    boolean retryDescent(BlockPos3 feet) {
+        if (leg != Leg.DESCEND || target == null) return false;
+        observeDepth(feet.y);
+        blockedLandings.add(target);
+        target = null;
+        failedDescents++;
+        return !exhausted();
+    }
+
+    boolean exhausted() { return failedDescents >= 4; }
     BlockPos3 entry, target;
     Leg leg;
 
@@ -53,6 +75,7 @@ final class MiningApproach {
 
     void arrived() {
         if (leg == Leg.ENTRY) entered = true;
+        if (leg == Leg.DESCEND && target != null) observeDepth(target.y);
         tunnel = false;
         target = null;
     }
@@ -75,6 +98,7 @@ final class MiningApproach {
     }
 
     boolean select(BlockPos3 feet, Terrain terrain) {
+        if (exhausted()) return false;
         onLand(feet);
         if (target != null) return true;
         if (west > east || north > south || rejected.size() >= 8) return false;
@@ -97,7 +121,14 @@ final class MiningApproach {
             }
             int dy = shaftEndY - feet.y;
             leg = dy > 0 ? Leg.ASCEND : Leg.DESCEND;
-            target = chooseShaftLanding(feet, terrain, dy);
+            if (dy > 0) {
+                target = chooseShaftLanding(feet, terrain, dy);
+            } else {
+                observeDepth(feet.y);
+                int drop = Math.min(-dy, MAX_DROP);
+                if (failedDescents > 0) drop = Math.max(1, drop >> failedDescents);
+                for (; drop > 0 && target == null; drop--) target = chooseShaftLanding(feet, terrain, -drop);
+            }
         }
         progress.reset();
         return target != null;
@@ -113,8 +144,16 @@ final class MiningApproach {
         for (int sx = west; sx <= east; sx++) {
             for (int sz = north; sz <= south; sz++) {
                 double distance = Math.hypot(sx-x, sz-z);
+                if (dy < 0) {
+                    // 一格水平步距配一格下降，接近边界时折返。避免把脚下竖井选成楼梯终点。
+                    int horizontal = Math.abs(sx - feet.x) + Math.abs(sz - feet.z);
+                    if (horizontal == 0 || horizontal > run + 2) continue;
+                    distance += 3 * Math.abs(run - horizontal);
+                }
                 if (distance < best && terrain.usableShaftFloor(sx,y,sz)) {
-                    landing = new BlockPos3(sx,y,sz);
+                    var candidate = new BlockPos3(sx,y,sz);
+                    if (blockedLandings.contains(candidate)) continue;
+                    landing = candidate;
                     best = distance;
                 }
             }

@@ -103,7 +103,9 @@ final class FluidContainers {
                     && (ItemKeyAdapter.isBulkFluidCarrier(stack) || ItemKeyAdapter.isEmptyFluidContainer(stack)))
                 available.put(new Carrier(stack, null), count);
         }
-        var stocks = emptyBulkStock(reservations.reservedSolidItems());
+        var reserved = reservations.reservedSolidItems();
+        visitStoredRefills(reserved, (carrier, count) -> available.put(carrier, count));
+        var stocks = emptyBulkStock(reserved);
         if (stocks.isEmpty() && available.keySet().stream().noneMatch(c -> ItemKeyAdapter.isBulkFluidCarrier(c.stack())))
             return false;
         stocks.forEach((key, count) -> available.put(new Carrier(ItemKeyAdapter.toStack(key), key), count));
@@ -132,6 +134,9 @@ final class FluidContainers {
                             : FluidGuiHelper.simulatedFillMb(stack, request);
                     if (fill <= 0) continue;
                     long score = FluidCarrierChoice.score(stack, fill, need);
+                    // 多产液时优先续装同液罐，保留空罐给其他液体。
+                    if (demand.size() > 1 && bulk && ItemKeyAdapter.getContainedFluid(stack) != null)
+                        score = Long.MAX_VALUE;
                     if (score > bestScore) {
                         best = candidate.getKey();
                         bestScore = score;
@@ -152,6 +157,18 @@ final class FluidContainers {
         }
         fetch.forEach((key, count) -> deficits.merge(key, count, Math::max));
         return covered;
+    }
+
+    private static void visitStoredRefills(Map<ItemKey, Integer> reserved, java.util.function.ObjIntConsumer<Carrier> visit) {
+        for (var chest : StationRegistry.get().getStorageContentsSnapshot().values()) {
+            for (var entry : chest.entrySet()) {
+                var key = entry.getKey();
+                if (!key.registryId.contains("#fluid=")
+                        || FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, key) > 0) continue;
+                ItemKeyAdapter.visitRefillableTanks(key, entry.getValue(),
+                        (stack, count) -> visit.accept(new Carrier(stack, key), count));
+            }
+        }
     }
 
     private static Map<ItemKey, Integer> emptyBulkStock(Map<ItemKey, Integer> reserved) {
@@ -272,6 +289,10 @@ final class FluidContainers {
             int stored = countTotalStoredInReadableStorages(key);
             if (stored > 0) counts.merge(key, stored, StageSupplies::add);
         }
+        visitStoredRefills(reserved, (carrier, count) -> {
+            if (TankContainerFill.bulkFillAmount(carrier.stack(), fluid, 1000, false) > 0)
+                bulk.merge(carrier.storedKey(), count, StageSupplies::add);
+        });
         for (var entry : emptyBulkStock(Map.of()).entrySet()) {
             if (TankContainerFill.bulkFillAmount(ItemKeyAdapter.toStack(entry.getKey()), fluid, 1000, false) > 0)
                 bulk.merge(entry.getKey(), entry.getValue(), StageSupplies::add);

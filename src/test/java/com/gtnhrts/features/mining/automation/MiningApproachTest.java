@@ -108,7 +108,7 @@ class MiningApproachTest {
         route.arrived();
         assertTrue(route.select(entry,HILL));
         assertEquals(MiningApproach.Leg.DESCEND,route.leg);
-        assertEquals(40,route.target.y);
+        assertEquals(62,route.target.y);
         route.reject();
         assertTrue(route.select(entry,HILL));
         assertEquals(MiningApproach.Leg.ENTRY,route.leg);
@@ -157,5 +157,85 @@ class MiningApproachTest {
         assertTrue(route.select(new BlockPos3(-3, 62, 10), HILL));
         assertFalse(route.ready);
         assertEquals(MiningApproach.Leg.ENTRY, route.leg);
+    }
+
+    @Test void deepVeinUsesBoundedStairsWithActualLandings() {
+        var terrain = new MiningApproach.Terrain() {
+            public int travelY(int x, int z) { return 89; }
+            public int surfaceY(int x, int z) { return 89; }
+            public boolean usableShaftFloor(int x, int y, int z) { return y != 81 && x != 3; }
+        };
+        var route = new MiningApproach(0, 10, 0, 9, 41);
+        var feet = new BlockPos3(2,89,1);
+        assertTrue(route.select(feet, terrain));
+        route.arrived();
+        int segments = 0;
+        while (feet.y > 41) {
+            assertTrue(route.select(feet, terrain));
+            assertFalse(route.ready);
+            var target = route.target;
+            assertTrue(target.y >= 41 && feet.y > target.y && feet.y - target.y <= 8);
+            assertTrue(target.x >= 0 && target.x < 10 && target.z >= 0 && target.z < 9);
+            assertTrue(target.x != feet.x || target.z != feet.z);
+            assertTrue(terrain.usableShaftFloor(target.x, target.y, target.z));
+            assertTrue(++segments <= 10);
+            feet = target;
+            route.arrived();
+        }
+        assertTrue(route.select(feet, terrain));
+        assertTrue(route.ready);
+        assertNull(route.target);
+    }
+
+    @Test void failedDirectDescentShortensThenStopsWithoutProgress() {
+        var route = new MiningApproach(0,12,0,12,63);
+        var feet = new BlockPos3(1,70,1);
+        assertTrue(route.select(feet, HILL));
+        route.arrived();
+        for (int i = 0; i < 4; i++) {
+            assertTrue(route.select(feet, HILL));
+            if (i == 0) assertEquals(63, route.target.y);
+            else assertTrue(route.target.y > 63);
+            assertEquals(i < 3, route.retryDescent(feet));
+        }
+        assertTrue(route.exhausted());
+        assertFalse(route.select(feet, HILL));
+    }
+
+    @Test void realDepthProgressRenewsRetryBudget() {
+        var route = new MiningApproach(0,12,0,12,40);
+        var feet = new BlockPos3(1,70,1);
+        assertTrue(route.select(feet, HILL));
+        route.arrived();
+        for (int i = 0; i < 6; i++) {
+            assertTrue(route.select(feet, HILL));
+            if (i == 3) {
+                feet = route.target;
+                route.arrived();
+            } else assertTrue(route.retryDescent(feet));
+        }
+        assertFalse(route.exhausted());
+    }
+
+    @Test void searchOnlyMovesEligibleMainInventoryToolsWhenHotbarCannotHarvest() {
+        assertEquals(-1, OreMiningController.spareTool(false, i -> i == 8 || i == 9));
+        assertEquals(9, OreMiningController.spareTool(true, i -> i == 8 || i == 9));
+        assertEquals(35, OreMiningController.spareTool(true, i -> i == 35));
+        assertEquals(-1, OreMiningController.spareTool(true, i -> i == 36));
+    }
+
+    @Test void repeatedSearchForSameLandingCannotResetStallTimer() {
+        var route = new MiningApproach(0,12,0,12,40);
+        var feet = new BlockPos3(1,70,1);
+        assertTrue(route.select(feet, HILL));
+        route.arrived();
+        for (int i = 0; i < 300; i++) {
+            assertTrue(route.select(feet, HILL));
+            assertFalse(route.stalled(feet, 0));
+        }
+        assertTrue(route.stalled(feet, 0));
+        assertTrue(route.retryDescent(feet));
+        assertTrue(route.select(feet, HILL));
+        assertFalse(route.stalled(feet, 0));
     }
 }

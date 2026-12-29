@@ -16,7 +16,8 @@ final class FluidCellBootstrap {
     static List<Integer> quantities(List<RawStage> stages, List<WorldStation> availableStations,
                                     Map<ItemKey, Integer> initialStock, Map<ItemKey, Integer> available, ItemKey cellKey) {
         if (cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
-        if (suppliedByCarriers(stages, initialStock) || hasPortableCapacity(stages, available)) return Collections.emptyList();
+        if (hasPortableCapacity(stages, available, initialStock, FluidCellBootstrap::fillable))
+            return Collections.emptyList();
         // 附近有垃圾桶不能降低备料量。仅在所有副产液都被指定去处时减少预估。
         boolean hasFluidTrash = allByproductsRouted(stages);
         int maxStageCells = maxFluidOutputCells(stages);
@@ -81,87 +82,157 @@ final class FluidCellBootstrap {
         return Math.max(2, (int) limit);
     }
 
-    /** 纯供液工单已有装好目标液体的便携罐时，免去额外的开工制单元工序。 */
-    private static boolean suppliedByCarriers(List<RawStage> stages, Map<ItemKey, Integer> stock) {
-        if (stock == null) return false;
-        Map<ItemKey, Long> required = new java.util.LinkedHashMap<>();
-        for (RawStage stage : stages) {
-            if (stage.recipe.producesFluid()) return false;
-            for (var input : stage.consumedInputs.entrySet()) {
-                if (!input.getKey().isFluid()) continue;
-                if (!stage.recipe.isMachineRecipe()) return false;
-                required.merge(input.getKey(), (long) input.getValue(), Long::sum);
+    /** 对只需供给、不产出的液体，还可沿用原有随身控量单元。不可据此推断排液空间。 */
+    private static boolean suppliedByCarriers(ItemKey fluid, long required, Map<ItemKey, Integer> stock,
+                                               Map<ItemKey, Integer> available) {
+        if (stock == null || stock.getOrDefault(fluid, 0) < required) return false;
+        for (var held : stock.entrySet()) {
+            ItemKey key = held.getKey();
+            if (fluid.equals(key) && required <= SolidifierCycle.MAX_CELL_MB
+                    && key.canMeterFromCell((int) required)) return true;
+            if (key == null || key.isFluid() || held.getValue() <= 0 || !key.registryId.contains("#fluid=")
+                    || !fluid.getFluidName().equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))
+                    || available.getOrDefault(key, 0) <= 0 || !key.bulkContents().isEmpty()) continue;
+            if (ItemKeyAdapter.MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", key.registryId)
+                    || ItemKeyAdapter.isGtLargeFluidCellKey(key)
+                    || ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(key))) return true;
+        }
+        return false;
+    }
+
+    /** 只记实际可用的实体容器。按工序先投料再收液，同液中间产物无需再占一份供液空间。 */
+    private static final class Volume {
+        // free 可为负，负数表示尚需空罐承接的部分，peak 只记录最大缺口。
+        long held, free, peak, consumed;
+        boolean produced;
+        void consume(long amount) {
+            consumed += amount;
+            peak = Math.max(peak, amount - held - free);
+            long used = Math.min(held, amount);
+            held -= used;
+            free += used;
+        }
+        void produce(long amount) {
+            produced = true;
+            held += amount;
+            free -= amount;
+            peak = Math.max(peak, -free);
+        }
+    }
+
+    static boolean hasPortableCapacity(List<RawStage> stages, Map<ItemKey, Integer> available) {
+        return hasPortableCapacity(stages, available, FluidCellBootstrap::fillable);
+    }
+
+    static boolean hasPortableCapacity(List<RawStage> stages, Map<ItemKey, Integer> available,
+                                       java.util.function.ToIntBiFunction<ItemKey, ItemKey> capacity) {
+        return hasPortableCapacity(stages, available, null, capacity);
+    }
+
+    private static boolean hasPortableCapacity(List<RawStage> stages, Map<ItemKey, Integer> available,
+                                                Map<ItemKey, Integer> initial,
+                                                java.util.function.ToIntBiFunction<ItemKey, ItemKey> capacity) {
+        if (available == null) return false;
+        Map<ItemKey, Volume> volumes = new java.util.LinkedHashMap<>();
+        var empty = new java.util.LinkedHashMap<ItemKey, Integer>();
+        for (var entry : available.entrySet()) {
+            var key = entry.getKey();
+            int count = entry.getValue();
+            if (key.isFluid() || key.isSmelteryFluid() || count <= 0) continue;
+            if (!key.bulkContents().isEmpty()) {
+                // 相同物品键可能对应多种装量。若已有部分作实体原料预留，不能猜剩下的是哪一只。
+                var cells = key.bulkContents();
+                if (cells.stream().mapToLong(ItemKey.CarriedCell::count).sum() > count) continue;
+                String name = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key);
+                if (name == null) continue;
+                var fluid = ItemKey.fluid(name);
+                var volume = volumes.computeIfAbsent(fluid, ignored -> new Volume());
+                for (var cell : cells) {
+                    volume.held += (long) cell.amount() * cell.count();
+                    volume.free += (long) (cell.capacity() - cell.amount()) * cell.count();
+                }
+            } else if (!key.registryId.contains("#")) {
+                empty.put(key, count);
             }
         }
-        if (required.isEmpty()) return false;
-        for (var entry : required.entrySet()) {
-            if (stock.getOrDefault(entry.getKey(), 0) < entry.getValue()) return false;
-            String name = entry.getKey().getFluidName();
-            boolean portable = false;
-            for (var held : stock.entrySet()) {
-                ItemKey key = held.getKey();
-                if (entry.getKey().equals(key) && entry.getValue() <= SolidifierCycle.MAX_CELL_MB
-                        && key.canMeterFromCell(entry.getValue().intValue())) {
-                    portable = true;
-                    break;
-                }
-                if (key == null || held.getValue() <= 0 || key.isFluid() || !key.registryId.contains("#fluid=")
-                        || !name.equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))) continue;
-                if (ItemKeyAdapter.MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", key.registryId)
-                        || ItemKeyAdapter.isGtLargeFluidCellKey(key)
-                        || ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(key))) {
-                    portable = true;
-                    break;
-                }
+        boolean handled = false;
+        for (var stage : stages) {
+            if (!stage.recipe.isMachineRecipe() && (stage.recipe.hasFluidInputs() || stage.recipe.producesFluid()))
+                return false;
+            if ("railcraft:coke_oven".equals(stage.recipe.machineId) && stage.recipe.producesFluid()) return false;
+            for (var input : stage.consumedInputs.entrySet()) {
+                if (!input.getKey().isFluid()) continue;
+                handled = true;
+                volumes.computeIfAbsent(input.getKey(), ignored -> new Volume()).consume(input.getValue());
             }
-            if (!portable) return false;
+            if (stage.recipe.primaryOutput.isFluid()) {
+                handled = true;
+                volumes.computeIfAbsent(stage.recipe.primaryOutput, ignored -> new Volume()).produce(stage.expectedOutputCount);
+            }
+            for (var extra : stage.recipe.extraOutputs) {
+                if (!extra.item.isFluid()) continue;
+                handled = true;
+                volumes.computeIfAbsent(extra.item, ignored -> new Volume()).produce((long) extra.count * stage.batches);
+            }
+        }
+        if (!handled) return false;
+        var needs = new ArrayList<>(volumes.entrySet());
+        needs.removeIf(entry -> {
+            var volume = entry.getValue();
+            return volume.peak <= 0 || !volume.produced
+                    && suppliedByCarriers(entry.getKey(), volume.consumed, initial, available);
+        });
+        return allocateEmpty(needs, empty, capacity);
+    }
+
+    private static boolean allocateEmpty(List<Map.Entry<ItemKey, Volume>> needs, Map<ItemKey, Integer> empty,
+                                         java.util.function.ToIntBiFunction<ItemKey, ItemKey> capacity) {
+        // 先安排只能由少数罐子接收的液体。每个罐型对每种液体只模拟一次。
+        record Demand(long amount, Map<ItemKey, Integer> sizes) {}
+        var demands = new ArrayList<Demand>();
+        for (var entry : needs) {
+            var sizes = new java.util.LinkedHashMap<ItemKey, Integer>();
+            for (var key : empty.keySet()) {
+                int size = capacity.applyAsInt(key, entry.getKey());
+                if (size > 0) sizes.put(key, size);
+            }
+            if (sizes.isEmpty()) return false;
+            demands.add(new Demand(entry.getValue().peak, sizes));
+        }
+        demands.sort(java.util.Comparator.comparingInt((Demand d) -> d.sizes().size())
+                .thenComparing(java.util.Comparator.comparingLong(Demand::amount).reversed()));
+        for (var demand : demands) {
+            long need = demand.amount();
+            while (need > 0) {
+                ItemKey best = null;
+                int unit = 0;
+                for (var entry : demand.sizes().entrySet()) {
+                    if (empty.get(entry.getKey()) <= 0) continue;
+                    int size = entry.getValue();
+                    if (size > 0 && (unit < need ? size > unit : size >= need && size < unit)) {
+                        unit = size;
+                        best = entry.getKey();
+                    }
+                }
+                if (best == null) return false;
+                int used = (int) Math.min(empty.get(best), 1 + (need - 1) / unit);
+                empty.put(best, empty.get(best) - used);
+                need -= (long) used * unit;
+            }
         }
         return true;
     }
 
-    /** Allocate each unconsumed portable tank once. Never infer free space from a fluid-only stock key. */
-    static boolean hasPortableCapacity(List<RawStage> stages, Map<ItemKey, Integer> available) {
-        if (available == null || available.isEmpty()) return false;
-        Map<ItemKey, Long> required = new java.util.LinkedHashMap<>();
-        for (var stage : stages) {
-            if (!stage.recipe.isMachineRecipe() && stage.recipe.producesFluid()) return false;
-            stage.consumedInputs.forEach((key, n) -> {
-                if (key.isFluid()) required.merge(key, (long) n, Long::sum);
-            });
-            if (stage.recipe.primaryOutput.isFluid())
-                required.merge(stage.recipe.primaryOutput, (long) stage.expectedOutputCount, Long::sum);
-            for (var extra : stage.recipe.extraOutputs)
-                if (extra.item.isFluid()) required.merge(extra.item, (long) extra.count * stage.batches, Long::sum);
+    private static int fillable(ItemKey key, ItemKey fluid) {
+        try {
+            var stack = ItemKeyAdapter.toStack(key);
+            if (!ItemKeyAdapter.isBulkFluidCarrier(stack) || !ItemKeyAdapter.isEmptyFluidContainer(stack)) return 0;
+            int capacity = ItemKeyAdapter.getContainerCapacity(stack);
+            return com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
+                    stack, ItemKeyAdapter.toFluidStack(fluid, capacity), capacity, false);
+        } catch (LinkageError | RuntimeException unavailable) {
+            return 0;
         }
-        if (required.isEmpty()) return false;
-        var remaining = new java.util.LinkedHashMap<>(available);
-        remaining.entrySet().removeIf(e -> e.getKey().isFluid() || e.getKey().registryId.contains("#")
-                || e.getValue() <= 0 || !ItemKeyAdapter.isBulkFluidCarrier(ItemKeyAdapter.toStack(e.getKey())));
-        if (remaining.isEmpty()) return false;
-        for (var demand : required.entrySet()) {
-            long need = demand.getValue();
-            int amount = (int) Math.min(need, Integer.MAX_VALUE);
-            net.minecraftforge.fluids.FluidStack fluid;
-            try {
-                fluid = ItemKeyAdapter.toFluidStack(demand.getKey(), amount);
-            } catch (LinkageError | RuntimeException unavailable) {
-                return false;
-            }
-            if (fluid == null || amount <= 0) return false;
-            for (var entry : remaining.entrySet()) {
-                var key = entry.getKey();
-                if (entry.getValue() <= 0) continue;
-                var stack = ItemKeyAdapter.toStack(key);
-                int unit = com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(stack, fluid, amount, false);
-                if (unit <= 0) continue;
-                int used = (int) Math.min(entry.getValue(), 1 + (need - 1) / unit);
-                entry.setValue(entry.getValue() - used);
-                need -= (long) used * unit;
-                if (need <= 0) break;
-            }
-            if (need > 0) return false;
-        }
-        return true;
     }
 
     private static long cellsFor(long mb) {

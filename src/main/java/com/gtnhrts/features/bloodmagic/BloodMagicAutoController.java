@@ -39,7 +39,7 @@ import java.util.Set;
  * <ul>
  *   <li>自动献血必须由玩家在界面显式开启（默认关闭），绝不在后台私自扣血。</li>
  *   <li>严守安全血量底线（最低 >= 4.0 HP = 2 心），血量触底后必须等待回满再继续献血。</li>
- *   <li>检测到异常掉血、附近敌对生物、饥饿无法回血、灵魂磨损（Soul Fray）、祭坛失联或越权时立即安全中止。</li>
+ *   <li>检测到异常掉血、附近敌对生物、无法安全进食、灵魂磨损（Soul Fray）、祭坛失联或越权时立即安全中止。</li>
  *   <li>献血前按 {@code SacrificialDagger.getAltar} 真实枚举顺序校验首个命中祭坛必为目标祭坛，防空挥扣血或误献邻坛。</li>
  *   <li>以祭坛真实槽位与玩家背包变化作为合成完成和收取的最终依据，不盲信客户端延迟同步的 progress/tier。</li>
  * </ul>
@@ -243,6 +243,12 @@ public final class BloodMagicAutoController {
             if (expectedInput != null && slotItem.matches(expectedInput)) return AltarSlotVerdict.OWN_INPUT_CRAFTING;
             return AltarSlotVerdict.UNEXPECTED_FOREIGN_ITEM;
         }
+    }
+
+    private final AltarMeal meal = new AltarMeal();
+
+    public boolean holdingFood(Minecraft mc) {
+        return isActive() && allowSelfSacrifice && meal.holding(mc);
     }
 
     private Phase phase = Phase.IDLE;
@@ -566,6 +572,7 @@ public final class BloodMagicAutoController {
     }
 
     private void cancelTransientActions(Minecraft mc) {
+        meal.stop(mc);
         if (fetchAction != null) {
             try { fetchAction.cancel(mc); } catch (Throwable ignored) {}
             fetchAction = null;
@@ -651,6 +658,7 @@ public final class BloodMagicAutoController {
                 return;
             }
             if (preVerdict == AltarSlotVerdict.OWN_OUTPUT_READY) {
+                meal.stop(mc);
                 pendingCutVerifyTicks = 0;
                 waitingForHeal = false;
                 phase = Phase.COLLECT_OUTPUT;
@@ -874,6 +882,7 @@ public final class BloodMagicAutoController {
         }
         boolean craftingInProgress = verdict == AltarSlotVerdict.OWN_INPUT_CRAFTING;
         if (!allowSelfSacrifice) {
+            meal.stop(mc);
             phase = craftingInProgress ? Phase.WAIT_CRAFT : Phase.WALK_ALTAR;
             return;
         }
@@ -882,12 +891,13 @@ public final class BloodMagicAutoController {
                 ? SafetyPolicy.inCraftResumeLp(activeRecipe.consumptionRate, altar.capacity)
                 : SafetyPolicy.targetLpBeforeInsert(activeRecipe.liquidRequired, altar.capacity);
         if (altar.currentBlood >= targetLp) {
+            meal.stop(mc);
             waitingForHeal = false;
             phase = craftingInProgress ? Phase.WAIT_CRAFT : Phase.INSERT_INPUT;
             retryClicks = 0;
             return;
         }
-        if (!ensureCloseToAltar(mc, true)) return;
+        if (!meal.active() && !ensureCloseToAltar(mc, true)) return;
 
         Set<BlockPos3> allNearby = new HashSet<>(BloodMagicBridge.scanAllNearbyAltarPositions(mc.theWorld, altarPos, 8));
         boolean resolvesTarget = altarPos.equals(BloodMagicBridge.resolveFirstDaggerAltar(
@@ -907,6 +917,18 @@ public final class BloodMagicAutoController {
                 hasNearbyHostile(mc),
                 resolvesTarget);
 
+        // 进食时仍按同一套守卫检查祭坛、伤害和灵魂磨损。禁止吃到一半切回匕首。
+        if (meal.active() && (action == SafetyAction.ABORT_LOW_FOOD
+                || action == SafetyAction.ALLOW_CUT || action == SafetyAction.WAIT_FOR_HEAL)) {
+            var result = meal.tick(mc, activeRecipe.input);
+            if (result == AltarMeal.Result.BLOCKED) {
+                abortSafe(mc, RtsI18n.zhEn("自动进食受阻，请进食后继续", "Could not eat. Eat before resuming."));
+            } else if (result == AltarMeal.Result.ATE) {
+                meal.stop(mc);
+                cooldownTicks = 5;
+            }
+            return;
+        }
         switch (action) {
             case ALLOW_CUT: {
                 waitingForHeal = false;
@@ -959,6 +981,12 @@ public final class BloodMagicAutoController {
                 abortSafe(mc, RtsI18n.zhEn("检测到非献血掉血，已中止", "Unexpected damage detected; aborted"));
                 break;
             case ABORT_LOW_FOOD:
+                if (meal.start(mc, activeRecipe.input)) {
+                    waitingForHeal = true;
+                    phase = Phase.WAIT_HEAL;
+                    statusText = RtsI18n.zhEn("正在进食，等待自然回血", "Eating to restore natural regeneration");
+                    return;
+                }
                 abortSafe(mc, RtsI18n.zhEn("饱食度不足无法自然回血（需 >= 18），请进食后继续",
                         "Food too low to regenerate (< 18); eat before resuming"));
                 break;

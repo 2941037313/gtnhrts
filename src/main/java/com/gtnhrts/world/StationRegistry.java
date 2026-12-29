@@ -3352,6 +3352,12 @@ public final class StationRegistry {
                 if (uses == 0 && ToolSet1710.canCompleteSingleGtContainerCraft(stack)) uses = 1;
                 if (uses >= 0) key = key.withCraftUses((int) Math.min(Integer.MAX_VALUE, (long) uses * totalCount));
             }
+            if (key.registryId.contains("#fluid=") && ItemKeyAdapter.isBulkFluidCarrier(stack)) {
+                var held = ItemKeyAdapter.getContainedFluid(stack);
+                if (held != null && held.tag == null) {
+                    key = key.withBulkContents(ItemKeyAdapter.getContainerCapacity(stack), held.amount, totalCount);
+                }
+            }
             ItemKey.mergeStock(counts, key, totalCount);
         }
         // 便携 GT 储罐计入可用流体，不抵扣空通用单元。专用设备组件仍只按物品计数。

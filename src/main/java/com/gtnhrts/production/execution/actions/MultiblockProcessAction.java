@@ -2755,4 +2755,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 && window.container() == HeadlessContainerHelper.getOpenServerContainer(mc))
             HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
+
+    @Override public boolean needsEmptySlotForCover() {
+        return activeWalk != null && activeWalk.needsEmptySlotForCover();
+    }
 }

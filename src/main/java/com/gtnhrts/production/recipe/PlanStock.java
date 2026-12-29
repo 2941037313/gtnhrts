@@ -144,6 +144,7 @@ public final class PlanStock {
         int tic = key.registryId.indexOf("#tic=");
         if (tic > 0 && registryIds.contains(key.registryId.substring(0, tic))) return Integer.MAX_VALUE;
         if (!fluids.isEmpty() && !key.isFluid() && !key.isSmelteryFluid()) {
+            if (!key.bulkContents().isEmpty()) return Integer.MAX_VALUE;
             ItemKeyAdapter.ContainedFluidInfo container = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(key);
             if (container != null && fluids.contains(container.fluidName)) return Integer.MAX_VALUE;
         }

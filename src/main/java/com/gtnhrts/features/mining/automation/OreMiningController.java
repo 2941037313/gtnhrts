@@ -12,8 +12,8 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.interaction.window.AutomationHotbar;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
-import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.BlockFalling;
 import com.gtnhrts.client.RtsI18n;
@@ -780,9 +780,18 @@ public final class OreMiningController {
             statusText = RtsI18n.zhEn("已到达 ", "Reached ") + target;
             return;
         }
+        boolean checkProgress = approach.leg == MiningApproach.Leg.DESCEND || !engine.isBusy();
         if ((approachIssued && engine.getState() == NavigationEngine.State.FAILED)
-                || (!engine.isBusy() && approach.stalled(feet, engine.input().isForced(Input.CLICK_LEFT)
+                || (checkProgress && approach.stalled(feet, engine.input().isForced(Input.CLICK_LEFT)
                         ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0))) {
+            if (approach.leg == MiningApproach.Leg.DESCEND) {
+                engine.cancel();
+                approachIssued = false;
+                if (!approach.retryDescent(feet)) {
+                    stopSurvey(RtsI18n.zhEn("连续下掘未取得进展，已停止采矿。", "No descent progress. Mining stopped."));
+                }
+                return;
+            }
             if (approach.tryTunnel()) {
                 engine.cancel();
                 approachIssued = false;
@@ -793,7 +802,11 @@ public final class OreMiningController {
             return;
         }
         if (!approachIssued || !engine.isBusy()) {
-            engine.setGoalAndPath(onCurrentFloor(Goals.block(target)), approach.digging(), false);
+            Goal goal = onCurrentFloor(Goals.block(target));
+            if (area != null && approach.leg == MiningApproach.Leg.DESCEND) {
+                goal = area.withHeights(target.y, target.y).keepAboveFloor(goal);
+            }
+            engine.setGoalAndPath(goal, approach.digging(), false);
             approachIssued = true;
         }
         String verb;
@@ -1004,7 +1017,7 @@ public final class OreMiningController {
                 return world.getTopSolidOrLiquidBlock(x,z);
             }
             public boolean usableShaftFloor(int x, int y, int z) {
-                if (y < 1 || y > 254 || !isSafeSolidSupport(world,x,y-1,z)) return false;
+                if (y < 1 || y > 254 || !world.blockExists(x,y,z) || !isSafeSolidSupport(world,x,y-1,z)) return false;
                 for (int level = y - 1; level <= y + 1; level++) {
                     Block b = world.getBlock(x,level,z);
                     if (b.getMaterial().isLiquid() || InputOverrideHandler.isDangerousStandBlock(b)
@@ -1406,26 +1419,29 @@ public final class OreMiningController {
         return false;
     }
 
+    static int spareTool(boolean checkedHotbar, java.util.function.IntPredicate eligible) {
+        if (!checkedHotbar) for (int i = 0; i < 9; i++) if (eligible.test(i)) return -1;
+        for (int i = 9; i < 36; i++) if (eligible.test(i)) return i;
+        return -1;
+    }
+
     private static boolean ensureMiningToolInHotbar(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
-        if (mc == null || mc.thePlayer == null || block == null) return false;
-        if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return false;
-        for (int i = checkedHotbar ? 9 : 0; i < 36; i++) {
-            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
-                    && ToolSet1710.miningUse(st) != ToolSet1710.MiningUse.REJECT
-                    && ToolSet1710.canStackHarvestBlock(block, meta, st)) {
-                if (i < 9) return false;
-                int dstHotbar = 8;
-                for (int h = 8; h >= 0; h--) {
-                    if (mc.thePlayer.inventory.mainInventory[h] == null) {
-                        dstHotbar = h;
-                        break;
-                    }
-                }
-                return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
-            }
-        }
-        return false;
+        if (block == null || !AutomationHotbar.ready(mc)) return false;
+        var player = mc.thePlayer;
+        int main = spareTool(checkedHotbar, i -> {
+            ItemStack stack = player.inventory.mainInventory[i];
+            return stack != null && !(stack.getItem() instanceof net.minecraft.item.ItemSword)
+                    && (i < 9 || !AutomationHotbar.locked(mc, i))
+                    && !ToolSet1710.isBrokenOrNearBreaking(stack)
+                    && ToolSet1710.miningUse(stack) != ToolSet1710.MiningUse.REJECT
+                    && ToolSet1710.canStackHarvestBlock(block, meta, stack);
+        });
+        if (main < 0) return false;
+        int hotbar = AutomationHotbar.destination(mc);
+        if (!AutomationHotbar.swap(mc, main, hotbar)) return false;
+        player.inventory.currentItem = hotbar;
+        mc.playerController.updateController();
+        return true;
     }
 
     private static boolean hasAdjacentLava(World world, BlockPos3 pos) {

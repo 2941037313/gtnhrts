@@ -223,6 +223,19 @@ public final class StorageDepositAction implements IExecutionStep {
         protectedLoan = protectedLoan == null ? held : protectedLoan.or(held);
     }
 
+    private boolean coverSpace;
+
+    public static boolean coverJunk(int slot, boolean needed, boolean utility, boolean container,
+                                    boolean tool, boolean fuel) {
+        return slot >= 9 && slot < 36 && !needed && !utility && !container && !tool && !fuel;
+    }
+
+    public StorageDepositAction forCoverSpace() {
+        coverSpace = true;
+        deduplicateKeptTools = false;
+        return this;
+    }
+
     private final int targetFreeSlots;
     private boolean waterFill;
     private boolean recovery;
@@ -733,6 +746,12 @@ public final class StorageDepositAction implements IExecutionStep {
                 boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                 boolean utilityItem = UnifiedStorageBridge.isKeepUtilityItem(st);
                 boolean matchesKeep = shouldKeep(st);
+                if (coverSpace && !coverJunk(ps.getSlotIndex(), matchesKeep, utilityItem,
+                        isFluidCont || ItemKeyAdapter.isEmptyFluidContainer(st),
+                        st.isItemStackDamageable(), MachineProcessAction.isSafeFurnaceFuelStack(st))) {
+                    skipProtected++;
+                    continue;
+                }
                 if (recovery && matchesKeep) { skipProtected++; continue; }
                 ItemKey itemKey = (deduplicateKeptTools && !utilityItem && matchesKeep)
                         ? ItemKeyAdapter.fromStack(st) : null;
@@ -812,7 +831,7 @@ public final class StorageDepositAction implements IExecutionStep {
             lastSkipSummary = "保留=" + skipProtected + " 实用=" + skipUtility
                     + " 槽过滤=" + skipFiltered + " 无空间=" + skipNoSpace + " 已拒=" + skipRejected;
             // 即便空闲槽位已达 targetFreeSlots，只要箱子仍可收纳多余的重复/残损工具，就顺手在同一趟开箱内一并清理干净
-            if (freePlayer >= targetFreeSlots && !hasDepositableDuplicateOrWornTool) {
+            if (freePlayer >= targetFreeSlots && (coverSpace || !hasDepositableDuplicateOrWornTool)) {
                 exitReason = "已达目标空槽(" + freePlayer + "/" + targetFreeSlots + ")";
                 return StepState.COMPLETE;
             }

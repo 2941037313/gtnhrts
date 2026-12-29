@@ -227,6 +227,14 @@ public final class ProductionJob {
         }
     }
     private SuspendedStep stepToResume;
+    private record CoverVisit(IExecutionStep action, int stage, boolean load, boolean collect, BlockPos3 target) {}
+    private CoverVisit coverVisit;
+    private boolean noSuspendedAction() {
+        return stepToResume == null && startingFurnace == null && coverVisit == null;
+    }
+
+    private MachineProcessAction startingFurnace;
+    private StorageFetchAction startingFuelFetch;
     private boolean reviewBeforeRetry;
     private int stickyFetchStageIdx = -1;
     private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
@@ -546,7 +554,7 @@ public final class ProductionJob {
         if (isPausedOrSuspended()) return cursorReturn == null && activeStep == null;
         return activeStep == null
                 && cursorReturn == null
-                && stepToResume == null
+                && noSuspendedAction()
                 && offloadForFetchStage < 0
                 && !pauseNewDispatches
                 && (!runningStages.isEmpty() || !activeSmelteryMelts.isEmpty());
@@ -555,7 +563,7 @@ public final class ProductionJob {
     // 已投料的机器和冶炼炉必须继续原来的收料流程，不能再次派料。
     boolean lineTransfersSettled() {
         return !reviewBeforeRetry && cursorReturn == null && !pendingTransfer(activeStep)
-                && stepToResume == null && interruptedLoad == null && activeSmelteryMelts.isEmpty()
+                && noSuspendedAction() && interruptedLoad == null && activeSmelteryMelts.isEmpty()
                 && runningStages.values().stream().noneMatch(run -> run.interruptedTransfer != null
                         || run.outputDrainReceipt != null || run.drainSupply.pending());
     }
@@ -567,13 +575,13 @@ public final class ProductionJob {
 
     boolean canYieldBeforeDispatch() {
         return state == State.RUNNING && runningStages.isEmpty() && activeSmelteryMelts.isEmpty()
-                && activeStep == null && cursorReturn == null && stepToResume == null && offloadForFetchStage < 0 && !pauseNewDispatches;
+                && activeStep == null && cursorReturn == null && noSuspendedAction() && offloadForFetchStage < 0 && !pauseNewDispatches;
     }
 
     /** 切换的是角色的下一次操作，已经投料的机器、收货计数和借件始终归原单。 */
     boolean freeForQueue() {
         return state == State.RUNNING && !userPaused && !pauseAfterMold && !pauseNewDispatches
-                && activeStep == null && cursorReturn == null && stepToResume == null && offloadForFetchStage < 0
+                && activeStep == null && cursorReturn == null && noSuspendedAction() && offloadForFetchStage < 0
                 && openCraftingStationPos == null && activeSmelteryMelts.isEmpty()
                 && !needsToolReplan && !drainingForResize && !meteringCell();
     }
@@ -626,7 +634,7 @@ public final class ProductionJob {
 
     boolean readyForNewTotal() {
         if (state != State.RUNNING || isPausedOrSuspended() || cursorReturn != null
-                || !activeSmelteryMelts.isEmpty() || stepToResume != null || offloadForFetchStage >= 0) return false;
+                || !activeSmelteryMelts.isEmpty() || !noSuspendedAction() || offloadForFetchStage >= 0) return false;
         if (activeStep != null && !(activeStep instanceof MachineProcessAction machine && machine.canFinishLoading())
                 && !(activeStep instanceof MultiblockProcessAction multi && multi.canFinishLoading())) return false;
         return runningStages.isEmpty() || runningStages.values().stream().allMatch(run -> run.boundLine == null
@@ -1171,6 +1179,24 @@ public final class ProductionJob {
                 // 递减恢复后防重挂起宽限期计数器
                 postResumeGraceTicks--;
             }
+            if (coverVisit != null) {
+                if (!HeadlessContainerHelper.readyForResupply(mc)) return;
+                if (ProductionInventory.freeSlots(mc) == 0 && depositForCover(mc)) return;
+                var visit = coverVisit;
+                coverVisit = null;
+                startStep(visit.action(), visit.stage(), visit.load(), visit.collect(), visit.target());
+                return;
+            }
+            if (startingFurnace != null) {
+                if (!HeadlessContainerHelper.readyForResupply(mc)) return;
+                var machine = startingFurnace;
+                startingFurnace = null;
+                startingFuelFetch = null;
+                int index = machine.getRun().stage.stageIndex;
+                startStep(machine.afterFuelFetch(reservations.playerReservationsExcluding(index)), index,
+                        machine.getMode() == MachineProcessAction.Mode.LOAD_ONLY, false, machine.getStation().pos);
+                return;
+            }
             // Outstanding item transfers are checked on the original machine BEFORE
             // fetching, returning cells, reallocating anything or giving a peer the work.
             for (ActiveMachineRun pending : runningStages.values()) {
@@ -1370,6 +1396,13 @@ public final class ProductionJob {
         }
 
         IExecutionStep.Status st = activeStep.tick(mc);
+        if (st == IExecutionStep.Status.RUNNING && activeStep.needsEmptySlotForCover()
+                && coverVisit == null && ProductionInventory.freeSlots(mc) == 0 && !pendingTransfer(activeStep)
+                && mc.thePlayer.inventory.getItemStack() == null && !HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            coverVisit = new CoverVisit(activeStep, activeStepStageIdx, activeStepIsLoad, activeStepIsCollect, highlightedTarget);
+            if (!depositForCover(mc)) coverVisit = null; // 下刻由原动作给出腾格提示。
+            return;
+        }
         if (st != IExecutionStep.Status.RUNNING && activeStep instanceof StorageDepositAction deposit
                 && deposit.confirmedOutputStored() > 0) {
             reportStoredOutput(deposit.getChestPos(), deposit.confirmedOutputStored());
@@ -1495,13 +1528,19 @@ public final class ProductionJob {
             continueOffloadForFetch(mc);
             return;
         }
-        if (st == IExecutionStep.Status.FAILED && tryReassignUnreachable(mc)) return;
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof MachineProcessAction furnace
+                && furnace.needsStartingFuelTicks() > 0 && !activeStepIsCollect && startingFurnace == null
+                && mc.thePlayer.inventory.getItemStack() == null && tryFetchStartingFuel(mc, furnace)) return;
         ActiveMachineRun occupied = activeStep instanceof MachineProcessAction machine && machine.occupiedBeforeLoad()
                 ? machine.getRun() : activeStep instanceof MultiblockProcessAction multi && multi.occupiedBeforeLoad()
                     ? multi.getRun() : null;
         if (st == IExecutionStep.Status.FAILED && occupied != null) {
             runningStages.remove(activeStepStageIdx, occupied);
-            dispatch.defer(occupied.assignedStation.pos, jobTick, activeStep.getFailureReason());
+            dispatch.deferOccupied(occupied.assignedStation, jobTick, activeStep.getFailureReason());
+            stickyFetchStageIdx = activeStepStageIdx;
+            cachedStandingCreditsTick = -1;
+            checkedSupply = null;
+            highlightedTarget = null;
             activeStep.cancel(mc);
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             activeStep = null;
@@ -1509,6 +1548,7 @@ public final class ProductionJob {
             activeStepIsLoad = activeStepIsCollect = false;
             return;
         }
+        if (st == IExecutionStep.Status.FAILED && tryReassignUnreachable(mc)) return;
         if (st == IExecutionStep.Status.DONE) {
             waitingForPeerTicks = 0;
             if (!(activeStep instanceof MachineProcessAction machine)
@@ -1539,14 +1579,26 @@ public final class ProductionJob {
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof TinkersCraftAction tinkers
-                && tinkers.needsStorageSpace() && stepToResume == null) {
+                && tinkers.needsStorageSpace() && noSuspendedAction()) {
             offloadAndResume(mc, tinkers.resumeAfterDeposit(), tinkers.getStation());
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof CraftStationAction blocked
-                && blocked.needsStorageSpace() && stepToResume == null) {
+                && blocked.needsStorageSpace() && noSuspendedAction()) {
             openCraftingStationPos = null;
             offloadAndResume(mc, blocked.resumeAfterDeposit(), blocked.getStation());
+            return;
+        }
+        if (coverVisit != null && activeStep instanceof StorageDepositAction deposit && st != IExecutionStep.Status.RUNNING) {
+            if (ProductionInventory.freeSlots(mc) == 0) fullDepositChests.add(deposit.getChestPos());
+            if (st == IExecutionStep.Status.FAILED) {
+                deposit.cancel(mc);
+                orderReturns.finish(mc, deposit, plan.target);
+                activeStep = null;
+                highlightedTarget = null;
+            } else {
+                onActiveStepDone(mc);
+            }
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof StorageDepositAction && offloadForFetchStage >= 0) {
@@ -1697,6 +1749,29 @@ public final class ProductionJob {
         return true;
     }
 
+    private boolean tryFetchStartingFuel(Minecraft mc, MachineProcessAction furnace) {
+        var snapshot = StationRegistry.get().getFetchSnapshot(exhaustedStoragesForKey);
+        var protectedFuel = reservations.reservedSolidItems();
+        queueDemand.forEach((key, count) -> protectedFuel.merge(key, count, StageSupplies::add));
+        var reserve = FluidContainerReservationPolicy.computeLocalSolidReservationsAfterElsewhereStock(
+                protectedFuel, reservations.playerStock(mc));
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var trip = StartingFuel.choose(snapshot, reserve, feet, furnace.needsStartingFuelTicks(), key -> {
+            var stack = ItemKeyAdapter.toStack(key);
+            return MachineProcessAction.isSafeFurnaceFuelStack(stack)
+                    ? net.minecraft.tileentity.TileEntityFurnace.getItemBurnTime(stack) : 0;
+        });
+        if (trip == null) return false;
+        var local = FluidContainerReservationPolicy.computeLocalChestSolidReservations(snapshot, trip.chest(), reserve);
+        startingFuelFetch = new StorageFetchAction(trip.chest(), Map.of(trip.key(), trip.count()), furnace.getStation().pos)
+                .forStage(activeStepStageIdx).withReservedSolidItems(local);
+        startingFurnace = furnace;
+        furnace.cancel(mc);
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        startStep(startingFuelFetch, -1, false, false, trip.chest());
+        return true;
+    }
+
     private boolean tryReassignUnreachable(Minecraft mc) {
         if (activeStepIsCollect) return false;
         ActiveMachineRun run;
@@ -1733,9 +1808,9 @@ public final class ProductionJob {
         boolean wasCollect = activeStepIsCollect;
         if (finished instanceof StorageFetchAction fetched) {
             var owner = runningStages.get(fetched.getRequestingStage());
-            if ((fetched == recoveryFetch || owner != null && owner.needsResupply())
+            if ((fetched == recoveryFetch || fetched == startingFuelFetch || owner != null && owner.needsResupply())
                     && (fetched.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null))
-                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("补给取物回执尚未确认");
         }
         orderReturns.finish(mc, finished, plan.target);
         updateRecyclableCells(mc, idx);
@@ -1831,7 +1906,7 @@ public final class ProductionJob {
                 currentSweepStops = 0;
                 return;
             }
-            StorageFetchAction chainedSweep = stepToResume != null || fetchDone.stoppedByInventorySpace()
+            StorageFetchAction chainedSweep = fetchDone == startingFuelFetch || stepToResume != null || fetchDone.stoppedByInventorySpace()
                     || usesUnifiedPlanner()
                     ? null : tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
@@ -3271,6 +3346,15 @@ public final class ProductionJob {
         return space >= stage.expectedOutputCount;
     }
 
+    private boolean depositForCover(Minecraft mc) {
+        int index = coverVisit.action() instanceof StorageFetchAction fetch ? fetch.getRequestingStage() : coverVisit.stage();
+        var stage = index >= 0 && index < plan.stages.size() ? plan.stages.get(index) : null;
+        var deposit = selectStorageDeposit(mc, stage, reservations.protectedIngredients(), 1, false);
+        if (deposit == null) return false;
+        startStep(deposit.forCoverSpace().withNextTargetHint(coverVisit.target()), -1, false, false, deposit.getChestPos());
+        return true;
+    }
+
     private void offloadAndResume(Minecraft mc, IExecutionStep next, WorldStation station) {
         stepToResume = new SuspendedStep(next, activeStepStageIdx, station);
         offloadForFetchStage = activeStepStageIdx;
@@ -4472,6 +4556,7 @@ public final class ProductionJob {
                 }
                 continue;
             }
+            if (freeStation != null && s.recipe.isMachineRecipe()) s = rebindStageStation(s, freeStation);
             int parallel = 1;
             String blockReason = "";
             if (freeStation != null && s.recipe.isMachineRecipe() && powerBudget != null) {
@@ -4822,6 +4907,12 @@ public final class ProductionJob {
     public void cancel(Minecraft mc) {
         closeRecording(mc, "CANCELED");
         cursorReturn = null;
+        if (coverVisit != null) {
+            coverVisit.action().cancel(mc);
+            coverVisit = null;
+        }
+        startingFurnace = null;
+        startingFuelFetch = null;
         if (activeStep != null) {
             activeStep.cancel(mc);
             activeStep = null;
@@ -4922,8 +5013,8 @@ public final class ProductionJob {
                                                       boolean filling) {
         int freeSlots = filling ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
                 : ProductionInventory.freeSlots(mc);
-        if (offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
-        Map<Integer, ItemKey> surplusBuckets = surplusBucketSlots(mc, stage, keepInputs);
+        if (coverVisit == null && offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
+        Map<Integer, ItemKey> surplusBuckets = coverVisit == null ? surplusBucketSlots(mc, stage, keepInputs) : Map.of();
         if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
 
         List<WorldStation> storages = StationRegistry.get().getStationsOfType(StationType.STORAGE);
@@ -4945,7 +5036,7 @@ public final class ProductionJob {
             immediateKeep.add(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired"));
         }
         // 给后续步骤预留空间时优先卸掉余料。只有背包确实装满才允许卸成品。
-        boolean storingFinishedOutput = !filling && freeSlots == 0;
+        boolean storingFinishedOutput = coverVisit == null && !filling && freeSlots == 0;
         if (!storingFinishedOutput && plan.target != null
                 && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, plan.target)) {
             immediateKeep.add(plan.target);
@@ -4962,6 +5053,10 @@ public final class ProductionJob {
             allUpcomingKeep.addAll(ps.requiredTools);
         }
 
+        if (coverVisit != null) {
+            if (plan.target != null) allUpcomingKeep.add(plan.target);
+            immediateKeep.addAll(allUpcomingKeep);
+        }
         StorageDepositAction barrel = null;
         double barrelDistance = Double.MAX_VALUE;
         var access = com.gtnhrts.world.StorageAccessConfig.get();
@@ -4981,7 +5076,7 @@ public final class ProductionJob {
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
                 if (UnifiedStorageBridge.isJabbaBarrel(te)) {
                     int rank = access.compareDepositPriority(s.pos, barrel == null ? null : barrel.getChestPos());
-                    if (!filling && freeSlots < minFreeSlots && access.isStorageReadable(s.pos, null)
+                    if (coverVisit == null && !filling && freeSlots < minFreeSlots && access.isStorageReadable(s.pos, null)
                             && (rank < 0 || rank == 0 && s.pos.distSq(feet) < barrelDistance)
                             && !StationRegistry.get().isAutomationBufferStorage(mc.theWorld, s.pos)) {
                         StorageDepositAction candidate = StorageDepositAction.forBarrel(
@@ -5012,7 +5107,7 @@ public final class ProductionJob {
             int estFree = knownFree > 0 ? knownFree : Math.max(1, 27 - (snap.containsKey(s.pos) ? snap.get(s.pos).size() : 0));
             depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, estFree, affinity));
         }
-        int neededToFree = Math.max(surplusBuckets.size(), Math.max(4, minFreeSlots - freeSlots + 2));
+        int neededToFree = coverVisit != null ? 1 : Math.max(surplusBuckets.size(), Math.max(4, minFreeSlots - freeSlots + 2));
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
         if (bestChest != null && !surplusBuckets.isEmpty()) {
             return new StorageDepositAction(bestChest, Collections.emptySet(), 36)
@@ -5049,6 +5144,9 @@ public final class ProductionJob {
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st);
             boolean isFluidCont = emptyPartialCell || ItemKeyAdapter.getContainedFluid(st) != null;
+            if (coverVisit != null && !StorageDepositAction.coverJunk(slot, false, false,
+                    isFluidCont || ItemKeyAdapter.isEmptyFluidContainer(st),
+                    st.isItemStackDamageable(), MachineProcessAction.isSafeFurnaceFuelStack(st))) continue;
             boolean needed = false;
             for (ItemKey k : allUpcomingKeep) {
                 if (ItemKeyAdapter.stackMatches(st, k)) {
@@ -5093,6 +5191,7 @@ public final class ProductionJob {
                 if (immediatePreview.size() < 6) immediatePreview.add(st.getDisplayName() + "×" + st.stackSize + "[槽" + slot + "]");
             }
         }
+        if (coverVisit != null) return junkSlots == 0 ? null : new StorageDepositAction(bestChest, allUpcomingKeep, 1);
         if (immediateEvictableSlots <= 0) {
             if (stage != null && stage.recipe.isCraftingRecipe() && keepInputs == stage.consumedInputs) {
                 Set<ItemKey> protectedItems = new HashSet<>(stage.requiredTools);

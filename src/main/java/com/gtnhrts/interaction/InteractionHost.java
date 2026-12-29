@@ -52,6 +52,8 @@ public interface InteractionHost {
      */
     default int chooseHotbarSwapSlot(int preferred, boolean[] occupied) { return -1; }
 
+    default boolean reservedInventorySlot(int slot) { return false; }
+
     /** Record a displaced stack for restoration by the owner of the current action. */
     default void onHotbarSwap(int main, int hotbar, ItemStack displaced) {}
 
