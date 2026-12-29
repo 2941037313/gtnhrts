@@ -21,6 +21,14 @@ public final class CursorReturn {
     private final ItemStack originBefore;
     private final BooleanSupplier permitted;
     private final Runnable reconcile;
+    private BooleanSupplier balanced;
+    private int rereads;
+
+    /** Wait for inventory and container updates without replaying a placement. */
+    public CursorReturn verifyBalance(BooleanSupplier check) {
+        balanced = check;
+        return this;
+    }
     private ItemStack held;
     private int toBag;
     private Slot destination;
@@ -64,7 +72,7 @@ public final class CursorReturn {
     }
 
     /** Check the entire remainder before moving even one item. A split must never
-     * move the chest's surplus into the bag or another storage slot. */
+     * move the chest's surplus into the bag or outside the authorized return slot. */
     private Slot destination() {
         var space = GuiClickDriver.cursorSpace(window, held, 1);
         int keep = Math.min(space.capacity(), toBag);
@@ -82,12 +90,21 @@ public final class CursorReturn {
         if (!sameWindow(mc) || !permitted.getAsBoolean()) throw changed();
         if (ClickReceipts.live().unsettled()) return false;
         if (pending != null) {
-            if (!pending.settled() || !current(destination) || !ClickPrediction.same(placed, destination.getStack()))
+            if (!pending.settled() || !current(destination)) throw changed();
+            var live = destination.getStack();
+            if (!ClickPrediction.same(placed, live)) {
+                if (balanced != null && (live == null || ClickPrediction.sameKind(placed, live))
+                        && ++rereads <= 3) return false;
                 throw changed();
+            }
             pending = null;
         }
         if (!ClickPrediction.same(held, mc.thePlayer.inventory.getItemStack())) throw changed();
         if (held == null) {
+            if (balanced != null && !balanced.getAsBoolean()) {
+                if (++rereads <= 3) return false;
+                throw changed();
+            }
             reconcile.run();
             FailureLog.event("光标已归位并核对原工序");
             return true;

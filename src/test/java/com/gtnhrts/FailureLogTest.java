@@ -13,6 +13,27 @@ class FailureLogTest {
     @TempDir Path root;
     private final ZonedDateTime start = ZonedDateTime.parse("2026-12-21T21:39:46+08:00");
 
+    @Test void footerOpensTheRecorderDirectoryOffThreadEvenWithoutReporting() throws Exception {
+        var events = new java.util.ArrayList<String>();
+        Runnable open = () -> events.add("folder");
+        var buttons = LogFolder.clicks(() -> events.add("toggle"), open);
+        buttons.accept(0);
+        buttons.accept(1);
+        buttons.accept(2);
+        LogFolder.clicks(null, open).accept(0);
+        LogFolder.clicks(null, open).accept(1);
+        assertEquals(java.util.List.of("toggle", "folder", "folder"), events);
+        var caller = Thread.currentThread();
+        var game = root.resolve("中文 实例");
+        var expected = game.resolve("logs/gtnhrts");
+        assertEquals(expected, LogFolder.open(game, folder -> {
+            assertNotSame(caller, Thread.currentThread());
+            assertTrue(Files.isDirectory(folder));
+        }).get());
+        assertThrows(java.util.concurrent.ExecutionException.class, () ->
+                LogFolder.open(game, folder -> { throw new java.io.IOException(); }).get());
+    }
+
     @Test void fullMessageIsReadableEvenWhenHudIsShortened() throws Exception {
         Path folder = root.resolve("logs/gtnhrts");
         var sink = new FailureLog.Sink(folder, 65536);

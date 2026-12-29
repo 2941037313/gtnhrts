@@ -724,11 +724,14 @@ public final class FluidGuiHelper {
                             }
                         }
                         int initialStanding = run.getInitialStandingInputFluidMb(fluidName);
-                        boolean initialAllowsReclaim = split
-                                ? initialStanding == 0
-                                : FluidDelivery.canReclaimOverfillWithInitialResidual(
-                                        run.stage.recipe.piped(fluidName), delivery.solidLimited(),
-                                        initialStanding, stageTotalFluidNeed);
+                        boolean initialAllowsReclaim = FluidDelivery.canReclaimOverfillWithInitialResidual(
+                                run.stage.recipe.piped(fluidName), initialStanding, stageTotalFluidNeed)
+                                && (initialStanding == 0 || !split
+                                && (delivery.solidLimited() || privateInput && run.boundLine == null
+                                    && run.parallel == null && run.getPouredInputFluidMb(fluidName) == 0
+                                    && needMb == stageTotalFluidNeed - initialStanding
+                                    && tank.getFluidTank().getFluidAmount() == initialStanding
+                                    && fs.isFluidEqual(tank.getValue())));
                         boolean keepPrivate = privateInput && run.canKeepInput(fluidName);
                         boolean recoverable = !keepPrivate && initialAllowsReclaim
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank, canStop);
@@ -749,18 +752,19 @@ public final class FluidGuiHelper {
                                     smallestTail = fs.amount;
                                 }
                             }
-                            // 大单元可能额外开工。限于有准确液位、可核实模具和回收容器的独立固化器。
-                            // 在实际投液前再次确认工作开关或取模条件。
-                            if (privateInput && !delivery.withinBatch(needMb, transfer) && tank.canDrainSlot()
-                                    && tank.getFluidTank().getFluidAmount() == initialStanding
-                                    && (initialStanding == 0 || fs.isFluidEqual(tank.getValue()))
-                                    && fs.amount == transfer
-                                    && transfer < smallestCell && st.stackSize == 1
-                                    && ItemKeyAdapter.isGtLargeFluidCell(st)
-                                    && run.canWatchMold(fluidName, needMb, transfer)
-                                    && fitsOriginalCell(st, fs, transfer - needMb)) {
-                                metered = new SelectedFluidSlot(s, 1, true);
-                                smallestCell = transfer;
+                            // 可再开一批时必须能控量并能回抽。不能把大罐当成允许耗尽的普通末只单元。
+                            if (privateInput && run.parallel == null && run.boundLine == null
+                                    && !delivery.withinBatch(needMb, transfer) && initialAllowsReclaim
+                                    && transfer < smallestCell && tank.canDrainSlot()
+                                    && FluidDelivery.controlledInput(run.stage, ItemKeyAdapter.fromFluid(fs))
+                                    && (recoverable || canRecover(slots, st, fs, transfer, transfer - needMb,
+                                            reservedSolidItems, tank, canStop))) {
+                                boolean mold = run.canWatchMold(fluidName, needMb, transfer)
+                                        && tank.getFluidTank().getFluidAmount() == initialStanding;
+                                if (mold || canStop) {
+                                    metered = new SelectedFluidSlot(s, 1, mold, false, !mold, true);
+                                    smallestCell = transfer;
+                                }
                             }
                             continue;
                         }

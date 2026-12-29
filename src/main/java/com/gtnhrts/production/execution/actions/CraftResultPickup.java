@@ -30,6 +30,7 @@ final class CraftResultPickup {
     final int limit;
     private int outstanding;
     private boolean shiftRecorded;
+    private int cursorReads;
     private List<Slot> outputSlots;
 
     void reserveToolSlots(java.util.Collection<Slot> origins) {
@@ -169,6 +170,16 @@ final class CraftResultPickup {
                 ? (int) total : 0;
     }
 
+    boolean returnedBalance(int expected) {
+        long total = 0;
+        for (int i = 0; i < before.length; i++) {
+            int gain = count(players.get(i)) - before[i];
+            if (gain < 0 || blocked[i] && gain > 0) return false;
+            total += gain;
+        }
+        return total == expected;
+    }
+
     void returnedResult(int expected) {
         recordShift();
         long total = 0;
@@ -192,12 +203,23 @@ final class CraftResultPickup {
         // this request, so wait for the final one without replaying any packet.
         if (ae && same(cursor, output) && cursor.stackSize > 0 && cursor.stackSize < outstanding
                 && cursor.stackSize % output.stackSize == 0) return null;
-        if (!same(cursor, output) || cursor.stackSize != outstanding)
-            throw new ClickReceipts.Hold("合成取物后光标物品或数量变化，请核对持物");
+        if (!same(cursor, output) || ae && cursor.stackSize % output.stackSize != 0)
+            throw new ClickReceipts.Hold("合成取物后光标物品变化，请核对持物");
+        if (destinations(players, cursor).isEmpty())
+            throw new ClickReceipts.Hold("合成取物后背包空间变化，请核对持物");
+        if (cursor.stackSize != outstanding || !accountedFor()) {
+            int expected = outstanding;
+            for (int value : credited) expected += value;
+            if (cursor.stackSize <= 0 || cursor.stackSize > expected || !returnedBalance(expected - cursor.stackSize)) {
+                if (++cursorReads <= 3) return null;
+                throw new ClickReceipts.Hold("合成取物后光标与背包数量不符，请核对持物");
+            }
+            recordShift();
+            outstanding = cursor.stackSize;
+        }
+        cursorReads = 0;
         List<Slot> targets = destinations(outputSlots == null ? players : outputSlots, cursor);
         if (targets.isEmpty() && outputSlots != null) targets = destinations(players, cursor);
-        if (targets.isEmpty()) throw new ClickReceipts.Hold("合成取物后背包空间变化，请核对持物");
-        if (!accountedFor()) return null;
         Slot slot = targets.get(0);
         int moved = Math.min(outstanding, space(slot, slot.getStack(), cursor));
         credited[players.indexOf(slot)] += moved;

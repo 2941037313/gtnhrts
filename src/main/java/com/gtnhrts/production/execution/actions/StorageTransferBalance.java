@@ -32,6 +32,7 @@ final class StorageTransferBalance {
     private Split split;
     private long heldAfter;
     private boolean returnedRemainder;
+    private int depositReads;
     private boolean pausedSplit;
 
     StorageTransferBalance(Container window, Object host, ItemStack sample, int requested,
@@ -49,6 +50,8 @@ final class StorageTransferBalance {
     }
 
     /** 来源槽可能已清空或被其他物品占用，账单只使用点击前的样本。 */
+    ItemStack sample() { return item.copy(); }
+
     ItemKey itemKey() {
         return ItemKeyAdapter.fromStack(item);
     }
@@ -110,12 +113,34 @@ final class StorageTransferBalance {
         int keep = deposit ? held.stackSize : requested - received;
         Slot origin = !deposit && allowReturn ? split.source : null;
         clicks.clear();
-        return new CursorReturn(mc, open, keep, origin, permitted, () -> {
+        return new CursorReturn(mc, open, keep, origin, permitted,
+                () -> settle.accept(cursorCredit(open, liveHost, null))).verifyBalance(() -> {
             int moved = cursorCredit(open, liveHost, null);
-            if (moved < received || deposit && moved != received)
-                throw new ClickReceipts.Hold("归位后来源和目标数量不符，请核对物品");
-            settle.accept(moved);
+            return moved >= received && (!deposit || moved == received);
         });
+    }
+
+    // A pipe can refill the chest between clicks. Only acknowledged placements, excluding
+    // the cursor, authorize credit. Return the entire unplaced remainder to the source.
+    int withdrawalPrefix(Container open, Object liveHost, ItemStack held) {
+        if (split == null || depositing || pausedSplit || !consistent || !acknowledgements
+                || !matches(open, liveHost, false) || lastClick != null && !settled()
+                || !matchesStack(held, heldAfter) || open.getSlot(split.source.slotNumber) != split.source
+                || open.getSlot(split.target.slotNumber) != split.target) return -1;
+        long placed = witnessed - heldAfter;
+        if (placed < 0 || placed > requested || count(toSlots) - destination < placed) return -1;
+        return (int) placed;
+    }
+
+    Slot returnSlot(ItemStack held) {
+        if (GuiClickDriver.room(split.source, held) >= held.stackSize) return split.source;
+        // Only ordinary chest slots are interchangeable. Never redirect a machine port.
+        if (window instanceof net.minecraft.inventory.ContainerChest)
+            for (Slot slot : fromSlots) {
+                if (slot.getClass() == Slot.class && slot.inventory == split.source.inventory
+                        && GuiClickDriver.room(slot, held) >= held.stackSize) return slot;
+            }
+        return null;
     }
 
     void pauseSplit() {
@@ -204,7 +229,13 @@ final class StorageTransferBalance {
             // A hopper may already have removed the deposit or replenished the source.
             // A magnet may add more to the bag, but it cannot increase this receipt.
             long credit = count(to) - destination;
-            return (depositing ? debit == witnessed : credit >= witnessed) ? (int) witnessed : -1;
+            if (!depositing) return credit >= witnessed ? (int) witnessed : -1;
+            if (debit == witnessed) return (int) witnessed;
+            // The bag may pick up more of the same item while the server applies the
+            // deposit. Require the full acknowledged gain at the destination as well.
+            if (debit >= 0 && debit < witnessed && credit == witnessed && ++depositReads >= 3)
+                return (int) witnessed;
+            return -1;
         }
         if (debit < 0 || debit > requested) return -1;
         if (destination >= 0 && (to == null || debit != count(to) - destination)) return -1;

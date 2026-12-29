@@ -456,7 +456,7 @@ final class MachineTransfer {
         }
 
         /** 记住投料后的液量和其他标签。背包里可能同时有多只同型号、同流体的缸。 */
-        private ItemStack carrierAfterPour(int amount) {
+        ItemStack carrierAfterPour(int amount) {
             if (source.stackSize != 1 || sourceMb <= amount || !(source.getItem() instanceof IFluidContainerItem carrier)
                     || !ItemKeyAdapter.isBulkFluidCarrier(source)) return null;
             ItemStack copy = source.copy();

@@ -1154,13 +1154,14 @@ public final class StorageDepositAction implements IExecutionStep {
         int decrease = move.playerBefore() - countMatching(slots.playerSlots, move.sample());
         ItemStack dest = move.destination().getStack();
         int increase = (sameStack(dest, move.sample()) ? dest.stackSize : 0) - move.destinationBefore();
-        if (TabbedDepositPolicy.confirmed(decrease, increase, move.requested())
-                || depositBalance != null && decrease > 0 && decrease == depositBalance.moved(move.window(),
-                depositHost, slots.playerSlots, java.util.List.of(move.destination()), false)) {
+        int confirmed = depositBalance == null ? -1 : depositBalance.moved(move.window(),
+                depositHost, slots.playerSlots, java.util.List.of(move.destination()), false);
+        if (confirmed > 0 || TabbedDepositPolicy.confirmed(decrease, increase, move.requested())) {
+            int stored = confirmed > 0 ? confirmed : decrease;
             depositedCount++;
-            if (isOrderOutput(move.sample())) confirmedOutputStored += decrease;
-            recordDeposit(ItemKeyAdapter.fromStack(move.sample()), decrease);
-            addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + decrease + ")", 10);
+            if (isOrderOutput(move.sample())) confirmedOutputStored += stored;
+            recordDeposit(ItemKeyAdapter.fromStack(move.sample()), stored);
+            addBounded(depositedItems, formatStack(move.sample()) + "(直搬-" + stored + ")", 10);
         } else {
             if (moveWait < 12) return ContainerInteractionScript.StepState.CONTINUE;
             if (decrease != 0 || increase > 0) {

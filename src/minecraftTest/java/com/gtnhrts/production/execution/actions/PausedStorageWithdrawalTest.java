@@ -155,6 +155,24 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
     }
 
+    @Test void readOnlyStockReportsTheActualChestAndDoesNotSendClicks() {
+        fetch = new StorageFetchAction(pos, Map.of(key, 48));
+        open(89);
+        for (int i = 19; i <= 22; i++) {
+            var slot = spy(window.getSlot(i));
+            doReturn(false).when(slot).canTakeStack(player);
+            window.inventorySlots.set(i, slot);
+        }
+        ChestWindowSync.applied(window, 89, 90);
+        complete();
+        assertEquals(0, sent);
+        assertEquals(0, fetch.getTotalFetchedCount());
+        var reason = fetch.skipReason();
+        assertTrue(reason.contains("只读") || reason.contains("Read-only"), reason);
+        assertTrue(reason.contains(pos.toString()));
+        assertTrue(fetch.diagnosticDetail().contains(reason));
+    }
+
     @Test void fastOrdinarySplitWaitsForBothRepliesAndCreditsOnlyTheHalfStack() {
         fetch = new StorageFetchAction(pos, Map.of(key, 24));
         open(89);
@@ -200,8 +218,11 @@ class PausedStorageWithdrawalTest {
     }
 
     private void returnHeldItems() {
-        assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
-        finishReturn(fetch.recoverCursor(mc));
+        for (int tick = 0; tick < 30 && fetch.hasPendingTransfer(); tick++) {
+            acknowledge();
+            assertEquals(RUNNING, fetch.tick(mc));
+        }
+        assertNull(bag.getItemStack());
     }
 
     private void finishReturn(CursorReturn recovery) {
@@ -239,6 +260,33 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
     }
 
+    @Test void persistentDestinationDriftStopsAfterThreeRetriesWithAnEmptyCursor() {
+        pickup(3);
+        int changes = 0;
+        boolean holding = false;
+        for (int tick = 0; tick < 100; tick++) {
+            if (sent > confirmed) {
+                for (int n = 0; n < 8; n++)
+                    assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, window, 89));
+            }
+            acknowledge();
+            if (bag.getItemStack() != null && !holding) {
+                bag.mainInventory[9 + changes++] = new ItemStack(new Item(), 1, 7);
+            }
+            holding = bag.getItemStack() != null;
+            try {
+                fetch.tick(mc);
+            } catch (ClickReceipts.Hold exhausted) {
+                assertEquals(4, changes);
+                assertEquals(48, chest.getStackInSlot(19).stackSize);
+                assertNull(bag.getItemStack());
+                assertEquals(0, fetch.getTotalFetchedCount());
+                return;
+            }
+        }
+        fail("changes=" + changes + " " + fetch.diagnosticDetail());
+    }
+
     @Test void anotherItemTakingTheEmptySlotDoesNotLoseTheWithdrawal() {
         pickup(3);
         acknowledge();
@@ -248,6 +296,20 @@ class PausedStorageWithdrawalTest {
         complete();
         assertSame(other, bag.mainInventory[9]);
         assertEquals(45, chest.getStackInSlot(19).stackSize);
+        assertEquals(3, fetch.getTotalFetchedCount());
+        assertNull(bag.getItemStack());
+    }
+
+    @Test void occupiedSourceAndDestinationReplanWithinTheSameChest() {
+        pickup(3);
+        acknowledge();
+        var other = new ItemStack(new Item(), 1, 7);
+        chest.setInventorySlotContents(19, other);
+        bag.mainInventory[9] = other.copy();
+        returnHeldItems();
+        complete();
+        assertSame(other, chest.getStackInSlot(19));
+        assertEquals(45, chest.getStackInSlot(0).stackSize);
         assertEquals(3, fetch.getTotalFetchedCount());
         assertNull(bag.getItemStack());
     }
@@ -371,7 +433,6 @@ class PausedStorageWithdrawalTest {
         pickup(3);
         acknowledge();
         bag.mainInventory[9] = new ItemStack(new Item(), 1, 7);
-        assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
         var job = fetchingJob();
         var recover = ProductionJob.class.getDeclaredMethod("recoverCursor", Minecraft.class);
         recover.setAccessible(true);

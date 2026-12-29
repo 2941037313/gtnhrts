@@ -590,6 +590,37 @@ class MachineInputVisitTest {
         assertNull(bag.getItemStack());
     }
 
+    @Test void busDriftReturnsToTheBagAndNeverTopsOffBeyondThePortQuota() {
+        allowed = true;
+        ingots.stackSize = 64;
+        var input = window.getSlot(0);
+        var source = window.getSlot(12);
+        var clicks = new com.gtnhrts.interaction.click.GuiClickDriver();
+        var retries = new com.gtnhrts.interaction.click.GuiClickDriver.SplitRetries();
+        for (int attempt = 0; attempt < 4; attempt++) {
+            input.putStack(new ItemStack(ingots.getItem(), 26));
+            clicks.enqueueBusInput(window, source, input, 38);
+            assertTrue(clicks.tick(mc));
+            machine.decrStackSize(0, 1);
+            for (int t = 0; t < 10 && !clicks.inputDrift(); t++) clicks.tick(mc);
+            assertTrue(clicks.inputDrift());
+            for (int t = 0; t < 10 && !clicks.returnInput(mc, window, source); t++) {}
+            assertNull(bag.getItemStack());
+            assertEquals(64, source.getStack().stackSize);
+            assertEquals(25, input.getStack().stackSize);
+            clicks.clear();
+            if (attempt == 3) assertThrows(com.gtnhrts.interaction.click.ClickReceipts.Hold.class,
+                    () -> retries.retry("bus"));
+            else retries.retry("bus");
+        }
+        clicks.enqueueBusInput(window, source, input, 38);
+        for (int t = 0; t < 100 && !clicks.isIdle(); t++) clicks.tick(mc);
+        assertFalse(clicks.inputDrift());
+        assertEquals(63, input.getStack().stackSize);
+        assertEquals(26, source.getStack().stackSize);
+        assertNull(bag.getItemStack());
+    }
+
     @Test void rejectedBeforeSendLeavesOnlyTheConfirmedPrefixForReconciliation() {
         allowed = true;
         ingots.stackSize = 26;

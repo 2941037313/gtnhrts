@@ -238,6 +238,14 @@ public final class ProductionJob {
     /** 处于熔炉自动挂起态且预估剩余烧制时间已归零后的累计超时 tick（达阈值后强制自动唤醒开窗核验）。 */
     private int furnaceOvertimeSuspendedTicks;
     private int consecutiveZeroFetchTicks;
+    private final Map<Integer, Map<BlockPos3, String>> fetchSkips = new LinkedHashMap<>();
+
+    private void rememberSkip(StorageFetchAction fetch) {
+        if (fetch.getTotalFetchedCount() != 0 || fetch.getRequestingStage() < 0) return;
+        var reasons = fetchSkips.computeIfAbsent(fetch.getRequestingStage(), ignored -> new LinkedHashMap<>());
+        reasons.put(fetch.getChestPos(), fetch.skipReason());
+        if (reasons.size() > 4) reasons.remove(reasons.keySet().iterator().next());
+    }
     private int capacityBlockedStage = -1;
     private int offloadForFetchStage = -1;
     // 临时离开工作台或水源时保存动作进度，回来只做剩下的部分。
@@ -787,6 +795,7 @@ public final class ProductionJob {
         }
         currentSweepVisitedChests.clear();
         exhaustedStoragesForKey.clear();
+        fetchSkips.clear();
         currentSweepStops = 0;
         stickyFetchStageIdx = -1;
         if (!retain) closeOpenCraftingStationIfAny(mc);
@@ -846,6 +855,7 @@ public final class ProductionJob {
         consecutiveZeroFetchTicks = 0;
         currentSweepVisitedChests.clear();
         exhaustedStoragesForKey.clear();
+        fetchSkips.clear();
         currentSweepStops = 0;
         // 将所有运行中机器的 lastVisitTick 回拨至少 80 tick，使刚解除熔炉挂起的机器立即满足访问冷却门槛并前往验货收取
         long nudgeVisitTick = Math.max(0L, jobTick - 80L);
@@ -1671,6 +1681,7 @@ public final class ProductionJob {
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof StorageFetchAction
                 && ((StorageFetchAction) activeStep).stoppedByInventorySpace()) {
             StorageFetchAction blocked = (StorageFetchAction) activeStep;
+            rememberSkip(blocked);
             int stageIdx = blocked.getRequestingStage();
             blocked.cancel(mc);
             activeStep = null;
@@ -1947,6 +1958,7 @@ public final class ProductionJob {
         }
         if (finished instanceof StorageFetchAction) {
             StorageFetchAction fetchDone = (StorageFetchAction) finished;
+            rememberSkip(fetchDone);
             com.gtnhrts.FailureLog.event("取物 " + fetchDone.getChestPos() + " 实取=" + fetchDone.getTotalFetchedCount()
                     + " " + com.gtnhrts.FailureLog.describe(fetchDone::diagnosticDetail));
             BlockPos3 fetchedPos = fetchDone.getChestPos();
@@ -1967,6 +1979,8 @@ public final class ProductionJob {
                 }
             }
             if (fetchDone.getTotalFetchedCount() > 0) {
+                var reasons = fetchSkips.get(fetchDone.getRequestingStage());
+                if (reasons != null) reasons.remove(fetchedPos);
                 reservations.staged(fetchDone.getRequestingStage());
                 fullDepositChests.remove(fetchedPos);
                 consecutiveZeroFetchTicks = 0;
@@ -3617,12 +3631,13 @@ public final class ProductionJob {
                 continueOffloadForFetch(mc);
                 return;
             } else {
-                failureReason = RtsI18n.zhEn(
-                        "无法从附近存储容器提取工序所需原料（请检查箱子库存与背包空间）：" + readyToStart,
-                        "Could not fetch required inputs from nearby storage for stage: " + readyToStart);
+                String detail = String.join(" · ", fetchSkips.getOrDefault(readyToStart.stageIndex, Map.of()).values());
+                if (detail.isEmpty()) detail = RtsI18n.zhEn("没有可读取的匹配库存", "No readable matching stock");
+                failureReason = RtsI18n.zhEn("无法从附近存储容器提取工序所需原料", "Could not fetch required inputs")
+                        + " · " + detail + " · " + readyToStart;
                 stopReport = TaskReport.problem(TaskReport.State.HELD, JobReports.target(plan),
                         TaskReport.stage(readyToStart, plan.stages.size(), readyToStart.station),
-                        RtsI18n.zhEn("未能从可读仓储取齐原料", "Could not fetch all inputs from readable storage"), "");
+                        RtsI18n.zhEn("未能从可读仓储取齐原料", "Could not fetch all inputs from readable storage"), detail);
             }
             GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
             state = State.FAILED;
@@ -5044,6 +5059,7 @@ public final class ProductionJob {
         activeSmelteryMelts.clear();
         currentSweepVisitedChests.clear();
         exhaustedStoragesForKey.clear();
+        fetchSkips.clear();
         currentSweepStops = 0;
         stickyFetchStageIdx = -1;
         highlightedTarget = null;

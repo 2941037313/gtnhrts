@@ -166,7 +166,7 @@ final class OrderStorageReturns {
     private static final class Receipt {
         Kind kind;
         Counts before;
-        boolean carrier;
+        boolean carrier, metered;
         final Source borrowedFrom;
         final boolean reusable;
         final Set<BlockPos3> refused = new HashSet<>();
@@ -245,7 +245,10 @@ final class OrderStorageReturns {
     }
 
     void begin(IExecutionStep step, ProductionPlan plan, int stageIndex) {
-        if (step instanceof MachineProcessAction machine) machine.withToolLoans(mounted);
+        if (step instanceof MachineProcessAction machine) {
+            machine.withToolLoans(mounted);
+            machine.onCarrierChange(this::convertedCarrier);
+        }
         if (step instanceof CraftStationAction craft) craft.withPersonalTools(this::personalTool);
         before = null;
         collecting = null;
@@ -253,13 +256,24 @@ final class OrderStorageReturns {
         intermediate = null;
         if (step instanceof MachineProcessAction machine && machine.restoring())
             return;
-        if (step instanceof StorageFetchAction fetch && (fetch.borrowingCarrier() || RtsConfig.returnBorrowedTools || RtsConfig.storeByproducts)
+        if (step instanceof StorageFetchAction fetch && (fetch.borrowingCarrier() || fetch.hasFluidRequest() || RtsConfig.returnBorrowedTools || RtsConfig.storeByproducts)
                 && !WorldStation.isVirtualBackpackPos(fetch.getChestPos())) {
             var mc = Minecraft.getMinecraft();
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
             start(mc);
             before = inventory(mc);
             var source = Source.observe(mc, fetch.getChestPos());
+            fetch.onCarrierReceipt(stack -> {
+                if (before == null || !currentWorld() || !ItemKeyAdapter.isPartialFluidContainer(stack)) return;
+                var kind = Kind.of(stack);
+                if (kind == null || before.containsKey(kind)) return;
+                var now = inventory(mc);
+                if (now.getOrDefault(kind, new Counts()).total != 1) return;
+                var receipt = new Receipt(kind, new Counts(), source.onReceipt(mc), false, 1);
+                receipt.carrier = receipt.metered = true;
+                receipts.add(receipt);
+                before = now;
+            });
             fetch.onSolidReceipt((key, count) -> {
                 if (before == null || !currentWorld()) return;
                 if (fetch.borrowingCarrier()) {
@@ -323,7 +337,10 @@ final class OrderStorageReturns {
     }
 
     void finish(Minecraft mc, IExecutionStep step, ItemKey target) {
-        if (step instanceof StorageFetchAction fetch) fetch.onSolidReceipt(null);
+        if (step instanceof StorageFetchAction fetch) {
+            fetch.onSolidReceipt(null);
+            fetch.onCarrierReceipt(null);
+        }
         if (before != null && currentWorld() && (collecting != null || intermediate != null)) {
             var now = inventory(mc);
             int delivered = collecting != null ? collecting.collectedOutput : ((CraftStationAction) step).confirmedOutput();
@@ -339,6 +356,24 @@ final class OrderStorageReturns {
         intermediate = null;
         before = null;
         priorExtras = null;
+    }
+
+    // Only a verified pour or drain may update a borrowed carrier. Never substitute a
+    // personal cell when multiple identical candidates remain after the conversion.
+    private void convertedCarrier(ItemStack from, ItemStack to) {
+        if (receipts.isEmpty() || !currentWorld()) return;
+        var old = Kind.of(from);
+        for (var receipt : receipts) {
+            if (!receipt.metered || !receipt.kind.equals(old) || receipt.remaining != 1) continue;
+            var now = inventory(Minecraft.getMinecraft());
+            var updated = Kind.of(to);
+            if (updated == null || now.containsKey(old) || now.getOrDefault(updated, new Counts()).total != 1) {
+                receipt.remaining = 0;
+                return;
+            }
+            receipt.kind = updated;
+            return;
+        }
     }
 
     private Receipt credit(ItemKey key, int count, Map<Kind, Counts> now, Source source, boolean reusable) {

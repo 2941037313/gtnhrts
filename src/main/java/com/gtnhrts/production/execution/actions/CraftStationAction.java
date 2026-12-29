@@ -344,7 +344,7 @@ public final class CraftStationAction implements IExecutionStep {
                 pickupTicks = 0;
                 shiftConfirmation = null;
                 resumeAfterCursorReturn();
-            });
+            }).verifyBalance(() -> pickup.returnedBalance(result));
         }
         if (phase == Phase.FILL_GRID && !expectedFill.isEmpty()) {
             // All these moves are before the result click. Even if the server stopped

@@ -345,17 +345,36 @@ class FluidDeliveryTest {
         assertFalse(run.hasFluidReturns());
     }
 
+    @Test void oneDrainIncludesTheSameFluidAlreadyInTheTankWithoutCreditingItTwice() {
+        var run = delayedCast(8000);
+        run.collectedOutput = 2;
+        assertEquals(7972, run.borrowedMb);
+        assertTrue(run.matchesReturnLevel(7972));
+        assertFalse(run.matchesReturnLevel(7980));
+        run.confirmReturn(7972);
+        assertFalse(run.hasFluidReturns());
+
+        var full = new ActiveMachineRun(stage(2), 0);
+        full.recordInitialStandingInputFluid(RUBBER.getFluidName(), 8);
+        full.confirmFluidInput(A, RUBBER, 8000, null);
+        assertEquals(7964, full.borrowedMb);
+        assertFalse(full.matchesReturnLevel(7973));
+        assertTrue(full.matchesReturnLevel(7972));
+        full.confirmReturn(7972);
+        assertFalse(full.hasFluidReturns());
+    }
+
     @Test void nonPipedInitialResidualSmallerThanStageDemandStillAllowsOverfillReclaim() {
         // 受固体限产的配方：槽内原有 92 L 熔融聚乙烯，本工序共需 144 L（还差 52 L），非管道供液时允许倒入 1000 L 并在完工后抽回 948 L。
-        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 92, 144));
-        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 0, 144));
-        // 纯流体不受固体限产的配方（如流体固化机）若槽内已有未知存量，仍保持保守拒绝超量。
-        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 2, 18));
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, 92, 144));
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, 0, 144));
+        // 非管道纯流体也按开局读数核对。
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, 2, 18));
         // 管道常备供液或原有液体已 >= 本工序总需求时仍禁止超量回抽，防止抽走外部管网/存量液体。
-        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 92, 144));
-        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 0, 144));
-        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 144, 144));
-        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 200, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, 92, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, 0, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, 144, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, 200, 144));
     }
 
     private static PlannedStage workstations(ItemKey polymer) {

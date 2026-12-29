@@ -1,15 +1,78 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntityChest;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class OrderStorageReturnsTest {
+    @Test @SuppressWarnings("unchecked")
+    void theBorrowedSteelCellReturnsToItsSourceAfterPourAndRefill() {
+        var pos = new BlockPos3(83, 65, -173);
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        mc.theWorld = mock(WorldClient.class);
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(new TileEntityChest());
+        var stations = mock(StationRegistry.class);
+        when(stations.acceptsTerminalDeposit(eq(pos), any())).thenReturn(true);
+        var fetch = mock(StorageFetchAction.class);
+        when(fetch.getChestPos()).thenReturn(pos);
+        when(fetch.hasFluidRequest()).thenReturn(true);
+        var machine = mock(MachineProcessAction.class);
+        try (var client = mockStatic(Minecraft.class);
+             var registry = mockStatic(StationRegistry.class);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            client.when(Minecraft::getMinecraft).thenReturn(mc);
+            registry.when(StationRegistry::get).thenReturn(stations);
+            var full = new ItemStack(new Item(), 1, 32405);
+            full.setTagCompound(new NBTTagCompound());
+            full.getTagCompound().setInteger("amount", 3072);
+            adapter.when(() -> ItemKeyAdapter.isPartialFluidContainer(full)).thenReturn(true);
+            var returns = new OrderStorageReturns();
+            returns.begin(fetch, null, -1);
+            ArgumentCaptor<Consumer<ItemStack>> receipt = ArgumentCaptor.forClass(Consumer.class);
+            verify(fetch).onCarrierReceipt(receipt.capture());
+            var bag = mc.thePlayer.inventory.mainInventory;
+            bag[9] = full;
+            receipt.getValue().accept(full);
+            returns.finish(mc, fetch, null);
+            assertTrue(returns.hasReceipts());
+            returns.begin(machine, null, -1);
+            ArgumentCaptor<BiConsumer<ItemStack, ItemStack>> converted = ArgumentCaptor.forClass(BiConsumer.class);
+            verify(machine).onCarrierChange(converted.capture());
+            var empty = full.copy();
+            empty.setTagCompound(null);
+            bag[9] = empty;
+            converted.getValue().accept(full, empty);
+            var rest = full.copy();
+            rest.getTagCompound().setInteger("amount", 1920);
+            bag[9] = rest;
+            converted.getValue().accept(empty, rest);
+            assertNotNull(returns.next(mc, null, java.util.Map.of()));
+            verify(stations).acceptsTerminalDeposit(eq(pos), any());
+        }
+    }
+
     @Test
     void borrowedCarrierIsNeitherDepositStockNorAnIngredientEvenAfterMerging() {
         var order = new OrderStorageReturns();

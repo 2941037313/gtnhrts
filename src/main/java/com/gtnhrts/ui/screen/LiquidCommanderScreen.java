@@ -14,6 +14,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.FailureLog;
+import com.gtnhrts.LogFolder;
 import com.gtnhrts.api.ui.AiChatLog;
 import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi;
@@ -1668,19 +1669,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var report = bar.before(count.w() + 3).right(pitch);
         boolean connected = FailureLog.available();
         String hint = !connected ? zhEn("未配置报错接收地址 · 仅记录到本地", "No report endpoint · Local logs only")
-                : t.reporting ? zhEn("自动报错已开启 · 点击关闭", "Automatic reports on · Click to disable")
-                : zhEn("自动报错已关闭 · 点击开启", "Automatic reports off · Click to enable");
+                : t.reporting ? zhEn("自动报错已开启", "Automatic reports on")
+                : zhEn("自动报错已关闭", "Automatic reports off");
         if (connected) hint += zhEn("\n故障时向维护者发送本单操作、游戏坐标、背包和机器槽位\n生产故障还会附上脱敏后的本次生产计划与调度记录",
                 "\nFailures send actions, game coordinates, inventory and machine slots to the maintainer\nProduction failures may include the redacted plan and scheduling history");
         if (t.reportId > 0) hint += zhEn("\n最近报告 #", "\nLast report #") + t.reportId;
         if (t.reportId < 0) hint += zhEn("\n上次未送达 · 已保留本地日志", "\nLast report failed · Local log retained");
-        CommanderBars.button(k, report, Icon.SEND, hint, connected && t.reporting ? Tone.SELECTED : Tone.PLAIN,
-                connected ? () -> {
+        hint += zhEn("\n左键开关自动报错 · 右键打开日志文件夹",
+                "\nLeft-click to toggle automatic reports · Right-click to open the log folder");
+        CommanderBars.control(k, report, Icon.SEND, hint, connected && t.reporting ? Tone.SELECTED : Tone.PLAIN,
+                LogFolder.clicks(connected ? () -> {
                     FailureLog.setReporting(!t.reporting);
                     showToast(t.reporting ? zhEn("已关闭自动报错，仅保留本地日志", "Automatic reports off · Local logs only")
                             : zhEn("已开启自动报错", "Automatic reports enabled"));
                     refreshView();
-                } : null);
+                } : null, () -> LogFolder.open(mc.mcDataDir.toPath()).whenComplete((folder, error) ->
+                        mc.func_152344_a((Runnable) () -> showToast(error == null
+                                ? zhEn("已打开日志目录：logs/gtnhrts", "Opened log folder · logs/gtnhrts")
+                                : zhEn("无法打开日志目录，请手动打开 ", "Could not open log folder. Open manually at ")
+                                        + new java.io.File(mc.mcDataDir, "logs/gtnhrts").getAbsolutePath())))));
         CommanderBars.divider(k, report.move(-gap, 0).left(gap));
         var stop = report.move(-pitch - gap, 0);
         CommanderBars.button(k, stop, Icon.STOP, zhEn("停止所有任务", "Stop all tasks") + "  Shift+" + RtsKeyHandler.stopAllKeyLabel(),

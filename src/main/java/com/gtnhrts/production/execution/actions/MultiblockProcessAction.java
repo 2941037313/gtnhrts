@@ -348,6 +348,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private record BusTransfer(ItemKey key, ItemStack sample, int requested, int playerBefore,
                                int busBefore, Slot destination, boolean loading, MachineTransfer.Solid receipt) {}
     private BusTransfer pendingBus;
+    private final GuiClickDriver.SplitRetries inputRetries = new GuiClickDriver.SplitRetries();
     private boolean ownerWasActive;
     private int busSettleTicks;
     private final BusLoadProgress busLoads = new BusLoadProgress();
@@ -2157,9 +2158,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         Slot dst = pendingBus != null ? pendingBus.destination() : catalystMove.destination();
         ItemStack sample = pendingBus != null ? pendingBus.sample() : catalystMove.sample();
         if (dst != null && (dst.slotNumber < 0 || dst.slotNumber >= window.container().inventorySlots.size()
-                || window.container().inventorySlots.get(dst.slotNumber) != dst
-                || !dst.isItemValid(sample) || (dst.getHasStack() && !sameStack(dst.getStack(), sample)))) {
-            throw hold("搬运目标槽位已改变");
+                || window.container().inventorySlots.get(dst.slotNumber) != dst)) throw hold("搬运目标槽位已改变");
+        if (dst != null && (!dst.isItemValid(sample) || dst.getHasStack() && !sameStack(dst.getStack(), sample))) {
+            if (pendingBus == null || !pendingBus.loading()) throw hold("搬运目标槽位已改变");
+            clicker.cancelInputForRetry();
         }
     }
 
@@ -2174,6 +2176,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         var receipt = new MachineTransfer.Solid(mc.thePlayer.inventory,
                 loading ? MachineTransfer.Kind.INPUT : MachineTransfer.Kind.OUTPUT, loading ? dst : src,
                 sample, key, requested, 0);
+        if (loading) receipt.inputSource = src;
         pendingBus = new BusTransfer(key, sample, requested, before,
                 countStack(loading ? slots.machineInputSlots : slots.machineOutputSlots, sample), dst, loading, receipt);
         ownerWasActive = window.ownerActive(mc);
@@ -2187,6 +2190,22 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     || !receipt.matches(slots, open.getSlot(receipt.machineSlot))) throw hold("总线收发槽位已变化");
             // TaskManager 在两次动作 tick 之间核对了上一批原版事务。
             receipt.accepted();
+            if (pendingBus.loading() && clicker.inputDrift()) {
+                if (ClickReceipts.live().unsettled() || !clicker.returnInput(mc, open, receipt.inputSource)) return true;
+                int placed = receipt.witnessed();
+                if (placed < 0 || placed > pendingBus.requested() || placed > 0 && !receipt.witnessedTransfer(placed)
+                        || -receipt.gain(mc.thePlayer.inventory) != placed) {
+                    if (++receipt.wait <= 3) return true;
+                    throw hold("归位后背包与总线投料回执不符");
+                }
+                clicker.clear();
+                if (placed == 0) {
+                    pendingBus = null;
+                    inputRetries.retry("输入总线连续重试后槽位仍在变化 @" + activeHatchPos);
+                }
+                // Partial deposits still pass through confirmBusTransfer and the physical port quota.
+                return true;
+            }
             if (!clicker.isIdle()) {
                 receipt.dispatch(mc, open, clicker);
                 return true;
@@ -2238,6 +2257,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             allowed.merge(ItemKeyAdapter.fromStack(move.sample()), transferred, Integer::sum);
             var current = inputContents(slots);
             if (!MultiblockTransfers.accountedFor(allowed, current)) throw hold("投料时总线出现其他物品");
+            inputRetries.progressed();
             run.loadedBusItems.put(activeHatchPos, current);
             run.awaitingBusSupply = false;
             busLoads.record(run.remainingItemsToLoad, move.key(), move.requested(), move.playerBefore(), playerNow);

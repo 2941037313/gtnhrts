@@ -288,7 +288,8 @@ class DirectFluidInputTest {
         var normal = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 136, Map.of(), run, tank, true);
         assertSame(topUp, normal.slot.getStack());
         player.setInventorySlotContents(10, null);
-        assertNull(FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 136, Map.of(), run, tank, true));
+        assertSame(held, FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 136, Map.of(), run, tank, true)
+                .slot.getStack());
         assertNull(MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(ItemKeyAdapter.fromStack(held), 1), tank));
         tank.setValue(fluid(9), false, false);
         assertNull(MachineProcessAction.exactSolidifierCell(run, slots, key, Map.of(), tank));
@@ -658,6 +659,91 @@ class DirectFluidInputTest {
         }
     }
 
+    @Test void steelCellFeedsCopperBlockAndReturnsOnlyTheUnspentMetal() {
+        var copper = new Fluid("molten.copper");
+        var key = ItemKey.fluid(copper.getName());
+        var mold = ItemKey.of("test:block_mold");
+        var pos = new BlockPos3(83, 65, -173);
+        var machine = WorldStation.gtMachine(pos.offset(1, 0, 0), "gt.recipe.fluidsolidifier", "进阶流体固化器 II", 3, 3, -1);
+        var recipe = new RecipeStep("copper", RecipeStep.Kind.GT_MACHINE, machine.machineId, 3, -1, 100,
+                List.of(IngredientSpec.consumed(key, 1296), IngredientSpec.nonConsumedCatalyst(mold)),
+                null, false, ItemKey.of("test:copper_block"), 1, List.of());
+        var stage = new PlannedStage(2, recipe, machine, 1, 1, Map.of(key, 1296), List.of(mold));
+        var steel = new Cell() {
+            @Override public int getCapacity(ItemStack s) { return 64000; }
+            @Override public FluidStack getFluid(ItemStack s) {
+                var content = super.getFluid(s);
+                if (content == null) return null;
+                when(content.getFluid()).thenReturn(copper);
+                when(content.copy()).thenAnswer(call -> {
+                    var copy = fluid(content.amount);
+                    when(copy.getFluid()).thenReturn(copper);
+                    return copy;
+                });
+                when(content.isFluidEqual(any(FluidStack.class))).thenAnswer(c ->
+                        ((FluidStack)c.getArgument(0)).getFluid() == copper);
+                return content;
+            }
+            @Override public int fill(ItemStack s, FluidStack f, boolean commit) {
+                return f.getFluid() == copper ? super.fill(s, fluid(f.amount), commit) : 0;
+            }
+        };
+        var bag = new InventoryPlayer(null);
+        var slots = ContainerSlotAdapter.inspect(new ContainerChest(bag, new InventoryBasic("test", false, 9)), null, null);
+        var tank = new FluidSlotSyncHandler(new FluidTank(64000)).canDrainSlot(true).canFillSlot(true);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(steel)).thenReturn("gregtech:gt.metaitem.01");
+            for (int scenario : List.of(1, 2, 3)) {
+                int initial = scenario == 3 ? 144 : 0;
+                int blocks = scenario == 2 ? 2 : 1;
+                var carrier = new ItemStack(steel, 1, 32405);
+                carrier.setTagCompound(new NBTTagCompound());
+                carrier.getTagCompound().setInteger("amount", 3072);
+                var fetch = new StorageFetchAction(pos, stage.consumedInputs);
+                fetch.planFluidPortions(stage, null);
+                assertTrue(fetch.fitsPortion(key, carrier, 1296));
+                var strict = StorageFetchAction.direct(pos, key, 1296);
+                assertFalse(strict.fitsPortion(key, carrier, 1296));
+                assertTrue(strict.skipReason().contains("3072"));
+                assertTrue(strict.skipReason().contains("1296"));
+                assertTrue(strict.skipReason().contains(pos.toString()));
+                bag.setInventorySlotContents(9, carrier);
+                var run = new ActiveMachineRun(stage, 0);
+                run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+                if (initial > 0) {
+                    var standing = steel.getFluid(carrier);
+                    standing.amount = initial;
+                    ((FluidTank) tank.getFluidTank()).setFluid(standing);
+                    tank.setValue(standing, false, false);
+                    assertEquals(initial, tank.getFluidTank().getFluidAmount());
+                    assertTrue(standing.isFluidEqual(tank.getValue()));
+                    run.recordInitialStandingInputFluid(copper.getName(), initial);
+                    assertEquals(1152, run.creditStandingInput(key, initial));
+                }
+                var selected = FluidGuiHelper.selectPlayerSlotWithFluid(slots, copper.getName(), 1296 - initial,
+                        Map.of(), run, tank, true, true);
+                assertNotNull(selected);
+                assertTrue(selected.watchMold);
+                assertEquals(1, selected.maxPourableCount);
+                var poured = steel.drain(carrier, 3072, true);
+                assertEquals(1296 - initial, run.confirmFluidInput(machine.pos, key, poured.amount, ItemKeyAdapter.fromStack(carrier)));
+                run.meteredCast = true;
+                assertEquals(2, run.pickupLimit());
+                assertTrue(run.watchingMold());
+                run.catalystsLoaded.clear();
+                run.solidifierSettled = true;
+                run.collectedOutput = blocks;
+                poured.amount += initial - blocks * 1296;
+                if (blocks == 2) assertTrue(run.reconcileExtraCast(poured.amount));
+                assertEquals(initial > 0 ? 1920 : blocks == 1 ? 1776 : 480, poured.amount);
+                assertTrue(run.matchesReturnLevel(poured.amount));
+                run.confirmReturn(steel.fill(carrier, poured, true));
+                assertEquals(3072 + initial - blocks * 1296, steel.getFluid(carrier).amount);
+                assertTrue(run.canReleaseStation());
+            }
+        }
+    }
+
     @Test void terminalFetchUsesOneOfFifteenSteelCellsOnlyWhenNoSmallerCellFits() {
         var rubber = new Fluid("molten.rubber");
         var tank = fluid(16_000);
@@ -974,17 +1060,31 @@ class DirectFluidInputTest {
         when(on.getBoolValue()).thenReturn(true);
         assertFalse(control.stop(on));
         verify(on).setBoolValue(false);
-        assertThrows(ClickReceipts.Hold.class, () -> control.stop(on));
+        for (int tick = 1; tick < 5; tick++) assertFalse(control.stop(on));
         assertTrue(control.stop(off));
         assertFalse(control.restore(off));
         verify(off).setBoolValue(true);
-        assertThrows(ClickReceipts.Hold.class, () -> control.restore(off));
+        for (int tick = 1; tick < 5; tick++) assertFalse(control.restore(off));
         assertTrue(control.restore(on));
         var disabled = mock(BooleanSyncValue.class);
         var initiallyOff = new MachineProcessAction.RefillSwitch();
         assertTrue(initiallyOff.stop(disabled));
         assertTrue(initiallyOff.restore(disabled));
         verify(disabled, never()).setBoolValue(anyBoolean());
+    }
+
+    @Test void delayedSwitchRetriesOnceAndHoldsOnlyAtTwentyTicks() {
+        var control = new MachineProcessAction.RefillSwitch();
+        var on = mock(BooleanSyncValue.class);
+        var off = mock(BooleanSyncValue.class);
+        when(on.getBoolValue()).thenReturn(true);
+        for (int tick = 0; tick < 20; tick++) assertFalse(control.stop(on));
+        verify(on, times(2)).setBoolValue(false);
+        assertThrows(ClickReceipts.Hold.class, () -> control.stop(on));
+        assertTrue(control.stop(off));
+        for (int tick = 0; tick < 20; tick++) assertFalse(control.restore(off));
+        verify(off, times(2)).setBoolValue(true);
+        assertThrows(ClickReceipts.Hold.class, () -> control.restore(off));
     }
 
     @Test void wholeBulkTankRequiresSpareSupplyAndVerifiedRemainderBeforeTheReturnTrip() {

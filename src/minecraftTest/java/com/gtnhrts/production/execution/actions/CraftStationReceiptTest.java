@@ -99,6 +99,21 @@ class CraftStationReceiptTest {
         assertNull(move.nextDestination(null));
     }
 
+    @Test void correctedCursorAndBagAreReconciledBeforePlacingTheLastItem() {
+        stage(null, 1, 1);
+        first.putStack(input(63, 3));
+        var batch = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+        var move = new CraftResultPickup(List.of(first, second), output, slots.craftGridSlots, batch, 1, true, false);
+        assertNull(move.nextDestination(input(1, 3)));
+        first.putStack(input(64, 3));
+        assertSame(second, move.nextDestination(input(1, 3)));
+        second.putStack(input(1, 3));
+        assertTrue(move.returnedBalance(2));
+        assertEquals(0, move.received(null, false));
+        fill(0);
+        assertEquals(1, move.received(null, false));
+    }
+
     @Test void aChangedResultAfterReturnCannotAuthorizeAnotherCraft() {
         var action = stage(table, 4, 4);
         var move = begin(action);

@@ -50,13 +50,14 @@ public final class GuiClickDriver {
 
     private record ExactMove(Slot source, Slot target, ItemStack sample, int requested, boolean ordinary,
                              InputProgress input) {
-        boolean adaptiveInput() { return input != null && input.adaptive; }
+        boolean retryable() { return input != null; }
     }
 
     /** Only monotone machine deposits can lose items between acknowledged steps. */
     static final class InputProgress {
         private final int limit;
         private final boolean adaptive;
+        private boolean withdrawal;
         private int consumed;
         private int extra;
 
@@ -72,6 +73,7 @@ public final class GuiClickDriver {
         boolean accepts(ExactMove move, StackTransferPlan.Step step) {
             ItemStack current = move.target.getStack();
             if (current != null && (current.stackSize <= 0 || !ClickPrediction.sameKind(current, move.sample))) return false;
+            if (withdrawal) return matches(current, move.sample, step.target());
             return accepts(step, current == null ? 0 : current.stackSize,
                     Math.min(move.target.getSlotStackLimit(), move.sample.getMaxStackSize()));
         }
@@ -127,6 +129,17 @@ public final class GuiClickDriver {
 
     public boolean inputDrift() { return inputDrift; }
     public int extraInput() { return extraInput; }
+
+    /** Only a verified transfer resets the limit. The original attempt is not a retry. */
+    public static final class SplitRetries {
+        private int attempts;
+
+        public void retry(String message) {
+            if (++attempts > 3) throw new ClickReceipts.Hold(message);
+        }
+
+        public void progressed() { attempts = 0; }
+    }
 
     public void cancelInputForRetry() {
         queue.clear();
@@ -326,7 +339,7 @@ public final class GuiClickDriver {
     /** Delayed acknowledgements may split one move across several ticks. Keep the
      * surplus on the cursor or in the chest so a pause can settle just this request. */
     public void enqueueWithdrawal(Minecraft mc, Container container, Slot src, Slot dst, int amount) {
-        enqueuePlannedMove(container, src, dst, amount, canBatchMoves(mc));
+        enqueuePlannedMove(container, src, dst, amount, false, InputMode.WITHDRAWAL);
     }
 
     public static boolean canBatchMoves(Minecraft mc) {
@@ -349,7 +362,7 @@ public final class GuiClickDriver {
         enqueuePlannedMove(container, src, dst, amount, false, InputMode.BUS);
     }
 
-    private enum InputMode { NONE, MACHINE, BUS }
+    private enum InputMode { NONE, MACHINE, BUS, WITHDRAWAL }
 
     private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn) {
         enqueuePlannedMove(container, src, dst, amount, canReturn, InputMode.NONE);
@@ -359,6 +372,13 @@ public final class GuiClickDriver {
                                     InputMode mode) {
         ItemStack stack = src == null ? null : src.getStack();
         ItemStack prior = dst == null ? null : dst.getStack();
+        InputProgress progress = null;
+        if (mode != InputMode.NONE && stack != null && dst != null) {
+            inputDrift = false;
+            cursorAttempts = extraInput = 0;
+            progress = new InputProgress(Math.min(stack.getMaxStackSize(), dst.getSlotStackLimit()), mode == InputMode.MACHINE);
+            progress.withdrawal = mode == InputMode.WITHDRAWAL;
+        }
         if (isIdle() && stack != null && dst != null && src != dst && amount > 0 && amount <= stack.stackSize
                 && !isSensitiveStack(stack) && src.isItemValid(stack) && dst.isItemValid(stack)
                 && (prior == null || ClickPrediction.sameKind(stack, prior))) {
@@ -370,11 +390,11 @@ public final class GuiClickDriver {
                 // On a tie use the adaptive sequence. If a pickup intervenes between
                 // acknowledgements, it can still fill the target or return the rest.
                 if (mode != InputMode.MACHINE && path.size() == 2 + Math.min(amount, stack.stackSize - amount)) {
-                    enqueueMoveExact(container, src, dst, amount, true);
+                    enqueueMoveExact(container, src, dst, amount, true, progress);
                     return;
                 }
                 var move = new ExactMove(src, dst, stack.copy(), amount, true,
-                        mode == InputMode.NONE ? null : new InputProgress(targetLimit, mode == InputMode.MACHINE));
+                        progress);
                 verifyCursor = true;
                 expectedCursor = null;
                 for (var step : path) {
@@ -386,8 +406,7 @@ public final class GuiClickDriver {
                 return;
             }
         }
-        enqueueMoveExact(container, src, dst, amount, false,
-                mode == InputMode.MACHINE && dst != null ? new InputProgress(dst.getSlotStackLimit()) : null);
+        enqueueMoveExact(container, src, dst, amount, false, progress);
     }
 
     private static boolean matches(ItemStack stack, ItemStack sample, int expected) {
@@ -420,7 +439,7 @@ public final class GuiClickDriver {
             // An unrelated pickup may have filled part of the last stack while
             // waiting for the pickup acknowledgement. A left click can still top
             // it off. Return the actual remainder, not the old predicted count.
-            if (move.input == null && held != null && !step.fromSource() && step.button() == 0 && queue.size() == 1
+            if ((move.input == null || move.input.withdrawal) && held != null && !step.fromSource() && step.button() == 0 && queue.size() == 1
                     && queue.peekFirst().move == move && queue.peekFirst().step != null
                     && queue.peekFirst().step.fromSource() && queue.peekFirst().step.button() == 0
                     && ContainerSlotAdapter.isPlayerInventorySlot(clicked)
@@ -441,7 +460,7 @@ public final class GuiClickDriver {
                     || !(move.input == null ? matches(move.target.getStack(), move.sample, step.target())
                             : move.input.accepts(move, step))
                     || (held == null ? !clicked.canTakeStack(mc.thePlayer) : !clicked.isItemValid(held))) {
-                if (move.adaptiveInput()) { cancelInputForRetry(); return; }
+                if (move.retryable()) { cancelInputForRetry(); return; }
                 clear();
                 throw new ClickReceipts.Hold("拆堆途中槽位或光标发生变化，请核对持物");
             }
@@ -463,7 +482,7 @@ public final class GuiClickDriver {
         }
         if (!op.withdraw) {
             if (held == null || !ClickPrediction.sameKind(held, move.sample)) {
-                if (move.adaptiveInput()) { cancelInputForRetry(); return; }
+                if (move.retryable()) { cancelInputForRetry(); return; }
                 clear();
                 throw new ClickReceipts.Hold("拆分时光标物品已改变，请核对持物");
             }
@@ -471,7 +490,7 @@ public final class GuiClickDriver {
             // A pipe or another pickup can fill the reserved slot between replies.
             // Do not swap the cursor with its new contents. Return only to the original source.
             if (!fits(move, dest, held, op.mouseButton == 0 ? held.stackSize : 1)) {
-                if (move.adaptiveInput()) { cancelInputForRetry(); return; }
+                if (move.retryable()) { cancelInputForRetry(); return; }
                 clear();
                 if (dest != move.source && move.source.isItemValid(held)
                         && fits(move, move.source, held, held.stackSize)) {
@@ -484,7 +503,7 @@ public final class GuiClickDriver {
             return;
         }
         if (held != null || !ClickPrediction.sameKind(move.source.getStack(), move.sample)) {
-            if (move.adaptiveInput()) { cancelInputForRetry(); return; }
+            if (move.retryable()) { cancelInputForRetry(); return; }
             clear();
             throw new ClickReceipts.Hold("取物前来源或光标已变化，请核对持物");
         }
@@ -622,7 +641,7 @@ public final class GuiClickDriver {
         Container activeContainer = swapToPlayerInv ? mc.thePlayer.inventoryContainer : open;
         boolean changed = op.checkSlot && !ClickPrediction.same(op.slotBefore, getSlotStack(activeContainer, op.slotNumber))
                 || verifyCursor && !ClickPrediction.same(expectedCursor, mc.thePlayer.inventory.getItemStack());
-        if (op.owner == activeContainer && changed && op.move != null && op.move.adaptiveInput()) {
+        if (op.owner == activeContainer && changed && op.move != null && op.move.retryable()) {
             cancelInputForRetry();
             return false;
         }
@@ -646,6 +665,7 @@ public final class GuiClickDriver {
         boolean firstOpTouchedSensitive = isNbtOrDamageableOrUnstackable
                 || cursorBeforeSensitive
                 || isSensitiveStack(getSlotStack(activeContainer, op.slotNumber));
+        long dispatched = dispatchCount();
         Boolean prevBogo = setBogoCanTakeStack(true);
         if (swapToPlayerInv) {
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
@@ -711,7 +731,7 @@ public final class GuiClickDriver {
                 !queue.isEmpty(),
                 isPickupFromNonEmptySlot,
                 isNbtOrDamageableOrUnstackable);
-        return true;
+        return !inputDrift || dispatchCount() != dispatched;
     }
 
     /** Called by the shared inventory helper after it has bound the real player container. */
@@ -827,7 +847,7 @@ public final class GuiClickDriver {
         return cursorSpace(container, held, requiredSpace).first();
     }
 
-    static int room(Slot slot, ItemStack stack) {
+    public static int room(Slot slot, ItemStack stack) {
         if (!slot.isItemValid(stack)) return 0;
         ItemStack in = slot.getStack();
         if (in != null && (!in.isItemEqual(stack) || !ItemStack.areItemStackTagsEqual(in, stack))) return 0;

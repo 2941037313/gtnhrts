@@ -34,7 +34,7 @@ public final class FailureLog {
 
     static void configure(Path gameDirectory) {
         if (sink != null) return;
-        var box = new BlackBox(gameDirectory.resolve("logs").resolve("gtnhrts"), 4096,
+        var box = new BlackBox(LogFolder.path(gameDirectory), 4096,
                 message -> GtnhRtsMod.LOG.warn(message));
         Runtime.getRuntime().addShutdownHook(new Thread(box::close, "GTNH-RTS diagnostics shutdown"));
         sink = box;

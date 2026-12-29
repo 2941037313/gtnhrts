@@ -187,6 +187,27 @@ class ConcurrentStorageTransferTest {
         return move;
     }
 
+    @Test void aTemporaryChestDeltaAfterCursorReturnWaitsWithoutAnotherWithdrawal() {
+        var move = takeOneFromOutput();
+        var result = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var recovery = move.recoverCursor(mc, window, chest, clicks, false, true, () -> true, result::set);
+        assertNotNull(recovery);
+        for (int tick = 0; tick < 20 && bag.getItemStack() != null; tick++) {
+            short before = id;
+            assertFalse(recovery.tick(mc));
+            if (id != before) ack();
+        }
+        assertNull(bag.getItemStack());
+        short sent = id;
+        chest.setInventorySlotContents(1, new ItemStack(item, 1));
+        assertFalse(recovery.tick(mc));
+        assertFalse(recovery.tick(mc));
+        chest.setInventorySlotContents(1, null);
+        assertTrue(recovery.tick(mc));
+        assertEquals(1, result.get());
+        assertEquals(sent, id);
+    }
+
     @Test void aMagnetCannotStandInForTheReceiptOrForTheOriginalSourceStack() {
         bag.mainInventory[9] = new ItemStack(item, 63);
         var move = takeOneFromOutput();
@@ -239,6 +260,19 @@ class ConcurrentStorageTransferTest {
         assertEquals(2, chest.getStackInSlot(0).stackSize);
         assertEquals(10, bag.mainInventory[10].stackSize);
         assertNull(bag.getItemStack());
+    }
+
+    @Test void aMagnetDuringDepositRequiresThreeReadingsAndTheFullDestinationGain() {
+        var stack = new ItemStack(item, 12);
+        bag.setInventorySlotContents(9, stack);
+        var move = new StorageTransferBalance(window, chest, stack, 12, players, storage);
+        clicks.enqueueShiftClick(window, 27);
+        settle(move, true);
+        bag.setInventorySlotContents(9, new ItemStack(item, 1));
+        assertEquals(-1, move.moved(window, chest, players, storage, false));
+        assertEquals(-1, move.moved(window, chest, players, storage, false));
+        assertEquals(12, move.moved(window, chest, players, storage, false));
+        assertEquals(12, chest.getStackInSlot(0).stackSize);
     }
 
     @Test void hopperEmptiesDepositBeforeTheNextActionTick() {
