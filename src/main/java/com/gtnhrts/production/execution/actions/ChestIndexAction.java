@@ -588,7 +588,9 @@ public final class ChestIndexAction {
                     WalkAndOpenOpener.of(currentOpen),
                     new InspectContainerScript(target, liveTe),
                     ContainerInteractionSession.RuntimeBridge.LIVE,
-                    38,
+                    StationRegistry.isBinnieCompartmentTile(liveTe)
+                            || liveTe instanceof net.minecraft.inventory.IInventory inv && inv.getSizeInventory() > 54
+                            ? 80 : 38,
                     40);
         }
         if (currentSession.tick(mc) != IInteractionSession.State.FINISHED) {

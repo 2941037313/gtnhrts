@@ -102,6 +102,11 @@ class ChestIndexActionTest {
             stores.when(StationRegistry::get).thenReturn(registry);
             windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(open);
             check.tick(mc);
+            if (!barrel) {
+                tick(check, 55);
+                assertFalse(check.manual());
+                assertFalse(registry.hasCachedStorage(a));
+            }
             original.invalidate();
             if (barrel) when(world.getBlockMetadata(a.x, a.y, a.z)).thenReturn(8);
             placeStorage(a, barrel);

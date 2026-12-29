@@ -691,6 +691,67 @@ class DirectFluidInputTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false,2300", "true,false,117", "false,true,2300"})
+    void inputHatchReturnsUnsentCellThenVerifiesConcurrentPour(boolean shared, boolean active, int finalLevel) {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var open = new ContainerChest(bag, new InventoryBasic("hatch", false, 27));
+        var port = mock(MultiblockWindow.class);
+        when(port.container()).thenReturn(open);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.INPUT_HATCH);
+        when(port.ownerActive(mc)).thenReturn(active);
+        var backing = new FluidTank(3000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        backing.setFluid(fluid(1000));
+        tank.setValue(backing.getFluid(), false, false);
+        var source = open.getSlot(27);
+        var item = new PortableTank();
+        var cell = new ItemStack(item);
+        item.fill(cell, fluid(1000), true);
+        source.putStack(cell);
+        var clicks = mock(GuiClickDriver.class);
+        when(clicks.isIdle()).thenReturn(true);
+        when(clicks.ensureCursorEmpty(mc, open, false, source)).thenAnswer(call -> {
+            source.putStack(bag.getItemStack());
+            bag.setItemStack(null);
+            return true;
+        });
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(open)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenReturn(true);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var click = new MultiblockFluidClick(mc, clicks, port, tank, source, item.getFluid(cell),
+                        null, 1000, false, 0, shared);
+                source.putStack(null);
+                bag.setItemStack(cell);
+                if (attempt == 0) {
+                    backing.setFluid(fluid(2700));
+                    tank.setValue(backing.getFluid(), false, false);
+                    assertEquals(0, click.advance(mc, clicks, false));
+                    assertEquals(-1, click.advance(mc, clicks, false));
+                    assertSame(cell, source.getStack());
+                    assertNull(bag.getItemStack());
+                    gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), never());
+                    backing.setFluid(fluid(1000));
+                    tank.setValue(backing.getFluid(), false, false);
+                    continue;
+                }
+                assertEquals(0, click.advance(mc, clicks, false));
+                item.drain(cell, 1000, true);
+                backing.setFluid(fluid(finalLevel));
+                tank.setValue(backing.getFluid(), false, false);
+                assertEquals(0, click.advance(mc, clicks, false));
+                assertEquals(0, click.advance(mc, clicks, false));
+                assertEquals(1000, click.advance(mc, clicks, false));
+                assertNull(bag.getItemStack());
+                assertNull(item.getFluid(source.getStack()));
+                gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(1));
+            }
+        }
+    }
+
     @Test void privateByproductHatchReturnsLargeTankBeforeReplanningAtHigherLevel() {
         var mc = mock(net.minecraft.client.Minecraft.class);
         mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);

@@ -170,6 +170,7 @@ final class MachineTransfer {
         final ItemKey key;
         final ItemStack sample;
         final int machineSlot, index, reserved, machineBefore, playerBefore;
+        final int originalRequest;
         int requested;
         Slot inputSource;
         private int witnessed;
@@ -186,7 +187,7 @@ final class MachineTransfer {
             this.kind = kind;
             this.key = key;
             this.sample = stack.copy();
-            this.requested = requested;
+            this.originalRequest = this.requested = requested;
             this.reserved = reserved;
             machineSlot = machine.slotNumber;
             index = machine.getSlotIndex();
@@ -211,6 +212,10 @@ final class MachineTransfer {
 
         boolean partialInput() {
             return kind == Kind.INPUT && consistent && witnessed > 0 && witnessed < requested;
+        }
+
+        boolean onlyTopUpReturnPending() {
+            return topUpLimit > 0 && consistent && witnessed == requested;
         }
 
         int witnessed() { return witnessed; }
@@ -257,12 +262,23 @@ final class MachineTransfer {
             int moved = sign * (count(slot.getStack(), sample) - before);
             InventoryPlayer inventory = mc.thePlayer.inventory;
             int after = carried(inventory, sample);
-            if (moved != sign * (player - after)) consistent = false;
-            witnessed += moved;
-            if (kind == Kind.INPUT && moved > 0) topUpLimit = clicks.topUpLimit();
-            if (kind == Kind.INPUT && consistent && moved > 0 && clicks.extraInput() > 0
-                    && witnessed == requested + clicks.extraInput() && playerBefore - after == witnessed)
-                requested = witnessed;
+            int spent = sign * (player - after);
+            // 连点时 before 取自拿起前，分拍时取自放下前。两种情况都要看到同一目标格补满，
+            // 用落下前已知的缺口核对预测，服务端在途再吃掉的数量只影响最终退回量。
+            int predicted = originalRequest + clicks.extraInput();
+            if (kind == Kind.INPUT && witnessed == 0 && clicks.topUpLimit() > 0
+                    && clicks.dispatchCount() != beforeDispatch && player == playerBefore
+                    && before + moved == machineBefore + originalRequest
+                    && moved >= originalRequest && moved <= predicted
+                    && spent >= predicted && spent <= clicks.topUpLimit()) {
+                topUpLimit = clicks.topUpLimit();
+                requested = witnessed = predicted;
+            } else {
+                if (moved != spent) consistent = false;
+                witnessed += moved;
+                if (kind == Kind.INPUT && consistent && moved > 0 && witnessed == predicted
+                        && playerBefore - after == witnessed) requested = predicted;
+            }
             if (moved != 0) attempted = true;
             // 两端在派发时等量转移，整窗回包前机器可能已经吃掉原料。仅放宽目标格的减少。
             if (kind == Kind.INPUT && consistent && moved > 0 && witnessed <= requested
@@ -330,6 +346,13 @@ final class MachineTransfer {
             return residueGain(inventory, slot) == 0;
         }
 
+        int confirmedTopUpLimit(InventoryPlayer inventory, Slot slot) {
+            return kind == Kind.INPUT && witnessedTransfer(requested) && inventory.getItemStack() == null
+                    && slot.slotNumber == machineSlot && slot.getSlotIndex() == index
+                    && !ContainerSlotAdapter.isPlayerInventorySlot(slot)
+                    && (!slot.getHasStack() || ClickPrediction.sameKind(slot.getStack(), sample)) ? topUpLimit : 0;
+        }
+
         int received(InventoryPlayer inventory, Slot slot) {
             if (kind == Kind.RESIDUE && output != null) return Math.max(0, residueGain(inventory, slot));
             int sign = kind.loading ? 1 : -1;
@@ -347,9 +370,7 @@ final class MachineTransfer {
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
                     && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE && kind != Kind.UNMOUNT && kind != Kind.REINSTALL
                     && kind != Kind.STORE_INPUT && kind != Kind.RETURN_INPUT;
-            int limit = kind == Kind.INPUT && attempted && inventory.getItemStack() == null
-                    && slot.slotNumber == machineSlot && slot.getSlotIndex() == index
-                    && !ContainerSlotAdapter.isPlayerInventorySlot(slot) ? topUpLimit : 0;
+            int limit = machine <= originalRequest ? confirmedTopUpLimit(inventory, slot) : 0;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic, limit);
         }
 
@@ -412,10 +433,11 @@ final class MachineTransfer {
         int sent, witnessed, wait, cooldown;
         Slot origin;
         boolean returnCursor(Minecraft mc, Container open, GuiClickDriver clicks) {
-            return clicks.ensureCursorEmpty(mc, open, false, source.stackSize == 1 ? origin : null);
+            return clicks.ensureCursorEmpty(mc, open, false, sent == 0 || source.stackSize == 1 ? origin : null);
         }
 
         boolean returningCursor;
+        String stopAfterCursorReturn;
         boolean standingSupply;
         boolean watchMold;
         boolean finishCell, canReturnCell;
@@ -582,6 +604,13 @@ final class MachineTransfer {
             try {
                 ItemStack empty = FluidContainerRegistry.drainFluidContainer(one);
                 if (empty != null) return empty;
+            } catch (LinkageError unavailable) {
+                // 可变装量容器可以直接用物品接口在副本上验证空罐，不依赖固定容器注册表。
+                if (!(one.getItem() instanceof IFluidContainerItem)) return null;
+            } catch (RuntimeException invalid) {
+                return null;
+            }
+            try {
                 if (one.getItem() instanceof IFluidContainerItem container) {
                     container.drain(one, mb, true);
                     if (ItemKeyAdapter.isEmptyFluidContainer(one)) return one;
@@ -596,12 +625,19 @@ final class MachineTransfer {
             return tank.getFluidTank() == null ? 0 : tank.getFluidTank().getCapacity();
         }
 
-        FluidSlotSyncHandler reopen(Container open) {
+        FluidSlotSyncHandler slotIn(Container open) {
             var tanks = FluidGuiHelper.findFluidHandlers(open);
-            if (tankIndex >= tanks.size()) return null;
-            var tank = tanks.get(tankIndex);
-            return tank.canFillSlot() == fillable && tank.canDrainSlot() == drainable
-                    && capacity(tank) == tankCapacity ? tank : null;
+            return tankIndex < tanks.size() ? tanks.get(tankIndex) : null;
+        }
+
+        boolean sameCapacity(FluidSlotSyncHandler tank) {
+            return tank != null && tank.canFillSlot() == fillable && tank.canDrainSlot() == drainable
+                    && capacity(tank) == tankCapacity;
+        }
+
+        FluidSlotSyncHandler reopen(Container open) {
+            var tank = slotIn(open);
+            return sameCapacity(tank) ? tank : null;
         }
 
         boolean sameFluid(FluidSlotSyncHandler tank) {

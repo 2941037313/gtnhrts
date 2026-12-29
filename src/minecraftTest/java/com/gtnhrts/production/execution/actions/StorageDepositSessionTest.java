@@ -10,6 +10,7 @@ import com.gtnhrts.production.execution.RecordedTransfer;
 import com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
@@ -170,6 +171,23 @@ class StorageDepositSessionTest {
         assertTrue(action.sessionResult().hasAnyPhysicalTransfer());
         assertEquals(inChest, action.sessionResult().itemsPutIntoTarget().values().stream().mapToInt(Integer::intValue).sum());
         assertEquals(action.getDepositedCount() * 64, inChest);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false", "false,false", "true,true"})
+    void failedSnapshotInvalidatesOnlyAfterPhysicalDeposit(boolean deposit, boolean recorded) {
+        if (deposit) bag.setInventorySlotContents(9, new ItemStack(new Item(), 10));
+        var registry = mock(StationRegistry.class);
+        try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS)) {
+            stores.when(StationRegistry::get).thenReturn(registry);
+            when(registry.recordOpenStorageContainer(CHEST_POS, window)).thenReturn(recorded);
+            var action = new StorageDepositAction(CHEST_POS, Set.of(), 36, instantOpener(window), new TestRuntime());
+            finishDeposit(action);
+            assertEquals(deposit ? 1 : 0, action.getDepositedCount());
+            var order = inOrder(registry);
+            if (deposit) order.verify(registry).recordOpenStorageContainer(CHEST_POS, window);
+            order.verify(registry, times(deposit && !recorded ? 1 : 0)).invalidateStorageSnapshot(CHEST_POS);
+        }
     }
 
     @Test void lidUpdateWhileDepositIsPendingKeepsTheSameWindowAndReceipt() {

@@ -9,9 +9,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class HoloInventoryCacheTest {
     private final StationRegistry registry = StationRegistry.get();
@@ -81,6 +83,48 @@ class HoloInventoryCacheTest {
         entries.put(new Coord(0, -495, 63, -1020), new NamedData(new ItemStack[54]));
         registry.importHoloInventoryCache(0, null, new HoloInventoryCache(entries, Coord.class, NamedData.class));
         assertFalse(registry.hasCachedStorage(chest));
+    }
+
+    private void importSlots(net.minecraft.world.World world, ItemStack[] stacks) throws ReflectiveOperationException {
+        var cache = new HoloInventoryCache(Map.of(new OldCoord(), new NamedData(stacks)), OldCoord.class, NamedData.class);
+        registry.importHoloInventoryCache(0, world, cache);
+    }
+
+    @Test void partialPageCannotReplaceTheLastTabOfADiamondCompartment() throws ReflectiveOperationException {
+        discoverChest();
+        var world = mock(net.minecraft.world.World.class);
+        when(world.blockExists(chest.x, chest.y, chest.z)).thenReturn(true);
+        var tile = new binnie.core.machines.TileEntityMachine();
+        when(world.getTileEntity(chest.x, chest.y, chest.z)).thenReturn(tile);
+        tile.setWorldObj(world);
+        assertTrue(StationRegistry.isBinnieCompartmentTile(tile));
+        importSlots(world, new ItemStack[100]);
+        assertFalse(registry.hasCachedStorage(chest));
+        var full = new ItemStack[400];
+        full[399] = new ItemStack(new ItemFluidContainer(0, 1000), 7, 0);
+        importSlots(world, full);
+        assertEquals(399, registry.getKnownFreeSlots(chest));
+        importSlots(world, new ItemStack[399]);
+        assertEquals(7, registry.getStoredCountIn(chest, ItemKeyAdapter.fromStack(full[399])));
+    }
+
+    @Test void fullWoodAndIronInventoriesRemainImportable() throws ReflectiveOperationException {
+        var world = mock(net.minecraft.world.World.class);
+        when(world.blockExists(chest.x, chest.y, chest.z)).thenReturn(true);
+        var iron = new net.minecraft.tileentity.TileEntityDispenser() {
+            @Override public int getSizeInventory() { return 54; }
+        };
+        for (var tile : List.of(new net.minecraft.tileentity.TileEntityChest(), iron)) {
+            registry.clear();
+            discoverChest();
+            when(world.getTileEntity(chest.x, chest.y, chest.z)).thenReturn(tile);
+            tile.setWorldObj(world);
+            int size = ((net.minecraft.inventory.IInventory) tile).getSizeInventory();
+            importSlots(world, new ItemStack[size - 1]);
+            assertFalse(registry.hasCachedStorage(chest));
+            importSlots(world, new ItemStack[size]);
+            assertEquals(size, registry.getKnownFreeSlots(chest));
+        }
     }
 
     @Test

@@ -707,6 +707,113 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
+    @ParameterizedTest @ValueSource(strings = {"finish", "mold", "excess", "capacity", "disabled"})
+    void controlledPourReturnsTheUntouchedCellBeforeReplanningOrStopping(String reason) throws Exception {
+        var water = ItemKey.fluid("water");
+        var run = run(IngredientSpec.consumed(water, 250), Map.of(water, 500), 2);
+        var action = visit(run, Mode.FULL);
+        var item = new DirectFluidInputTest.PortableTank();
+        var cell = new ItemStack(item);
+        item.fill(cell, fluid(1000), true);
+        var source = window.getSlot(11);
+        source.putStack(cell);
+        var backing = new FluidTank(4000);
+        backing.setFluid(fluid(250));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        var power = mock(BooleanSyncValue.class);
+        boolean disabled = reason.equals("disabled");
+        when(power.getBoolValue()).thenReturn(!disabled);
+        try (var machine = mockStatic(MachineProcessAction.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            machine.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(power);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var move = new MachineTransfer.Fluid(mc, window, tank, cell, item.getFluid(cell), water,
+                    null, 1000, 1, false, false, true);
+            move.finishCell = reason.equals("finish") || disabled;
+            move.canReturnCell = true;
+            move.watchMold = reason.equals("mold");
+            move.origin = source;
+            for (var entry : Map.of("fluid", move, "fluidTank", tank).entrySet()) {
+                var field = MachineProcessAction.class.getDeclaredField(entry.getKey());
+                field.setAccessible(true);
+                field.set(action, entry.getValue());
+            }
+            source.putStack(null);
+            bag.setItemStack(cell);
+            if (reason.equals("capacity")) backing.setCapacity(3000);
+            else if (!disabled) {
+                backing.setFluid(null);
+                tank.setValue(null, false, false);
+            }
+            for (int i = 0; i < 12 && bag.getItemStack() != null; i++) assertEquals(RUNNING, action.tick(mc));
+            assertNull(bag.getItemStack());
+            assertEquals(1000, item.getFluid(source.getStack()).amount);
+            assertEquals(0, move.sent);
+            assertEquals(500, run.remainingFluidsToLoad.get(water));
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(any(), anyBoolean()), never());
+            if (disabled) {
+                assertEquals(FAILED, finish(action));
+                assertNull(bag.getItemStack());
+                return;
+            }
+            for (int i = 0; i < 20 && bag.getItemStack() == null; i++) assertEquals(RUNNING, action.tick(mc));
+            assertFalse(run.lastFluidLoadStoppedByTankFull);
+            assertSame(window, player.openContainer);
+            assertNotNull(bag.getItemStack(), action::getFailureReason);
+            assertEquals(1000, item.getFluid(bag.getItemStack()).amount);
+        }
+    }
+
+    @Test void lastCellRunsDryBeforeStopAndCollectsTheFullFluidOutputWithoutTogglingPower() throws Exception {
+        var water = ItemKey.fluid("water");
+        var heater = WorldStation.gtMachine(pos, "gt.recipe.fluidheater", "Heater", 3, 0, -1);
+        when(rules.canOperateDirectly(heater)).thenReturn(true);
+        var recipe = new RecipeStep("heat", RecipeStep.Kind.GT_MACHINE, heater.machineId, 1, -1, 1,
+                List.of(IngredientSpec.consumed(water, 250)), List.of(), false, water, 100, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, heater, 2, 200,
+                Map.of(water, 500), List.of()), 0);
+        run.outputBoxesChecked = true;
+        var action = visit(run, Mode.FULL);
+        var item = new DirectFluidInputTest.PortableTank();
+        var cell = new ItemStack(item);
+        item.fill(cell, fluid(1000), true);
+        bag.setInventorySlotContents(9, cell);
+        var input = new FluidSlotSyncHandler(new FluidTank(4000)).canDrainSlot(true).canFillSlot(true);
+        var output = new FluidSlotSyncHandler(new FluidTank(4000)).canDrainSlot(true).canFillSlot(false);
+        var power = mock(BooleanSyncValue.class);
+        when(power.getBoolValue()).thenReturn(true);
+        try (var machine = mockStatic(MachineProcessAction.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            machine.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(power);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(input, output));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(eq(input), eq(true))).thenAnswer(call -> {
+                item.drain(bag.getItemStack(), 1000, true);
+                output.setValue(fluid(400), false, false);
+                return true;
+            });
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(eq(output), eq(false))).thenAnswer(call -> {
+                assertNotNull(run.castingSwitch);
+                item.fill(bag.getItemStack(), output.getValue(), true);
+                output.setValue(null, false, false);
+                return true;
+            });
+            assertEquals(DONE, finish(action), action::getFailureReason);
+            assertNull(run.castingSwitch);
+            assertEquals(0, run.borrowedMb);
+            assertEquals(400, run.collectedOutput);
+            assertEquals(2, run.extraFluidBatches());
+            assertNull(bag.getItemStack());
+            verify(power, never()).setBoolValue(anyBoolean());
+        }
+    }
+
     @Test void preloadedPartialBatchIsNotDoubleCountedOrReassigned() throws Exception {
         var run = run(2);
         machine.setInventorySlotContents(0, new ItemStack(ingots.getItem(), 1));
@@ -1337,8 +1444,9 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(6)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
-    @ParameterizedTest @ValueSource(booleans = {false, true})
-    void confirmedTopOffReturnsFourteenInsteadOfTwenty(boolean reopen) throws Exception {
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,0", "true,0", "false,3", "true,3"})
+    void confirmedTopOffReturnsFourteenInsteadOfTwenty(boolean reopen, int consumedDuringPickup) throws Exception {
         allowed = true;
         ingots.stackSize = 64;
         correct(20, 0);
@@ -1353,13 +1461,14 @@ class MachineInputVisitTest {
             when(mc.playerController.windowClick(eq(5), anyInt(), eq(0), eq(0), same(player))).thenAnswer(call -> {
                 int slot = call.getArgument(1);
                 var result = window.slotClick(slot, 0, 0, player);
+                if (sent[0] == 0 && consumedDuringPickup > 0) machine.decrStackSize(0, consumedDuringPickup);
                 receipts.sent(link, 5, slot, 0, 0, ++sent[0]);
                 return result;
             });
             for (int i = 0; i < 20 && sent[0] == 0; i++) assertEquals(RUNNING, action.tick(mc));
             assertEquals(3, sent[0]);
             assertEquals(64, machine.getStackInSlot(0).stackSize);
-            assertEquals(20, bag.mainInventory[10].stackSize);
+            assertEquals(20 - consumedDuringPickup, bag.mainInventory[10].stackSize);
             assertNull(bag.getItemStack());
             for (short tx = 1; tx <= 3; tx++) receipts.confirmed(link, 5, tx, true);
             assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 5));
@@ -1392,6 +1501,48 @@ class MachineInputVisitTest {
             ClickReceipts.leaveDispatch();
             receipts.reset();
         }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"cursor", "bag", "reopen", "dispatch"})
+    void topOffAccountsForConsumptionBothBeforeAndDuringPlacement(String timing) {
+        allowed = true;
+        ingots.stackSize = 64;
+        correct(20, 0);
+        var input = window.getSlot(0);
+        var source = window.getSlot(12);
+        var clicks = new GuiClickDriver();
+        var move = new MachineTransfer.Solid(bag, MachineTransfer.Kind.INPUT, input, ingots, key, 44, 0);
+        clicks.enqueueMachineInput(window, source, input, 44);
+        move.dispatch(mc, window, clicks);
+        assertEquals(64, bag.getItemStack().stackSize);
+        machine.decrStackSize(0, 3);
+        if (timing.equals("dispatch")) {
+            doAnswer(call -> {
+                var result = window.slotClick(0, 0, 0, player);
+                bag.getItemStack().stackSize -= 4;
+                return result;
+            }).when(mc.playerController).windowClick(eq(5), eq(0), eq(0), eq(0), same(player));
+        }
+        move.accepted();
+        move.dispatch(mc, window, clicks);
+        assertEquals(3, clicks.extraInput());
+        assertEquals(64, clicks.topUpLimit());
+        assertEquals(47, move.witnessed());
+        if (timing.equals("cursor")) bag.getItemStack().stackSize -= 4;
+        for (int i = 0; i < 10 && !clicks.isIdle(); i++) {
+            move.accepted();
+            move.dispatch(mc, window, clicks);
+        }
+        if (clicks.inputDrift()) assertFalse(clicks.returnInput(mc, window, source));
+        assertNull(bag.getItemStack());
+        if (timing.equals("bag") || timing.equals("reopen")) source.getStack().stackSize -= 4;
+        assertEquals(13, source.getStack().stackSize);
+        move.accepted();
+        if (timing.equals("reopen")) {
+            machine.decrStackSize(0, 64);
+            clicks.clear();
+            assertEquals(51, move.receivedOnReopen(bag, new Slot(machine, 0, 0, 0)));
+        } else assertEquals(51, move.received(bag, input));
     }
 
     @Test void extraInputNeedsConfirmationAnEmptyCursorAndTheSameMaterial() {

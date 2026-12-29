@@ -132,6 +132,15 @@ class MultiblockTransfersTest {
         assertFalse(matched(64, -1, -1, false, 1));
     }
 
+    @Test void onlyConfirmedTopOffCanUseMoreThanTheOriginalBusSpace() {
+        assertTrue(matched(44, 50, 44, true, 5, 64));
+        assertTrue(matched(44, 64, -20, true, 5, 64));
+        assertFalse(matched(44, 50, 45, true, 5, 64));
+        assertFalse(matched(44, 50, 44, true, 5, 0));
+        assertFalse(matched(44, 50, 44, false, 5, 64));
+        assertFalse(matched(44, 65, 44, true, 5, 64));
+    }
+
     @Test void immediateConsumptionAndConcurrentOutputRequireWholeBatchesOnThisPort() {
         assertTrue(matched(20, 20, 0, true, 5));
         assertTrue(matched(20, 20, -5, true, 5));
@@ -144,9 +153,13 @@ class MultiblockTransfersTest {
     @Test void privateHatchesSettleBeforeActiveFlagButSharedOrReclaimedStocksNeedProof() {
         assertTrue(matchedFluid(1000, 1000, 1000, 0, true, false, false, 500));
         assertFalse(matchedFluid(1000, 1000, 1000, 100, true, false, false, 500));
-        assertFalse(matchedFluid(1000, 1000, 1000, 0, true, true, false, 500));
+        assertTrue(matchedFluid(1000, 1000, 1000, 0, true, true, false, 500));
         assertTrue(matchedFluid(1000, 1000, 1000, 0, true, true, true, 500));
         for (int delta : new int[]{-17, 6, 823, 1050}) {
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, true, true, false, 0));
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, true, false, true, 500));
+            assertFalse(matchedFluid(1000, 1000, 0, delta, true, true, true, 0));
+            assertFalse(matchedFluid(1000, 1001, 1001, delta, true, true, true, 0));
             assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, false, 500));
             assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, true, 0));
             assertFalse(matchedFluid(1000, 1000, 1000, delta, false, true, false, 500));

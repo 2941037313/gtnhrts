@@ -912,7 +912,8 @@ public final class StorageDepositAction implements IExecutionStep {
                 if (!network.observe(mc, open, chestPos)) return StepState.CONTINUE;
                 networkPending = false;
             } else if (syncedContainer) {
-                StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                if (!StationRegistry.get().recordOpenStorageContainer(chestPos, open) && depositedCount > 0)
+                    StationRegistry.get().invalidateStorageSnapshot(chestPos);
             }
             if (depositedCount == 0 && !TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
                     && ((aeWindow == null && directMoveRejectedPlayerSlots.size() >= 3) || rejectedPlayerSlots.size() >= 3)) {

@@ -362,6 +362,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private int ticksSinceProgress;
 
     private MultiblockFluidClick pendingFluid;
+    private final GuiClickDriver.SplitRetries fluidRetries = new GuiClickDriver.SplitRetries();
     private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
     private int drainZeroAttempts;
     private boolean sawOutputFluidWaitingForCells;
@@ -2203,6 +2204,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             if (pendingBus.loading() && clicker.inputDrift()) {
                 if (ClickReceipts.live().unsettled() || !clicker.returnInput(mc, open, receipt.inputSource)) return true;
                 int placed = receipt.witnessed();
+                // 退回量被服务端修正时仍须走整条总线的净增、物品和配额检查。
+                if (receipt.confirmedTopUpLimit(mc.thePlayer.inventory, open.getSlot(receipt.machineSlot)) > 0
+                        && -receipt.gain(mc.thePlayer.inventory) > placed) {
+                    clicker.clear();
+                    return true;
+                }
                 if (placed < 0 || placed > pendingBus.requested() || placed > 0 && !receipt.witnessedTransfer(placed)
                         || -receipt.gain(mc.thePlayer.inventory) != placed) {
                     if (++receipt.wait <= 3) return true;
@@ -2248,9 +2255,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             privatePickup = !shared && transferred > 0 && (receipt.output != null
                     ? confirmed == transferred : receipt.witnessedTransfer(transferred));
         }
-        boolean witnessed = receipt.witnessedTransfer(transferred) && (ownerWasActive || !shared);
+        int topUpLimit = move.loading() && transferred > move.requested()
+                ? receipt.confirmedTopUpLimit(mc.thePlayer.inventory, window.container().getSlot(receipt.machineSlot)) : 0;
+        boolean witnessed = topUpLimit > 0 || receipt.witnessedTransfer(transferred) && (ownerWasActive || !shared);
         if (playerNow != countStack(slots.playerSlots, move.sample())
-                || !(privatePickup || MultiblockTransfers.matched(move.requested(), transferred, atBus, witnessed, perBatch))) {
+                || !(privatePickup || MultiblockTransfers.matched(move.requested(), transferred, atBus,
+                        witnessed, perBatch, topUpLimit))) {
             if (busSettleTicks < MultiblockTransfers.WAIT_TICKS) return Status.RUNNING;
             throw hold("总线收发未确认 " + move.key().displayName + "，请求 " + move.requested()
                     + "，背包变化 " + transferred + "，总线变化 " + atBus);
@@ -2272,7 +2282,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             inputRetries.progressed();
             run.loadedBusItems.put(activeHatchPos, current);
             run.awaitingBusSupply = false;
-            busLoads.record(run.remainingItemsToLoad, move.key(), move.requested(), move.playerBefore(), playerNow);
+            busLoads.record(run.remainingItemsToLoad, move.key(), transferred, move.playerBefore(), playerNow);
             if (run.parallel != null) run.parallel.accepted(activeHatchPos, move.key(), transferred);
             loadedAnythingThisVisit = true;
         } else {
@@ -2500,8 +2510,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         if (amount < 0) {
             pendingFluid = null;
             pendingFluidInputEntry = null;
+            fluidRetries.retry("流体仓连续重选仍无法收发 @" + activeHatchPos);
             return true;
         }
+        fluidRetries.progressed();
         String name = pendingFluid.name();
         if (pendingFluid.pouring()) {
             ItemKey input = pendingFluidInputEntry.getKey();

@@ -63,7 +63,14 @@ final class MultiblockTransfers {
 
     /** A fast recipe may start and finish before its activity flag reaches the client. */
     static boolean matched(int requested, int playerDelta, int portDelta, boolean witnessed, int batchSize) {
-        if (playerDelta <= 0 || playerDelta > requested) return false;
+        return matched(requested, playerDelta, portDelta, witnessed, batchSize, 0);
+    }
+
+    static boolean matched(int requested, int playerDelta, int portDelta, boolean witnessed, int batchSize,
+                           int confirmedTopUpLimit) {
+        if (playerDelta > requested)
+            return witnessed && requested > 0 && playerDelta <= confirmedTopUpLimit && portDelta <= requested;
+        if (playerDelta <= 0) return false;
         long missing = (long) playerDelta - portDelta;
         return missing == 0 || (witnessed && batchSize > 0 && missing > 0 && missing % batchSize == 0);
     }
@@ -73,6 +80,8 @@ final class MultiblockTransfers {
         if (amount <= 0 || amount != witnessed) return false;
         // 私有输出仓只按已验证的容器装量变化记账，副产液可能没有固定批量。
         if (!shared && !pouring) return true;
+        // 同一窗口的空满容器转换已证实投量，管道和其他控制器可同时改变仓内液位。
+        if (pouring && (shared || active)) return amount <= requested;
         return matched(requested, amount, movement, !shared || active, batchSize);
     }
 

@@ -175,6 +175,62 @@ class MachineResyncTest {
         }
     }
 
+    @Test void inputBusSettlesTheActualTopOffAndDebitsTheOrderOnce() throws Exception {
+        var source = window.getSlot(9);
+        source.putStack(new ItemStack(item, 64));
+        slot.putStack(new ItemStack(item, 20));
+        var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(source.getStack());
+        var station = WorldStation.gtMultiblock(new BlockPos3(0, 64, 0), "gt.recipe.centrifuge",
+                "Centrifuge", 3, 1, 0, false, List.of(), List.of(bus), List.of(), List.of(), List.of());
+        var recipe = new RecipeStep("spin", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 1,
+                List.of(com.gtnhrts.production.recipe.IngredientSpec.consumed(key, 1)), List.of(), false,
+                ItemKey.of("test:main"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 100, 100,
+                Map.of(key, 100), List.of()), 0);
+        run.remainingItemsToLoad.put(key, 80);
+        run.loadedBusItems.put(bus, Map.of(key, 20));
+        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.FULL);
+        var port = mock(MultiblockWindow.class);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.INPUT_BUS);
+        when(port.container()).thenReturn(window);
+        var type = MultiblockProcessAction.class;
+        for (var entry : Map.of("window", port, "activeHatchPos", bus).entrySet()) {
+            var field = type.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(action, entry.getValue());
+        }
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        slots.machineInputSlots.clear();
+        slots.machineInputSlots.add(slot);
+        var begin = type.getDeclaredMethod("beginBusTransfer", Minecraft.class, ContainerSlotAdapter.class,
+                ItemKey.class, Slot.class, Slot.class, int.class, boolean.class);
+        begin.setAccessible(true);
+        begin.invoke(action, mc, slots, key, source, slot, 44, true);
+        var field = type.getDeclaredField("clicker");
+        field.setAccessible(true);
+        var driver = (GuiClickDriver) field.get(action);
+        driver.enqueueBusInput(window, source, slot, 44);
+        var advance = type.getDeclaredMethod("advanceBusClicks", Minecraft.class,
+                net.minecraft.inventory.Container.class, ContainerSlotAdapter.class);
+        advance.setAccessible(true);
+        advance.invoke(action, mc, window, slots);
+        assertEquals(3, id);
+        for (short tx = 1; tx <= id; tx++) receipts.confirmed(link, 7, tx, true);
+        assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        assertEquals(64, driver.topUpLimit());
+        assertEquals(20, source.getStack().stackSize);
+        source.getStack().stackSize = 14;
+        advance.invoke(action, mc, window, slots);
+        var confirm = type.getDeclaredMethod("confirmBusTransfer", Minecraft.class, ContainerSlotAdapter.class);
+        confirm.setAccessible(true);
+        confirm.invoke(action, mc, slots);
+        assertEquals(30, run.remainingItemsToLoad.get(key));
+        assertEquals(64, slot.getStack().stackSize);
+        assertNull(bag.getItemStack());
+        assertEquals(3, id);
+    }
+
     @Test void privateBusByproductUsesTheResyncedCountInsteadOfThePredictedDebit() {
         var slots = ContainerSlotAdapter.inspect(window, null, null);
         bag.setInventorySlotContents(9, new ItemStack(item, 4));

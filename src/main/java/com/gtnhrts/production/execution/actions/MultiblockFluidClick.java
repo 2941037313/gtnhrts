@@ -43,7 +43,7 @@ final class MultiblockFluidClick {
         requested = unit * units;
         ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
-                unit, units, wholeStack, batchSize <= 0 && (shared || input != null), false);
+                unit, units, wholeStack, batchSize <= 0 && shared && input == null, false);
         if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH)
             throw hold("输入仓无法确认控制器停机，禁止先存后抽");
         receipt.origin = slot;
@@ -72,18 +72,14 @@ final class MultiblockFluidClick {
 
     /** 0 等待、-1 未发出流体点击且原容器已归位。已发送的点击绝不重发。 */
     int advance(Minecraft mc, GuiClickDriver clicks, boolean clearingInput) {
-        if (receipt.reopen(window.container()) != tank || !receipt.sameFluid(tank)) throw hold("流体槽位已变化");
+        if (receipt.slotIn(window.container()) != tank || !receipt.sameFluid(tank)
+                || receipt.sent != 0 && !receipt.sameCapacity(tank)) throw hold("流体槽位已变化");
         if (!clicks.isIdle()) {
             if (receipt.sent == 0 && !receipt.returningCursor && clicks.hasQueuedOps()
                     && mc.thePlayer.inventory.getItemStack() != null)
                 throw hold("取容器前光标已变化");
             clicks.tick(mc);
             return 0;
-        }
-        if (receipt.refill != null) {
-            int net = receipt.advanceRefill(mc, window.container(), tank, clicks);
-            if (net > 0) receipt.confirmDrain(window.tile(), net);
-            return net;
         }
         int now = FluidGuiHelper.getFluidAmountInTank(tank, name());
         if (receipt.sent == 0) {
@@ -96,18 +92,26 @@ final class MultiblockFluidClick {
             if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
             if (!ItemStack.areItemStacksEqual(cursor, receipt.source) || !receipt.before.equals(receipt.read(mc)))
                 throw hold("流体容器或背包已变化");
-            if (clearingInput && !pouring() && !window.idleInput(mc)) {
+            if (!receipt.sameCapacity(tank) || receipt.refill != null && now != receipt.tankBefore
+                    || clearingInput && !pouring() && !window.idleInput(mc)) {
                 receipt.returningCursor = true;
                 return 0;
             }
+        }
+        if (receipt.refill != null) {
+            int net = receipt.advanceRefill(mc, window.container(), tank, clicks);
+            if (net > 0) receipt.confirmDrain(window.tile(), net);
+            return net;
+        }
+        if (receipt.sent == 0) {
+            var cursor = mc.thePlayer.inventory.getItemStack();
             boolean canTransfer = pouring() ? FluidGuiHelper.canPourFrom(tank, cursor, name())
                     : FluidGuiHelper.canDrainInto(tank, cursor);
             // 液位改变后仍须确认整次请求都装得下，尤其是可部分灌装的大罐。
             if (!canTransfer || now != receipt.tankBefore && (pouring() ? receipt.tankCapacity - now < requested
                     || receipt.tankCapacity - receipt.tankBefore < requested : now < requested
                     || (ItemKeyAdapter.isPartialFluidContainer(cursor) && receipt.maxPerCell > requested))) {
-                if (shared || pouring() && batchSize <= 0) throw hold("发包前液位已变化，请核对容器装量");
-                // 私有输出仓尚未发包，先归还原容器，再按最新液位选择装量。
+                // 尚未发包，先归还原容器，再按最新液位选择装量。
                 receipt.returningCursor = true;
                 return 0;
             }
@@ -120,6 +124,7 @@ final class MultiblockFluidClick {
 
         active |= window.ownerActive(mc);
         if (++waited < 3) return 0;
+        receipt.standingSupply = pouring() && (shared || active);
         int amount = receipt.received(mc, tank, !receipt.returningCursor);
         int movement = pouring() ? now - receipt.tankBefore : receipt.tankBefore - now;
         if (MultiblockTransfers.matchedFluid(requested, amount, receipt.witnessed, movement, pouring(),

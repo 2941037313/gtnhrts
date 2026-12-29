@@ -54,6 +54,56 @@ class FluidDeliveryTest {
         }
     }
 
+    private ActiveMachineRun heated(int initial, boolean credit, ItemKey output) {
+        var machine = WorldStation.gtMachine(A, "gt.recipe.fluidheater", "Heater", 3, 1, -1);
+        var step = new RecipeStep("heat", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 1,
+                List.of(IngredientSpec.consumed(RUBBER, 50)), null, false, output, 60, List.of());
+        var stage = new PlannedStage(0, step, machine, 2, 120, Map.of(RUBBER, 100), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.recordInitialStandingInputFluid(RUBBER.getFluidName(), initial);
+        if (credit) run.creditStandingInput(RUBBER, initial);
+        run.confirmFluidInput(A, RUBBER, 200, null);
+        return run;
+    }
+
+    @Test void singleTankStopLevelCountsStandingFluidOnceRegardlessOfInitialCredit() {
+        for (boolean credit : List.of(false, true)) {
+            var run = heated(10, credit, ItemKey.fluid("heated"));
+            assertEquals(credit ? 110 : 100, run.borrowedMb);
+            assertFalse(run.finishCellAt(160));
+            assertFalse(run.finishCellAt(100));
+            assertTrue(run.finishCellAt(110));
+            assertEquals(110, run.borrowedMb);
+            assertTrue(run.finishCellAt(60));
+            assertEquals(180, run.expectedHarvest());
+            assertEquals(60, run.borrowedMb);
+            assertTrue(run.finishCellAt(60));
+            assertEquals(1, run.extraFluidBatches());
+        }
+    }
+
+    @Test void singleFluidMachineRequiresEnoughReceivedOutputForEveryWholeExtraBatch() {
+        for (var output : List.of(ItemKey.fluid("heated"), ItemKey.of("test:solid"))) {
+            for (int extra : List.of(1, 2)) {
+                var run = heated(0, false, output);
+                int remaining = 100 - 50 * extra;
+                run.collectedOutput = 120 + 60 * extra - 1;
+                assertFalse(run.reconcileExtraCast(remaining));
+                assertEquals(100, run.borrowedMb);
+                run.collectedOutput++;
+                assertFalse(run.reconcileExtraCast(remaining + 1));
+                assertTrue(run.reconcileExtraCast(remaining));
+                assertEquals(60 * extra, run.extraCastItems());
+                assertEquals(remaining, run.borrowedMb);
+                assertFalse(run.reconcileExtraCast(0));
+            }
+        }
+        var leak = heated(0, false, ItemKey.fluid("heated"));
+        leak.collectedOutput = 240;
+        leak.pouredByRunInputFluidMb.clear();
+        assertFalse(leak.reconcileExtraCast(0));
+    }
+
     @Test void circuitCastingAccountsForEachBlankMoldFromTheLastUniversalCell() {
         var station = WorldStation.gtMachine(A, "gt.recipe.fluidsolidifier", "Solidifier", 2, 1, -1);
         var brass = ItemKey.fluid("molten.brass");

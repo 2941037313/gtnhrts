@@ -354,8 +354,6 @@ public final class GuiClickDriver {
     }
 
     public void enqueueMachineInput(Container container, Slot src, Slot dst, int amount) {
-        inputDrift = false;
-        extraInput = topUpLimit = 0;
         enqueuePlannedMove(container, src, dst, amount, false, InputMode.MACHINE);
     }
 
@@ -377,7 +375,7 @@ public final class GuiClickDriver {
         InputProgress progress = null;
         if (mode != InputMode.NONE && stack != null && dst != null) {
             inputDrift = false;
-            cursorAttempts = extraInput = 0;
+            cursorAttempts = extraInput = topUpLimit = 0;
             progress = new InputProgress(Math.min(stack.getMaxStackSize(), dst.getSlotStackLimit()), mode == InputMode.MACHINE);
             progress.withdrawal = mode == InputMode.WITHDRAWAL;
         }
@@ -480,12 +478,12 @@ public final class GuiClickDriver {
                 extraInput = extra;
             }
             // 只有整组左键补满时，机器在途吃料才会减少退回量。记录这次点击实际能投的上限。
-            if (move.input != null && move.input.adaptive && !step.fromSource() && step.button() == 0
+            dispatch(mc, op);
+            if (move.input != null && !move.input.withdrawal && !step.fromSource() && step.button() == 0
                     && step.cursor() == move.sample.stackSize && step.cursor() > move.requested
                     && step.target() + move.requested == move.input.limit) {
                 topUpLimit = Math.min(step.cursor(), move.input.limit);
             }
-            dispatch(mc, op);
             return;
         }
         if (!op.withdraw) {
@@ -821,7 +819,7 @@ public final class GuiClickDriver {
         return ensureCursorEmpty(mc, container, requireWholeStack, null);
     }
 
-    /** A single converted carrier may return to the slot it vacated, including its own hotbar slot. */
+    /** Prefer the vacated player slot when the entire cursor fits, including its own hotbar slot. */
     public boolean ensureCursorEmpty(Minecraft mc, Container container, boolean requireWholeStack, Slot origin) {
         if (mc == null || mc.thePlayer == null) return true;
         ItemStack held = mc.thePlayer.inventory.getItemStack();
@@ -830,9 +828,9 @@ public final class GuiClickDriver {
             return true;
         }
         if (hasQueuedOps()) return false;
-        Slot destination = origin != null && held.stackSize == 1 && !origin.getHasStack()
+        Slot destination = origin != null && !origin.getHasStack()
                 && origin.inventory == mc.thePlayer.inventory && origin.getSlotIndex() >= 0 && origin.getSlotIndex() < 36
-                && container.inventorySlots.contains(origin) && room(origin, held) > 0
+                && container.inventorySlots.contains(origin) && room(origin, held) >= held.stackSize
                 ? origin : cursorDestination(container, held, requireWholeStack ? held.stackSize : 1);
         if (destination == null || ++cursorAttempts > 36) {
             if (ClickReceipts.dispatching()) {

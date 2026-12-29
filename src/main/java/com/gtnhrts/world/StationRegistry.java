@@ -2765,6 +2765,9 @@ public final class StationRegistry {
                     || StorageAccessConfig.get().isManuallyBlocked(paired))) return;
             if (te != null && te.getClass() == net.minecraft.tileentity.TileEntityChest.class
                     && stacks.length != (paired == null ? 27 : 54)) return;
+            // HoloInventory 可能只同步当前页。数字箱以虚拟槽表示库存，沿用上面的独立判定。
+            if (te instanceof IInventory inventory && !UnifiedStorageBridge.isGtDigitalChest(te)
+                    && stacks.length < inventory.getSizeInventory()) return;
             if (paired != null && !DoubleChestPolicy.isCanonicalHalf(pos, paired) && stations.containsKey(paired)) {
                 pos = paired;
                 paired = location;

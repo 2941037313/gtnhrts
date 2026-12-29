@@ -172,12 +172,20 @@ public final class ActiveMachineRun {
 
     public int extraFluidBatches() { return extraFluidBatches; }
 
+    /** 已抵扣的底液包含在多倒量中，未抵扣的底液只在这里加一次。 */
+    private int plannedRemainder(int perBatch) {
+        long left = returnLimit() - ((long) stage.batches + extraFluidBatches) * perBatch;
+        return left < borrowedMb || left > Integer.MAX_VALUE ? -1 : (int) left;
+    }
+
     /** 按末次投液后实际启动的整批数量核销，后续必须收齐对应产物。 */
     public boolean finishCellAt(int remaining) {
         if (borrowedFluid == null || !FluidDelivery.ordinaryCellRecipe(stage, ItemKey.fluid(borrowedFluid))) return false;
         var delivery = FluidDelivery.forInput(stage, borrowedFluid);
-        int extra = delivery.extraBatches(borrowedMb, remaining);
+        int surplus = plannedRemainder(delivery.perBatch());
+        int extra = delivery.extraBatches(surplus, remaining);
         if (extra < 0) return false;
+        borrowedMb = surplus;
         if (extra > 0) {
             extraFluidBatches += extra;
             reduceOutstandingFluid(extra * delivery.perBatch());
@@ -203,9 +211,9 @@ public final class ActiveMachineRun {
     /** 最多收取已投余液能供给的额外整批，核销还须核对停机后的液位。 */
     public int pickupLimit() {
         long limit = maximumOutput(primaryPerBatch());
-        if (meteredCast && extraCastItems == 0 && borrowedFluid != null) {
+        if ((meteredCast || castingSwitch != null) && extraCastItems == 0 && borrowedFluid != null) {
             int per = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
-            if (per > 0) limit += (long) (borrowedMb / per) * primaryPerBatch();
+            if (per > 0) limit += (long) (Math.max(0, plannedRemainder(per)) / per) * primaryPerBatch();
         }
         return (int) Math.min(Integer.MAX_VALUE, Math.max(0, limit - collectedOutput));
     }
@@ -637,15 +645,17 @@ public final class ActiveMachineRun {
 
     /** 控量有速度限制，事后对账没有。实收产物和输入槽扣液必须同时覆盖每个额外整批。 */
     public boolean reconcileExtraCast(int remainingMb) {
-        if (extraCastItems > 0 || !solidifierSettled || !isDirectSolidifier() || parallel != null
-                || hasRemainingInputsToLoad() || borrowedFluid == null || !furtherReturns.isEmpty()
-                || !FluidDelivery.ordinaryCellRecipe(stage, ItemKey.fluid(borrowedFluid))) return false;
+        if (extraCastItems > 0 || boundLine != null || parallel != null || assignedStation == null
+                || assignedStation.type != StationType.GT_SINGLEBLOCK || hasRemainingInputsToLoad()
+                || borrowedFluid == null || !furtherReturns.isEmpty() || remainingMb >= borrowedMb) return false;
+        var input = ItemKey.fluid(borrowedFluid);
+        if (isDirectSolidifier() ? !solidifierSettled || !FluidDelivery.ordinaryCellRecipe(stage, input)
+                : !FluidDelivery.controlledInput(stage, input)) return false;
         var delivery = FluidDelivery.forInput(stage, borrowedFluid);
-        int batches = delivery.extraBatches(borrowedMb, remainingMb);
+        int batches = delivery.extraBatches(plannedRemainder(delivery.perBatch()), remainingMb);
         long items = (long) batches * primaryPerBatch();
-        if (batches <= 0 || collectedOutput < expectedHarvest() + items
-                || returnLimit() < ((long) stage.batches + extraFluidBatches) * delivery.perBatch() + borrowedMb)
-            return false;
+        long planned = ((long) stage.batches + extraFluidBatches) * primaryPerBatch();
+        if (batches <= 0 || collectedOutput < Math.max(expectedHarvest(), planned) + items) return false;
         reduceOutstandingFluid(borrowedMb - remainingMb);
         extraCastItems = (int) items;
         return true;
