@@ -129,6 +129,16 @@ record CraftGridBatch(IngredientSpec[] pattern, int craftable, int toolUses) {
         return true;
     }
 
+    static boolean canReclaim(List<Slot> grid, List<Slot> players) {
+        ItemStack[] simulated = new ItemStack[players.size()];
+        for (int i = 0; i < simulated.length; i++) simulated[i] = ItemStack.copyItemStack(players.get(i).getStack());
+        for (Slot cell : grid) {
+            ItemStack input = cell.getStack();
+            if (input != null && !reserve(players, simulated, input, input.stackSize)) return false;
+        }
+        return true;
+    }
+
     static ItemStack containerOf(ItemStack input) {
         ItemStack probe = input.copy();
         probe.stackSize = 1;

@@ -1560,7 +1560,8 @@ public final class StorageAccessConfig {
         if (st.isAeCraftingStation()) {
             Access storage = storageAccess(st.pos, feet, null);
             if (storage != Access.ALLOWED) return storage;
-            if (!isStorageReadable(st.pos, feet) || !isStorageWritable(st.pos, feet)) return Access.TRANSFER_DISABLED;
+            // 只取终端仍可使用九宫格。退回 ME 时另查写权限，产线专用输出仍不可用。
+            if (!isStorageReadable(st.pos, feet) || hasRestrictedOutput(st.pos)) return Access.TRANSFER_DISABLED;
             if (st.isWirelessCraftingStation()) return Access.ALLOWED;
         }
         if (st.type == StationType.PRODUCTION_LINE) {

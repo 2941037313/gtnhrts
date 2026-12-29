@@ -109,6 +109,11 @@ class WorkAreaPermissionsTest {
         assertTrue(rules.isPublicStationPermitted(wired, a));
         rules.setMachineRule(b, MachineRule.DEFAULT);
         rules.setTransferMode(b, TransferMode.FETCH_ONLY);
+        assertTrue(rules.isPublicStationPermitted(grid, a));
+        assertFalse(rules.isStorageWritable(b, a));
+        rules.setTransferMode(b, TransferMode.DEPOSIT_ONLY);
+        assertFalse(rules.isPublicStationPermitted(grid, a));
+        rules.setTransferMode(b, TransferMode.DISABLED);
         assertFalse(rules.isPublicStationPermitted(grid, a));
         var portable = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "WCT", true).craftingView();
         rules.setFilterMode(StorageFilterMode.WHITELIST);

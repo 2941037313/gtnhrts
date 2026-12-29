@@ -19,6 +19,7 @@ import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.interaction.window.InventoryReturnSync;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -185,6 +186,8 @@ public final class CraftStationAction implements IExecutionStep {
     private Container window;
     private int windowId;
     private final Ae2WindowCache terminal = new Ae2WindowCache();
+    private final Ae2GridClear gridClear = new Ae2GridClear();
+    private ItemStack[] oldGrid;
     private int aeSyncTicks;
     private boolean terminalUnavailable;
     private final java.util.Set<BlockPos3> triedGrids = new java.util.HashSet<>();
@@ -205,17 +208,74 @@ public final class CraftStationAction implements IExecutionStep {
         return retry;
     }
 
-    boolean rejectOccupiedGrid(List<Slot> grid) {
-        if ((!aeGrid() && triedGrids.isEmpty()) || batchesCompleted != 0 || fillAttempts != 0
-                || grid.stream().noneMatch(Slot::getHasStack)) return false;
-        if (aeGrid()) occupiedTerminal = RtsI18n.zhEn("AE2 合成格已有物品，未找到空闲工作台，请先清空合成格",
-                "No free crafting station. Clear the occupied AE2 crafting grid first.");
+    boolean occupiedBackup(List<Slot> grid) {
+        return !aeGrid() && !triedGrids.isEmpty() && batchesCompleted == 0 && fillAttempts == 0
+                && grid.stream().anyMatch(Slot::getHasStack);
+    }
+
+    private Status rejectOccupiedGrid() {
         failureReason = occupiedTerminal.isEmpty() ? RtsI18n.zhEn("备用工作台已有物品", "Backup grid occupied")
                 : occupiedTerminal;
         terminalUnavailable = true;
         phase = Phase.CLOSING;
+        return Status.RUNNING;
+    }
+
+    private boolean returnGridToMe(Minecraft mc, Container open) {
+        if (!StorageAccessConfig.get().isStorageWritable(station.pos, null)) return false;
+        var prior = UnifiedStorageBridge.readAe2Snapshot(mc, open);
+        if (!UnifiedStorageBridge.clearAe2CraftingGrid(open)) return false;
+        terminal.sent(station.pos, prior);
+        terminal.requireFullSync();
         return true;
     }
+
+    /** A clear can only reduce stacks. Never reclaim new items added by someone else while waiting. */
+    private int oldGridItems(List<Slot> grid) {
+        if (oldGrid == null) {
+            oldGrid = new ItemStack[grid.size()];
+            for (int i = 0; i < grid.size(); i++) oldGrid[i] = ItemStack.copyItemStack(grid.get(i).getStack());
+        }
+        int count = 0;
+        for (int i = 0; i < grid.size(); i++) {
+            ItemStack current = grid.get(i).getStack();
+            if (current == null) {
+                oldGrid[i] = null;
+                continue;
+            }
+            if (current.stackSize <= 0 || current.getItem() == null || !ClickPrediction.sameKind(current, oldGrid[i])
+                    || current.stackSize > oldGrid[i].stackSize)
+                throw new ClickReceipts.Hold("清格期间 AE2 合成格物品已变化，请核对后继续");
+            oldGrid[i].stackSize = current.stackSize;
+            count += current.stackSize;
+        }
+        return count;
+    }
+
+    private Status reclaimOldGrid(Minecraft mc, ContainerSlotAdapter slots) {
+        // Check the whole remainder before picking anything up, then recheck after each receipt.
+        Slot first = null;
+        for (Slot cell : slots.craftGridSlots) {
+            if (!cell.getHasStack()) continue;
+            if (first == null) first = cell;
+            ItemStack stack = cell.getStack();
+            if (HotItemSafetyHelper.unsafeCarrier(mc.thePlayer, stack)
+                    || HotItemSafetyHelper.unprotectedHotKey(mc.thePlayer, stack) != null
+                    || ItemKeyAdapter.fromStack(stack).oreTags.stream().anyMatch(tag -> tag.startsWith("wireGt"))
+                        && !HotItemSafetyHelper.navigationProtection(mc.thePlayer).electrical()) {
+                occupiedTerminal = RtsI18n.zhEn("AE2 合成格有物品未能退回 ME，缺少防护，无法安全收进背包。请手动清格或提供空闲工作台",
+                        "ME could not take all grid items. Carrying them requires protection. Clear the grid or provide a free workbench.");
+                return rejectOccupiedGrid();
+            }
+        }
+        if (!CraftGridBatch.canReclaim(slots.craftGridSlots, slots.playerSlots)) {
+            occupiedTerminal = RtsI18n.zhEn("AE2 合成格有物品未能退回 ME，背包空间不足。请腾出空间或提供空闲工作台",
+                    "ME could not take all grid items and your inventory is full. Make room or provide a free workbench.");
+            return rejectOccupiedGrid();
+        }
+        return first == null ? Status.RUNNING : reclaim(mc, slots, first);
+    }
+
     private boolean refreshAfterCraft;
     private boolean pendingTerminalResult;
     private int cleanupGridRetries;
@@ -255,6 +315,10 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private boolean unsettled() {
+        return gridClear.pending() || unsettledClicks();
+    }
+
+    private boolean unsettledClicks() {
         return pickup != null || neiPending || !expectedFill.isEmpty() || !clicker.isIdle()
                 || ClickReceipts.live().owns(window);
     }
@@ -590,7 +654,7 @@ public final class CraftStationAction implements IExecutionStep {
             if (window == null || open != window || window.windowId != windowId) return false;
             if (portable() && !walkAction.portableStillHeld(mc))
                 throw new ClickReceipts.Hold("随身工作台已换位，请核对合成格和手持物");
-            if (aeGrid() && phase != Phase.CLEAR_GRID && !terminalUnavailable
+            if (aeGrid() && (phase != Phase.CLEAR_GRID || gridClear.pending() || pickup != null) && !terminalUnavailable
                     && !terminal.matches(mc, open, station.pos)) {
                 throw new ClickReceipts.Hold("AE2 合成终端或无线连接已变化，请核对合成格");
             }
@@ -732,6 +796,8 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (window == null) bindWindow(open);
+                if (aeGrid() && mc.thePlayer.inventory.getItemStack() != null)
+                    throw new ClickReceipts.Hold("清空 AE2 合成格前光标已变化，请核对持物");
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return Status.RUNNING;
@@ -748,14 +814,23 @@ public final class CraftStationAction implements IExecutionStep {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                }
-                if (rejectOccupiedGrid(slots.craftGridSlots)) return Status.RUNNING;
-                if (aeGrid() && slots.craftGridSlots.stream().anyMatch(Slot::getHasStack))
-                    throw new ClickReceipts.Hold("合成期间 AE2 合成格已有物品，请核对后继续");
-                if (slots.craftGridSlots.size() != (station == null ? 4 : 9) || slots.craftResultSlot == null)
-                    throw new ClickReceipts.Hold("无法确认合成格和结果槽，请检查合成窗口");
-                for (Slot g : slots.craftGridSlots) {
-                    if (g.getHasStack()) return reclaim(mc, slots, g);
+                    if (ClickReceipts.live().unsettled() || unsettledClicks()) return Status.RUNNING;
+                    var step = gridClear.advance(batchesCompleted, fillAttempts, oldGridItems(slots.craftGridSlots),
+                            () -> returnGridToMe(mc, open));
+                    if (gridClear.movedToMe()) refreshAfterCraft = true;
+                    if (step == Ae2GridClear.Step.WAIT) return Status.RUNNING;
+                    if (step == Ae2GridClear.Step.HOLD)
+                        throw new ClickReceipts.Hold("合成期间 AE2 合成格已有物品，请核对后继续");
+                    if (step == Ae2GridClear.Step.RECLAIM) return reclaimOldGrid(mc, slots);
+                    oldGrid = null;
+                    cleanupGridRetries = 0;
+                } else {
+                    if (occupiedBackup(slots.craftGridSlots)) return rejectOccupiedGrid();
+                    if (slots.craftGridSlots.size() != (station == null ? 4 : 9) || slots.craftResultSlot == null)
+                        throw new ClickReceipts.Hold("无法确认合成格和结果槽，请检查合成窗口");
+                    for (Slot g : slots.craftGridSlots) {
+                        if (g.getHasStack()) return reclaim(mc, slots, g);
+                    }
                 }
                 if (finishCurrentBatch || batchesCompleted >= stage.batches) {
                     phase = Phase.CLOSING;
@@ -1058,7 +1133,7 @@ public final class CraftStationAction implements IExecutionStep {
                 if (beginPickup(slots, grid, out) == null) return Status.RUNNING;
                 if (aeGrid()) {
                     // AE2 may refill the crafting grid from the network. Never plan against its old counts.
-                    terminal.beforeCraft(mc, open, station.pos);
+                    terminal.beforeCraft(mc, open, station.pos, gridClear.movedToMe());
                     pendingTerminalResult = true;
                     if (!UnifiedStorageBridge.craftBatch(open, slots.craftResultSlot, pickup.limit, !pickup.direct))
                         throw new ClickReceipts.Hold("AE2 合成请求未确认，请核对合成格和光标");

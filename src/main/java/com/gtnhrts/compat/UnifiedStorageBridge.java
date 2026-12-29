@@ -14,6 +14,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -567,7 +568,8 @@ public final class UnifiedStorageBridge {
                     clsInventoryAction = Class.forName("appeng.helpers.InventoryAction");
                     for (Constructor<?> c : clsPacketInventoryAction.getConstructors()) {
                         Class<?>[] pt = c.getParameterTypes();
-                        if (pt.length == 3 && pt[0] == clsInventoryAction && (pt[2] == long.class || pt[2] == int.class)) {
+                        if (pt.length == 3 && pt[0] == clsInventoryAction && pt[1] == int.class
+                                && (pt[2] == long.class || pt[2] == int.class)) {
                             ctorPacketInventoryAction = c;
                             packetInvActionThirdLong = (pt[2] == long.class);
                             break;
@@ -966,10 +968,58 @@ public final class UnifiedStorageBridge {
         }
     }
 
+    /**
+     * AEBaseContainer.doAction selects every slot of the same concrete class as getSlot(slot).
+     * Match the terminal's clear button, never a matrix index, result slot or ME list entry.
+     */
+    static int craftingRegionSlot(Container open, java.util.function.Predicate<ItemStack> canStore) {
+        int matrix = 0, source = -1;
+        for (int i = 0; i < open.inventorySlots.size(); i++) {
+            Slot slot = open.inventorySlots.get(i);
+            if (!"appeng.container.slot.SlotCraftingMatrix".equals(slot.getClass().getName())) continue;
+            if (slot.slotNumber != i || ++matrix > 9) return -1;
+            if (!slot.getHasStack()) continue;
+            // MOVE_REGION uses shift transfer. Reject the entire region if even one item could
+            // go into an auxiliary slot (e.g. a view cell or a wireless upgrade) instead of ME.
+            if (!canStore.test(slot.getStack())) return -1;
+            if (source < 0) source = i;
+        }
+        return matrix == 9 ? source : -1;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static boolean clearAe2CraftingGrid(Container open) {
+        if (!isAe2MonitorableContainer(open) || clsInventoryAction == null || open.windowId <= 0) return false;
+        try {
+            int source = craftingRegionSlot(open, stack -> canShiftToMeNetwork(open, stack));
+            if (source < 0) return false;
+            Object action = Enum.valueOf((Class<Enum>) clsInventoryAction, "MOVE_REGION");
+            String type = open.getClass().getName();
+            if ("net.p455w0rd.wirelesscraftingterminal.common.container.ContainerWirelessCraftingTerminal".equals(type)) {
+                initWct();
+                if (wctNetworkInstance == null || mWctSendToServer == null) return false;
+                Object packet = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.packets.PacketInventoryAction")
+                        .getConstructor(clsInventoryAction, int.class, long.class).newInstance(action, source, 0L);
+                mWctSendToServer.invoke(wctNetworkInstance, packet);
+            } else {
+                if (!"appeng.container.implementations.ContainerCraftingTerm".equals(type)
+                        || ctorPacketInventoryAction == null || aeNetworkInstance == null || mAeSendToServer == null)
+                    return false;
+                Object packet = packetInvActionThirdLong ? ctorPacketInventoryAction.newInstance(action, source, 0L)
+                        : ctorPacketInventoryAction.newInstance(action, source, 0);
+                mAeSendToServer.invoke(aeNetworkInstance, packet);
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+            GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 grid clear unavailable: {}", incompatible.toString());
+            return false;
+        }
+    }
+
     /** AE2 native Shift goes straight into inventory. For a tail use bounded CRAFT_ITEM
      * requests, which AE2 merges on the hand before the player puts the stack away. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public static boolean craftBatch(Container open, net.minecraft.inventory.Slot result, int batches, boolean shift) {
+    public static boolean craftBatch(Container open, Slot result, int batches, boolean shift) {
         if (batches <= 0 || batches > 64 || !isAe2MonitorableContainer(open) || result == null
                 || !"appeng.container.slot.SlotCraftingTerm".equals(result.getClass().getName())
                 || result.slotNumber < 0 || result.slotNumber >= open.inventorySlots.size()

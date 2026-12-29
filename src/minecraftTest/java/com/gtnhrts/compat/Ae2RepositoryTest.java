@@ -1,9 +1,14 @@
 package com.gtnhrts.compat;
 
+import appeng.container.slot.SlotCraftingMatrix;
 import com.gtnhrts.compat.Ae2Repository.Rows;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
 import com.gtnhrts.production.recipe.ItemKey;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
@@ -18,6 +23,27 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class Ae2RepositoryTest {
+    @Test void moveRegionUsesTheContainerSlotAndChecksEveryMatrixItem() {
+        var grid = new InventoryBasic("crafting", false, 9);
+        var auxiliary = new InventoryBasic("upgrade", false, 1);
+        auxiliary.setInventorySlotContents(0, new ItemStack(new Item()));
+        var open = new Container() {
+            {
+                addSlotToContainer(new Slot(auxiliary, 0, 0, 0));
+                for (int i = 8; i >= 0; i--) addSlotToContainer(new SlotCraftingMatrix(this, grid, i, 0, 0));
+            }
+            @Override public boolean canInteractWith(EntityPlayer player) { return true; }
+        };
+        assertEquals(-1, UnifiedStorageBridge.craftingRegionSlot(open, stack -> true));
+        var first = new ItemStack(new Item());
+        grid.setInventorySlotContents(6, first);
+        assertEquals(3, UnifiedStorageBridge.craftingRegionSlot(open, stack -> stack == first));
+        grid.setInventorySlotContents(0, new ItemStack(new Item()));
+        assertEquals(-1, UnifiedStorageBridge.craftingRegionSlot(open, stack -> stack == first));
+        open.getSlot(3).slotNumber = 6;
+        assertEquals(-1, UnifiedStorageBridge.craftingRegionSlot(open, stack -> true));
+    }
+
     private record Row(ItemStack prototype, long amount) {}
     private record FluidRow(FluidStack sample, long amount) {}
 

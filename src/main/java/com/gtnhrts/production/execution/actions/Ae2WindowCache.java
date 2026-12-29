@@ -26,7 +26,7 @@ public final class Ae2WindowCache {
     private int number, ticks, preflightTicks;
     private BlockPos3 target;
     private Object wireless;
-    private long before, published;
+    private long before, beforeRefill, published;
     private boolean invalidated;
     private ExpectedStock expected;
     private ItemStack depositing;
@@ -84,7 +84,7 @@ public final class Ae2WindowCache {
         target = null;
         wireless = null;
         number = ticks = preflightTicks = 0;
-        before = published = 0;
+        before = beforeRefill = published = 0;
         expected = null;
         depositing = null;
         invalidated = false;
@@ -145,12 +145,16 @@ public final class Ae2WindowCache {
         if (expected != null && count > 0) expected.change(stack, -count);
     }
 
-    void beforeCraft(Minecraft mc, Container window, BlockPos3 pos) {
+    void beforeCraft(Minecraft mc, Container window, BlockPos3 pos, boolean gridCleared) {
         if (!StationRegistry.get().hasCachedStorage(pos)) return;
         var prior = UnifiedStorageBridge.readAe2Snapshot(mc, window);
         if (!prior.available()) return;
+        // A craft without an ME refill produces no new inventory revision. Keep the
+        // pre-clear baseline (even zero) until a craft actually draws from the network.
+        beforeRefill = prior.inventoryRevision();
+        if (gridCleared) return;
         if (before == 0 && StationRegistry.get().matchesObservedAe2(pos, window, prior)) expected = new ExpectedStock(prior);
-        before = prior.inventoryRevision();
+        before = beforeRefill;
     }
 
     void requireFullSync() { expected = null; }
@@ -174,6 +178,7 @@ public final class Ae2WindowCache {
     }
 
     void reserveRefills(Map<ItemKey, Integer> inputs) {
+        if (!inputs.isEmpty() && beforeRefill > 0) before = beforeRefill;
         if (target != null && !inputs.isEmpty()) StationRegistry.get().reserveAe2Withdrawal(target, inputs);
     }
 

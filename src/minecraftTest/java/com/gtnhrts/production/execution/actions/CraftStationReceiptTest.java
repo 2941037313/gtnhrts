@@ -57,24 +57,23 @@ class CraftStationReceiptTest {
         return new CraftStationAction(new ProductionPlan.PlannedStage(0, recipe, station, batches, batches * 2, Map.of(), List.of()));
     }
 
-    @Test void occupiedTerminalSkipsOtherAeViewsAndNeverClearsAnOccupiedFallback() {
+    @Test void onlyOrdinaryBackupGridsMustAlreadyBeEmpty() {
         var ae = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "ME", true).craftingView();
         var action = stage(ae, 1, 1);
-        assertTrue(action.rejectOccupiedGrid(slots.craftGridSlots));
-        assertTrue(action.canTryAnotherGrid());
-        assertFalse(action.mayTryGrid(WorldStation.aeTerminal(table.pos, "AE", true).craftingView()));
+        assertFalse(action.occupiedBackup(slots.craftGridSlots));
+        assertFalse(action.canTryAnotherGrid());
         assertTrue(action.mayTryGrid(table));
         var step = new ProductionPlan.PlannedStage(0, new RecipeStep("table", RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, 0, 1, List.of(left, right), List.of(left, right), true,
                 ItemKeyAdapter.fromStack(output), 2, List.of()), table, 1, 2, Map.of(), List.of());
         var retry = action.retryAt(step);
-        assertTrue(retry.rejectOccupiedGrid(slots.craftGridSlots));
+        assertTrue(retry.occupiedBackup(slots.craftGridSlots));
         assertFalse(retry.mayTryGrid(table));
         assertTrue(retry.mayTryGrid(com.gtnhrts.world.PortableGrid.HALO.station(5, "halo")));
         assertTrue(retry.mayTryGrid(com.gtnhrts.world.PortableGrid.WORN.station(0, "bag")));
         assertTrue(slots.craftGridSlots.get(0).getHasStack());
         fill(0);
-        assertFalse(retry.rejectOccupiedGrid(slots.craftGridSlots));
+        assertFalse(retry.occupiedBackup(slots.craftGridSlots));
     }
 
     private CraftResultPickup begin(CraftStationAction action) {
