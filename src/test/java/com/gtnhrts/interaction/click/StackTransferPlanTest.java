@@ -48,4 +48,33 @@ class StackTransferPlanTest {
         assertEquals(0, cursor);
         assertArrayEquals(new int[]{source - count, target + count}, slots);
     }
+
+    @Test void topOffLeavesTheExactRemainderForTheSource() {
+        var steps = StackTransferPlan.shortest(64, 26, 38, 64, 64, false);
+        var progress = new GuiClickDriver.InputProgress(64);
+        assertEquals(3, steps.size());
+        assertTrue(progress.accepts(steps.get(0), 26, 64));
+        assertEquals(new StackTransferPlan.Step(false, 0, 0, 26, 64), steps.get(1));
+        assertTrue(progress.accepts(steps.get(1), 26, 64));
+        assertEquals(new StackTransferPlan.Step(true, 0, 0, 64, 26), steps.get(2));
+        assertTrue(progress.accepts(steps.get(2), 41, 64));
+    }
+
+    @Test void topOffRejectsConsumptionIncreasesAndChangedLimit() {
+        var step = StackTransferPlan.shortest(64, 26, 38, 64, 64, false).get(1);
+        var progress = new GuiClickDriver.InputProgress(64);
+        assertFalse(progress.accepts(step, 25, 64));
+        assertFalse(progress.accepts(step, 27, 64));
+        assertFalse(progress.accepts(step, 26, 63));
+        assertFalse(progress.accepts(new StackTransferPlan.Step(false, 1, 0, 64, 4), 63, 64));
+    }
+
+    @Test void regularDepositsTolerateConsumptionButNeverRefills() {
+        var progress = new GuiClickDriver.InputProgress(64);
+        assertTrue(progress.accepts(new StackTransferPlan.Step(false, 0, 32, 12, 32), 10, 64));
+        var one = new StackTransferPlan.Step(false, 1, 0, 44, 32);
+        assertFalse(progress.accepts(one, 43, 64));
+        assertTrue(progress.accepts(one, 42, 64));
+        assertFalse(progress.accepts(new StackTransferPlan.Step(false, 0, 0, 45, 0), 43, 64));
+    }
 }

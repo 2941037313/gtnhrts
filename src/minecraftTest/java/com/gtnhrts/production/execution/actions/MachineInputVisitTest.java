@@ -1153,4 +1153,43 @@ class MachineInputVisitTest {
         assertNull(bag.getItemStack());
         verify(mc.playerController, times(6)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
+
+    @ParameterizedTest @ValueSource(strings = {"ok", "consumed", "source", "cursor", "item", "tag"})
+    void leftClickTopOffChecksBothSlotsAndReturnsOnlyTheSurplus(String change) {
+        allowed = true;
+        ingots.stackSize = 64;
+        var input = window.getSlot(0);
+        input.putStack(new ItemStack(ingots.getItem(), 26));
+        var clicks = new com.gtnhrts.interaction.click.GuiClickDriver();
+        clicks.enqueueMachineInput(window, window.getSlot(12), input, 38);
+        assertTrue(clicks.tick(mc));
+        assertEquals(64, bag.getItemStack().stackSize);
+        assertNull(bag.mainInventory[10]);
+        clicks.setCooldown(0);
+        switch (change) {
+            case "consumed" -> machine.decrStackSize(0, 1);
+            case "source" -> bag.mainInventory[10] = new ItemStack(ingots.getItem(), 1);
+            case "cursor" -> bag.getItemStack().stackSize--;
+            case "item" -> input.putStack(new ItemStack(new Item(), 26));
+            case "tag" -> {
+                input.getStack().setTagCompound(new NBTTagCompound());
+                input.getStack().getTagCompound().setString("variant", "different");
+            }
+            default -> {
+                assertTrue(clicks.tick(mc));
+                assertEquals(64, input.getStack().stackSize);
+                assertEquals(26, bag.getItemStack().stackSize);
+                clicks.setCooldown(0);
+                assertTrue(clicks.tick(mc));
+                assertEquals(26, bag.mainInventory[10].stackSize);
+                assertNull(bag.getItemStack());
+                assertFalse(clicks.hasQueuedOps());
+                return;
+            }
+        }
+        if (change.equals("cursor")) assertFalse(clicks.tick(mc));
+        else assertThrows(ClickReceipts.Hold.class, () -> clicks.tick(mc));
+        assertEquals(1, clicks.dispatchCount());
+        assertFalse(clicks.hasQueuedOps());
+    }
 }

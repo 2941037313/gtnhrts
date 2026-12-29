@@ -793,4 +793,74 @@ final class OrderBoard {
         }
         if (b.h() > 0 && !pending.isEmpty()) orderRows(k, issuesOnly ? "home_issues" : "home_orders", b, pending);
     }
+
+    int orderCount() { return orders.size(); }
+    Object queueKey() { return model; }
+
+    void queuePanel(CommanderWidgets k, Runnable close) {
+        var header = k.header.inset(k.pad, 0);
+        k.title(header.before(32), zhEn("合成队列 · ", "Crafting queue · ") + orders.size(), Icon.LIST);
+        k.icon(header.right(28), Icon.CLOSE, zhEn("关闭", "Close"), close);
+        if (orders.isEmpty()) {
+            k.paint(k.body, (w,h,over) -> center(zhEn("队列为空", "Queue empty"), 0,0,w,h,12,k.colors.muted));
+            return;
+        }
+        var items = orders;
+        var actions = QueuePanel.Command.values();
+        var icons = new Icon[]{Icon.PIN, Icon.CHEVRON_UP, Icon.CHEVRON_DOWN, Icon.TRASH};
+        var tips = new String[]{zhEn("置顶", "Move to top"), zhEn("上移", "Move up"),
+                zhEn("下移", "Move down"), zhEn("删除", "Remove")};
+        int width = k.body.w() - VIRTUAL_GUTTER;
+        int cell = Math.max(1, Math.min(28, width / 8));
+        int actionsX = width - actions.length * cell;
+        int origin = k.window.x() + k.body.x() + actionsX;
+        var p = k.colors;
+        k.virtualList(QueuePanel.SCROLL, k.body, items.size(), QueuePanel.PITCH, 22,
+                i -> items.get(i).displayTarget, i -> items.get(i).displayIconStack, (i,w,h,over) -> {
+            var item = items.get(i);
+            var state = states.getOrDefault(item.entryId, State.QUEUED);
+            int x = host.pointerX() - origin;
+            if (over) rect(0,0,w,h - 1,4,p.hover);
+            strong(product(item), 34,0,actionsX - 36,22,13,p.ink);
+            String detail = HomeStatus.queueCount(item.target, item.count) + " · " + state.label();
+            text(detail,34,21,actionsX - 36,21,11,state.ink(p));
+            if (over && x < 0) k.tooltip(product(item) + " · " + detail);
+            for (int a = 0; a < actions.length; a++) {
+                boolean hover = over && x >= 0 && x / cell == a;
+                // Top and up share the same first step. Only search for the edge on click.
+                var step = actions[a] == QueuePanel.Command.TOP ? QueuePanel.Command.UP : actions[a];
+                boolean enabled = QueuePanel.destination(ProductionQueue.get(), item.entryId, step) >= 0;
+                int color = !enabled ? RtsTheme.withAlpha(p.muted, .35f)
+                        : hover ? icons[a] == Icon.TRASH ? p.trmDanger() : p.accent : p.ink;
+                RtsIcons.draw(icons[a], actionsX + cell * (a + .5), h / 2d, 15, color);
+                if (hover) k.tooltip(enabled ? tips[a] : zhEn("当前不可操作", "Unavailable for this order"));
+            }
+        }, (i, button) -> {
+            int x = host.pointerX() - origin;
+            if (button == 0 && x >= 0 && x < actions.length * cell)
+                queueAction(k, items.get(i), actions[x / cell]);
+        });
+    }
+
+    private void queueAction(CommanderWidgets k, QueueEntrySnapshot item, QueuePanel.Command action) {
+        var queue = ProductionQueue.get();
+        int to = QueuePanel.destination(queue, item.entryId, action);
+        if (to < 0) return;
+        if (action == QueuePanel.Command.REMOVE) {
+            var row = queue.findByEntryId(item.entryId);
+            host.confirm(new ActionConfirmation(zhEn("从队列中删除？", "Remove from queue?"),
+                    product(item) + "  " + HomeStatus.count(item.target, item.count), zhEn("删除", "Remove"), true, () -> {
+                if (queue.findByEntryId(item.entryId) == row && row.getCount() == item.count
+                        && QueuePanel.destination(queue, item.entryId, action) >= 0) host.cancelOrder(item);
+                else host.showToast(zhEn("任务已变化，请重新选择", "Order changed. Select it again."));
+            }));
+            return;
+        }
+        boolean moved = action == QueuePanel.Command.TOP ? crafting.moveQueueEntryToEdge(item.entryId, true)
+                : crafting.moveQueueEntry(item.entryId, action == QueuePanel.Command.UP ? -1 : 1);
+        if (moved) {
+            k.ui.setScrollOffset(QueuePanel.SCROLL, QueuePanel.reveal(to, k.ui.getScrollOffset(QueuePanel.SCROLL), k.body.h()));
+            host.refreshView();
+        }
+    }
 }

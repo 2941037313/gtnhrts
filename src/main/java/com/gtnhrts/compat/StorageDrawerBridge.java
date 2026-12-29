@@ -489,15 +489,46 @@ public final class StorageDrawerBridge {
         for (float[] uv : candidates) {
             float[] hit = HitCoordMath.facePoint(side, uv[0], uv[1], halfDepth);
             try {
-                int resolved = (drawerSlotParamCount == 5)
-                        ? (Integer) mGetDrawerSlot.invoke(block, side, rot, hit[0], hit[1], hit[2])
-                        : (Integer) mGetDrawerSlot.invoke(block, side, hit[0], hit[1], hit[2]);
-                if (resolved == targetSlot) {
+                if (resolves(block, side, rot, hit[0], hit[1], hit[2], targetSlot)) {
                     return hit;
                 }
             } catch (Throwable ignored) {}
         }
         return fallback;
+    }
+
+    /** Validate the actual first intersection as well as the packet's sub-drawer coordinates. */
+    public static boolean canAimTake(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot) {
+        if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.aim(mc, pos, tile, slot) != null;
+        if (!isDrawerTile(tile) || tile.isInvalid() || mc.playerController == null
+                || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile) return false;
+        try {
+            int side = (Integer) mGetDirection.invoke(tile);
+            if (side < 2 || side > 5) return false;
+            var point = computeHitCoordsForSlot(mc.theWorld, pos, tile, slot);
+            var eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+            var look = com.gtnhrts.navigation.api.Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                    pos.x + point[0], pos.y + point[1], pos.z + point[2]);
+            var hit = InputOverrideHandler.rayTraceFromEye(mc.theWorld, eye, look,
+                    mc.playerController.getBlockReachDistance());
+            if (hit == null || hit.blockX != pos.x || hit.blockY != pos.y || hit.blockZ != pos.z
+                    || hit.sideHit != side || hit.hitVec == null) return false;
+            Block block = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
+            if (mGetDrawerSlot == null) return slot == 0 && resolveDrawerSlotCount(block, tile) == 1;
+            int rotation = getRotation(tile);
+            return resolves(block, side, rotation, point[0], point[1], point[2], slot)
+                    && resolves(block, side, rotation, (float) (hit.hitVec.xCoord - pos.x),
+                    (float) (hit.hitVec.yCoord - pos.y), (float) (hit.hitVec.zCoord - pos.z), slot);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean resolves(Block block, int side, int rotation, float x, float y, float z, int slot)
+            throws ReflectiveOperationException {
+        return slot == (drawerSlotParamCount == 5
+                ? (Integer) mGetDrawerSlot.invoke(block, side, rotation, x, y, z)
+                : (Integer) mGetDrawerSlot.invoke(block, side, x, y, z));
     }
 
     /**

@@ -350,78 +350,39 @@ final class RecipeWorkspace {
         k.icon(header.left(30), Icon.CHEVRON_LEFT, host.returnToHistory ? zhEn("返回合成记录", "Back to history")
                 : v.draft ? zhEn("返回样板", "Back to patterns")
                 : zhEn("返回总览", "Back to overview"), back);
-        k.icon(header.right(30), Icon.MORE, zhEn("显示和刷新选项", "Display and refresh options"), more);
-        var space = header.after(34).before(36);
+        var tools = toolbar(header);
         boolean hasSteps = !v.plan.stages.isEmpty();
-        if (hasSteps) {
-            int width = space.w() < 400 ? 30 : 78;
-            String label = v.showSteps ? zhEn("收起步骤", "Hide steps") : zhEn("步骤", "Steps");
-            k.button(space.right(width), width == 30 ? "" : label, Icon.STEPS, Style.OUTLINE,
-                    zhEn("查看每一步的进度、用时和瓶颈", "View progress, time and bottlenecks"), () -> {
-                        stepsExpanded = !v.showSteps;
-                        host.refreshView();
-                    });
-            space = space.before(width + 4);
-        }
-        if (NeiPlanExport.available() && space.w() >= 340 && hasExport(v.plan)) {
-            k.icon(space.right(28), Icon.DOWNLOAD, zhEn("导出到 NEI 书签", "Export to NEI bookmarks"),
-                    v.pending || v.stalePlan ? null : () -> exportMenu(k, v.plan));
-            space = space.before(32);
-        }
+        boolean editable = savePattern != null && !v.readOnly();
+        k.icon(tools.cell(0, 5, 3), Icon.EDIT, zhEn("编辑样板", "Edit pattern"), !editable ? null : () -> {
+            if (current == null || current.order != v.order || current.plan == null) return;
+            commit(true);
+            host.editTreePattern(current);
+        });
+        k.icon(tools.cell(1, 5, 3), Icon.SAVE, zhEn("保存样板 · 根节点和改过的节点",
+                "Save pattern · Root and modified nodes"), editable ? savePattern : null);
+        CommanderBars.queueAdd(k, tools.cell(2, 5, 3), v.order.isToolUpgrade()
+                ? zhEn("工具升级不能重复下单", "Tool upgrades cannot be duplicated")
+                : v.draft ? zhEn("加入队列，不立即启动", "Queue without starting")
+                : zhEn("再加入一份到队尾", "Append another copy"), v.order.isToolUpgrade() ? null : () -> enqueue(v));
+        String tip = v.diagnostic ? zhEn("重试", "Retry")
+                : v.locked ? zhEn("继续合成", "Resume crafting") : zhEn("开始合成", "Start crafting");
         if (v.displayedSmaller > 0) {
-            boolean available = v.smaller > 0;
-            String amount = v.displayedSmaller + (TerminalCatalog.fluid(v.order.target) ? " L" : zhEn(" 个", ""));
-            String label = zhEn("先做 ", "Make ") + amount;
-            String tip = available ? zhEn("只下单 ", "Order only ") + amount
-                    + zhEn("，剩下的不排队", ". The rest will not be queued.") + "\n" + OrderMaterials.issue(v.plan)
-                    : zhEn("正在核对当前能完成的数量", "Checking how many can be completed now");
-            int action = Math.min(Math.max(86, space.w() - 72), Math.max(102,
-                    37 + (int) Math.ceil(com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(12).width(label))));
-            k.button(space.right(action), label, Icon.PLAY, Style.PRIMARY, tip, available ? () -> startSmaller(v) : null);
-            space = space.before(action + 5);
+            tip = zhEn("先做 ", "Make ") + HomeStatus.count(v.order.target, v.displayedSmaller)
+                    + zhEn("，剩下的不排队", ". The rest will not be queued.");
+            start = v.smaller > 0 ? () -> startSmaller(v) : null;
         } else if (v.draft) {
-            boolean ready = !v.pending && !v.stalePlan && v.plan.success;
-            String startLabel = zhEn("开始合成", "Start");
-            int action = space.w() < 222 ? 33 : 92;
-            String startTip = !ready ? (v.pending || v.stalePlan ? zhEn("正在检查材料和设备", "Checking materials and stations")
-                    : startLabel + " · " + OrderMaterials.issue(v.plan))
-                    : v.busy ? zhEn("队列已有任务，将自动排到队尾", "Queue busy; appends to the end of the queue")
-                    : zhEn("立即开始合成", "Start crafting now");
-            k.button(space.right(action), startLabel, Icon.PLAY, Style.PRIMARY, startTip,
-                    ready ? () -> host.submitPatternTree() : null);
-            space = space.before(action + 5);
-        } else if (start != null && space.w() >= 135) {
-            String action = v.diagnostic ? zhEn("重试", "Retry")
-                    : v.locked ? zhEn("继续合成", "Resume") : zhEn("开始合成", "Start");
-            k.button(space.right(90), action, Icon.PLAY, Style.PRIMARY, null, v.readOnly() ? null : start);
-            space = space.before(96);
+            start = v.plan.success ? host::submitPatternTree : null;
+            if (v.busy) tip += zhEn(" · 忙时排到队尾", " · Append if busy");
         }
-        if (savePattern != null && space.w() >= 120) {
-            int saveW = space.w() >= 280 ? 94 : 33;
-            k.button(space.right(saveW), saveW > 40 ? zhEn("保存样板", "Save pattern") : "", Icon.SAVE, Style.OUTLINE,
-                    zhEn("保存根节点和本次改过的节点为样板", "Save the root and modified nodes as patterns"),
-                    v.readOnly() ? null : savePattern);
-            space = space.before(saveW + 6);
-            int editW = space.w() >= 180 ? 92 : 33;
-            String label = zhEn("编辑样板", "Edit pattern");
-            k.button(space.right(editW), editW > 40 ? label : "", Icon.EDIT, Style.OUTLINE, label, v.readOnly() ? null : () -> {
-                if (current == null || current.order != v.order || current.plan == null) return;
-                commit(true);
-                host.editTreePattern(current);
-            });
-            space = space.before(editW + 6);
-        }
+        if (v.readOnly()) tip += zhEn(" · 正在检查", " · Checking");
+        else if (!v.plan.success) tip += " · " + OrderMaterials.issue(v.plan);
+        k.button(tools.cell(3, 5, 3), "", Icon.PLAY, Style.PRIMARY, tip, v.readOnly() ? null : start);
+        k.icon(tools.cell(4, 5, 3), Icon.MORE, zhEn("更多", "More"), more);
         if (!v.locked && !v.diagnostic) {
-            if (space.w() < 440) {
-                header = b.below(35).top(29).left(v.draft ? 610 : 510);
-                b = b.below(33);
-            } else {
-                header = space.right(Math.min(v.draft ? 488 : 388, space.w() - 150));
-                space = space.before(header.w() + 5);
-            }
-            quantityControls(k, header, v);
+            quantityControls(k, b.below(35).top(29).left(580), v);
+            b = b.below(33);
         }
-        var title = space;
+        var title = header.after(34).before(tools.w() + 4);
         ItemKey output = v.order.displayTarget();
         String product = RecipeLabels.name(output, output.equals(v.order.target) ? v.order.getIconStack() : null);
         k.paint(title, (w, h, over) -> {
@@ -477,20 +438,8 @@ final class RecipeWorkspace {
     private void quantityControls(CommanderWidgets k, CommanderBounds b, View v) {
         var p = k.colors;
         boolean fluid = TerminalCatalog.fluid(v.order.target);
-        if (v.draft) {
-            int width = b.w() >= 440 ? 96 : 76;
-            OrderSheet.queueButton(k, b.right(width), () -> {
-                if (host.patternTree.entry() != v.order || current == null || current.order != v.order) return;
-                commit(true); // 连点预设数量后立即入队，也应使用最后一次点击的值。
-                if (!CraftingUiApi.get().enqueueOnly(v.order, true)) return;
-                selectOrder(v.order);
-                host.focusQueue();
-                host.showToast(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(v.order.displayTarget())
-                        + " " + HomeStatus.count(v.order.target, v.order.getCount()));
-            }, null);
-            b = b.before(width + 6);
-        }
-        b = OrderSheet.presets(k, b, v.order.target, v.plan, v.count, next -> setAmount(v, next));
+        b = OrderSheet.presets(k, b, v.order.target, v.plan, v.count, preset -> setAmount(v,
+                OrderSheet.presetCount(v.order.target, batch == null ? v.count : batch.next, preset, GuiScreen.isShiftKeyDown())));
         var value = b.inset(28, 0);
         inputOwner = k.ui;
         amountInput = k.ui.registerInput("tree_order_amount", Integer.toString(v.count),
@@ -526,7 +475,21 @@ final class RecipeWorkspace {
         return !plan.stages.isEmpty() || !plan.missing.isEmpty() || plan.hasFailedRoute();
     }
 
-    private void exportMenu(CommanderWidgets k, ProductionPlan plan) {
+    void displayActions(LiquidWidgets ui, View v, java.util.List<LiquidWidgets.MenuOption> actions) {
+        if (!v.plan.stages.isEmpty()) actions.add(LiquidWidgets.MenuOption.item(
+                zhEn("步骤", "Steps"), v.showSteps, () -> {
+                    stepsExpanded = !v.showSteps;
+                    host.refreshView();
+                }));
+        if (NeiPlanExport.available() && hasExport(v.plan))
+            actions.add(LiquidWidgets.MenuOption.action(zhEn("导出到 NEI 书签", "Export to NEI bookmarks"),
+                    Icon.DOWNLOAD, false, () -> {
+                        if (v.equals(current) && !v.readOnly() && batch == null) exportMenu(ui, v.plan);
+                        else host.showToast(zhEn("请等待重算完成", "Wait for the updated plan"));
+                    }));
+    }
+
+    private void exportMenu(LiquidWidgets ui, ProductionPlan plan) {
         var totals = com.gtnhrts.ui.planner.RecipeTreeSummary.from(plan);
         var options = new ArrayList<LiquidWidgets.MenuOption>();
         if (!totals.missing.isEmpty()) options.add(LiquidWidgets.MenuOption.item(zhEn("缺少的材料", "Missing items"), false,
@@ -535,7 +498,28 @@ final class RecipeWorkspace {
                 () -> export.start(plan, NeiPlanExport.Kind.MATERIALS, host::showToast)));
         if (!plan.stages.isEmpty()) options.add(LiquidWidgets.MenuOption.item(zhEn("本单做法", "Recipes"), false,
                 () -> export.start(plan, NeiPlanExport.Kind.RECIPES, host::showToast)));
-        if (!options.isEmpty()) k.ui.openContextMenu("export_bom", host.pointerX(), host.pointerY(),
+        if (!options.isEmpty()) ui.openContextMenu("export_bom", host.pointerX(), host.pointerY(),
                 zhEn("导出到 NEI 书签", "Export to NEI"), options);
+    }
+
+    static CommanderBounds toolbar(CommanderBounds header) {
+        return header.right(Math.min(172, Math.max(122, header.w() - 160)));
+    }
+
+    private void enqueue(View v) {
+        if (current == null || current.order != v.order || v.order.isToolUpgrade()) return;
+        var queue = ProductionQueue.get();
+        if (v.draft ? host.patternTree.entry() != v.order
+                : queue.findByEntryId(v.order.entryId) != v.order && queue.getLastDiagnosticEntry() != v.order) return;
+        commit(true);
+        var entry = v.draft ? v.order : v.order.previewWithCount(v.order.getCount());
+        if (!CraftingUiApi.get().enqueueOnly(entry, v.draft || entry.isManualTree())) {
+            host.showToast(zhEn("无法加入队列，请核对订单", "Could not queue this order"));
+            return;
+        }
+        selectOrder(entry);
+        host.focusQueue();
+        host.showToast(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(entry.displayTarget())
+                + " " + HomeStatus.count(entry.target, entry.getCount()));
     }
 }

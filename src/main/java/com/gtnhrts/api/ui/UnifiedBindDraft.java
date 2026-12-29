@@ -128,7 +128,7 @@ public final class UnifiedBindDraft {
 
     public boolean selecting() { return selection != null; }
 
-    // 只有禁飞区在点完地面后延伸顶面。其它工作区仍保存原始的两个点。
+    // 禁飞区沿用地面以上的净高，其余框选高度包含底面。
     private int flightHeight;
 
     public static UnifiedBindDraft selectFlightZone(FlightZone existing, Selection handler) {
@@ -146,6 +146,24 @@ public final class UnifiedBindDraft {
 
     public int previewTop(int groundA, int groundB) {
         return Math.min(255, Math.max(Math.max(groundA, groundB), Math.min(groundA, groundB) + flightHeight));
+    }
+
+    public int height() { return flightZone() ? flightHeight : area.getHeight(); }
+
+    public boolean setHeight(String text) {
+        if (!flightZone()) return area.setHeight(text);
+        int height = AreaBoxSelection.parseHeight(text);
+        return height > 0 && adjustFlightHeight(height - flightHeight);
+    }
+
+    public boolean scrollHeight(double scroll, boolean bottom, boolean alt) {
+        if (!area.isReady()) return false;
+        if (!flightZone()) return area.adjustHeightFromScroll(scroll, bottom, alt);
+        int step = AreaBoxSelection.computeWheelStep(scroll, alt);
+        if (!bottom) return adjustFlightHeight(step);
+        area.adjustHeight(Math.min(step, flightHeight - 1), true);
+        flightHeight = area.getMaxY() - area.getMinY();
+        return true;
     }
 
     public boolean adjustFlightHeight(int delta) {
@@ -453,8 +471,7 @@ public final class UnifiedBindDraft {
         if (selecting()) {
             if (context == Context.AREAS) {
                 if (!area.isReady()) return UiActionResult.fail(zhEn("请选择两个对角点", "Select both corners"));
-                if (flightZone()) return confirmSelection(List.of(area.getMinPos(), area.getMaxPos()));
-                return confirmSelection(List.of(area.getCornerA(), area.getCornerB()));
+                return confirmSelection(List.of(area.getMinPos(), area.getMaxPos()));
             }
             var selected = context == Context.STORAGE ? storages : machines;
             if (selected.isEmpty()) return UiActionResult.fail(zhEn("请先选择设备", "Select a device"));
@@ -595,10 +612,10 @@ public final class UnifiedBindDraft {
             }
             case STORAGE -> zhEn("已选容器 ×", "Selected containers ×") + storages.size();
             case AREAS -> {
+                if (area.isReady()) yield area.getMinPos() + " → " + area.getMaxPos()
+                        + "   " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth();
                 String a = area.getCornerA() == null ? "—" : area.getCornerA().toString();
-                String b = area.getCornerB() == null ? "—" : area.getCornerB().toString();
-                String sz = area.isReady() ? "   " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth() : "";
-                yield "A " + a + "   B " + b + sz;
+                yield "A " + a + "   B —";
             }
             case MULTIBLOCK -> {
                 int ready = 0;

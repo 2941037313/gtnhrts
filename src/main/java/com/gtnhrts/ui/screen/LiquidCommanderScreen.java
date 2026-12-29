@@ -912,6 +912,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         UiScaleFrame.update(this.mc);
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
         int vmy = UiScaleFrame.fromMcGuiY(mouseY, this.height);
+        pointerX = vmx;
+        pointerY = vmy;
         if (holdingTerminalStack()) terminal.placeHeld(vmx, vmy, button);
         else if (overlays.isOpen()) overlays.click(ui, vmx, vmy, button);
         else terminal.patterns().modalClick(vmx, vmy, button);
@@ -1406,6 +1408,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void recipeActions(RecipeWorkspace.View view) {
         var row = view.order();
         List<LiquidWidgets.MenuOption> actions = new ArrayList<>();
+        recipes.displayActions(ui, view, actions);
         actions.add(LiquidWidgets.MenuOption.item(zhEn("只看缺料", "Missing only"), treeMissingOnly,
                 () -> { treeMissingOnly = !treeMissingOnly; ui.setScrollOffset("craft_tree_nodes", 0); refreshView(); }));
         actions.add(LiquidWidgets.MenuOption.item(zhEn("刷新设备并重新计算", "Refresh devices and replan"), false,
@@ -1506,15 +1509,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int pitch = frame.pitch();
         var bar = frame.footer().inset(k.pad, (frame.footer().h() - pitch) / 2).top(pitch);
         int gap = k.pad;
-        var count = bar.right(pitch + 23);
+        var count = frame.queueButton();
         k.hit(count, (w,h,over) -> {
             if (over) CommanderWidgets.rect(0, 1, w, h - 2, 7, p.hover);
             RtsIcons.draw(Icon.LIST, 13, h / 2d, 17, p.muted);
             CommanderWidgets.center(Integer.toString(t.queue), 23, 0, w - 25, h, 12, p.ink);
-            if (over) k.tooltip(zhEn("查看合成队列 · 右键选择任务", "View queue · Right-click to choose an order"));
+            if (over) k.tooltip(zhEn("左键展开队列 · 右键前往队列页", "Click to expand queue · Right-click for queue page"));
         }, mouse -> {
-            if (mouse == 0) focusQueue();
-            if (mouse == 1) orderMenu();
+            if (mouse == 0) {
+                ui.setFocusedInputId(null);
+                ui.setScrollOffset(QueuePanel.SCROLL, 0);
+                overlays.open(LiquidOverlays.Sheet.QUEUE);
+            } else if (mouse == 1) focusQueue();
         });
         var report = bar.before(count.w() + 3).right(pitch);
         boolean connected = FailureLog.available();
@@ -1566,13 +1572,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         });
     }
 
-    private void orderMenu() {
-        if (cachedQueueEntries.isEmpty()) { focusQueue(); return; }
-        var options = cachedQueueEntries.stream().map(row -> LiquidWidgets.MenuOption.action(
-                RecipeLabels.name(row.displayTarget, row.displayIconStack) + " × " + row.count, Icon.PLAY,
-                false, () -> startEntry(row))).toList();
-        ui.openPointerMenu("bar_queue", zhEn("选择要启动的任务", "Start an order"), options);
+    CommanderBounds queueAnchor() {
+        return CommanderFrame.fit(new CommanderBounds(shellX, shellY, shellW, shellH), RtsConfig.uiExpandedRail)
+                .queueButton().move(shellX, shellY);
     }
+
+    OrderBoard queueBoard() { return board; }
 
     private void taskControls(int x, int y) {
         var entries = new ArrayList<LiquidWidgets.MenuOption>();

@@ -59,4 +59,15 @@ final class CommanderBars {
             if (over) k.tooltip(tip);
         }, click);
     }
+
+    static void queueAdd(CommanderWidgets k, CommanderBounds box, String tip, Runnable click) {
+        var p = k.colors;
+        k.hit(box, (w,h,over) -> {
+            int ink = click == null ? p.muted : over ? p.accent : p.ink;
+            if (over && click != null) rect(0, 1, w, h - 2, 6, p.hover);
+            RtsIcons.draw(Icon.LIST, w / 2d - 3, h / 2d - 1, 15, ink);
+            RtsIcons.draw(Icon.PLUS, w / 2d + 6, h / 2d + 4, 10, ink);
+            if (over) k.tooltip(tip);
+        }, click == null ? null : button -> { if (button == 0) click.run(); });
+    }
 }

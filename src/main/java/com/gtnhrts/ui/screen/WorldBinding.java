@@ -100,7 +100,7 @@ public final class WorldBinding {
     public record UnifiedPreview(UnifiedBindDraft draft, BlockPos3 hover) {}
 
     public Preview preview(Minecraft mc) {
-        if (mc.currentScreen != null || selection == null || !valid(mc)) return null;
+        if (!worldView(mc) || selection == null || !valid(mc)) return null;
         var io = selection.draft.machineIo;
         BlockPos3 hover = selection.area.isReady() || (io != null && io.ready())
                 ? null : RtsUiApi.world().getLookedBlockPos();
@@ -114,7 +114,7 @@ public final class WorldBinding {
             var p = hit == null ? null : hit.getBlockPos();
             return new UnifiedPreview(unified, p == null ? null : new BlockPos3(p.getX(), p.getY(), p.getZ()));
         }
-        if (mc.currentScreen != null) return null;
+        if (!worldView(mc)) return null;
         BlockPos3 hover = (unified.context() == UnifiedBindDraft.Context.AREAS && unified.area.isReady())
                 ? null : RtsUiApi.world().getLookedBlockPos();
         return new UnifiedPreview(unified, hover);
@@ -236,12 +236,12 @@ public final class WorldBinding {
     public void onTick(TickEvent.ClientTickEvent event) {
         if (!active() || event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
-        if (!valid(mc) || (overhead ? !(mc.currentScreen instanceof BuilderScreen) : mc.currentScreen != null)) discard();
+        if (!valid(mc) || (overhead ? !(mc.currentScreen instanceof BuilderScreen) : !worldView(mc))) discard();
     }
 
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
-        if (!active() || event.gui == null || overhead && event.gui instanceof BuilderScreen) return;
+        if (!active() || event.gui == null || event.gui instanceof HeightScreen || overhead && event.gui instanceof BuilderScreen) return;
         // 1.7.10 在 fireKeyInput 前先打开暂停菜单，Esc 由同一轮键盘回调处理。
         if (event.gui instanceof GuiIngameMenu && Keyboard.getEventKey() == Keyboard.KEY_ESCAPE
                 && Keyboard.getEventKeyState()) return;
@@ -257,18 +257,22 @@ public final class WorldBinding {
         if (!active()) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.currentScreen != null) return;
+        if (event.button == 2 && heightBox() != null) {
+            event.setCanceled(true);
+            if (event.buttonstate && valid(mc) && mc.inGameHasFocus) mc.displayGuiScreen(new HeightScreen());
+            return;
+        }
+        if (event.dwheel != 0 && heightBox() != null) {
+            event.setCanceled(true);
+            if (valid(mc) && mc.inGameHasFocus) scrollHeight(event.dwheel);
+            return;
+        }
         if (unified != null) {
             boolean wheel = event.dwheel != 0;
             if (!wheel && event.button != 0 && event.button != 1) return;
             event.setCanceled(true);
             if (!valid(mc) || !mc.inGameHasFocus) return;
             if (wheel) {
-                if (unified.flightZone()) {
-                    unified.adjustFlightHeight(AreaBoxSelection.computeWheelStep(
-                            AreaBoxSelection.normalizeWheelScrollNotches(event.dwheel), altHeld()));
-                    error = "";
-                    return;
-                }
                 if (unified.availableModes().size() < 2) return;
                 unified.cycleWheel(event.dwheel);
                 error = "";
@@ -332,6 +336,95 @@ public final class WorldBinding {
             BindingHud.draw(unified, selection, error, event.resolution.getScaledHeight());
         } finally {
             UiScaleFrame.end();
+        }
+    }
+
+    private boolean worldView(Minecraft mc) {
+        return mc.currentScreen == null || mc.currentScreen instanceof HeightScreen;
+    }
+
+    private AreaBoxSelection heightBox() {
+        var box = unified != null ? unified.area : selection == null || selection.draft.machineIo != null
+                || selection.draft.kind == RegionDrawDraft.TargetKind.CROP_FARM ? null : selection.area;
+        return box != null && box.isReady() ? box : null;
+    }
+
+    private void scrollHeight(int raw) {
+        double step = AreaBoxSelection.normalizeWheelScrollNotches(raw);
+        boolean bottom = net.minecraft.client.gui.GuiScreen.isShiftKeyDown();
+        if (unified != null) unified.scrollHeight(step, bottom, altHeld());
+        else selection.area.adjustHeightFromScroll(step, bottom, altHeld());
+        error = "";
+    }
+
+    /** A focused screen keeps number keys away from the hotbar while the world preview stays live. */
+    private final class HeightScreen extends net.minecraft.client.gui.GuiScreen {
+        private net.minecraft.client.gui.GuiTextField field;
+        private int original, floor;
+
+        @Override public boolean doesGuiPauseGame() { return false; }
+
+        @Override public void initGui() {
+            if (heightBox() == null) return;
+            if (field == null) {
+                original = value();
+                floor = heightBox().getMinY();
+            }
+            field = new net.minecraft.client.gui.GuiTextField(fontRendererObj, width / 2 - 32, height * 3 / 4, 64, 18);
+            field.setText(String.valueOf(value()));
+            field.setFocused(true);
+            field.setSelectionPos(0);
+        }
+
+        private int value() { return unified == null ? selection.area.getHeight() : unified.height(); }
+
+        private void apply(String text) {
+            if (unified == null) selection.area.setHeight(text);
+            else unified.setHeight(text);
+        }
+
+        @Override public void updateScreen() {
+            if (!active() || !valid(mc) || heightBox() == null) mc.displayGuiScreen(null);
+            else field.updateCursorCounter();
+        }
+
+        @Override public void handleMouseInput() {
+            super.handleMouseInput();
+            int wheel = org.lwjgl.input.Mouse.getEventDWheel();
+            if (wheel != 0 && heightBox() != null) {
+                scrollHeight(wheel);
+                field.setText(String.valueOf(value()));
+                field.setSelectionPos(0);
+            }
+        }
+
+        @Override protected void keyTyped(char c, int key) {
+            if (heightBox() == null) return;
+            if (key == Keyboard.KEY_ESCAPE || key == Keyboard.KEY_RETURN || key == Keyboard.KEY_NUMPADENTER) {
+                if (key == Keyboard.KEY_ESCAPE) {
+                    // Restore the floor as well when Shift+wheel was used in the editor.
+                    var box = heightBox();
+                    int delta = floor - box.getMinY();
+                    if (delta > 0) apply("256");
+                    if (unified == null) box.adjustHeight(delta, true);
+                    else if (delta != 0) unified.scrollHeight(delta, true, false);
+                    apply(String.valueOf(original));
+                } else if (AreaBoxSelection.parseHeight(field.getText()) == 0) return;
+                mc.displayGuiScreen(null);
+                return;
+            }
+            if (field.textboxKeyTyped(c, key)) apply(field.getText());
+        }
+
+        @Override public void drawScreen(int x, int y, float partial) {
+            if (field == null || heightBox() == null) return;
+            int cy = height * 3 / 4;
+            drawRect(width / 2 - 98, cy - 18, width / 2 + 98, cy + 36, 0xDA101820);
+            drawCenteredString(fontRendererObj, zhEn("高度 ", "Height ") + value() + "   Y "
+                    + heightBox().getMinY() + " – " + heightBox().getMaxY(), width / 2, cy - 13, 0xffffff);
+            field.drawTextBox();
+            drawCenteredString(fontRendererObj, zhEn("Enter 应用 · Esc 还原", "Enter apply · Esc restore"),
+                    width / 2, cy + 23, 0xffffff);
         }
     }
 }

@@ -119,7 +119,7 @@ final class StorageMarks {
     }
 
     // 两端都包含在框内。依次切去交集左右、上下、前后的部分，每次只处理前一步留下的中间段。
-    private static void appendRemainder(List<Region> out, Region r, Region mask) {
+    static void appendRemainder(List<Region> out, Region r, Region mask) {
         int x0 = Math.max(r.minX, mask.minX), x1 = Math.min(r.maxX, mask.maxX);
         int y0 = Math.max(r.minY, mask.minY), y1 = Math.min(r.maxY, mask.maxY);
         int z0 = Math.max(r.minZ, mask.minZ), z1 = Math.min(r.maxZ, mask.maxZ);

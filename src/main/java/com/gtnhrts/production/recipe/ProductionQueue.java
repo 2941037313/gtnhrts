@@ -1167,10 +1167,14 @@ public final class ProductionQueue {
 
     /** Return the edge of the pending group without changing the position of an active order. */
     public int pendingEdge(int index, boolean first) {
-        if (index < 0 || index >= entries.size() || executing.test(entries.get(index))) return index;
+        if (isEntryProtected(index)) return index;
         int step = first ? -1 : 1;
         while (canMoveEntry(index, index + step)) index += step;
         return index;
+    }
+
+    public boolean isEntryProtected(int index) {
+        return index < 0 || index >= entries.size() || executing.test(entries.get(index));
     }
 
     public boolean canMoveEntry(int fromIndex, int toIndex) {

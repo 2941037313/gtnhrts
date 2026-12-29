@@ -62,6 +62,7 @@ public final class LiquidOverlays {
         NONE,
         SETTINGS,
         CONFIRM,
+        QUEUE,
         QUANTITY_PICKER
     }
 
@@ -790,6 +791,14 @@ public final class LiquidOverlays {
             modalWindow.release();
             releaseWindow = false;
         }
+        if (activeSheet == Sheet.QUEUE && Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen) {
+            var board = screen.queueBoard();
+            var bounds = QueuePanel.bounds(screen.queueAnchor(), vw, vh, board.orderCount());
+            beginModal(ui, bounds);
+            modalWindow.render(screen, ui, bounds, board.queueKey(), mx, my, 0,
+                    k -> board.queuePanel(k, () -> close(ui)));
+            return;
+        }
         if (activeSheet == Sheet.QUANTITY_PICKER) {
             drawOrder(fr, ui, vw, vh, mx, my, toast);
             return;
@@ -857,7 +866,9 @@ public final class LiquidOverlays {
             orderSheet.build(k, preview, icon, new OrderSheet.Events() {
                     public void close() { LiquidOverlays.this.close(ui); }
                     public void preset(int amount) {
-                        setQuantity(amount);
+                        var latest = quantityResult(fluid);
+                        setQuantity(OrderSheet.presetCount(qtyKey, latest.valid() ? latest.amount() : 0,
+                                amount, GuiScreen.isShiftKeyDown()));
                         ui.setFocusedInputId(qtyInput.id);
                     }
                     public void adjust(int direction) {
@@ -922,6 +933,14 @@ public final class LiquidOverlays {
     }
 
     void click(LiquidWidgets ui, int mx, int my, int button) {
+        if (activeSheet == Sheet.QUEUE) {
+            if (!modalWindow.press(mx, my, button)) {
+                close(ui);
+                if (button == 1 && Minecraft.getMinecraft().currentScreen instanceof LiquidCommanderScreen screen
+                        && screen.queueAnchor().contains(mx, my)) screen.focusQueue();
+            }
+            return;
+        }
         if (ui.handleMouseClicked(mx, my, button)) return;
         if (!isOpen() || modalWindow.press(mx, my, button)) return;
         if (button == 0 && settingsOpen() && settings.canDismissOutside()) close(ui);
@@ -938,7 +957,7 @@ public final class LiquidOverlays {
     }
 
     void scrollAt(int x, int y, int delta) {
-        if (activeSheet == Sheet.SETTINGS || isQuantityPickerOpen() && !orderSheet.acceptsWheel(x, y)) {
+        if (activeSheet == Sheet.SETTINGS || activeSheet == Sheet.QUEUE || isQuantityPickerOpen() && !orderSheet.acceptsWheel(x, y)) {
             modalWindow.wheel(x, y, delta);
         } else scroll(delta);
     }

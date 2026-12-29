@@ -1093,7 +1093,11 @@ public final class ProjectionRenderer {
         passiveOverlay = AccessOverlayMesh.build(passive.getBlockedPositions(), passive.getBlockedRegions());
         var removed = new java.util.LinkedHashSet<>(config.removedPositions(!machines));
         removed.addAll(machines ? config.machineMarks(MachineRule.BLACKLIST) : config.getBlacklistPositions());
-        var regions = new java.util.ArrayList<>(config.removedAreas(!machines));
+        var regions = new java.util.ArrayList<PassiveBlacklistStore.Region>();
+        for (var area : config.removedAreaRules()) {
+            if (area.enabled() && (machines ? !area.storage() : !area.allowFetch() || !area.allowDeposit()))
+                regions.add(area.region());
+        }
         regions.addAll(machines ? config.machineRegions(MachineRule.BLACKLIST) : config.getBlacklistRegions());
         AccessOverlayMesh.Pair overlay = machines
                 ? AccessOverlayMesh.buildPair(config.machineMarks(MachineRule.WHITELIST),

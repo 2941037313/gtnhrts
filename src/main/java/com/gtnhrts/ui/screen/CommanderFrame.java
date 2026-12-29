@@ -28,4 +28,9 @@ record CommanderFrame(CommanderBounds header, CommanderBounds rail, CommanderBou
     int pitch() {
         return Math.min(header.h() - 6, Math.min(36, (header.w() - 4 * header.pad() - 90) / 8));
     }
+
+    CommanderBounds queueButton() {
+        int pitch = pitch();
+        return footer.inset(header.pad(), (footer.h() - pitch) / 2).top(pitch).right(pitch + 23);
+    }
 }

@@ -95,6 +95,9 @@ final class BindingHud {
         var prompt = RtsTrueTypeFont.bold(12);
         var info = RtsTrueTypeFont.regular(11.5f);
         String instruction = draft == null ? selection.prompt() : hint(draft);
+        if (draft != null ? draft.area.isReady() : selection.area.isReady()
+                && selection.draft.kind != com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.CROP_FARM)
+            instruction = zhEn("中键输入高度 · 滚轮调顶 · Shift+滚轮调底", "MMB height · Wheel top · Shift+wheel base");
         if (io != null) {
             if (io.ready()) instruction = zhEn("核对三个位置", "Check all three positions");
             for (var point : POINTS) {

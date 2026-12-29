@@ -127,8 +127,9 @@ public final class StorageFetchAction implements IExecutionStep {
             if (sdx * sdx + sdy * sdy + sdz * sdz > MAX_SERVER_CLICK_DIST_SQ) {
                 return false;
             }
+            if (sdx * frontOffX + sdz * frontOffZ <= 0.5D) return false;
             // 2. 垂直高度与抽屉前方地面落脚点对齐（兼容 3~4 格高的多层抽屉墙）
-            if (Math.abs(playerFeetY - standY) > 1.6D) {
+            if (Math.abs(playerFeetY - standY) > 0.6D) {
                 return false;
             }
             // 3. 水平距离严格控制在抽屉正面掉落中心 (drawerX + frontOffX + 0.5, drawerZ + frontOffZ + 0.5) 的拾取半径内
@@ -138,6 +139,12 @@ public final class StorageFetchAction implements IExecutionStep {
             double hdz = playerZ - dropZ;
             double maxHoriz = frontStandBlocked ? MAX_BLOCKED_FALLBACK_HORIZ_DIST : MAX_PICKUP_HORIZ_DIST;
             return (hdx * hdx + hdz * hdz) <= (maxHoriz * maxHoriz);
+        }
+
+        enum Aim { CLICK, WALK_TO_FRONT, BLOCKED }
+
+        static Aim aim(boolean hitsSlot, boolean approached) {
+            return hitsSlot ? Aim.CLICK : approached ? Aim.BLOCKED : Aim.WALK_TO_FRONT;
         }
 
         /** 只有需求和空间都达到一整组时才可提取整组。 */
@@ -294,7 +301,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private FunctionalDrawerAction fluidDrawer;
 
     static boolean reachedDrawerFront(boolean exact, boolean blocked, BlockPos3 feet, BlockPos3 front) {
-        return !exact || blocked || front.equals(feet);
+        return front.equals(feet) || (!exact || blocked) && feet.y == front.y;
     }
 
     /** 库存先扣减时继续等背包回包，禁止补点或跨箱重复提取。 */
@@ -305,8 +312,11 @@ public final class StorageFetchAction implements IExecutionStep {
         final int inventoryBefore;
         private final int slot, storedBefore, expected;
         private int ticks;
-        private boolean debited;
+        private boolean changed;
+        private boolean approaching;
         private FunctionalDrawer.Transfer transfer;
+
+        void approachingFront() { approaching = true; }
 
         static DrawerWithdrawal begin(Minecraft mc, TileEntity tile, ItemKey key, int before,
                                       StorageDrawerBridge.SlotMatch match, int items, int units, boolean exact) {
@@ -351,10 +361,10 @@ public final class StorageFetchAction implements IExecutionStep {
             if (expected > 0 && gain > expected) return DrawerReceipt.UNCERTAIN;
             if (gain > 0 && gain >= expected) return DrawerReceipt.RECEIVED;
             // 管道可能在下一 tick 补回抽屉，已看到的扣减必须保留。
-            debited |= gain > 0 || currentSlot != slot || currentCount < storedBefore;
+            changed |= gain != 0 || currentSlot != slot || currentCount != storedBefore;
             // No update is not a rejection. Approach once without sending another click.
-            if (++ticks == 16 && !debited) return DrawerReceipt.APPROACH;
-            return ticks < 40 ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
+            if (++ticks == 16 && !changed) return DrawerReceipt.APPROACH;
+            return ticks < (approaching ? 100 : 40) ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
         }
     }
 
@@ -1071,12 +1081,15 @@ public final class StorageFetchAction implements IExecutionStep {
                     DrawerReceipt receipt = pendingWithdrawal.check(mc, te, inventory, current);
                     if (receipt == DrawerReceipt.WAIT) return Status.RUNNING;
                     if (receipt == DrawerReceipt.APPROACH) {
-                        if (!drawerRepositionedToExactFront && current != null) {
+                        if (!drawerRepositionedToExactFront && current != null
+                                && !computeExactDrawerFrontStandPos(mc, te).equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+                            pendingWithdrawal.approachingFront();
                             drawerRepositionedToExactFront = true;
                             dispatchWalkToDrawerFront(mc, te);
                         }
                         return Status.RUNNING;
                     }
+                    if (pendingWithdrawal.approaching) NavigationEngine.get().cancel();
                     if (receipt == DrawerReceipt.UNCERTAIN)
                         return unknown("抽屉点击后未确认收到，请核对 " + key.displayName);
                     int gained = inventory - pendingWithdrawal.inventoryBefore;
@@ -1122,6 +1135,17 @@ public final class StorageFetchAction implements IExecutionStep {
                     var choice = chooseDrawerSlot(mc, te, key, need);
                     if (choice == null) continue;
                     var match = choice.match();
+                    // A local miss is the only safe reason to retry the click. A sent packet has no negative ACK.
+                    var aim = DrawerReachPolicy.aim(StorageDrawerBridge.canAimTake(mc, chestPos, te, match.slotIndex),
+                            drawerRepositionedToExactFront);
+                    if (aim != DrawerReachPolicy.Aim.CLICK) {
+                        if (aim == DrawerReachPolicy.Aim.BLOCKED)
+                            return unavailable(RtsI18n.zhEn("无法瞄准抽屉正面", "Drawer face obstructed") + " @" + chestPos);
+                        drawerRepositionedToExactFront = true;
+                        dispatchWalkToDrawerFront(mc, te);
+                        phase = Phase.DRAWER_WALK;
+                        return Status.RUNNING;
+                    }
                     int unreservedDrawerCount = choice.available();
 
                     int freeSpace = countPlayerMainInvSpaceFor(mc, match.prototype);
@@ -2861,8 +2885,8 @@ public final class StorageFetchAction implements IExecutionStep {
         int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
         BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
         boolean blocked = isStandTileBlocked(mc, exactFront);
-        // 第二次失手要求真正走到正前方，避免 1.35 格的宽松判定立即取消这段路径。
-        if (!reachedDrawerFront(drawerRepositionedToExactFront, blocked,
+        // 始终对齐落脚层。重新瞄准时必须到正前方，不能在斜角提前取消导航。
+        if (side < 2 || side > 5 || !reachedDrawerFront(drawerRepositionedToExactFront, blocked,
                 InputOverrideHandler.getPlayerFeet(mc.thePlayer), exactFront))
             return false;
         double feetY = mc.thePlayer.boundingBox != null

@@ -95,8 +95,27 @@ public final class AreaBoxSelection {
             return true;
         }
         EnumFacing face = adjustBottom ? EnumFacing.DOWN : EnumFacing.UP;
-        moveFaceTo(face, facePosition(face) + deltaY);
+        moveFaceTo(face, facePosition(face) + Math.max(-256, Math.min(256, deltaY)));
         return true;
+    }
+
+    /** Inclusive block count. Ignore empty or invalid intermediate edits. */
+    public boolean setHeight(String text) {
+        int height = parseHeight(text);
+        if (!isReady() || height == 0) return false;
+        moveFaceTo(EnumFacing.UP, minY + height - 1);
+        return true;
+    }
+
+    public static int parseHeight(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int value = 0;
+        for (int i = 0; i < text.length(); i++) {
+            int digit = text.charAt(i) - '0';
+            if (digit < 0 || digit > 9) return 0;
+            value = Math.min(256, value * 10 + digit);
+        }
+        return value;
     }
 
     /** 面坐标按所选方块计，包含两端。拖动时固定对面，最少保留一格。 */

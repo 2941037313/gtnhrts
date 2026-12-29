@@ -49,7 +49,8 @@ final class BindingSelection {
 
     UiActionResult save() {
         if (!current()) return expired();
-        return RegionDrawDraft.commitActive(area.getCornerA(), area.getCornerB());
+        return area.isReady() ? RegionDrawDraft.commitActive(area.getMinPos(), area.getMaxPos())
+                : RegionDrawDraft.commitActive(area.getCornerA(), null);
     }
 
     void cancel() {
@@ -73,7 +74,8 @@ final class BindingSelection {
 
     String areaPositions() {
         String size = area.isReady() ? "    " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth() : "";
-        return "A " + coords(area.getCornerA()) + "    B " + coords(area.getCornerB()) + size;
+        return "A " + coords(area.isReady() ? area.getMinPos() : area.getCornerA())
+                + "    B " + coords(area.isReady() ? area.getMaxPos() : area.getCornerB()) + size;
     }
 
     static String coords(BlockPos3 pos) {

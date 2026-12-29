@@ -153,4 +153,121 @@ class WorkspaceAccessTest {
         assertTrue(cfg.setBindings(Map.of(b, override, b.up(), override)));
         assertEquals(1,cfg.otherBindingCount(b,a));
     }
+
+    @Test void legacyRegionsAcquireDirectionalDefaultsAndKeepThemOnDisk(@TempDir Path dir) throws Exception {
+        var file = dir.resolve("old");
+        Files.writeString(file, """
+                removedMachinesRegionCount=1
+                removedMachinesRegion.0.label=processing
+                removedMachinesRegion.0.box=1,64,2,1,64,2
+                removedStorageRegionCount=1
+                removedStorageRegion.0.box=2,64,2,2,64,2
+                """);
+        var cfg = StorageAccessConfig.createIsolatedForTest(file.toFile());
+        assertFalse(cfg.isStationPermitted(a, a));
+        assertTrue(cfg.isStorageReadable(a, a));
+        assertTrue(cfg.isStorageWritable(a, a));
+        assertTrue(cfg.isStationPermitted(b, b));
+        assertFalse(cfg.isStorageReadable(b, b));
+        assertFalse(cfg.isStorageWritable(b, b));
+        int revision = cfg.getRevision();
+        var areas = cfg.removedAreaRules();
+        assertTrue(cfg.updateRemovedArea(areas.get(0), true, false, true));
+        assertTrue(cfg.updateRemovedArea(areas.get(1), true, true, false));
+        assertFalse(cfg.deleteRemovedArea(areas.get(1)));
+        assertTrue(cfg.renameRemovedArea(cfg.removedAreaRules().get(1), "沙子"));
+        assertEquals(revision + 3, cfg.getRevision());
+        cfg = StorageAccessConfig.createIsolatedForTest(file.toFile());
+        assertFalse(cfg.isStorageReadable(a, a));
+        assertTrue(cfg.isStorageWritable(a, a));
+        assertEquals("沙子", cfg.removedAreaRules().get(1).region().label);
+        assertTrue(cfg.isPublicStationPermitted(WorldStation.storage(b, "sand"), b));
+        assertTrue(cfg.isPublicStationPermitted(WorldStation.storage(a, "deposit only"), a));
+        assertFalse(cfg.isRemovedHere(b, true));
+        assertTrue(cfg.isStorageReadable(b, b));
+        assertFalse(cfg.isStorageWritable(b, b));
+        assertFalse(cfg.canPutDirectly(b));
+        assertFalse(cfg.isAvailableForPort(b, true));
+        assertTrue(cfg.isAvailableForPort(b, false));
+    }
+
+    @Test void overlappingAreasAndBothChestHalvesOnlyNarrowAccess(@TempDir Path dir) {
+        var cfg = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules").toFile());
+        cfg.setRemovedArea(new PassiveBlacklistStore.Region("line", 1,64,2,1,64,2), false, true);
+        cfg.setRemovedArea(new PassiveBlacklistStore.Region("sand", 1,64,2,2,64,2), true, true);
+        var areas = cfg.removedAreaRules();
+        assertTrue(cfg.updateRemovedArea(areas.get(0), true, false, true));
+        assertTrue(cfg.updateRemovedArea(areas.get(1), true, true, false));
+        assertTrue(cfg.isRemovedHere(a, true));
+        assertTrue(cfg.isStorageReadable(b, b));
+        cfg.rememberChestPartner(a, b);
+        assertFalse(cfg.isStorageReadable(b, b));
+        assertFalse(cfg.isStorageWritable(a, a));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), false, false, true));
+        assertTrue(cfg.isStationPermitted(a, a));
+        assertTrue(cfg.isStorageReadable(b, b));
+        assertFalse(cfg.isStorageWritable(a, a));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), true, false, true));
+        assertFalse(cfg.isStationPermitted(a, a));
+        assertFalse(cfg.isStorageReadable(b, b));
+        assertTrue(cfg.deleteRemovedArea(cfg.removedAreaRules().get(1)));
+        assertTrue(cfg.isStorageWritable(b, b));
+    }
+
+    @Test void pausedOrPermissiveAreaNeverReleasesIndependentVetoes(@TempDir Path dir) {
+        var cfg = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules").toFile());
+        cfg.setRemoved(List.of(a), true, true);
+        cfg.setTransferMode(b, TransferMode.DEPOSIT_ONLY);
+        cfg.setRemovedArea(new PassiveBlacklistStore.Region("stores", 0,63,0,4,66,4), true, true);
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), false, false, false));
+        assertFalse(cfg.isStorageReadable(a,a));
+        assertFalse(cfg.isStorageReadable(b,b));
+        assertTrue(cfg.isStorageWritable(b,b));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), true, true, true));
+        assertFalse(cfg.isStorageWritable(a,a));
+        assertFalse(cfg.isStorageReadable(b,b));
+        cfg.addBlacklistRegion(new PassiveBlacklistStore.Region("old", 2,64,2,2,64,2));
+        assertFalse(cfg.isStorageWritable(b,b));
+    }
+
+    @Test void blockAndBoxCutsPreservePausedPolicyOnEveryPiece(@TempDir Path dir) {
+        var file = dir.resolve("rules").toFile();
+        var cfg = StorageAccessConfig.createIsolatedForTest(file);
+        cfg.setRemovedArea(new PassiveBlacklistStore.Region("sand", 0,63,0,4,66,4), true, true);
+        cfg.updateRemovedArea(cfg.removedAreaRules().get(0), false, true, false);
+        cfg.setRemoved(List.of(a), true, false);
+        cfg.setRemovedArea(new PassiveBlacklistStore.Region("cut", 2,64,2,3,65,3), true, false);
+        var pieces = StorageAccessConfig.createIsolatedForTest(file).removedAreaRules();
+        assertTrue(pieces.size() > 1);
+        for (var piece : pieces) {
+            assertFalse(piece.region().contains(a));
+            assertFalse(piece.region().contains(b));
+            assertFalse(piece.enabled());
+            assertTrue(piece.allowFetch());
+            assertFalse(piece.allowDeposit());
+            assertEquals("sand", piece.region().label);
+        }
+    }
+
+    @Test void storageAreaPausesResumesAndCannotExpandTheBase(@TempDir Path dir) {
+        var cfg = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules").toFile());
+        var area = new PassiveBlacklistStore.Region("pool", 0,63,0,4,66,4);
+        cfg.setRemovedArea(area, true, true);
+        assertTrue(cfg.isManuallyBlocked(a));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), false, false, false));
+        assertFalse(cfg.isManuallyBlocked(a));
+        assertTrue(cfg.isStorageReadable(a, a));
+        assertTrue(cfg.isStorageWritable(a, a));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), true, false, true));
+        assertFalse(cfg.isStorageReadable(a, a));
+        assertTrue(cfg.isStorageWritable(a, a));
+        assertTrue(cfg.updateRemovedArea(cfg.removedAreaRules().get(0), true, true, true));
+        assertTrue(cfg.addWorkArea("base", StorageAccessConfig.AreaScope.BOTH, a, a));
+        assertTrue(cfg.isStorageReadable(a, a));
+        assertFalse(cfg.isStorageReadable(b, a));
+        assertFalse(cfg.isStorageWritable(b, a));
+        cfg.rememberChestPartner(a, b);
+        assertFalse(cfg.isStorageReadable(a, a));
+        assertFalse(cfg.isStorageWritable(a, a));
+    }
 }

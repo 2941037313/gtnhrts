@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.open.ApproachCandidates;
+import com.gtnhrts.production.execution.actions.StorageFetchAction.DrawerReachPolicy;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
@@ -140,5 +141,28 @@ class StorageRouteScenarioTest {
         assertEquals(primary,candidates.advance(player,false));
         assertEquals(List.of(alternate),candidates.advance(endpoint,false));
         assertTrue(candidates.advance(null,true).isEmpty());
+    }
+
+    @Test void highDiagonalMustWalkBeforeTryingTheNorthFace() {
+        var front = new BlockPos3(8, 65, 83);
+        assertFalse(StorageFetchAction.reachedDrawerFront(false, false, new BlockPos3(7, 66, 83), front));
+        assertTrue(StorageFetchAction.reachedDrawerFront(true, false, front, front));
+        assertFalse(DrawerReachPolicy.isWithinDrawerPickupReach(
+                8.5, 65, 84.7, 8, 65, 84, 0, -1, 65, true));
+    }
+
+    @Test void repositionKeepsReceiptAliveWithoutReplayingTheClick() {
+        var pending = new StorageFetchAction.DrawerWithdrawal(ItemKey.of("minecraft:sand"), 0, 0, 120);
+        for (int i = 1; i < 16; i++) assertEquals(WAIT, pending.check(0, 0, 120));
+        assertEquals(APPROACH, pending.check(0, 0, 120));
+        pending.approachingFront();
+        for (int i = 17; i <= 50; i++) assertEquals(WAIT, pending.check(0, 0, 120));
+        assertEquals(RECEIVED, pending.check(64, 0, 56));
+    }
+
+    @Test void aLocalMissRetriesOnceFromTheFrontButNeverClicksAnObstruction() {
+        assertEquals(DrawerReachPolicy.Aim.WALK_TO_FRONT, DrawerReachPolicy.aim(false, false));
+        assertEquals(DrawerReachPolicy.Aim.CLICK, DrawerReachPolicy.aim(true, true));
+        assertEquals(DrawerReachPolicy.Aim.BLOCKED, DrawerReachPolicy.aim(false, true));
     }
 }

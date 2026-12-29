@@ -52,19 +52,26 @@ public final class GuiClickDriver {
                              InputProgress input) {}
 
     /** Only monotone machine deposits can lose items between acknowledged steps. */
-    private static final class InputProgress {
+    static final class InputProgress {
+        private final int limit;
         private int consumed;
+
+        InputProgress(int limit) { this.limit = limit; }
 
         boolean accepts(ExactMove move, StackTransferPlan.Step step) {
             ItemStack current = move.target.getStack();
-            int count = current == null ? 0 : current.stackSize;
-            if (current != null && (count <= 0 || !ClickPrediction.sameKind(current, move.sample))) return false;
-            if (count > step.target() - consumed) return false;
-            int cap = Math.min(move.target.getSlotStackLimit(), move.sample.getMaxStackSize());
+            if (current != null && (current.stackSize <= 0 || !ClickPrediction.sameKind(current, move.sample))) return false;
+            return accepts(step, current == null ? 0 : current.stackSize,
+                    Math.min(move.target.getSlotStackLimit(), move.sample.getMaxStackSize()));
+        }
+
+        boolean accepts(StackTransferPlan.Step step, int count, int cap) {
+            if (cap != limit || count < 0 || count > step.target() - consumed || step.target() > cap) return false;
             if (!step.fromSource()) {
+                // A top-off leaves the excess on the cursor. Consumption must not increase the deposit.
                 int put = step.button() == 0 ? step.cursor() : 1;
-                // A left click planned against a full slot must never move more after consumption.
-                if (step.cursor() == 0 || count + put > cap || step.target() + put > cap) return false;
+                int planned = Math.min(put, cap - step.target());
+                if (step.cursor() <= 0 || planned <= 0 || Math.min(put, cap - count) != planned) return false;
             }
             consumed = step.target() - count;
             return true;
@@ -279,23 +286,24 @@ public final class GuiClickDriver {
     }
 
     public void enqueueMachineInput(Container container, Slot src, Slot dst, int amount) {
-        enqueuePlannedMove(container, src, dst, amount, false, new InputProgress());
+        enqueuePlannedMove(container, src, dst, amount, false, true);
     }
 
     private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn) {
-        enqueuePlannedMove(container, src, dst, amount, canReturn, null);
+        enqueuePlannedMove(container, src, dst, amount, canReturn, false);
     }
 
     private void enqueuePlannedMove(Container container, Slot src, Slot dst, int amount, boolean canReturn,
-                                    InputProgress input) {
+                                    boolean machineInput) {
         ItemStack stack = src == null ? null : src.getStack();
         ItemStack prior = dst == null ? null : dst.getStack();
         if (isIdle() && stack != null && dst != null && src != dst && amount > 0 && amount <= stack.stackSize
                 && !isSensitiveStack(stack) && src.isItemValid(stack) && dst.isItemValid(stack)
                 && (prior == null || ClickPrediction.sameKind(stack, prior))) {
             int cap = stack.getMaxStackSize();
+            int targetLimit = Math.min(cap, dst.getSlotStackLimit());
             var path = StackTransferPlan.shortest(stack.stackSize, prior == null ? 0 : prior.stackSize, amount,
-                    Math.min(cap, src.getSlotStackLimit()), Math.min(cap, dst.getSlotStackLimit()), canReturn);
+                    Math.min(cap, src.getSlotStackLimit()), targetLimit, canReturn);
             if (!path.isEmpty()) {
                 // On a tie use the adaptive sequence. If a pickup intervenes between
                 // acknowledgements, it can still fill the target or return the rest.
@@ -303,7 +311,8 @@ public final class GuiClickDriver {
                     enqueueMoveExact(container, src, dst, amount, true);
                     return;
                 }
-                var move = new ExactMove(src, dst, stack.copy(), amount, true, input);
+                var move = new ExactMove(src, dst, stack.copy(), amount, true,
+                        machineInput ? new InputProgress(targetLimit) : null);
                 verifyCursor = true;
                 expectedCursor = null;
                 for (var step : path) {
@@ -348,7 +357,7 @@ public final class GuiClickDriver {
             // An unrelated pickup may have filled part of the last stack while
             // waiting for the pickup acknowledgement. A left click can still top
             // it off. Return the actual remainder, not the old predicted count.
-            if (held != null && !step.fromSource() && step.button() == 0 && queue.size() == 1
+            if (move.input == null && held != null && !step.fromSource() && step.button() == 0 && queue.size() == 1
                     && queue.peekFirst().move == move && queue.peekFirst().step != null
                     && queue.peekFirst().step.fromSource() && queue.peekFirst().step.button() == 0
                     && ContainerSlotAdapter.isPlayerInventorySlot(clicked)
