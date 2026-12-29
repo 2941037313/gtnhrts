@@ -2,6 +2,7 @@ package com.gtnhrts.rts.automation.plan;
 
 import com.gtnhrts.rts.api.machine.PortTopology;
 import com.gtnhrts.rts.api.machine.Station;
+import com.gtnhrts.rts.api.plan.Goal;
 import com.gtnhrts.rts.api.plan.PlanBudget;
 import com.gtnhrts.rts.api.plan.PlanPolicy;
 import com.gtnhrts.rts.api.recipe.RecipeCatalog;
@@ -23,6 +24,15 @@ import java.util.TreeMap;
 @FunctionalInterface
 public interface PlanSnapshotSource {
     Optional<Snapshot> read();
+
+    /**
+     * Goal-aware read used when pins/policy depend on the requested target (for example a pinned
+     * crafting recipe). Legacy sources keep implementing {@link #read()}; the default delegates so
+     * existing behaviour is unchanged.
+     */
+    default Optional<Snapshot> read(Goal goal) {
+        return read();
+    }
 
     record Snapshot(long generation, long worldRevision, Observation observation, boolean confirmedStockKnown,
             Map<ResourceKey, Integer> confirmedStock, RecipeCatalog catalog, List<Station> stations,

@@ -39,7 +39,9 @@ final class GesturePlannerTest {
             long half = (source + 1L) / 2L;
             StepGesture g = planner.plan(step(half), before(source, 0), TransferExecPolicy.defaults());
             assertTrue(g.supported()); assertEquals(2, g.intents().size());
-            assertEquals(ClickKind.PICKUP, g.intents().get(0).kind()); assertEquals(1, g.intents().get(0).button()); assertEquals((int) half, g.intents().get(0).expectedCount());
+            // P041 authorizeClick validates expectedCount against the pre-click slot count; the
+            // right-click half pickup therefore carries the full source stack, not the taken half.
+            assertEquals(ClickKind.PICKUP, g.intents().get(0).kind()); assertEquals(1, g.intents().get(0).button()); assertEquals(source, g.intents().get(0).expectedCount());
             assertEquals(ClickKind.PLACE, g.intents().get(1).kind()); assertEquals(0, g.intents().get(1).button()); assertEquals(0, g.intents().get(1).expectedCount());
         }
     }

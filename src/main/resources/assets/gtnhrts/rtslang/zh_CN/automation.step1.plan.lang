@@ -1,0 +1,15 @@
+rts.automation.step1.plan.no_session=当前没有生效的世界规划会话。
+rts.automation.step1.plan.intake_unavailable=合成订单接收入口不可用，下单已禁用。
+rts.automation.step1.plan.unknown_recipe=所选配方不在真实合成索引中。
+rts.automation.step1.plan.index_unavailable=无法读取合成配方快照。
+rts.automation.step1.plan.preview_ready=预览就绪；材料与工作台均可用。
+rts.automation.step1.plan.preview_not_ready=预览未就绪；缺少材料或工作台。
+rts.automation.step1.plan.preview_unknown_stock=库存尚未确认，预览无法证明材料齐备。
+rts.automation.step1.plan.preview_unknown_world=附近站点尚未完整扫描，预览无法证明工作台可用。
+rts.automation.step1.plan.preview_stale=预览已过期，请刷新预览后再下单。
+rts.automation.step1.plan.preview_missing=未找到预览或预览已过期，请刷新预览。
+rts.automation.step1.plan.preview_not_ready_order=预览未处于 READY，已拒绝下单。
+rts.automation.step1.plan.order_conflict=下单请求与已保存的预览不一致。
+rts.automation.step1.plan.order_accepted=订单已受理并加入队列。
+rts.automation.step1.plan.order_rejected=订单未能受理。
+rts.automation.step1.plan.confirm_required=下单需要确认令牌。

@@ -9,3 +9,4 @@ rts.automation.recipe.vanilla.diag.fuel_truncated=燃料候选列表超过上限
 rts.automation.recipe.vanilla.diag.provider_unavailable=该可选配方提供器不可用。
 rts.automation.recipe.vanilla.diag.limit_exceeded=配方或诊断数量超过上限。
 rts.automation.recipe.vanilla.diag.scan_failed=无法读取配方注册表。
+rts.automation.recipe.vanilla.diag.wildcard_unresolved=通配原料无法展开为具体物品，已跳过。

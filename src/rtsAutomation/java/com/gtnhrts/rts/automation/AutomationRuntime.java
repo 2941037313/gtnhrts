@@ -9,6 +9,8 @@ import com.gtnhrts.rts.api.world.ViewScope;
 import com.gtnhrts.rts.autocore.storage.registry.CatalogPolicy;
 import com.gtnhrts.rts.autocore.storage.registry.StorageCatalog;
 import com.gtnhrts.rts.automation.storage.registry.StorageDiscoveryService;
+import com.gtnhrts.rts.automation.step1.Step1Runtime;
+import com.gtnhrts.rts.automation.step1.order.OrderQueueResult;
 import com.gtnhrts.rts.automation.world.WorldRevisionTracker;
 import com.gtnhrts.rts.core.action.AbortCause;
 import com.gtnhrts.rts.core.action.InstructionExecutor;
@@ -32,6 +34,7 @@ import com.gtnhrts.rts.core.task.store.TaskKindRegistry;
 import com.gtnhrts.rts.core.task.store.TaskServiceImpl;
 import com.gtnhrts.rts.core.view.ViewKey;
 import com.gtnhrts.rts.core.view.ViewStore;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,6 +60,7 @@ public final class AutomationRuntime implements TaskService, TickListener {
     private State published;
     private long viewRevision;
     boolean enabled;
+    private Step1Runtime step1;
 
     AutomationRuntime(RtsContext ctx, ControlStateMachine control, TaskKindRegistry drivers,
             WorldRevisionTracker revisions) {
@@ -66,6 +70,11 @@ public final class AutomationRuntime implements TaskService, TickListener {
         this.revisions = revisions;
         ticker = ctx.services().require(Ticker.class);
         views = ctx.services().require(ViewStore.class);
+    }
+
+    /** W7 attaches the first-step composition after constructing it in AutomationModule.onLoad. */
+    void attachStep1(Step1Runtime next) {
+        this.step1 = next;
     }
 
     public void activate(ScopeId playerScope, long worldRevision) {
@@ -86,6 +95,11 @@ public final class AutomationRuntime implements TaskService, TickListener {
         tasks = next;
         executor = actions;
         scope = playerScope;
+        try {
+            if (step1 != null) step1.activate(playerScope, worldRevision);
+        } catch (RuntimeException | LinkageError failed) {
+            // A step1 session failure must not break the existing read-only R2 runtime.
+        }
         publish();
     }
 
@@ -96,6 +110,11 @@ public final class AutomationRuntime implements TaskService, TickListener {
         scheduler = null;
         latest = null;
         catalog = null;
+        try {
+            if (step1 != null) step1.deactivate();
+        } catch (RuntimeException | LinkageError ignored) {
+            // Deactivation must still release control below.
+        }
         executor.requestCancel(AbortCause.EMERGENCY_STOP);
         executor = null;
         if (control.currentLease() != null) control.releaseAuto(control.currentLease(), ticker.tick());
@@ -110,7 +129,19 @@ public final class AutomationRuntime implements TaskService, TickListener {
     @Override public String name() { return "automation.scheduler"; }
     @Override public void onTick(long tick) {
         if (!enabled || scheduler == null) return;
+        try {
+            if (step1 != null) step1.beforeSchedulerTick(tick);
+        } catch (RuntimeException | LinkageError ignored) {
+            // World/order refresh failures are isolated from the existing scheduler.
+        }
         scheduler.tick(tick, control.worldRevision());
+        try {
+            // Settle only when no instruction is in flight: an in-flight cancel/fetch may still
+            // change the loaded/uncertain amounts until the executor reaches a terminal result.
+            if (step1 != null && !executor.isBusy()) step1.afterSchedulerTick(tick);
+        } catch (RuntimeException | LinkageError ignored) {
+            // Reservation settlement is retried on the next tick.
+        }
         publish();
     }
 
@@ -154,6 +185,20 @@ public final class AutomationRuntime implements TaskService, TickListener {
         var view = find(id);
         if (view.isEmpty()) return new CommandResult(command.id(), false, CommandCodes.RTS_CMD_002,
                 CommandCodes.MSG_NOT_READY, Map.of(), 0L);
+        if (step1 != null && step1.isOrderTask(id)) {
+            OrderQueueResult result = step1.orderAction(action, id, ticker.tick());
+            if (result.accepted()) {
+                Map<String, String> data = new LinkedHashMap<>();
+                data.put("taskId", result.taskId());
+                data.put("state", result.state().name());
+                data.put("resumePending", Boolean.toString(result.resumePending()));
+                data.put("deferred", Boolean.toString(result.deferred()));
+                return new CommandResult(command.id(), true, "", result.messageKey(), data,
+                        result.revision());
+            }
+            return new CommandResult(command.id(), false, result.code(), result.messageKey(), Map.of(),
+                    result.revision());
+        }
         var result = apply(id, action, view.get().revision());
         return new CommandResult(command.id(), result.accepted(), result.accepted() ? "" : result.failure().code(),
                 result.accepted() ? CommandCodes.MSG_OK : CommandCodes.MSG_FAILED, Map.of(), result.revision());

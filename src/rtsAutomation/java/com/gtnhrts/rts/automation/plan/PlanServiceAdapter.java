@@ -34,7 +34,7 @@ public final class PlanServiceAdapter implements PlanService {
         Objects.requireNonNull(goal, "goal");
         PlanId requestId = new PlanId("request-" + instanceTag + "-" + requestSequence.incrementAndGet());
         PlanSnapshotSource.Snapshot snapshot;
-        try { snapshot = source.read().orElse(null); }
+        try { snapshot = source.read(goal).orElse(null); }
         catch (RuntimeException unavailable) { snapshot = null; }
         if (snapshot == null) throw new IllegalStateException("plan snapshot unavailable");
         return factory.create(requestId, goal, snapshot);

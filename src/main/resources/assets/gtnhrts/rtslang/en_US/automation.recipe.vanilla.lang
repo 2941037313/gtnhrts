@@ -9,3 +9,4 @@ rts.automation.recipe.vanilla.diag.fuel_truncated=The fuel candidate list was tr
 rts.automation.recipe.vanilla.diag.provider_unavailable=This optional recipe provider is not available.
 rts.automation.recipe.vanilla.diag.limit_exceeded=The recipe or diagnostic limit was exceeded.
 rts.automation.recipe.vanilla.diag.scan_failed=A recipe registry could not be read.
+rts.automation.recipe.vanilla.diag.wildcard_unresolved=A wildcard ingredient could not be expanded to concrete items and was skipped.

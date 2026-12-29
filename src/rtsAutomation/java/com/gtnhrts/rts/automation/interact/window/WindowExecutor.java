@@ -43,6 +43,31 @@ public final class WindowExecutor implements InteractionPort {
     private boolean activeState(WindowSessionRecord rec) {
         return rec != null && (rec.state() == SessionState.OPENING || rec.state() == SessionState.CONFIRMED || rec.state() == SessionState.CLOSING);
     }
+    /**
+     * Additive read-only accessor (W1a): the session that currently owns or is opening the automation
+     * window. Empty while idle, yielded, failed or closed. Never starts, advances or mutates anything;
+     * callers must still use {@link #poll(long)}/{@link #read(InteractionSession)} to advance state.
+     */
+    public Optional<WindowSessionRecord> activeSession() {
+        return activeState(active) ? Optional.of(active) : Optional.empty();
+    }
+    /**
+     * Additive read-only accessor (W1a): true exactly while this executor owns or is opening a
+     * server window (OPENING/CONFIRMED/CLOSING), i.e. the automation - not the player - owns the
+     * open container. False after yield, failure or close.
+     */
+    public boolean automationOwnsOrOpeningWindow() {
+        return activeState(active);
+    }
+    /**
+     * Additive read-only accessor (W1a): the stored receipt for {@code opId} on {@code session},
+     * exactly as recorded (a provisional UNKNOWN is returned as-is, never upgraded here). Empty for
+     * a foreign session or an unknown op id; reading never replays or re-sends a click.
+     */
+    public Optional<ClickReceipt> receipt(InteractionSession session, String opId) {
+        if (!(session instanceof WindowSessionRecord rec) || opId == null) return Optional.empty();
+        return Optional.ofNullable(rec.receiptByOpId().get(opId));
+    }
     public boolean owns(InteractionSession session) {
         return session instanceof WindowSessionRecord rec && sessions.get(rec.sessionId()) == rec && rec.state() != SessionState.CLOSED && rec.state() != SessionState.FAILED;
     }

@@ -49,19 +49,68 @@ final class RecipeActionTest {
         assertFalse(c1.dryRun());
         assertEquals("", f.state.manualKey());
 
-        RecipeActions.Outcome preview = f.actions.preview(f.state, "plan-1", "recipe-1");
+        // Preview is acknowledged asynchronously here so the pending guard is exercised; a terminal
+        // (non-pending) preview acknowledgement releases it immediately for the next preview request.
+        f.commandHandler = cmd -> new UiResult(cmd.requestId(), true, "ACCEPTED", "rts.ui.recipe.state.pending",
+                true, "rev2", null);
+        RecipeActions.Outcome preview = f.actions.preview(f.state, "recipe-1", 2);
         assertTrue(preview.submitted());
         var c2 = f.commands.get(3);
         assertEquals(RecipeActions.PREVIEW, c2.type());
-        assertEquals(java.util.Set.of("planId", "recipeKey"), java.util.Set.copyOf(c2.args().keySet()));
+        // W4 rejects a planId preview arg: preview is keyed by the canonical recipe key + craft count.
+        assertEquals(java.util.Set.of("recipeKey", "quantity"), java.util.Set.copyOf(c2.args().keySet()));
+        assertEquals("recipe-1", c2.args().get("recipeKey"));
+        assertEquals("2", c2.args().get("quantity"));
+        assertEquals("", c2.confirmToken() == null ? "" : c2.confirmToken());
         assertTrue(c2.dryRun());
         assertEquals("", f.state.previewPlanId(), "preview request itself does not mutate confirmed preview state");
         // Only whitelist data goes into args; no names, coordinates, seed, logs or raw stack.
         for (var cmd : f.commands) {
             assertTrue(cmd.args().keySet().stream().allMatch(k -> List.of("nodeKey", "recipeKey", "alternativeKey",
-                    "itemKey", "planId", "action", "targetKind", "targetKey").contains(k)));
+                    "itemKey", "planId", "quantity", "action", "targetKind", "targetKey").contains(k)));
             assertTrue(cmd.args().values().stream().allMatch(v -> v instanceof String));
         }
+        // A duplicate preview click while the first request is still pending never resubmits.
+        RecipeActions.Outcome duplicatePreview = f.actions.preview(f.state, "recipe-1", 2);
+        assertFalse(duplicatePreview.submitted());
+        assertEquals(RecipeActions.CODE_PENDING_OR_TIMEOUT, duplicatePreview.code());
+        assertEquals(4, f.commands.size());
+    }
+
+    @Test
+    void previewUsesDefaultQuantityOneAndRejectsOutOfRangeCraftCounts() {
+        RecipeTestFixture f = new RecipeTestFixture();
+        RecipeActions.Outcome one = f.actions.preview(f.state, "recipe-1");
+        assertTrue(one.submitted());
+        assertEquals("1", f.commands.get(0).args().get("quantity"));
+        assertFalse(f.actions.preview(f.state, "recipe-1", 0).submitted());
+        assertFalse(f.actions.preview(f.state, "recipe-1", 17).submitted());
+        assertFalse(f.actions.preview(f.state, "recipe-1", 64).submitted());
+        assertFalse(f.actions.preview(f.state, " ", 1).submitted());
+        assertEquals(1, f.commands.size(), "invalid previews are rejected before building a command");
+    }
+
+    @Test
+    void orderCarriesTheCraftQuantityOnlyWhenProvided() {
+        RecipeTestFixture f = new RecipeTestFixture();
+        f.state.observeRevision("rev1");
+        f.previewValue = preview("plan-1", "recipe-1", "rev1", true, true, false, false);
+        f.state.setPreviewPlanId("plan-1");
+        f.previewView.refresh(f.state);
+        assertTrue(f.actions.order(f.state, f.previewView.preview(), "plan-1", "recipe-1", 3)
+                .awaitingConfirmation());
+        var req = f.confirmSink.requests.get(0);
+        f.confirmSink.approved.put(req.id(), req);
+        RecipeActions.Outcome submitted = f.actions.takeOrderConfirmation(f.state);
+        assertTrue(submitted.submitted());
+        var order = f.commands.get(0);
+        assertEquals(java.util.Set.of("planId", "recipeKey", "quantity"),
+                java.util.Set.copyOf(order.args().keySet()));
+        assertEquals("plan-1", order.args().get("planId"));
+        assertEquals("recipe-1", order.args().get("recipeKey"));
+        assertEquals("3", order.args().get("quantity"));
+        assertEquals(req.id(), order.confirmToken());
+        assertFalse(order.dryRun());
     }
 
     @Test

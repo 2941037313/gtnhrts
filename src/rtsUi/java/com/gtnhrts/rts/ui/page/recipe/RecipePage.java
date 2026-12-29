@@ -36,8 +36,40 @@ public final class RecipePage implements CommanderPage {
     private final RecipeSearchView searchView;
     private final RecipeInputConsumer inputConsumer;
     private RecipeTerminal terminal;
+    private RecipeOrderFlow flow;
     private final LongSupplier tick;
     private CommanderPageContext context;
+
+    private record Parts(RecipeViewState state, RecipeActions actions, RecipeTreeView tree,
+            RecipeSearchView search, RecipePreviewView preview, RecipeFavoritesView favorites,
+            RecipeBrowser browser, RecipeOrderFlow flow) { }
+
+    private static final RecipeActions.ConfirmSink NO_CONFIRM = new RecipeActions.ConfirmSink() {
+        @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) {
+            throw new IllegalStateException("no host confirm sink");
+        }
+        @Override public java.util.Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String id) {
+            return java.util.Optional.empty();
+        }
+    };
+
+    private static Parts parts(RecipeSearchView.SearchPort search, RecipeBrowser browser, boolean step1,
+            RecipePreviewView.ReadPort previewPort, RecipeOrderFlow.TaskStatusPort taskStates) {
+        RecipeViewState state = new RecipeViewState();
+        RecipeActions actions = new RecipeActions(command -> null, NO_CONFIRM);
+        RecipePreviewView previews = new RecipePreviewView(previewPort == null ? plan -> null : previewPort);
+        RecipeOrderFlow flow = step1 ? new RecipeOrderFlow(actions, state, previews, taskStates) : null;
+        return new Parts(state, actions, new RecipeTreeView(() -> null), new RecipeSearchView(search),
+                previews, new RecipeFavoritesView(() -> null), browser, flow);
+    }
+
+    private RecipePage(Parts parts) {
+        this(parts.state(), parts.actions(), parts.tree(), parts.search(), parts.preview(),
+                parts.favorites(), parts.state()::lastTick);
+        this.flow = parts.flow();
+        this.terminal = new RecipeTerminal(parts.browser(), flow);
+        this.inputConsumer.terminal(terminal);
+    }
 
     public RecipePage() {
         this((q, s, r) -> null);
@@ -48,17 +80,18 @@ public final class RecipePage implements CommanderPage {
     }
 
     public RecipePage(RecipeSearchView.SearchPort search, RecipeBrowser browser) {
-        this(new RecipeViewState(), new RecipeActions(command -> null, new RecipeActions.ConfirmSink() {
-            @Override public String requestConfirm(CommanderDialogs.ConfirmRequest request) {
-                throw new IllegalStateException("no host confirm sink");
-            }
-            @Override public java.util.Optional<CommanderDialogs.ConfirmRequest> takeConfirmed(String id) {
-                return java.util.Optional.empty();
-            }
-        }), new RecipeTreeView(() -> null), new RecipeSearchView(search),
-                new RecipePreviewView(plan -> null), new RecipeFavoritesView(() -> null));
-        terminal = new RecipeTerminal(browser);
-        inputConsumer.terminal(terminal);
+        this(parts(search, browser, false, null, null));
+        selectTab(RecipeTabs.SEARCH);
+    }
+
+    /**
+     * Step-1 production wiring: real preview/order flow through {@code recipe.preview}/
+     * {@code recipe.order} plus a preview read port over the world-scoped preview store. The
+     * legacy {@code RecipePage(search, browser)} constructor keeps the read-only browser preview.
+     */
+    public RecipePage(RecipeSearchView.SearchPort search, RecipeBrowser browser,
+            RecipePreviewView.ReadPort previewPort, RecipeOrderFlow.TaskStatusPort taskStates) {
+        this(parts(search, browser, true, previewPort, taskStates));
         selectTab(RecipeTabs.SEARCH);
     }
 
@@ -134,6 +167,11 @@ public final class RecipePage implements CommanderPage {
         return previewView;
     }
 
+    /** Step-1 preview/order flow, or null for the legacy read-only recipe page. */
+    public RecipeOrderFlow orderFlow() {
+        return flow;
+    }
+
     public RecipeFavoritesView favoritesView() {
         return favoritesView;
     }
@@ -153,14 +191,25 @@ public final class RecipePage implements CommanderPage {
     public boolean tick(long now) {
         boolean issued = inputConsumer.tick(now);
         if (terminal != null) issued |= terminal.tick();
+        if (context != null && flow != null) {
+            issued |= flow.poll(context.snapshot().sections().get("commands"));
+        }
         if (actions.awaitingOrderConfirmation()) {
             RecipeActions.Outcome outcome = actions.takeOrderConfirmation(state);
+            if (flow != null) flow.onOrderOutcome(outcome);
             if (outcome.submitted()) return true;
             if (context != null && actions.awaitingOrderConfirmation()
                     && context.isDialogCancelled(actions.pendingOrderDialogId())) {
-                if (actions.cancelOrderConfirmation()) return true;
+                if (actions.cancelOrderConfirmation()) {
+                    if (flow != null) {
+                        flow.onOrderCancelled();
+                        flow.consumeChanged();
+                    }
+                    return true;
+                }
             }
         }
+        if (flow != null) issued |= flow.consumeChanged();
         return issued;
     }
 
@@ -309,6 +358,7 @@ public final class RecipePage implements CommanderPage {
     @Override
     public void dispose() {
         actions.cancelOrderConfirmation();
+        if (flow != null) flow.dispose();
         if (terminal != null) terminal.reset();
         searchView.resetForLeave();
         state.setQueryDraft("", tick.getAsLong());

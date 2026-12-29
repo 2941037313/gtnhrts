@@ -16,7 +16,7 @@ final class ModdedWindowGuardTest {
         var nullIdentity = ModdedWindowGuard.classify(null); assertFalse(nullIdentity.clickable()); assertEquals("RTS-INT-016", nullIdentity.code()); assertNull(nullIdentity.messageKey());
     }
     @Test void onlyExplicitVanillaWhitelistPassesAndGuardNeverMutatesIdentity() {
-        for (String type : List.of("vanilla.chest", "vanilla.trapped_chest", "vanilla.double_chest", "vanilla.hopper", "vanilla.furnace")) {
+        for (String type : List.of("vanilla.chest", "vanilla.trapped_chest", "vanilla.double_chest", "vanilla.hopper", "vanilla.furnace", "vanilla.crafting_table")) {
             WindowIdentity identity = window(type); var decision = ModdedWindowGuard.classify(identity);
             assertTrue(decision.clickable(), type); assertNull(decision.code()); assertNull(decision.messageKey()); assertEquals("digest", identity.layoutDigest()); assertEquals(11, identity.openSeq());
         }

@@ -60,6 +60,14 @@ public final class VanillaSlotLayouts {
             }
             return List.copyOf(result);
         }
+        if (kind == VanillaKind.CRAFTING_TABLE) {
+            // 0 = crafting result (extract-only), 1..9 = 3x3 craft grid row-major.
+            result.add(new VanillaSlotSpec(0, SlotRole.OUTPUT, ResourceKind.ITEM, ITEM_CAPACITY, false, true));
+            for (int i = 1; i < kind.storageSlots(); i++) {
+                result.add(new VanillaSlotSpec(i, SlotRole.CRAFT_IN, ResourceKind.ITEM, ITEM_CAPACITY, true, true));
+            }
+            return List.copyOf(result);
+        }
         for (int i = 0; i < kind.storageSlots(); i++) {
             boolean output = kind == VanillaKind.FURNACE && i == 2;
             result.add(new VanillaSlotSpec(i, output ? SlotRole.OUTPUT : SlotRole.NORMAL,
@@ -77,6 +85,24 @@ public final class VanillaSlotLayouts {
             }
             return new VanillaLayout(kind.containerType(), kind.windowSlots(), window, Map.of(),
                     digest(kind.containerType(), kind.windowSlots(), window, Map.of()));
+        }
+        if (kind == VanillaKind.CRAFTING_TABLE) {
+            // Vanilla ContainerWorkbench layout: 0 = result, 1..9 = grid, 10..36 = main inventory,
+            // 37..45 = hotbar. The identity mapping describes storage indices 0..45 in window order.
+            window.add(new WindowSlotSpec(0, SlotRole.OUTPUT, ITEM_CAPACITY));
+            for (int i = 1; i < kind.storageSlots(); i++) {
+                window.add(new WindowSlotSpec(i, SlotRole.CRAFT_IN, ITEM_CAPACITY));
+            }
+            for (int i = 0; i < 27; i++) {
+                window.add(new WindowSlotSpec(kind.storageSlots() + i, SlotRole.PLAYER, ITEM_CAPACITY));
+            }
+            for (int i = 0; i < 9; i++) {
+                window.add(new WindowSlotSpec(kind.storageSlots() + 27 + i, SlotRole.HOTBAR, ITEM_CAPACITY));
+            }
+            LinkedHashMap<Integer, Integer> mapping = new LinkedHashMap<>();
+            for (int i = 0; i < kind.windowSlots(); i++) mapping.put(i, i);
+            return new VanillaLayout(kind.containerType(), kind.windowSlots(), window, mapping,
+                    digest(kind.containerType(), kind.windowSlots(), window, mapping));
         }
         int n = kind.storageSlots();
         for (int i = 0; i < n; i++) {

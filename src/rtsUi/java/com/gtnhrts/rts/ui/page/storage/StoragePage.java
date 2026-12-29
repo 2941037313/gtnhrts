@@ -47,10 +47,12 @@ public final class StoragePage implements CommanderPage {
     private StorageActions.Outcome lastOutcome;
     private Rect tabs;
     private StorageBrowser browser;
+    private final Step1StockPanel stockPanel;
 
     boolean catalogOnly() { return browser != null; }
 
     boolean clickBrowser(int x, int y) {
+        if (stockPanel != null) stockPanel.blur();
         return browser != null && browser.click(x, y);
     }
 
@@ -66,8 +68,17 @@ public final class StoragePage implements CommanderPage {
     }
 
     public StoragePage(StorageCatalogView catalog) {
+        this(catalog, null);
+    }
+
+    /**
+     * Step-1 catalog wiring: the real storage catalog plus the stock/check/fetch/deposit panel.
+     * The existing management/policy page remains untouched when no panel is supplied.
+     */
+    public StoragePage(StorageCatalogView catalog, Step1StockPanel stockPanel) {
         this(new StorageViewState(), new StorageActions(command -> null, EMPTY_CONFIRM),
-                catalog, emptyWorkspaces(), emptyPermissions(), emptyPolicy(), emptyRegions(), emptyLines());
+                catalog, emptyWorkspaces(), emptyPermissions(), emptyPolicy(), emptyRegions(), emptyLines(),
+                () -> 0L, stockPanel);
         browser = new StorageBrowser(this);
     }
 
@@ -81,6 +92,13 @@ public final class StoragePage implements CommanderPage {
     public StoragePage(StorageViewState state, StorageActions actions, StorageCatalogView catalogView,
             StorageWorkspaceView workspaceView, StoragePermissionView permissionView, StoragePolicyView policyView,
             StorageRegionView regionView, StorageLineView lineView, LongSupplier tick) {
+        this(state, actions, catalogView, workspaceView, permissionView, policyView, regionView, lineView,
+                tick, null);
+    }
+
+    public StoragePage(StorageViewState state, StorageActions actions, StorageCatalogView catalogView,
+            StorageWorkspaceView workspaceView, StoragePermissionView permissionView, StoragePolicyView policyView,
+            StorageRegionView regionView, StorageLineView lineView, LongSupplier tick, Step1StockPanel stockPanel) {
         this.state = Objects.requireNonNull(state, "state");
         this.actions = Objects.requireNonNull(actions, "actions");
         this.catalogView = Objects.requireNonNull(catalogView, "catalogView");
@@ -90,6 +108,7 @@ public final class StoragePage implements CommanderPage {
         this.regionView = Objects.requireNonNull(regionView, "regionView");
         this.lineView = Objects.requireNonNull(lineView, "lineView");
         this.tick = Objects.requireNonNull(tick, "tick");
+        this.stockPanel = stockPanel;
         this.inputConsumer = new StorageInputConsumer(this);
     }
 
@@ -110,6 +129,7 @@ public final class StoragePage implements CommanderPage {
                 return next.takeConfirmed(dialogId);
             }
         });
+        if (stockPanel != null) stockPanel.attach(next::submit);
         refresh();
     }
 
@@ -122,6 +142,7 @@ public final class StoragePage implements CommanderPage {
     public StorageRegionView regionView() { return regionView; }
     public StorageLineView lineView() { return lineView; }
     public StorageInputConsumer inputConsumer() { return inputConsumer; }
+    public Step1StockPanel stockPanel() { return stockPanel; }
     @Override public StorageInputConsumer input() { return inputConsumer; }
     public StorageActions.Outcome lastOutcome() { return lastOutcome; }
 
@@ -152,11 +173,17 @@ public final class StoragePage implements CommanderPage {
                 .noneMatch(r -> r.listId().equals(state.selectedListId())))
             state.select(StorageViewState.SELECT_LIST, "", t);
         actions.observeRevision(state, state.revision());
+        if (stockPanel != null) stockPanel.tick(tick.getAsLong());
     }
 
     public boolean tick(long now) {
+        boolean changed = false;
         state.touch(now);
         actions.observeRevision(state, state.revision());
+        if (stockPanel != null) {
+            changed |= stockPanel.tick(now);
+            if (context != null) changed |= stockPanel.poll(context.snapshot().sections().get("commands"));
+        }
         if (actions.awaitingConfirmation()) {
             StorageActions.Outcome previous = lastOutcome;
             StorageActions.Outcome outcome = actions.pollConfirmation(state);
@@ -168,7 +195,7 @@ public final class StoragePage implements CommanderPage {
             }
             return !Objects.equals(previous, outcome);
         }
-        return false;
+        return changed;
     }
 
     public void selectTab(StorageTabs tab) {
@@ -286,7 +313,18 @@ public final class StoragePage implements CommanderPage {
         Objects.requireNonNull(frame, "frame");
         refresh();
         if (catalogOnly()) {
-            browser.render(canvas, frame);
+            if (stockPanel == null) {
+                browser.render(canvas, frame);
+                return;
+            }
+            if (context != null) stockPanel.session(context.snapshot().session().sessionGeneration());
+            Rect bounds = frame.bounds();
+            // Keep the catalog browser at its own minimum height on the default 640x360 window.
+            double panelHeight = Math.min(132.0d, Math.max(104.0d, bounds.h() * 0.42d));
+            Rect browserBounds = new Rect(bounds.x(), bounds.y(), bounds.w(), Math.max(60.0d, bounds.h() - panelHeight - 3.0d));
+            Rect panelBounds = new Rect(bounds.x(), bounds.y() + bounds.h() - panelHeight, bounds.w(), panelHeight);
+            browser.render(canvas, new PageFrame(browserBounds, frame.theme(), frame.text(), frame.snapshotRevision()));
+            stockPanel.render(canvas, frame, panelBounds);
             return;
         }
         StorageLayout.Geometry geometry = StorageLayout.compute(frame.bounds());
@@ -510,6 +548,7 @@ public final class StoragePage implements CommanderPage {
     @Override
     public void dispose() {
         inputConsumer.blur();
+        if (stockPanel != null) stockPanel.blur();
         if (browser != null) browser.reset();
         actions.cancelConfirmation();
         state.clearLayers();

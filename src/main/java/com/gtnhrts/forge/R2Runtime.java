@@ -3,6 +3,8 @@ package com.gtnhrts.forge;
 import com.gtnhrts.forge.command.Rts2CommandBridge;
 import com.gtnhrts.forge.discover.ForgeOptionalModProbe;
 import com.gtnhrts.forge.discover.RtsModuleDiscovery;
+import com.gtnhrts.forge.input.ForgeInputConfig;
+import com.gtnhrts.forge.input.ForgeInputHost;
 import com.gtnhrts.forge.platform.ForgeExecutor;
 import com.gtnhrts.forge.platform.ForgeLogSink;
 import com.gtnhrts.forge.platform.ForgeMainThread;
@@ -27,6 +29,12 @@ import com.gtnhrts.rts.api.module.ModuleState;
 import com.gtnhrts.rts.api.module.RtsContext;
 import com.gtnhrts.rts.api.module.ServiceRegistry;
 import com.gtnhrts.rts.api.nav.PlayerControl;
+import com.gtnhrts.rts.api.nav.SyntheticInputPort;
+import com.gtnhrts.rts.api.world.WorldQuery;
+import com.gtnhrts.rts.automation.input.InputBridgeDiagnostics;
+import com.gtnhrts.rts.automation.input.InputOwnerSource;
+import com.gtnhrts.rts.automation.input.PhysicalInputPolicy;
+import com.gtnhrts.rts.automation.step1.Step1Runtime;
 import com.gtnhrts.rts.core.action.InstructionHandlerRegistry;
 import com.gtnhrts.rts.core.async.AsyncTaskService;
 import com.gtnhrts.rts.core.async.DefaultAsyncTaskService;
@@ -147,6 +155,7 @@ public final class R2Runtime {
     private boolean permissionRegistered;
     private boolean ready;
     private boolean closed;
+    private ForgeInputHost inputHost;
 
     R2Runtime(Path gameDir, String appVersion, ASMDataTable asmData) {
         this.gameDir = Objects.requireNonNull(gameDir, "gameDir").toAbsolutePath().normalize();
@@ -289,7 +298,49 @@ public final class R2Runtime {
             rows.add(new StatusSource.StatusRow(status.id().value(), status.version(), status.state(),
                     status.reasonCode()));
         }
+        moduleRegistry.services().find(Step1Runtime.class).ifPresent(step1 -> rows.addAll(step1.statusRows(appVersion)));
         return rows;
+    }
+
+    /**
+     * W7: installs the live P044 host once after Minecraft's game settings and the R2 services are
+     * ready (called from R2Boot.init). Failures are reported as a diagnostic and never break boot.
+     */
+    public void installInputHost(java.util.Set<Integer> rtsKeyCodes) {
+        if (inputHost != null || closed) return;
+        try {
+            Minecraft minecraft = Minecraft.getMinecraft();
+            if (minecraft == null || minecraft.gameSettings == null) {
+                emitDiagnostic("forge.input", "RTS-INPUT-001", Severity.WARN,
+                        "rts.automation.input.install_unavailable", Map.of("phase", "install"));
+                return;
+            }
+            PhysicalInputPolicy policy = ForgeInputConfig.resolve(minecraft.gameSettings, rtsKeyCodes);
+            java.util.function.BooleanSupplier autoWindowProbe = () -> moduleRegistry.services()
+                    .find(Step1Runtime.class).map(Step1Runtime::automationWindowActive).orElse(false);
+            ForgeInputHost host = ForgeInputHost.install(policy,
+                    moduleRegistry.services().require(PlayerControl.class),
+                    moduleRegistry.services().require(WorldQuery.class),
+                    autoWindowProbe, tickCounter::tick);
+            inputHost = host;
+            // Owned by core so disabling the automation module does not orphan the host/services;
+            // the host is single-use and is disposed with the runtime or reinstalled after recreation.
+            ModuleId automation = new ModuleId(CORE_ID);
+            ServiceRegistry services = moduleRegistry.services();
+            if (services.find(SyntheticInputPort.class).isEmpty()) {
+                services.register(SyntheticInputPort.class, host.syntheticInput(), automation);
+            }
+            if (services.find(InputOwnerSource.class).isEmpty()) {
+                services.register(InputOwnerSource.class, host.ownerSource(), automation);
+            }
+            if (services.find(InputBridgeDiagnostics.class).isEmpty()) {
+                services.register(InputBridgeDiagnostics.class, host.diagnostics(), automation);
+            }
+            bootLog.info("rts.automation.input.installed", Map.of("tick", Long.toString(tickCounter.tick())));
+        } catch (RuntimeException | LinkageError failure) {
+            emitDiagnostic("forge.input", "RTS-INPUT-001", Severity.WARN,
+                    "rts.automation.input.install_failed", Map.of("phase", "install"));
+        }
     }
 
     private ExportEnvironment exportEnvironment() {
@@ -455,6 +506,13 @@ public final class R2Runtime {
             return;
         }
         leavePlayerScope();
+        if (inputHost != null) {
+            try {
+                inputHost.onWorldExit();
+            } catch (RuntimeException ignored) {
+                // Input release is also driven by the host's own WorldEvent.Unload subscription.
+            }
+        }
         activeScopeKey = GLOBAL_SCOPE;
         activeBaseScope = null;
         activeCommandBus = globalCommandBus;
@@ -493,6 +551,13 @@ public final class R2Runtime {
             return;
         }
         closed = true;
+        if (inputHost != null) {
+            try {
+                inputHost.dispose();
+            } catch (RuntimeException ignored) {
+            }
+            inputHost = null;
+        }
         moduleRegistry.stopAll();
         try {
             asyncService.close();

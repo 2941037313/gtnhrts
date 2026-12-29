@@ -14,22 +14,47 @@ public final class TasksDetailView {
     public record ActionButton(String action, String labelKey, Rect bounds, boolean enabled) { }
     private TasksDetailView() { }
     static List<ActionButton> buttons(Rect area, TaskView task, TasksActions actions, boolean locateAvailable) {
+        return buttons(area, task, null, actions, locateAvailable);
+    }
+
+    /**
+     * State-dependent action set. RECOVERING orders only expose cancel/abandon and locate: no pause
+     * and no continue button is rendered, so a legacy order can never be resumed from the UI.
+     */
+    static List<ActionButton> buttons(Rect area, TaskView task, Step1OrderQueue.Entry order,
+            TasksActions actions, boolean locateAvailable) {
         List<ActionButton> out = new ArrayList<>();
         if (task == null || area == null || area.h() < 30 || area.w() < 80) return out;
-        double y = area.y() + area.h() - 26, w = Math.floor((area.w() - 20) / 4);
-        double x = area.x() + 4.0d;
+        double y = area.y() + area.h() - 26;
         String id = task.id().canonical();
-        out.add(new ActionButton("pause", "rts.ui.tasks.action.pause", new Rect(x, y, w, 22.0d),
-                (task.state() == TaskState.RUNNING || task.state() == TaskState.WAITING) && !busy(actions, "task.pause:" + id, true)));
-        x += w + 4.0d;
-        out.add(new ActionButton("resume", "rts.ui.tasks.action.resume", new Rect(x, y, w, 22.0d),
-                task.state() == TaskState.PAUSED && !busy(actions, "task.resume:" + id, true)));
-        x += w + 4.0d;
-        out.add(new ActionButton("cancel", "rts.ui.tasks.action.cancel", new Rect(x, y, w, 22.0d),
-                !task.state().isTerminal() && !busy(actions, "task.cancel:" + id, true)));
-        x += w + 4.0d;
+        boolean recovering = task.state() == TaskState.RECOVERING || (order != null && order.recovering());
+        boolean terminal = task.state().isTerminal();
+        boolean pause = order != null ? (!recovering && order.canPause())
+                : (task.state() == TaskState.RUNNING || task.state() == TaskState.WAITING
+                    || task.state() == TaskState.READY);
+        pause = pause && !busy(actions, "task.pause:" + id, true);
+        boolean resume = order != null ? OrderQueueLabels.canOfferResume(order)
+                : task.state() == TaskState.PAUSED;
+        resume = resume && !busy(actions, "task.resume:" + id, true);
+        boolean cancel = order != null ? OrderQueueLabels.canOfferCancel(order, terminal) : !terminal;
+        cancel = cancel && !busy(actions, "task.cancel:" + id, true);
+        int slots = (pause ? 1 : 0) + (resume ? 1 : 0) + (cancel ? 1 : 0) + 1;
+        double w = Math.floor((area.w() - 20) / Math.max(1, slots));
+        double x = area.x() + 4.0d;
+        if (pause) {
+            out.add(new ActionButton("pause", "rts.ui.tasks.action.pause", new Rect(x, y, w, 22.0d), true));
+            x += w + 4.0d;
+        }
+        if (resume) {
+            out.add(new ActionButton("resume", "rts.ui.tasks.action.resume", new Rect(x, y, w, 22.0d), true));
+            x += w + 4.0d;
+        }
+        if (cancel) {
+            out.add(new ActionButton("cancel", "rts.ui.tasks.action.cancel", new Rect(x, y, w, 22.0d), true));
+            x += w + 4.0d;
+        }
         out.add(new ActionButton("locate", locateAvailable ? "rts.ui.tasks.action.locate" : "rts.ui.tasks.locateUnavailable",
-                new Rect(x, y, w, 22), locateAvailable && !task.state().isTerminal() && !busy(actions, "task.locate:" + id, true)));
+                new Rect(x, y, w, 22), locateAvailable && !terminal && !busy(actions, "task.locate:" + id, true)));
         return out;
     }
     private static boolean busy(TasksActions actions, String key, boolean withConfirmation) {
@@ -55,14 +80,37 @@ public final class TasksDetailView {
             lines.add(reason.messageKey() + "  " + reason.reasonCode());
             for (var evidence : reason.evidence()) lines.add(evidence.key() + "=" + (evidence.sensitive() ? "***" : evidence.value()));
         }
+        Step1OrderQueue.Entry order = data == null ? null
+                : data.orders().find(task.id().canonical()).orElse(null);
+        if (order != null) {
+            lines.add(OrderQueueLabels.detailKey(order));
+            String phase = OrderQueueLabels.phaseKey(order);
+            if (!phase.isBlank()) lines.add(phase);
+            if (!order.failureMessageKey().isBlank()) {
+                lines.add(order.failureMessageKey() + (order.failureCode().isBlank() ? "" : "  " + order.failureCode()));
+            } else if (!order.failureCode().isBlank()) {
+                lines.add("rts.ui.step1.order.failure " + order.failureCode());
+            }
+            String hint = OrderQueueLabels.hintKey(order);
+            if (!hint.isBlank()) lines.add(hint);
+        }
         String failure = actions == null ? "" : actions.failureMessageKey();
-        if (!failure.isEmpty()) lines.add(failure);
+        if (!failure.isEmpty()) {
+            lines.add(failure);
+            if (actions.failed()) lines.add("rts.ui.step1.tasks.failureCode " + actions.failureCode());
+        } else if (actions != null && actions.lastResult() != null && !actions.lastResult().pending()
+                && actions.lastResult().ok()) {
+            // Accepted command acknowledgement only; task state comes from the task row, never from ok=true.
+            lines.add("rts.ui.step1.tasks.accepted " + actions.lastAcceptedRequestId());
+            String message = actions.lastResult().messageKey();
+            if (message != null && !message.isBlank()) lines.add(message);
+        }
         for (String line : lines) {
             if (y + lineH > area.y() + area.h() - 32.0d) break;
             canvas.drawText(line, new Rect(area.x() + 6, y, width, lineH), TextStyle.of(scale, theme.argb(ThemeKeys.TEXT), false, TextAlign.LEFT));
             y += lineH;
         }
-        for (ActionButton button : buttons(area, task, actions, locateAvailable)) {
+        for (ActionButton button : buttons(area, task, order, actions, locateAvailable)) {
             canvas.fillRoundRect(button.bounds(), theme.argb(ThemeKeys.BG_PANEL_ALT), 5);
             String color = !button.enabled() ? ThemeKeys.TEXT_MUTED : button.action().equals("cancel") ? ThemeKeys.DANGER : ThemeKeys.ACCENT;
             canvas.drawText(button.labelKey(), button.bounds(), TextStyle.of(scale, theme.argb(color), false, TextAlign.CENTER));

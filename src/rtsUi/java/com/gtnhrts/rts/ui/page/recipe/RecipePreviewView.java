@@ -30,7 +30,8 @@ public final class RecipePreviewView {
 
     public record Preview(String planId, String recipeKey, String revision, long planVersion, boolean ready,
             boolean canSubmit, List<Line> materials, List<Step> steps, List<String> gapKeys,
-            String summaryKey, boolean stale, boolean awaiting, String code) {
+            String summaryKey, boolean stale, boolean awaiting, String code,
+            String cause, int quantity, int goalAmount, String shortage) {
         public Preview {
             planId = planId == null ? "" : planId;
             recipeKey = recipeKey == null ? "" : recipeKey;
@@ -40,6 +41,17 @@ public final class RecipePreviewView {
             gapKeys = List.copyOf(Objects.requireNonNull(gapKeys, "gapKeys"));
             summaryKey = summaryKey == null ? "" : summaryKey;
             code = code == null ? "" : code;
+            cause = cause == null ? "" : cause;
+            if (quantity < 0 || goalAmount < 0) throw new IllegalArgumentException("negative order amount");
+            shortage = shortage == null || "none".equals(shortage) ? "" : shortage;
+        }
+
+        /** Backward-compatible projection without the step-1 cause/quantity metadata. */
+        public Preview(String planId, String recipeKey, String revision, long planVersion, boolean ready,
+                boolean canSubmit, List<Line> materials, List<Step> steps, List<String> gapKeys,
+                String summaryKey, boolean stale, boolean awaiting, String code) {
+            this(planId, recipeKey, revision, planVersion, ready, canSubmit, materials, steps, gapKeys,
+                    summaryKey, stale, awaiting, code, "", 0, 0, "");
         }
     }
 

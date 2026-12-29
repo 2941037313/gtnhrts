@@ -104,7 +104,16 @@ public final class TasksActions {
         if (readOnlyBlocked()) return;
         clearFailure(); refresh();
         TaskView task = find(id);
-        if (task == null || !(task.state() == TaskState.RUNNING || task.state() == TaskState.WAITING)) {
+        if (task == null || task.state().isTerminal()) {
+            fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return;
+        }
+        Step1OrderQueue.Entry order = id == null ? null : page.orderQueue().find(id.canonical()).orElse(null);
+        if (order != null) {
+            if (order.recovering() || !order.canPause()) {
+                fail("RTS-UI-003", "rts.ui.step1.order.actionUnavailable"); return;
+            }
+        } else if (!(task.state() == TaskState.RUNNING || task.state() == TaskState.WAITING
+                || task.state() == TaskState.READY)) {
             fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return;
         }
         submit("task.pause:" + id.canonical(), "task.pause", Map.of("taskId", id.canonical()), null);
@@ -113,7 +122,16 @@ public final class TasksActions {
         if (readOnlyBlocked()) return;
         clearFailure(); refresh();
         TaskView task = find(id);
-        if (task == null || task.state() != TaskState.PAUSED) { fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return; }
+        if (task == null || task.state().isTerminal()) { fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return; }
+        Step1OrderQueue.Entry order = id == null ? null : page.orderQueue().find(id.canonical()).orElse(null);
+        if (order != null) {
+            // RECOVERING orders are never resumed: only cancel/abandon and a fresh order afterwards.
+            if (order.recovering()) { fail("RTS-UI-003", OrderQueueLabels.RECOVERING_HINT); return; }
+            if (order.resumePending()) { fail("RTS-UI-003", OrderQueueLabels.RESUME_PENDING_HINT); return; }
+            if (!order.canResume()) { fail("RTS-UI-003", "rts.ui.step1.order.actionUnavailable"); return; }
+        } else if (task.state() != TaskState.PAUSED) {
+            fail("RTS-UI-003", "rts.ui.tasks.state.outcomeUnknown"); return;
+        }
         submit("task.resume:" + id.canonical(), "task.resume", Map.of("taskId", id.canonical()), null);
     }
     public void locate(TaskId id) {

@@ -24,13 +24,15 @@ final class VanillaWindowLayoutTest {
         assertEquals("738849ef9ab007d8", VanillaSlotLayouts.expectedLayoutDigest(VanillaKind.HOPPER));
         assertEquals("cb9be88486449ebb", VanillaSlotLayouts.expectedLayoutDigest(VanillaKind.FURNACE));
         assertEquals("519ac56f9e56e59c", VanillaSlotLayouts.expectedLayoutDigest(VanillaKind.PLAYER));
+        // W1a additive window kind: existing six vectors above stay unchanged on purpose.
+        assertEquals("723e737e3b457b99", VanillaSlotLayouts.expectedLayoutDigest(VanillaKind.CRAFTING_TABLE));
         for (VanillaKind kind : VanillaKind.values()) {
             String digest = VanillaSlotLayouts.expectedLayoutDigest(kind);
             assertTrue(digest.matches("[0-9a-f]{16}"), digest);
             assertEquals(digest, VanillaSlotLayouts.layout(kind).layoutDigest());
             assertEquals(digest, VanillaSlotLayouts.expectedLayoutDigest(kind));
         }
-        assertEquals(6, java.util.Arrays.stream(VanillaKind.values())
+        assertEquals(7, java.util.Arrays.stream(VanillaKind.values())
                 .map(VanillaSlotLayouts::expectedLayoutDigest).distinct().count());
     }
 
@@ -86,11 +88,34 @@ final class VanillaWindowLayoutTest {
             assertEquals(spec.storageIndex() != 2, spec.canInsert());
         }
         for (VanillaKind kind : List.of(VanillaKind.CHEST, VanillaKind.TRAPPED_CHEST,
-                VanillaKind.DOUBLE_CHEST, VanillaKind.HOPPER, VanillaKind.FURNACE)) {
+                VanillaKind.DOUBLE_CHEST, VanillaKind.HOPPER, VanillaKind.FURNACE, VanillaKind.CRAFTING_TABLE)) {
             List<VanillaSlotLayouts.VanillaSlotSpec> specs = VanillaSlotLayouts.specs(kind);
             assertEquals(kind.storageSlots(), specs.size());
             assertEquals(kind.windowSlots() - 36, specs.size());
             for (int i = 0; i < specs.size(); i++) assertEquals(i, specs.get(i).storageIndex());
+        }
+    }
+
+    @Test
+    void craftingTableHas46WindowSlotsWithResultGridPlayerAndHotbarRoles() {
+        VanillaSlotLayouts.VanillaLayout layout = VanillaSlotLayouts.layout(VanillaKind.CRAFTING_TABLE);
+        assertEquals(46, layout.windowSlotCount());
+        assertEquals(46, layout.specs().size());
+        assertEquals(SlotRole.OUTPUT, layout.specs().get(0).role());
+        for (int i = 1; i <= 9; i++) assertEquals(SlotRole.CRAFT_IN, layout.specs().get(i).role(), "grid slot " + i);
+        for (int i = 10; i <= 36; i++) assertEquals(SlotRole.PLAYER, layout.specs().get(i).role(), "main slot " + i);
+        for (int i = 37; i <= 45; i++) assertEquals(SlotRole.HOTBAR, layout.specs().get(i).role(), "hotbar slot " + i);
+        assertEquals(46, layout.storageToWindow().size());
+        for (int i = 0; i < 46; i++) assertEquals(i, layout.storageToWindow().get(i));
+        List<VanillaSlotLayouts.VanillaSlotSpec> storage = VanillaSlotLayouts.specs(VanillaKind.CRAFTING_TABLE);
+        assertEquals(10, storage.size());
+        assertEquals(SlotRole.OUTPUT, storage.get(0).role());
+        assertFalse(storage.get(0).canInsert());
+        assertTrue(storage.get(0).canExtract());
+        for (int i = 1; i < 10; i++) {
+            assertEquals(SlotRole.CRAFT_IN, storage.get(i).role());
+            assertTrue(storage.get(i).canInsert());
+            assertTrue(storage.get(i).canExtract());
         }
     }
 
@@ -125,7 +150,7 @@ final class VanillaWindowLayoutTest {
         assertTrue(first.specs().stream().allMatch(s -> s.maxStack() == 64));
         assertEquals(first.specs().size(), new HashSet<>(first.specs()).size());
         Set<VanillaKind> changed = new HashSet<>(List.of(VanillaKind.values()));
-        assertEquals(6, changed.size());
+        assertEquals(7, changed.size());
         assertThrows(IllegalArgumentException.class, () -> new VanillaSlotLayouts.VanillaSlotSpec(-1,
                 SlotRole.NORMAL, ResourceKind.ITEM, 64, true, true));
         assertThrows(IllegalArgumentException.class, () -> new VanillaSlotLayouts.WindowSlotSpec(0, null, 64));

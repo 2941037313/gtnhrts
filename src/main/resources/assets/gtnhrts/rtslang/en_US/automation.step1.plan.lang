@@ -1,0 +1,15 @@
+rts.automation.step1.plan.no_session=No world planning session is active.
+rts.automation.step1.plan.intake_unavailable=Crafting order intake is not available; ordering is disabled.
+rts.automation.step1.plan.unknown_recipe=The selected recipe is not in the real crafting index.
+rts.automation.step1.plan.index_unavailable=The crafting recipe snapshot could not be read.
+rts.automation.step1.plan.preview_ready=Preview is ready; materials and a crafting table are available.
+rts.automation.step1.plan.preview_not_ready=Preview is not ready; materials or a crafting table are missing.
+rts.automation.step1.plan.preview_unknown_stock=Stock has not been confirmed; preview cannot prove materials.
+rts.automation.step1.plan.preview_unknown_world=Nearby stations were not fully scanned; preview cannot prove a crafting table.
+rts.automation.step1.plan.preview_stale=The preview is stale; refresh the preview before ordering.
+rts.automation.step1.plan.preview_missing=The preview was not found or expired; refresh the preview.
+rts.automation.step1.plan.preview_not_ready_order=The preview is not READY; ordering was refused.
+rts.automation.step1.plan.order_conflict=The order request does not match the stored preview.
+rts.automation.step1.plan.order_accepted=Order accepted and queued.
+rts.automation.step1.plan.order_rejected=The order could not be accepted.
+rts.automation.step1.plan.confirm_required=Ordering requires a confirmation token.

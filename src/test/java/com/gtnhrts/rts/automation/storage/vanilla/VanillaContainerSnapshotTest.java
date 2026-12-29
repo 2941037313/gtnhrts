@@ -2,6 +2,7 @@ package com.gtnhrts.rts.automation.storage.vanilla;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.gtnhrts.rts.api.storage.Confidence;
@@ -132,13 +133,48 @@ final class VanillaContainerSnapshotTest {
         assertEquals(39, VanillaKind.FURNACE.windowSlots());
         assertEquals(36, VanillaKind.PLAYER.storageSlots());
         assertEquals(36, VanillaKind.PLAYER.windowSlots());
+        assertEquals(10, VanillaKind.CRAFTING_TABLE.storageSlots());
+        assertEquals(46, VanillaKind.CRAFTING_TABLE.windowSlots());
         assertEquals("vanilla.double_chest", VanillaKind.DOUBLE_CHEST.providerId());
+        assertEquals("vanilla.crafting_table", VanillaKind.CRAFTING_TABLE.providerId());
         assertEquals(Optional.empty(), VanillaStorageIds.decode(new StorageId("not-an-id")));
         StorageId id = VanillaStorageIds.encodeBlock(SCOPE, VanillaKind.CHEST, -1, -2, 70, 8);
         assertEquals("v1/" + SCOPE + "/CHEST/-1/-2/70/8", id.value());
         VanillaStorageIds.BlockKey key = (VanillaStorageIds.BlockKey) VanillaStorageIds.decode(id).orElseThrow();
         assertEquals(VanillaKind.CHEST, key.kind());
         assertEquals(-1, key.dimension());
+    }
+
+    @Test
+    void craftingTableIsBlockOnlyAndNeverAStorageProvider() {
+        VanillaContainerLookup.LookupResult blockOnly = VanillaContainerLookup.LookupResult.blockOnly(VanillaKind.CRAFTING_TABLE);
+        assertEquals(VanillaContainerLookup.Status.BLOCK_ONLY, blockOnly.status());
+        assertTrue(blockOnly.first() == null && blockOnly.second() == null);
+        assertEquals(VanillaKind.CRAFTING_TABLE, blockOnly.kind());
+        assertEquals("", blockOnly.code());
+        assertThrows(IllegalArgumentException.class, () -> new VanillaContainerLookup.LookupResult(
+                VanillaContainerLookup.Status.BLOCK_ONLY, null, null, null, ""));
+        assertThrows(IllegalArgumentException.class, () -> new VanillaContainerLookup.LookupResult(
+                VanillaContainerLookup.Status.BLOCK_ONLY, null, null, VanillaKind.CRAFTING_TABLE, "RTS-RES-005"));
+        assertThrows(IllegalArgumentException.class, () -> new VanillaContainerLookup.LookupResult(
+                VanillaContainerLookup.Status.BLOCK_ONLY, inventoryStub(46, false), null, VanillaKind.CRAFTING_TABLE, ""));
+
+        AtomicInteger lookups = new AtomicInteger();
+        VanillaStorageProvider provider = new VanillaStorageProvider((key, tick) -> {
+            lookups.incrementAndGet();
+            return VanillaContainerLookup.LookupResult.blockOnly(VanillaKind.CRAFTING_TABLE);
+        }, NO_PLAYER, new VanillaSnapshotBuilder(), VanillaKind.CRAFTING_TABLE);
+        StorageRef ref = ref(VanillaKind.CRAFTING_TABLE);
+        assertFalse(provider.supports(ref), "crafting table is a window target, not a storage provider");
+        StorageSnapshot snapshot = provider.read(ref, 5L);
+        assertEquals(Confidence.UNKNOWN, snapshot.confidence());
+        assertEquals(Source.CONTAINER, snapshot.source());
+        assertEquals(List.of("RTS-RES-003"), snapshot.diagnosticCodes());
+        assertTrue(snapshot.entries().isEmpty());
+        assertEquals(5L, snapshot.observedAt());
+        assertEquals(1L, snapshot.revision());
+        assertEquals(2L, provider.read(ref, 6L).revision());
+        assertEquals(0, lookups.get(), "crafting-table provider must fail closed before any block lookup");
     }
 
     private static net.minecraft.inventory.IInventory inventoryStub(int size, boolean throwOnRead) {

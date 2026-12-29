@@ -107,10 +107,13 @@ public final class StorageInputConsumer implements InputConsumer {
         if (owner != InputOwner.PAGE || event == null) return reply(false, false, false);
         UiInputKind kind = event.kind();
         if (kind == UiInputKind.MOUSE_DOWN && event.button() == 0 && !event.composing() && !composing()) {
+            if (page.stockPanel() != null && page.stockPanel().click(event.mouseX(), event.mouseY()))
+                return reply(true, true, page.stockPanel().countFocused());
             if (page.clickBrowser(event.mouseX(), event.mouseY())) return reply(true, true, focused());
             if (page.clickTab(event.mouseX(), event.mouseY())) return reply(true, true, false);
         }
         if (kind == UiInputKind.FOCUS_LOST) {
+            if (page.stockPanel() != null) page.stockPanel().blur();
             boolean had = blur();
             return reply(had, false, false);
         }
@@ -137,6 +140,10 @@ public final class StorageInputConsumer implements InputConsumer {
         }
         if (kind == UiInputKind.KEY_DOWN) {
             int key = event.keyCode();
+            if (page.stockPanel() != null && page.stockPanel().countFocused()
+                    && page.stockPanel().handleKey(event)) {
+                return reply(true, true, true);
+            }
             if (focused()) {
                 // Real host key events carry LWJGL Keyboard codes (see P107 McUiScreen/CommandBar).
                 if (key == Keyboard.KEY_ESCAPE) { blur(); return reply(true, true, false); }
@@ -184,6 +191,10 @@ public final class StorageInputConsumer implements InputConsumer {
             return reply(false, false, false);
         }
         if (kind == UiInputKind.CHAR || kind == UiInputKind.TEXT) {
+            if (page.stockPanel() != null && page.stockPanel().countFocused()
+                    && page.stockPanel().handleKey(event)) {
+                return reply(true, true, true);
+            }
             if (!focused()) return reply(false, false, false);
             String text = eventText(event);
             if (text.isEmpty()) return reply(true, true, true);

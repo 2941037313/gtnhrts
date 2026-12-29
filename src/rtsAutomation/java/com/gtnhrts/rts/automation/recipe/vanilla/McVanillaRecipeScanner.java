@@ -19,6 +19,10 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
     private static final String STACK = "net.minecraft.item.ItemStack";
     private static final String ITEM = "net.minecraft.item.Item";
     private static final Map<String, String> IC2_FIELDS = new LinkedHashMap<>();
+    private static final CraftingIngredientResolver CRAFTING_INPUTS =
+            new CraftingIngredientResolver(new CraftingBackend());
+    private static volatile boolean oreDictionaryResolved;
+    private static volatile Class<?> oreDictionaryClass;
     static {
         IC2_FIELDS.put("macerator", "macerator");
         IC2_FIELDS.put("compressor", "compressor");
@@ -90,12 +94,12 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
 
     private static RawCraftingEntry parseShaped(Scan scan, Object recipe, boolean forge) throws Exception {
         Object outputStack = invoke(recipe, "getRecipeOutput");
-        if (!(outputStack instanceof Object) || outputStack == null) {
+        if (outputStack == null) {
             scan.issue(PlanSeverity.WARN, "empty_output", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
                     Map.of("sample", "shaped"));
             return null;
         }
-        ItemKey output = stackKey(outputStack);
+        ItemKey output = outputKey(outputStack);
         int outputCount = stackCount(outputStack);
         if (output == null || outputCount <= 0) {
             scan.issue(PlanSeverity.WARN, "empty_output", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
@@ -115,13 +119,13 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
             List<List<ItemKey>> slots = new ArrayList<>();
             for (Object stack : items) {
                 if (stack == null) { slots.add(List.of()); continue; }
-                ItemKey key = stackKey(stack);
-                if (key == null) {
-                    scan.issue(PlanSeverity.WARN, "unreadable_input", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
+                CraftingIngredientResolver.Resolution resolved = CRAFTING_INPUTS.resolveInput(stack);
+                if (!resolved.ok()) {
+                    scan.issue(PlanSeverity.WARN, resolved.failure(), VanillaRecipeDiagnostics.VANILLA_CRAFTING,
                             Map.of("sample", "shaped-slot"));
                     return null;
                 }
-                slots.add(List.of(key));
+                slots.add(resolved.alternatives());
             }
             return new RawCraftingEntry(RawCraftingEntry.Shape.SHAPED, width, height, slots, output, outputCount);
         }
@@ -136,20 +140,25 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
         }
         List<List<ItemKey>> slots = new ArrayList<>();
         for (Object input : inputs) {
-            List<ItemKey> alternatives = alternatives(input);
-            if (alternatives == null) {
-                scan.issue(PlanSeverity.WARN, "unreadable_input", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
+            if (input == null) {
+                // Shaped ore recipes keep empty grid cells as null.
+                slots.add(List.of());
+                continue;
+            }
+            CraftingIngredientResolver.Resolution resolved = CRAFTING_INPUTS.resolveInput(input);
+            if (!resolved.ok()) {
+                scan.issue(PlanSeverity.WARN, resolved.failure(), VanillaRecipeDiagnostics.VANILLA_CRAFTING,
                         Map.of("sample", "shaped-ore-slot"));
                 return null;
             }
-            slots.add(alternatives);
+            slots.add(resolved.alternatives());
         }
         return new RawCraftingEntry(RawCraftingEntry.Shape.SHAPED, width, height, slots, output, outputCount);
     }
 
     private static RawCraftingEntry parseShapeless(Scan scan, Object recipe) throws Exception {
         Object outputStack = invoke(recipe, "getRecipeOutput");
-        ItemKey output = outputStack == null ? null : stackKey(outputStack);
+        ItemKey output = outputStack == null ? null : outputKey(outputStack);
         int outputCount = outputStack == null ? 0 : stackCount(outputStack);
         if (output == null || outputCount <= 0) {
             scan.issue(PlanSeverity.WARN, "empty_output", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
@@ -169,20 +178,20 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
                         Map.of("sample", "shapeless-slot"));
                 return null;
             }
-            ItemKey key = stackKey(stack);
-            if (key == null) {
-                scan.issue(PlanSeverity.WARN, "unreadable_input", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
+            CraftingIngredientResolver.Resolution resolved = CRAFTING_INPUTS.resolveInput(stack);
+            if (!resolved.ok()) {
+                scan.issue(PlanSeverity.WARN, resolved.failure(), VanillaRecipeDiagnostics.VANILLA_CRAFTING,
                         Map.of("sample", "shapeless-slot"));
                 return null;
             }
-            slots.add(List.of(key));
+            slots.add(resolved.alternatives());
         }
         return new RawCraftingEntry(RawCraftingEntry.Shape.SHAPELESS, 0, 0, slots, output, outputCount);
     }
 
     private static RawCraftingEntry parseForgeShapeless(Scan scan, Object recipe) throws Exception {
         Object outputStack = invoke(recipe, "getRecipeOutput");
-        ItemKey output = outputStack == null ? null : stackKey(outputStack);
+        ItemKey output = outputStack == null ? null : outputKey(outputStack);
         int outputCount = outputStack == null ? 0 : stackCount(outputStack);
         if (output == null || outputCount <= 0) {
             scan.issue(PlanSeverity.WARN, "empty_output", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
@@ -198,13 +207,13 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
         List<List<ItemKey>> slots = new ArrayList<>();
         for (Object element : input) {
             Object unit = element instanceof List<?> list && list.size() == 1 ? list.get(0) : element;
-            List<ItemKey> alternatives = alternatives(unit);
-            if (alternatives == null) {
-                scan.issue(PlanSeverity.WARN, "unreadable_input", VanillaRecipeDiagnostics.VANILLA_CRAFTING,
+            CraftingIngredientResolver.Resolution resolved = CRAFTING_INPUTS.resolveInput(unit);
+            if (!resolved.ok()) {
+                scan.issue(PlanSeverity.WARN, resolved.failure(), VanillaRecipeDiagnostics.VANILLA_CRAFTING,
                         Map.of("sample", "shapeless-ore-slot"));
                 return null;
             }
-            slots.add(alternatives);
+            slots.add(resolved.alternatives());
         }
         return new RawCraftingEntry(RawCraftingEntry.Shape.SHAPELESS, 0, 0, slots, output, outputCount);
     }
@@ -378,45 +387,119 @@ public final class McVanillaRecipeScanner implements VanillaRecipeScanner {
         }
     }
 
-    private static List<ItemKey> alternatives(Object input) {
-        if (input == null) return List.of();
-        try {
-            if (input instanceof String ore) {
-                Object wrapped = Class.forName(input.getClass().getName()); // never reached for String
-                return expandOre(ore);
-            }
-        } catch (Throwable ignored) { }
-        if (input.getClass().getName().equals("java.lang.String")) return expandOre((String) input);
-        if (input.getClass().getName().equals(STACK)) {
-            ItemKey key = stackKey(input);
-            return key == null ? null : List.of(key);
-        }
-        if (input instanceof List<?> list) {
-            List<ItemKey> out = new ArrayList<>();
-            for (Object element : list) {
-                List<ItemKey> nested = alternatives(element);
-                if (nested == null) return null;
-                out.addAll(nested);
-            }
-            return out;
-        }
-        return null;
+    /** Outputs must be concrete: NBT and wildcard-metadata outputs are never guessed. */
+    private static ItemKey outputKey(Object stack) {
+        ItemKey key = stackKey(stack);
+        if (key == null || key.meta() == CraftingIngredientResolver.WILDCARD_META) return null;
+        return key;
     }
 
-    private static List<ItemKey> expandOre(String name) {
-        try {
-            Object ores = Class.forName("net.minecraftforge.oredict.OreDictionary").getMethod("getOres", String.class)
-                    .invoke(null, name);
-            if (!(ores instanceof List<?> list) || list.isEmpty()) return null;
-            List<ItemKey> out = new ArrayList<>();
-            for (Object stack : list) {
-                ItemKey key = stackKey(stack);
-                if (key == null) return null;
-                out.add(key);
+    private static Class<?> oreDictionaryClass() {
+        if (!oreDictionaryResolved) {
+            Class<?> resolved;
+            try {
+                resolved = Class.forName("net.minecraftforge.oredict.OreDictionary", false,
+                        McVanillaRecipeScanner.class.getClassLoader());
+            } catch (Throwable failure) {
+                resolved = null;
             }
-            return out;
-        } catch (Throwable failure) {
-            return null;
+            oreDictionaryClass = resolved;
+            oreDictionaryResolved = true;
+        }
+        return oreDictionaryClass;
+    }
+
+    /** Reflection-backed resolver backend; every call is isolated so unreadable entries fail closed. */
+    private static final class CraftingBackend implements CraftingIngredientResolver.Backend {
+        @Override public String itemId(Object stack) {
+            try {
+                Object item = invoke(stack, "getItem");
+                return item == null ? null : McVanillaRecipeScanner.itemId(item);
+            } catch (Throwable failure) {
+                return null;
+            }
+        }
+
+        @Override public int meta(Object stack) {
+            try {
+                Object value = field(stack, "itemDamage");
+                return value instanceof Number n ? n.intValue() : -1;
+            } catch (Throwable failure) {
+                return -1;
+            }
+        }
+
+        @Override public boolean hasNbt(Object stack) {
+            try {
+                return invoke(stack, "getTagCompound") != null;
+            } catch (Throwable failure) {
+                return true;
+            }
+        }
+
+        @Override public boolean hasSubtypes(Object stack) {
+            try {
+                Object item = invoke(stack, "getItem");
+                return item != null && Boolean.TRUE.equals(invoke(item, "getHasSubtypes"));
+            } catch (Throwable failure) {
+                return false;
+            }
+        }
+
+        @Override public boolean damageable(Object stack) {
+            try {
+                Object item = invoke(stack, "getItem");
+                return item != null && Boolean.TRUE.equals(invoke(item, "isDamageable"));
+            } catch (Throwable failure) {
+                return false;
+            }
+        }
+
+        @Override public List<Object> subtypes(Object stack) {
+            try {
+                Object item = invoke(stack, "getItem");
+                if (item == null) return List.of();
+                List<Object> out = new ArrayList<>();
+                Method method = findMethod(item.getClass(), "getSubItems", item, null, out);
+                method.setAccessible(true);
+                method.invoke(item, item, null, out);
+                return out;
+            } catch (Throwable failure) {
+                return List.of();
+            }
+        }
+
+        @Override public List<String> oreNames(Object stack) {
+            Class<?> dictionary = oreDictionaryClass();
+            if (dictionary == null) return List.of();
+            try {
+                Object ids = dictionary.getMethod("getOreIDs", Class.forName(STACK, false,
+                        McVanillaRecipeScanner.class.getClassLoader())).invoke(null, stack);
+                if (!(ids instanceof int[] values) || values.length == 0) return List.of();
+                Method name = dictionary.getMethod("getOreName", int.class);
+                List<String> names = new ArrayList<>();
+                for (int id : values) {
+                    Object value = name.invoke(null, id);
+                    if (value instanceof String text && !text.isEmpty()) names.add(text);
+                }
+                return names;
+            } catch (Throwable failure) {
+                return List.of();
+            }
+        }
+
+        @Override public List<Object> ores(String name) {
+            Class<?> dictionary = oreDictionaryClass();
+            if (dictionary == null || name == null) return List.of();
+            try {
+                Object value = dictionary.getMethod("getOres", String.class).invoke(null, name);
+                if (!(value instanceof List<?> list)) return List.of();
+                List<Object> out = new ArrayList<>();
+                for (Object stack : list) if (stack != null) out.add(stack);
+                return out;
+            } catch (Throwable failure) {
+                return List.of();
+            }
         }
     }
 

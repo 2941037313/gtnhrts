@@ -67,6 +67,9 @@ public final class VanillaStorageProvider implements StorageProvider {
     @Override
     public boolean supports(StorageRef ref) {
         if (ref == null || ref.id() == null || !kind.providerId().equals(ref.providerId())) return false;
+        // The crafting table is a block-only window target with no TileEntity/inventory; it is never
+        // a storage provider (fail-closed: no lookup, no observed/empty snapshot).
+        if (kind == VanillaKind.CRAFTING_TABLE) return false;
         Optional<VanillaStorageIds.Decoded> decoded = VanillaStorageIds.decode(ref.id());
         if (decoded.isEmpty()) return false;
         if (kind == VanillaKind.PLAYER) return decoded.get() instanceof VanillaStorageIds.PlayerKey;

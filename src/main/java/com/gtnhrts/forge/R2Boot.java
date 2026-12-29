@@ -58,13 +58,22 @@ public final class R2Boot {
             // Keep the safe English fallback.
         }
         runtime.reloadText(TextLocale.fromGameLocale(language));
-        runtime.modules().services().find(UiModule.class).ifPresent(ui -> {
+        java.util.Set<Integer> rtsKeyCodes = java.util.Set.of();
+        var ui = runtime.modules().services().find(UiModule.class);
+        if (ui.isPresent()) {
+            UiModule module = ui.get();
             try {
-                ui.initialize(runtime.modules());
+                module.initialize(runtime.modules());
             } catch (RuntimeException | LinkageError failure) {
-                runtime.modules().reportRuntimeFailure(ui.descriptor().id(), "RTS-MOD-004", failure);
+                runtime.modules().reportRuntimeFailure(module.descriptor().id(), "RTS-MOD-004", failure);
             }
-        });
+            try {
+                rtsKeyCodes = module.rtsKeyCodes();
+            } catch (RuntimeException unavailable) {
+                rtsKeyCodes = java.util.Set.of();
+            }
+        }
+        runtime.installInputHost(rtsKeyCodes);
     }
 
     public static void postInit(FMLPostInitializationEvent event, R2Runtime runtime) {

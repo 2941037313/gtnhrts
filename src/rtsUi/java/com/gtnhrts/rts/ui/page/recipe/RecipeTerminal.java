@@ -33,9 +33,17 @@ final class RecipeTerminal {
     private RecipeBrowser.Matches matches;
     private List<RecipeBrowser.Line> lines = List.of();
     private Rect patterns, treeButton, back, prev, next, preview, body;
+    private Rect quantityField, qtyMinus, qtyPlus, orderButton;
     private int variant, scroll, visible;
 
-    RecipeTerminal(RecipeBrowser browser) { this.browser = browser; }
+    RecipeTerminal(RecipeBrowser browser) { this(browser, null); }
+
+    RecipeTerminal(RecipeBrowser browser, RecipeOrderFlow flow) {
+        this.browser = browser;
+        this.flow = flow;
+    }
+
+    private final RecipeOrderFlow flow;
 
     void session(SessionView next) {
         if (session != null && (session.sessionGeneration() != next.sessionGeneration()
@@ -57,12 +65,19 @@ final class RecipeTerminal {
         scroll = 0;
         lines = List.of();
         var pattern = current();
-        if (pattern == null) return;
+        if (pattern == null) { syncFlowRecipe(); return; }
         try {
             lines = tree ? browser.tree(pattern) : ingredients(pattern);
         } catch (RuntimeException | LinkageError failure) {
             lines = List.of(new RecipeBrowser.Line(0, "rts.ui.recipe.pattern.unavailable"));
         }
+        syncFlowRecipe();
+    }
+
+    private void syncFlowRecipe() {
+        if (flow == null) return;
+        RecipeBrowser.Pattern pattern = current();
+        flow.selectRecipe(pattern == null ? "" : pattern.recipe().id().canonical());
     }
 
     private static List<RecipeBrowser.Line> ingredients(RecipeBrowser.Pattern pattern) {
@@ -98,6 +113,7 @@ final class RecipeTerminal {
         try { matches = browser.lookup(rows.get(selected).key()); }
         catch (RuntimeException | LinkageError unavailable) { matches = null; }
         show(tree);
+        syncFlowRecipe();
     }
 
     boolean tick() {
@@ -131,6 +147,10 @@ final class RecipeTerminal {
     boolean handle(UiInputEvent e, RecipeSearchView view, RecipeViewState state, long now) {
         if (field == null) return false;
         if (source != view.items()) filter(view.items(), kind);
+        if (flow != null && flow.quantityFocused()) {
+            if (flow.handleQuantityKey(e)) return true;
+            if (e.kind() == UiInputKind.MOUSE_DOWN) flow.blurQuantity();
+        }
         if (compact && detailOpen && e.kind() == UiInputKind.KEY_DOWN && e.keyCode() == Keyboard.KEY_ESCAPE) {
             detailOpen = false;
             return true;
@@ -160,11 +180,32 @@ final class RecipeTerminal {
             show(tree);
         } else if (current() != null && hit(preview, e)) {
             scroll = 0;
-            checking = true;
-            try { lines = browser.preview(current()); }
-            catch (RuntimeException | LinkageError unavailable) {
-                lines = List.of(new RecipeBrowser.Line(0, "rts.ui.recipe.plan.unavailable"));
+            if (flow != null) {
+                syncFlowRecipe();
+                flow.preview();
+            } else {
+                checking = true;
+                try { lines = browser.preview(current()); }
+                catch (RuntimeException | LinkageError unavailable) {
+                    lines = List.of(new RecipeBrowser.Line(0, "rts.ui.recipe.plan.unavailable"));
+                }
             }
+        } else if (flow != null && hit(quantityField, e)) {
+            view.blur();
+            flow.focusQuantity();
+            scroll = 0;
+        } else if (flow != null && hit(qtyMinus, e)) {
+            view.blur();
+            flow.adjustQuantity(-1);
+            scroll = 0;
+        } else if (flow != null && hit(qtyPlus, e)) {
+            view.blur();
+            flow.adjustQuantity(1);
+            scroll = 0;
+        } else if (flow != null && hit(orderButton, e)) {
+            view.blur();
+            flow.order();
+            scroll = 0;
         } else if (hit(field, e)) {
             view.focus(now);
         } else if (hit(submit, e)) {
@@ -203,6 +244,7 @@ final class RecipeTerminal {
         boolean split = b.w() >= 660;
         compact = !split;
         patterns = treeButton = back = prev = next = preview = body = grid = filters = null;
+        quantityField = qtyMinus = qtyPlus = orderButton = null;
         if (source != view.items()) filter(view.items(), kind);
         double w = split ? Math.floor(b.w() * 0.54) : b.w();
         double y = b.y(), x = b.x();
@@ -286,6 +328,7 @@ final class RecipeTerminal {
         tabs(p, new Rect(x, y, w, 23), compact);
         var area = new Rect(x, y + 27, w, b.h() - 27);
         p.box(area, false, true);
+        quantityField = qtyMinus = qtyPlus = orderButton = null;
         if (selected < 0) {
             p.label(area, "rts.ui.recipe.search.detail", p.muted(), TextAlign.CENTER);
             return;
@@ -304,15 +347,39 @@ final class RecipeTerminal {
         }
         var out = pattern.recipe().outputs().get(0);
         p.label(new Rect(x + 6, y + 30, w - 12, 16), RecipeBrowser.itemLabel(out.item()) + " ×" + out.count(), p.accent(), TextAlign.LEFT);
-        String kind = checking ? "rts.ui.recipe.plan.snapshot" : tree ? "rts.ui.recipe.pattern.branch" : pattern.recipe().fuel() != null ? "rts.ui.recipe.pattern.smelting"
+        boolean pending = flow != null ? flow.phase() == RecipeOrderFlow.Phase.PREVIEW_PENDING : checking;
+        String kind = pending ? "rts.ui.recipe.plan.snapshot" : tree ? "rts.ui.recipe.pattern.branch" : pattern.recipe().fuel() != null ? "rts.ui.recipe.pattern.smelting"
                 : pattern.width() == 0 ? "rts.ui.recipe.pattern.shapeless" : "rts.ui.recipe.pattern.shaped " + pattern.width() + "×" + pattern.slots().size()/pattern.width();
         p.label(new Rect(x + 6, y + 46, w - 67, 15), kind, p.muted(), TextAlign.LEFT);
-        body = new Rect(x + 6, y + 62, w - 12, b.h() - 90);
+        double listTop = y + 62;
+        if (flow != null) {
+            double barY = y + 63;
+            quantityField = new Rect(x + 6, barY, 46, 20);
+            qtyMinus = new Rect(x + 54, barY, 18, 20);
+            qtyPlus = new Rect(x + 74, barY, 18, 20);
+            preview = new Rect(x + 98, barY, Math.max(56, w - 104), 20);
+            p.box(quantityField, flow.quantityFocused(), false);
+            p.label(quantityField, flow.quantityKey(), flow.quantityFocused() ? p.accent() : p.text(), TextAlign.CENTER);
+            p.button(qtyMinus, "-", false, null);
+            p.button(qtyPlus, "+", false, null);
+            p.button(preview, flow.previewActionKey(), pending, null);
+            listTop = barY + 26;
+        }
+        body = new Rect(x + 6, listTop, w - 12, Math.max(20, (y + b.h() - 32) - listTop));
+        List<RecipeBrowser.Line> shown = lines;
+        if (flow != null) {
+            List<String> flowLines = flow.lines();
+            if (!flowLines.isEmpty()) {
+                var mapped = new ArrayList<RecipeBrowser.Line>();
+                for (String text : flowLines) mapped.add(new RecipeBrowser.Line(0, text));
+                shown = List.copyOf(mapped);
+            }
+        }
         visible = Math.max(1, (int) (body.h() / 15));
-        scroll = Math.max(0, Math.min(scroll, lines.size() - visible));
-        if (visible < lines.size()) p.label(new Rect(x + w - 61, y + 46, 55, 15), (scroll + 1) + "/" + lines.size(), p.muted(), TextAlign.RIGHT);
-        for (int i = 0; i < visible && i + scroll < lines.size(); i++) {
-            var line = lines.get(i + scroll);
+        scroll = Math.max(0, Math.min(scroll, Math.max(0, shown.size() - visible)));
+        if (visible < shown.size()) p.label(new Rect(x + w - 61, y + 46, 55, 15), (scroll + 1) + "/" + shown.size(), p.muted(), TextAlign.RIGHT);
+        for (int i = 0; i < visible && i + scroll < shown.size(); i++) {
+            var line = shown.get(i + scroll);
             int indent = line.depth() * 9;
             p.label(new Rect(body.x() + indent, body.y() + i * 15, body.w() - indent, 15), line.text(), p.text(), TextAlign.LEFT);
         }
@@ -324,8 +391,16 @@ final class RecipeTerminal {
             p.button(next, ">", false, null);
         }
         p.label(new Rect(x + 26, foot, 56, 22), (variant + 1) + "/" + matches.patterns().size() + (matches.limited() ? "+" : ""), p.text(), TextAlign.CENTER);
-        preview = new Rect(x + 108, foot, w - 112, 22);
-        p.button(preview, "rts.ui.recipe.plan.check", checking, null);
+        if (flow != null) {
+            double ow = Math.min(148, Math.max(72, w * 0.36)), ox = x + w - ow - 4;
+            orderButton = new Rect(ox, foot, ow, 22);
+            p.button(orderButton, flow.orderActionKey(), flow.canOrder(), null, flow.canOrder()
+                    || flow.phase() == RecipeOrderFlow.Phase.AWAITING_CONFIRM
+                    || flow.phase() == RecipeOrderFlow.Phase.ACCEPTED);
+        } else {
+            preview = new Rect(x + 108, foot, w - 112, 22);
+            p.button(preview, "rts.ui.recipe.plan.check", checking, null);
+        }
     }
 
     private static String name(SearchItem item) { return item.names().get(0).isBlank() ? item.key() : item.names().get(0); }
@@ -344,8 +419,11 @@ final class RecipeTerminal {
             canvas.strokeRoundRect(rect, active ? accent() : frame.theme().argb(ThemeKeys.BORDER), 1, radius);
         }
         void button(Rect rect, String label, boolean active, String icon) {
+            button(rect, label, active, icon, true);
+        }
+        void button(Rect rect, String label, boolean active, String icon, boolean enabled) {
             box(rect, active, false);
-            int color = active ? accent() : label.startsWith("rts.ui.recipe.locked.") ? muted() : text();
+            int color = !enabled ? muted() : active ? accent() : label.startsWith("rts.ui.recipe.locked.") ? muted() : text();
             int pad = icon == null ? 4 : 22;
             if (icon != null) canvas.drawIcon(icon, new Rect(rect.x() + 6, rect.y() + rect.h() / 2 - 6, 12, 12), color);
             label(new Rect(rect.x() + pad, rect.y(), rect.w() - pad - 4, rect.h()), label, color, TextAlign.CENTER);

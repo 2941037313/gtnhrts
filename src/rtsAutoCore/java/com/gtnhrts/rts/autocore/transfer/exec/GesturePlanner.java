@@ -30,7 +30,9 @@ public final class GesturePlanner {
             clicks.add(new ClickIntent(ClickKind.PICKUP, from, 0, token, (int) source));
             clicks.add(new ClickIntent(ClickKind.PLACE, to, 0, destToken, (int) dest));
         } else if (want == (source + 1L) / 2L) {
-            clicks.add(new ClickIntent(ClickKind.PICKUP, from, 1, token, (int) want));
+            // P041 authorizeClick / the real bridge validate the click against the pre-click slot
+            // state, so a right-click half pickup must carry the full source count, not the half.
+            clicks.add(new ClickIntent(ClickKind.PICKUP, from, 1, token, (int) source));
             clicks.add(new ClickIntent(ClickKind.PLACE, to, 0, destToken, (int) dest));
         } else if (want <= policy.maxSinglePlaceClicks() && want + 2L <= policy.maxClicksPerStep()) {
             clicks.add(new ClickIntent(ClickKind.PICKUP, from, 0, token, (int) source));

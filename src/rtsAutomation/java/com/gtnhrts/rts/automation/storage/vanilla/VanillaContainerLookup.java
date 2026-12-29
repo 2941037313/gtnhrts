@@ -1,6 +1,7 @@
 package com.gtnhrts.rts.automation.storage.vanilla;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockWorkbench;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.IInventory;
@@ -16,6 +17,11 @@ public interface VanillaContainerLookup {
     enum Status {
         FOUND,
         DOUBLE,
+        /**
+         * A verified block-only target with no TileEntity and no container storage (the vanilla
+         * crafting table). It can be opened as a window target but is never a storage snapshot source.
+         */
+        BLOCK_ONLY,
         UNKNOWN
     }
 
@@ -26,10 +32,15 @@ public interface VanillaContainerLookup {
                 if (code == null || code.isBlank()) throw new IllegalArgumentException("unknown code required");
                 first = null;
                 second = null;
+                kind = null;
             } else if (status == Status.FOUND) {
                 if (first == null || kind == null) throw new IllegalArgumentException("found inventory/kind");
                 second = null;
                 code = "";
+            } else if (status == Status.BLOCK_ONLY) {
+                if (kind == null || first != null || second != null || code == null || !code.isEmpty()) {
+                    throw new IllegalArgumentException("block-only kind without inventories");
+                }
             } else {
                 if (first == null || second == null || kind == null) throw new IllegalArgumentException("double inventory/kind");
                 code = "";
@@ -42,6 +53,10 @@ public interface VanillaContainerLookup {
 
         public static LookupResult doubled(IInventory first, IInventory second, VanillaKind kind) {
             return new LookupResult(Status.DOUBLE, first, second, kind, "");
+        }
+
+        public static LookupResult blockOnly(VanillaKind kind) {
+            return new LookupResult(Status.BLOCK_ONLY, null, null, kind, "");
         }
 
         public static LookupResult unknown(String code) {
@@ -72,8 +87,18 @@ public interface VanillaContainerLookup {
                 int z = key.z();
                 Block block = world.getBlock(x, y, z);
                 TileEntity tile = world.getTileEntity(x, y, z);
-                if (block == null || tile == null) return LookupResult.unknown("RTS-RES-001");
+                if (block == null) return LookupResult.unknown("RTS-RES-001");
                 VanillaKind kind = key.kind();
+                if (kind == VanillaKind.CRAFTING_TABLE) {
+                    // Block-only, fail-closed: only the exact vanilla BlockWorkbench block at metadata 0
+                    // with no TileEntity is accepted; modded workbenches/subclasses/other blocks are not.
+                    if (block != Blocks.crafting_table || block.getClass() != BlockWorkbench.class
+                            || tile != null || world.getBlockMetadata(x, y, z) != 0) {
+                        return LookupResult.unknown("RTS-RES-005");
+                    }
+                    return LookupResult.blockOnly(kind);
+                }
+                if (tile == null) return LookupResult.unknown("RTS-RES-001");
                 if (kind == VanillaKind.CHEST || kind == VanillaKind.TRAPPED_CHEST) {
                     if (!(tile instanceof TileEntityChest chest)) return LookupResult.unknown("RTS-RES-005");
                     boolean trapped = block == Blocks.trapped_chest;

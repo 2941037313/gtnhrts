@@ -11,6 +11,8 @@ import com.gtnhrts.rts.autocore.search.*;
 import com.gtnhrts.rts.automation.AutomationRuntime;
 import com.gtnhrts.rts.automation.search.MinecraftRegistrySearchSource;
 import com.gtnhrts.rts.automation.search.SearchIndexRuntime;
+import com.gtnhrts.rts.automation.step1.Step1Runtime;
+import com.gtnhrts.rts.api.core.RtsServices;
 import com.gtnhrts.rts.core.command.CommandBus;
 import com.gtnhrts.rts.core.diag.DiagnosticService;
 import com.gtnhrts.rts.core.diag.Redactor;
@@ -72,8 +74,11 @@ public final class UiModule implements RtsModule {
         var diagnostics = context.diagnostics();
         var text = services.require(TextService.class);
         runtime = new UiRuntime(UiRuntimeConfig.standard(), MENU, null, diagnostics);
+        var synchronous = new java.util.LinkedHashSet<>(Set.of("rts2.stop", "rts2.status", "rts2.survey",
+                "task.pause", "task.resume", "task.cancel", "build.project"));
+        synchronous.addAll(Step1UiWiring.SYNCHRONOUS_COMMANDS);
         var commands = new HostCommandBridge(runtime, services.require(CommandBus.class), diagnostics,
-                Set.of("rts2.stop", "rts2.status", "rts2.survey", "task.pause", "task.resume", "task.cancel", "build.project"));
+                synchronous);
         var host = new HostServices(runtime, commands, ThemeStyle.of(DefaultThemes.commander(true)),
                 new McTextMeasurer(font), diagnostics, label -> translate(text, label));
         if (!(HostSceneBuilder.loadUnique(UiModule.class.getClassLoader(), diagnostics) instanceof CommanderShell provider)) {
@@ -81,7 +86,8 @@ public final class UiModule implements RtsModule {
         }
         shell = provider;
         library = new BlueprintUiBridge(services);
-        registerPages(shell, modules, this::search, library);
+        var step1Bridge = step1Bridge(services);
+        registerPages(shell, modules, this::search, library, step1Bridge);
         if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
             shell.neiToggle(NeiDock::toggle);
             shell.registry().find(SettingsPage.PAGE).map(SettingsPage.class::cast).orElseThrow()
@@ -116,15 +122,40 @@ public final class UiModule implements RtsModule {
 
     static void registerPages(CommanderShell shell, ModuleRegistry modules, RecipeSearchView.SearchPort search,
             BuildPage.BuildSource library) {
+        registerPages(shell, modules, search, library, null);
+    }
+
+    private static Step1UiBridge step1Bridge(com.gtnhrts.rts.api.module.ServiceRegistry services) {
+        java.util.function.Supplier<Step1Runtime> rt = () -> {
+            try {
+                return services.find(Step1Runtime.class).orElse(null);
+            } catch (RuntimeException unavailable) {
+                return null;
+            }
+        };
+        RtsServices rts = services.find(RtsServices.class).orElse(null);
+        return Step1UiBridge.of(
+                () -> { Step1Runtime r = rt.get(); return r == null ? null : r.currentWorld(); },
+                () -> { Step1Runtime r = rt.get(); return r == null ? null : r.storageSnapshot().orElse(null); },
+                () -> { Step1Runtime r = rt.get(); return r == null ? null : r.queueView(); },
+                () -> { Step1Runtime r = rt.get(); return r == null ? null : r.currentPlanSession(); },
+                rts);
+    }
+
+    static void registerPages(CommanderShell shell, ModuleRegistry modules, RecipeSearchView.SearchPort search,
+            BuildPage.BuildSource library, Step1UiBridge step1Bridge) {
         var services = modules.services();
-        var tasks = new TasksPage(() -> {
-            var views = services.find(TaskService.class).map(s -> s.list(TaskFilter.all())).orElse(List.of());
-            var events = services.find(DiagnosticService.class).map(DiagnosticService::events).orElse(List.of());
-            var messages = events.stream().skip(Math.max(0, events.size() - 100)).map(e -> new DiagnosticView(
-                    Long.toString(e.seq()), e.reasonCode(), null, e.severity(),
-                    e.fields().getOrDefault("message_key", e.reasonCode()), List.of(), List.of(), true, null)).toList();
-            return new TasksPage.TasksData(views, List.of(), List.of(), messages);
-        }, false);
+        RtsServices rtsServices = services.find(RtsServices.class).orElse(null);
+        var tasks = step1Bridge != null
+                ? new TasksPage(Step1UiWiring.tasksSource(rtsServices, step1Bridge), false)
+                : new TasksPage(() -> {
+                    var views = services.find(TaskService.class).map(s -> s.list(TaskFilter.all())).orElse(List.of());
+                    var events = services.find(DiagnosticService.class).map(DiagnosticService::events).orElse(List.of());
+                    var messages = events.stream().skip(Math.max(0, events.size() - 100)).map(e -> new DiagnosticView(
+                            Long.toString(e.seq()), e.reasonCode(), null, e.severity(),
+                            e.fields().getOrDefault("message_key", e.reasonCode()), List.of(), List.of(), true, null)).toList();
+                    return new TasksPage.TasksData(views, List.of(), List.of(), messages);
+                }, false);
         var catalog = new StorageCatalogView(() -> services.find(AutomationRuntime.class)
                 .flatMap(AutomationRuntime::catalog).map(c -> new StorageCatalogView.Snapshot(
                         Long.toString(c.revision()), c.entries().stream().map(e -> new StorageCatalogView.Entry(
@@ -135,7 +166,12 @@ public final class UiModule implements RtsModule {
                 new ModuleListView(modules.descriptors(), modules.statuses(), id -> services.find(TaskService.class)
                         .map(s -> !s.list(TaskFilter.all()).isEmpty()).orElse(false), Set.of()),
                 new DiagnosticsExportView(new Redactor()));
-        var recipes = new RecipePage(search, new RecipeUiBridge());
+        var recipes = step1Bridge != null
+                ? Step1UiWiring.recipePage(search, new RecipeUiBridge(() -> {
+                    Step1Runtime rt = services.find(Step1Runtime.class).orElse(null);
+                    return rt == null ? null : rt.currentPlanSession();
+                }), step1Bridge)
+                : new RecipePage(search, new RecipeUiBridge());
         var patterns = recipes.patternsPage();
         tasks.recipeShortcuts(() -> shell.navigation().open(patterns.page()), () -> {
             recipes.selectTab(RecipeTabs.SEARCH);
@@ -148,8 +184,10 @@ public final class UiModule implements RtsModule {
                     tasks.activate(history ? "tasks:filter:HISTORY" : "tasks:filter:");
                     if (!id.isEmpty()) { tasks.activate("tasks:row:" + id); tasks.openSelected(); }
                 }, () -> services.find(TaskService.class).map(s -> s.list(TaskFilter.all())).orElse(List.of()));
+        CommanderPage storagePage = step1Bridge != null
+                ? Step1UiWiring.storagePage(step1Bridge) : new StoragePage(catalog);
         for (CommanderPage page : List.of(tasks, recipes, patterns, recipes.treePage(),
-                new InventoryPage(new InventoryUiBridge()), new StoragePage(catalog), build, settings, ToolsUiBridge.create(modules))) {
+                new InventoryPage(new InventoryUiBridge()), storagePage, build, settings, ToolsUiBridge.create(modules))) {
             if (!shell.register(page)) throw new IllegalStateException("Duplicate page " + page.page().value());
         }
         for (String verb : List.of("status", "stop", "survey")) {
@@ -163,6 +201,16 @@ public final class UiModule implements RtsModule {
         return key;
     }
 
+    /** W7: live RTS binding codes so the physical-input host never forwards them as takeover input. */
+    public Set<Integer> rtsKeyCodes() {
+        Set<Integer> codes = new java.util.LinkedHashSet<>();
+        if (commander != null) codes.add(commander.getKeyCode());
+        if (build != null) codes.add(build.getKeyCode());
+        if (pause != null) codes.add(pause.getKeyCode());
+        codes.remove(0);
+        return Set.copyOf(codes);
+    }
+
     private void onKey(int code) {
         if (!backend.available() || backend.host().isScreenOpen()) return;
         boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
@@ -171,6 +219,8 @@ public final class UiModule implements RtsModule {
                 long tick = context.services().require(Ticker.class).tick();
                 if (shift) control.requestEmergencyStop(tick);
                 else if (control.owner() == ControlOwner.AUTO) control.requestPause(PlayerControl.Reason.USER_PAUSE, tick);
+                else if (control.owner() == ControlOwner.PLAYER || control.owner() == ControlOwner.WAITING_PLAYER)
+                    control.requestAutoAfterPlayer(tick);
                 else control.requestResume(tick);
                 Minecraft.getMinecraft().thePlayer.addChatMessage(new ChatComponentTranslation("gtnhrts.control." + control.owner()));
             });

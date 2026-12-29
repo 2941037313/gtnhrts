@@ -61,4 +61,45 @@ public final class PlayerTakeoverController implements PhysicalInputListener {
         control.requestPlayerOwnership(PlayerControl.Reason.MANUAL_INPUT, event.tick());
         bridge.releaseAll("player_takeover");
     }
+
+    /**
+     * A non-automation window opened while the player was in the world layer. Only an AUTO owner
+     * yields (to WAITING_PLAYER/GUI_OPEN); the old lease is withheld and synthetic state is
+     * released in the same tick. PAUSED/STOPPED/PLAYER owners are never modified and nothing is
+     * closed, resumed or re-acquired.
+     */
+    public void onManualWindowOpened(long tick) {
+        if (control.owner() != ControlOwner.AUTO) {
+            return;
+        }
+        control.requestPlayerOwnership(PlayerControl.Reason.GUI_OPEN, tick);
+        bridge.releaseAll("gui-takeover");
+    }
+
+    /**
+     * An automation-owned window opened. Synthetic world input is released so no movement key
+     * stays held behind a GUI, but control ownership and the lease stay untouched: the release
+     * reason is not lease-withholding, so the same AUTO lease continues after the window closes.
+     */
+    public void onAutomationWindowOpened(long tick) {
+        bridge.releaseAll("auto-window");
+    }
+
+    /**
+     * Any screen closed. Synthetic state is released defensively, ownership is never changed and
+     * automation is never resumed - closing a window is not an explicit player re-arm.
+     */
+    public void onWindowClosed(long tick) {
+        bridge.releaseAll("window-closed");
+    }
+
+    /**
+     * Client world unloaded / left. Requests WORLD_EXIT (P019 keeps PAUSED/STOPPED as-is and moves
+     * AUTO/PLAYER/WAITING_PLAYER to WAITING_PLAYER/WORLD_EXIT) and releases all synthetic input in
+     * the same tick. Never re-arms automation.
+     */
+    public void onWorldExit(long tick) {
+        control.requestPlayerOwnership(PlayerControl.Reason.WORLD_EXIT, tick);
+        bridge.releaseAll("world-exit");
+    }
 }

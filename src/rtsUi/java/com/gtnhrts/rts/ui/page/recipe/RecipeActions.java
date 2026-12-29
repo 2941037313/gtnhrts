@@ -22,6 +22,11 @@ public final class RecipeActions {
     public static final String ORDER = "recipe.order";
     public static final String FAVORITE = "recipe.favorite";
     public static final String CONFIRM_ORDER_KEY = "rts.ui.recipe.confirm.order";
+    /**
+     * UI craft-count bound. The plan preview accepts 1..64, but the step-1 order intake accepts
+     * 1..16; the page never offers a count that would preview READY and then be rejected on order.
+     */
+    public static final int MAX_QUANTITY = 16;
 
     @FunctionalInterface
     public interface CommandSink {
@@ -44,7 +49,8 @@ public final class RecipeActions {
     private record PendingIntent(String requestId, String submittedRevision) {
     }
 
-    private record PendingOrder(String dialogId, String requestId, String planId, String recipeKey, String intent) {
+    private record PendingOrder(String dialogId, String requestId, String planId, String recipeKey,
+            int quantity, String intent) {
     }
 
     private CommandSink commands;
@@ -103,12 +109,23 @@ public final class RecipeActions {
         return submit("pick|" + itemKey + "|" + recipeKey, state, PICK, args, false, null);
     }
 
-    public Outcome preview(RecipeViewState state, String planId, String recipeKey) {
-        if (state == null || blank(planId) || blank(recipeKey)) return Outcome.rejected(CODE_REJECTED);
+    /**
+     * Requests a dry preview for a canonical recipe key and craft count. The plan id is allocated by
+     * the preview command and returned in its terminal data; it is never sent as a request argument.
+     */
+    public Outcome preview(RecipeViewState state, String recipeKey, int quantity) {
+        if (state == null || blank(recipeKey) || quantity < 1 || quantity > MAX_QUANTITY) {
+            return Outcome.rejected(CODE_REJECTED);
+        }
         Map<String, Object> args = new LinkedHashMap<>();
-        args.put("planId", planId);
         args.put("recipeKey", recipeKey);
-        return submit("preview|" + planId + "|" + recipeKey, state, PREVIEW, args, true, null);
+        args.put("quantity", Integer.toString(quantity));
+        return submit("preview|" + recipeKey + "|" + quantity, state, PREVIEW, args, true, null);
+    }
+
+    /** Preview with the default quantity of one craft. */
+    public Outcome preview(RecipeViewState state, String recipeKey) {
+        return preview(state, recipeKey, 1);
     }
 
     /** Only sends a favorite add/remove command; confirmed lists update solely from source readback. */
@@ -143,6 +160,9 @@ public final class RecipeActions {
             String code = result.code().isBlank() ? CODE_REJECTED : result.code();
             return new Outcome(false, false, false, requestId, code, result);
         }
+        // A non-pending acknowledgement is terminal for synchronous commands: the request guard is
+        // released immediately, while a pending acknowledgement stays guarded until a fresh revision.
+        if (!result.pending()) pending.remove(intent);
         // ok only means accepted; pending and non-pending successes both await fresh view revision.
         return new Outcome(true, true, false, requestId, "", result);
     }
@@ -150,11 +170,21 @@ public final class RecipeActions {
     /** Requests the P108 confirmation overlay only; no order command is built before confirmation. */
     public Outcome order(RecipeViewState state, RecipePreviewView.Preview preview, String planId,
             String recipeKey) {
+        return order(state, preview, planId, recipeKey, 0);
+    }
+
+    /**
+     * Requests the P108 confirmation overlay for a ready preview; no order command is built before
+     * confirmation. {@code quantity} is the craft count shown to the user (0 = omit the optional arg).
+     */
+    public Outcome order(RecipeViewState state, RecipePreviewView.Preview preview, String planId,
+            String recipeKey, int quantity) {
         if (state == null || preview == null || blank(planId) || blank(recipeKey)
                 || !preview.planId().equals(planId) || !preview.recipeKey().equals(recipeKey)
                 || !preview.ready() || !preview.canSubmit() || preview.stale() || preview.awaiting()) {
             return Outcome.rejected(CODE_PENDING_OR_TIMEOUT);
         }
+        if (quantity < 0 || quantity > MAX_QUANTITY) return Outcome.rejected(CODE_PENDING_OR_TIMEOUT);
         if (pendingOrder != null) {
             return new Outcome(false, true, false, pendingOrder.requestId(), CODE_PENDING_OR_TIMEOUT, null);
         }
@@ -168,7 +198,7 @@ public final class RecipeActions {
         try {
             String assigned = confirmations.requestConfirm(request);
             if (assigned == null || assigned.isBlank()) return Outcome.rejected(CODE_PENDING_OR_TIMEOUT);
-            pendingOrder = new PendingOrder(assigned, requestId, planId, recipeKey, key);
+            pendingOrder = new PendingOrder(assigned, requestId, planId, recipeKey, quantity, key);
             return new Outcome(false, false, true, requestId, "", null);
         } catch (RuntimeException failure) {
             pendingOrder = null;
@@ -201,7 +231,14 @@ public final class RecipeActions {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("planId", waiting.planId());
         args.put("recipeKey", waiting.recipeKey());
+        if (waiting.quantity() > 0) args.put("quantity", Integer.toString(waiting.quantity()));
         return submit(waiting.intent(), state, ORDER, args, false, request.id());
+    }
+
+    /** Request id currently guarding an intent, or empty when that intent is not pending. */
+    public String pendingRequestId(String intent) {
+        PendingIntent value = intent == null ? null : pending.get(intent);
+        return value == null ? "" : value.requestId();
     }
 
     /** User cancelled/left before confirming: discard pending dialog; never submit or reuse requestId. */

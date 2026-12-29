@@ -23,14 +23,19 @@ public final class TasksPage implements CommanderPage {
     public static final PageId PAGE = new PageId("tasks");
     public static final String DRAFT_FIELD = "tasks.view";
     public record TasksData(List<TaskView> tasks, List<QueueSnapshot> queues, List<TaskDiagnosticReport> reports,
-            List<DiagnosticView> diagnostics) {
+            List<DiagnosticView> diagnostics, Step1OrderQueue orders) {
         public TasksData {
             tasks = List.copyOf(Objects.requireNonNull(tasks, "tasks"));
             queues = List.copyOf(Objects.requireNonNull(queues, "queues"));
             reports = List.copyOf(Objects.requireNonNull(reports, "reports"));
             diagnostics = List.copyOf(Objects.requireNonNull(diagnostics, "diagnostics"));
+            orders = orders == null ? Step1OrderQueue.empty() : orders;
         }
-        public static TasksData empty() { return new TasksData(List.of(), List.of(), List.of(), List.of()); }
+        public TasksData(List<TaskView> tasks, List<QueueSnapshot> queues, List<TaskDiagnosticReport> reports,
+                List<DiagnosticView> diagnostics) {
+            this(tasks, queues, reports, diagnostics, Step1OrderQueue.empty());
+        }
+        public static TasksData empty() { return new TasksData(List.of(), List.of(), List.of(), List.of(), Step1OrderQueue.empty()); }
     }
     @FunctionalInterface public interface TasksReadOnlySource { TasksData read(); }
     public static final TasksReadOnlySource EMPTY_SOURCE = TasksData::empty;
@@ -78,6 +83,7 @@ public final class TasksPage implements CommanderPage {
         TasksData data = source.read();
         return data == null ? TasksData.empty() : data;
     }
+    public Step1OrderQueue orderQueue() { return currentData().orders(); }
     public TasksViewState viewState() { return state; }
     public TasksActions actions() { return actions; }
     public TasksLayout lastLayout() { return layout; }
@@ -182,6 +188,10 @@ public final class TasksPage implements CommanderPage {
         double rh = TasksListView.rowHeight(theme);
         if (state.tab() == TasksTabs.QUEUE) {
             int cap = TasksListView.visibleRows(area, theme), first = Math.max(0, state.queueScroll()), rowIndex = 0, shown = 0;
+            if (TasksQueueView.bannerRows(data) > 0) {
+                if (rowIndex >= first && shown < cap) shown++;
+                rowIndex++;
+            }
             for (QueueSnapshot queue : data.queues()) {
                 if (rowIndex++ >= first) { if (shown >= cap) break; shown++; }
                 for (TaskView task : queue.members()) {
@@ -211,7 +221,8 @@ public final class TasksPage implements CommanderPage {
         } else {
             TaskView task = null;
             for (TaskView t : data.tasks()) if (t.id().canonical().equals(state.selectedTaskId())) task = t;
-            if (task != null) for (TasksDetailView.ActionButton b : TasksDetailView.buttons(area, task, actions, locateAvailable))
+            if (task != null) for (TasksDetailView.ActionButton b : TasksDetailView.buttons(area, task,
+                    data.orders().find(task.id().canonical()).orElse(null), actions, locateAvailable))
                 if (b.enabled()) out.add(new HitRegion("tasks:action:" + b.action() + ":" + task.id().canonical(), b.bounds(), area, 2.0d, true));
         }
     }

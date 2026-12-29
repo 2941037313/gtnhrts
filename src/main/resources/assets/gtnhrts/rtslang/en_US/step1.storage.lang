@@ -1,0 +1,38 @@
+# W3 storage check / fetch / deposit (step1.storage.*)
+rts.step1.storage.task.title.check=Check storage
+rts.step1.storage.task.title.transfer=Move items
+rts.step1.storage.progress.check=Reading containers
+rts.step1.storage.progress.transfer=Transferring items
+
+rts.step1.storage.command.unknownStorage=Unknown storage; refresh the nearby storage list first.
+rts.step1.storage.command.unreachableStorage=The storage cannot be reached right now.
+rts.step1.storage.command.badStorage=Invalid storage argument.
+rts.step1.storage.command.badItem=Invalid item key.
+rts.step1.storage.command.badCount=Count must be a whole number from 1 to 64.
+rts.step1.storage.command.badArgs=Invalid storage command arguments.
+rts.step1.storage.command.recovering=Finish or cancel the recovering task first.
+rts.step1.storage.command.notAuto=Automation control is not active.
+
+rts.step1.storage.reason.worldUnavailable=The world is not available for storage reads.
+rts.step1.storage.reason.discoveryIncomplete=Nearby storage discovery is incomplete; stock is unknown.
+rts.step1.storage.reason.playerUnavailable=The player inventory could not be read.
+rts.step1.storage.reason.unreadableContainer=A discovered container cannot be reached or read; stock is unknown.
+rts.step1.storage.reason.openFailed=The container window could not be opened.
+rts.step1.storage.reason.openTimeout=Opening the container window timed out.
+rts.step1.storage.reason.windowLost=The container window was closed or replaced.
+rts.step1.storage.reason.takeover=Player input took over the window; automation stopped.
+rts.step1.storage.reason.windowUnreadable=The container window contents could not be confirmed.
+rts.step1.storage.reason.closeFailed=The container window could not be closed cleanly.
+rts.step1.storage.reason.stockUnknown=Stock is unknown; run a storage check before this action.
+rts.step1.storage.reason.invalidParams=Invalid storage task parameters.
+rts.step1.storage.reason.unknownStorage=The storage is not in the current catalog.
+rts.step1.storage.reason.unreachableStorage=The storage is not reachable right now.
+rts.step1.storage.reason.insufficient=There are not enough items to move the requested amount.
+rts.step1.storage.reason.capacity=The destination has no room for the requested amount.
+rts.step1.storage.reason.verifyFailed=The move could not be verified against both sides; stock is unknown.
+rts.step1.storage.reason.partial=Only part of the move completed; check the containers before continuing.
+rts.step1.storage.reason.transferFailed=The transfer failed; no retry was attempted.
+rts.step1.storage.reason.cancelled=The transfer was cancelled; check the containers before continuing.
+rts.step1.storage.reason.uncertain=The transfer outcome is unconfirmed; check the containers before continuing.
+rts.step1.storage.reason.recovered=The task was interrupted by a restart and will not be replayed.
+rts.step1.storage.reason.noSession=No active storage session.

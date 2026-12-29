@@ -457,8 +457,15 @@ public final class StorageFlowOrchestrator {
                     evidenceReservations.add(id);
                 }
             } else {
+                // One instruction has exactly one in-flight note per resource key; a multi-step
+                // plan (e.g. a deposit into a partial stack split across two slots) must be
+                // summed per key, otherwise the second note conflicts (RTS-RES-010).
+                LinkedHashMap<ResourceKey, Long> inFlightByKey = new LinkedHashMap<>();
                 for (TransferStep step : plan.steps()) {
-                    ledger.noteInFlight(instructionId, step.key(), step.amount(), tick);
+                    inFlightByKey.merge(step.key(), step.amount(), Long::sum);
+                }
+                for (Map.Entry<ResourceKey, Long> inFlight : inFlightByKey.entrySet()) {
+                    ledger.noteInFlight(instructionId, inFlight.getKey(), inFlight.getValue(), tick);
                 }
             }
         } catch (ReservationDeniedException denied) {
