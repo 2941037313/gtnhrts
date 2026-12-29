@@ -511,8 +511,8 @@ final class WorkAreaPage {
         }
         k.mouseButton(actions.left(32), "", Icon.REFRESH, Style.TEXT,
                 (scanning ? zhEn("正在查找设备 · ", "Scanning · ") : "")
-                        + zhEn("左键原地刷新设备，不开箱 · 右键检查库存，可能走近开箱",
-                        "Left: refresh in place · Right: check stock, may walk and open containers"),
+                        + zhEn("左键原地刷新设备，不开箱 · 右键检查全部库存，可能走近开箱",
+                        "Left: refresh in place · Right: check all stock, may walk and open containers"),
                 mouse -> {
                     if (mouse == 0 && claimsReady()) rescan();
                     if (mouse == 1) checkStock(mx, my);
@@ -828,7 +828,7 @@ final class WorkAreaPage {
         if (!(mc.currentScreen instanceof LiquidCommanderScreen screen)) return;
         screen.confirm(new ActionConfirmation(summary,
                 zhEn("按需走近开箱 · 按 " + key + " 停止", "Open as needed · " + key + " to stop"),
-                zhEn("检查库存", "Check stock"), false, () -> {
+                zhEn("检查全部库存", "Check all stock"), false, () -> {
             if (world != mc.theWorld || mc.thePlayer == null || !claimsReady()) return;
             if (TaskManager.get().terminalBusy()) {
                 toast.accept(zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock"));
@@ -1587,7 +1587,7 @@ final class WorkAreaPage {
         }
         if (boxes) {
             if (!row.fetch() || rules.isManuallyBlocked(pos)) return;
-            stockDetails(k, b);
+            stockDetails(k, b, pos);
         } else {
             if (canConfigure(device)) k.button(action, proxy == null ? zhEn("设置产线", "Set up line")
                     : zhEn("编辑产线", "Edit line"), Style.PRIMARY, inThisWorld(() -> configure(device)));
@@ -1601,7 +1601,7 @@ final class WorkAreaPage {
         else editLine(proxy);
     }
 
-    private void stockDetails(CommanderWidgets k, CommanderBounds b) {
+    private void stockDetails(CommanderWidgets k, CommanderBounds b, BlockPos3 pos) {
         var p = k.colors;
         String title = switch (stockStatus) {
             case HISTORICAL -> zhEn("上次库存", "Last stock");
@@ -1609,8 +1609,12 @@ final class WorkAreaPage {
             default -> zhEn("库存记录", "Stock record");
         };
         k.title(b.top(26).before(116), title);
-        k.button(b.top(26).right(112), zhEn("检查库存", "Check stock"), Icon.SCAN_STORAGE, Style.OUTLINE,
-                zhEn("逐个打开工作范围内的容器", "Visit each container in range"), () -> checkStock(mx, my));
+        k.button(b.top(26).right(112), zhEn("检查此处", "Check here"), Icon.SCAN_STORAGE, Style.OUTLINE,
+                zhEn("仅检查当前选中的容器", "Check only this container"), inThisWorld(() -> {
+                    if (!claimsReady()) return;
+                    nextStock = 0;
+                    toast.accept(RtsUiApi.crafting().startStorageIndex(pos).message);
+                }));
         var list = b.below(30);
         if (stock.isEmpty()) {
             empty(k, list, switch (stockStatus) {

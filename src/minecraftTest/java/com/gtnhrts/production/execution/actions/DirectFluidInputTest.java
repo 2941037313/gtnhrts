@@ -15,6 +15,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.TankContainerFill;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -81,6 +82,59 @@ class DirectFluidInputTest {
             if (f == null || amount < f.amount) return null;
             if (commit) s.setTagCompound(null);
             return f;
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"molten.glass,288,32405", "molten.tin,144,0"})
+    void checksTheFilledMoltenCellAndSwitchesToLargeOrUniversal(String name, int amount, int meta) {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(bag, new InventoryBasic("tank", false, 9));
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        var liquid = mock(FluidStack.class);
+        liquid.amount = amount;
+        when(liquid.getFluid()).thenReturn(new Fluid(name));
+        when(liquid.copy()).thenReturn(liquid);
+        var regular = new ItemStack(new Cell() {
+            @Override public int fill(ItemStack stack, FluidStack fluid, boolean commit) {
+                return 144;
+            }
+        });
+        var safe = new ItemStack(new Cell() {
+            @Override public int getCapacity(ItemStack stack) { return meta == 0 ? 1000 : 32000; }
+            @Override public int fill(ItemStack stack, FluidStack fluid, boolean commit) {
+                return fluid.amount;
+            }
+        }, 1, meta);
+        bag.setInventorySlotContents(9, regular);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(HotItemSafetyHelper.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(regular.getItem())).thenReturn("IC2:itemCellEmpty");
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(safe.getItem()))
+                    .thenReturn(meta == 0 ? "IC2:itemFluidCell" : "gregtech:gt.metaitem.01");
+            adapter.when(() -> ItemKeyAdapter.isPartialFluidContainer(regular)).thenReturn(false);
+            safety.when(() -> HotItemSafetyHelper.isHotItem(any())).thenAnswer(call -> {
+                ItemStack filled = call.getArgument(0);
+                boolean hot = filled.getItem() == regular.getItem();
+                return HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(hot ? 3f : 0f,
+                        hot ? "gregtech:gt.metaitem.99" : ItemKeyAdapter.getCachedRegistryId(filled.getItem()),
+                        filled.getItemDamage(), name, 1500, false, null, null);
+            });
+            var danger = FluidGuiHelper.preferSafeContainer(mc, slots, liquid, Map.of(), null, false, amount);
+            assertSame(regular, danger.source().getStack());
+            assertEquals(144, danger.unitMb());
+            assertFalse(HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, danger.filled()));
+            bag.setInventorySlotContents(10, safe);
+            assertSame(regular, FluidGuiHelper.findDrainContainer(slots, liquid, Map.of()).source().getStack());
+            var fit = FluidGuiHelper.preferSafeContainer(mc, slots, liquid, Map.of(), null, false, amount);
+            assertSame(safe, fit.source().getStack());
+            assertEquals(amount, fit.unitMb());
+            assertTrue(HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()));
+            when(mc.thePlayer.isImmuneToFire()).thenReturn(true);
+            assertSame(regular, FluidGuiHelper.preferSafeContainer(mc, slots, liquid, Map.of(), null, false, amount)
+                    .source().getStack());
         }
     }
 

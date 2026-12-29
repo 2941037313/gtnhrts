@@ -17,6 +17,7 @@ import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.GtStorageTank;
 import com.gtnhrts.compat.ServerUtilitiesClaims;
+import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.nei.RtsRecipeButton;
@@ -3904,6 +3905,14 @@ public final class TaskManager {
     public enum StockCheck { STARTED, SYNCED, UNAVAILABLE }
 
     public StockCheck checkStorage(boolean forceRefreshWireless) {
+        return checkStorage(forceRefreshWireless, null);
+    }
+
+    public StockCheck checkStorage(BlockPos3 pos) {
+        return pos == null ? StockCheck.UNAVAILABLE : checkStorage(false, pos);
+    }
+
+    private StockCheck checkStorage(boolean forceRefreshWireless, BlockPos3 selected) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return StockCheck.UNAVAILABLE;
         if (terminalBusy()) {
@@ -3915,8 +3924,9 @@ public final class TaskManager {
             setNotice(blocked);
             return StockCheck.UNAVAILABLE;
         }
-        StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (selected != null) return inspectStorageAt(mc, selected, feet);
+        StationRegistry.get().scanAroundPlayer();
         var inspection = StationRegistry.get().planStorageInspection(mc.theWorld, feet);
         List<WorldStation> targets = inspection.targets();
         if (forceRefreshWireless && StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)
@@ -3935,6 +3945,30 @@ public final class TaskManager {
         }
         activeChestIndex = ChestIndexAction.inspect(mc, targets);
         setNotice(activeChestIndex.getStatusText());
+        return StockCheck.STARTED;
+    }
+
+    private StockCheck inspectStorageAt(Minecraft mc, BlockPos3 pos, BlockPos3 feet) {
+        var registry = StationRegistry.get();
+        var target = registry.discoveredAt(pos);
+        var access = StorageAccessConfig.get();
+        var partner = access.chestPartner(pos);
+        if (target == null || target.type != StationType.STORAGE || target.naturalWater
+                || !access.inStorageRange(pos, feet) || !access.isStorageReadable(pos, feet)
+                || partner != null && !access.isStorageReadable(partner, feet)
+                || registry.skipChestInspection(mc.theWorld, pos)
+                || StationRegistry.AE2_WIRELESS_POS.equals(pos) && !UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
+            setNotice(RtsI18n.zhEn("无法检查所选仓储，请核对范围和权限 ", "Check storage range and access at ") + pos);
+            return StockCheck.UNAVAILABLE;
+        }
+        if (!WorldStation.isZeroWalkVirtualStorage(pos) && StorageDrawerBridge.isClientSyncedStorage(
+                mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) {
+            registry.refreshClientSyncedStorageAt(mc.theWorld, pos);
+            setNotice(RtsI18n.zhEn("已原地刷新 ", "Refreshed ") + target.displayName);
+            return StockCheck.SYNCED;
+        }
+        activeChestIndex = ChestIndexAction.inspect(mc, List.of(target));
+        setNotice(RtsI18n.zhEn("正在检查 ", "Checking ") + target.displayName);
         return StockCheck.STARTED;
     }
 

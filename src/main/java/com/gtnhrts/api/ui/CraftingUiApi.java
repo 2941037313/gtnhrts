@@ -1258,6 +1258,13 @@ public final class CraftingUiApi {
                 : UiActionResult.fail("DEPOSIT_FAILED", TaskManager.get().getLastNotice());
     }
 
+    public UiActionResult startStorageIndex(BlockPos3 pos) {
+        TaskManager tasks = TaskManager.get();
+        return tasks.checkStorage(pos) == TaskManager.StockCheck.UNAVAILABLE
+                ? UiActionResult.fail("INDEX_FAILED", tasks.getLastNotice())
+                : UiActionResult.ok(tasks.getLastNotice());
+    }
+
     public UiActionResult startStorageIndex(boolean forceRefreshWireless) {
         TaskManager tasks = TaskManager.get();
         return switch (tasks.checkStorage(forceRefreshWireless)) {

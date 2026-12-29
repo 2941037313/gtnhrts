@@ -161,6 +161,28 @@ class MachineInputVisitTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void recoverySettlesConsumedSteelOnlyWithAnObservedEmptyInput(boolean observed) throws Exception {
+        try (var registry = mockStatic(StationRegistry.class);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            var balance = new com.gtnhrts.production.execution.JobRecoveryManager.FluidBalance(
+                    pos, pos, station.metaTileId, "molten.steel", 0, 720, 432);
+            var action = recovery(registry).withBalances(List.of(balance));
+            var tank = new FluidSlotSyncHandler(new FluidTank(8000)).canFillSlot(true).canDrainSlot(true);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(observed ? List.of(tank) : List.of());
+            var status = RUNNING;
+            for (int t = 0; t < 30 && status == RUNNING; t++) status = action.tick(mc);
+            if (observed) {
+                assertEquals(DONE, status, action::getFailureReason);
+                assertFalse(action.takeBalanceUpdate().get(0).pending());
+                assertEquals(0, action.getItemsExtracted());
+            } else {
+                assertEquals(FAILED, status);
+                assertNull(action.takeBalanceUpdate());
+            }
+        }
+    }
+
     private MachineRecoveryHarvestAction recovery(MockedStatic<StationRegistry> registry) throws Exception {
         var stations = mock(StationRegistry.class);
         registry.when(StationRegistry::get).thenReturn(stations);
@@ -282,6 +304,7 @@ class MachineInputVisitTest {
         run.remainingItemsToLoad.clear();
         run.borrowedFluid = "water";
         run.borrowedMb = 500_000;
+        run.recordPouredInputFluid("water", 500_000);
         var action = visit(run, Mode.FULL, "RETRIEVE_AND_CLEANUP");
         var item = new DirectFluidInputTest.PortableTank();
         var carrier = new ItemStack(item);
@@ -351,7 +374,7 @@ class MachineInputVisitTest {
             assertEquals(enabled ? List.of("read true", "stop", "read false", "pour", "drain", "start", "read true")
                     : List.of("read false", "pour", "drain"), events);
             assertEquals(0, run.borrowedMb);
-            assertEquals(0, run.getPouredInputFluidMb("water"));
+            assertEquals(500_000, run.getPouredInputFluidMb("water"));
             assertEquals(run.stage.expectedOutputCount, run.collectedOutput);
             assertEquals(0, backing.getFluidAmount());
             assertEquals(520_000, item.getFluid(bag.getStackInSlot(9)).amount);

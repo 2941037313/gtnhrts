@@ -2,13 +2,15 @@ package com.gtnhrts.interaction.window;
 
 
 import java.lang.ref.WeakReference;
+import java.util.WeakHashMap;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 
 /** Fresh chests, paged compartments and linked workbenches may have placeholder slots until the last S30.
  * This only qualifies a cache observation. It never grants click or window ownership. */
 public final class ChestWindowSync {
-    private static volatile ChestWindowSync last;
+    // A full update for another window must not erase the proof for a still-open compartment.
+    private static final WeakHashMap<Container, ChestWindowSync> synced = new WeakHashMap<>();
     private final WeakReference<Container> window;
     private final int number, size;
 
@@ -27,9 +29,9 @@ public final class ChestWindowSync {
                 || BinnieSyncPolicy.isCraftingStationContainerClass(name);
     }
 
-    public static void applied(Container open, int number, int slots) {
+    public static synchronized void applied(Container open, int number, int slots) {
         if (open != null && number > 0 && slots > 0 && open.windowId == number && slots == open.inventorySlots.size())
-            last = new ChestWindowSync(open, slots);
+            synced.put(open, new ChestWindowSync(open, slots));
     }
 
     public static boolean waiting(Container open) {
@@ -37,8 +39,8 @@ public final class ChestWindowSync {
     }
 
     /** Explicit inspections also require a full inventory for modded slot windows. */
-    public static boolean received(Container open) {
-        ChestWindowSync current = last;
+    public static synchronized boolean received(Container open) {
+        ChestWindowSync current = synced.get(open);
         return open != null && current != null && current.window.get() == open && current.number == open.windowId
                 && current.size == open.inventorySlots.size();
     }

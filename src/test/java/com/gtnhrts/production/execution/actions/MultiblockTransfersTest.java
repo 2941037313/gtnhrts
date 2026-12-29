@@ -58,10 +58,10 @@ class MultiblockTransfersTest {
 
     @Test void openingBarrelChangesOnlyLidBit() {
         for (int face = 0; face < 6; face++) {
-            assertTrue(OpeningInventory.lidOpened(face, face | 8, 27, 27));
-            assertFalse(OpeningInventory.lidOpened(face, face | 8, 27, 54));
-            assertFalse(OpeningInventory.lidOpened(face, (face ^ 1) | 8, 27, 27));
-            assertFalse(OpeningInventory.lidOpened(face, face, 27, 27));
+            assertTrue(OpeningInventory.sameBarrelState(face, face | 8));
+            assertTrue(OpeningInventory.sameBarrelState(face | 8, face));
+            assertTrue(OpeningInventory.sameBarrelState(face, face));
+            assertFalse(OpeningInventory.sameBarrelState(face, (face ^ 1) | 8));
         }
     }
 

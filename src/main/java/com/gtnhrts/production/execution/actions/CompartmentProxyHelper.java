@@ -169,11 +169,11 @@ public final class CompartmentProxyHelper {
 
     /** Binnie can retain its pre-sync inventory in Window while a new tile is registered at the same position. */
     static boolean sameCompartment(Object owner, TileEntity target) {
-        if (owner == target) return true;
+        if (owner == target) return target != null && !target.isInvalid() && StationRegistry.isBinnieCompartmentTile(target);
         return owner instanceof TileEntity old && old instanceof IInventory before && target instanceof IInventory live
                 && old.getClass() == target.getClass() && old.getWorldObj() != null && old.getWorldObj() == target.getWorldObj()
                 && old.xCoord == target.xCoord && old.yCoord == target.yCoord && old.zCoord == target.zCoord
-                && old.isInvalid() && !target.isInvalid() && before.getSizeInventory() > 0
+                && !target.isInvalid() && before.getSizeInventory() > 0
                 && before.getSizeInventory() == live.getSizeInventory()
                 && StationRegistry.isBinnieCompartmentTile(old) && StationRegistry.isBinnieCompartmentTile(target);
     }
@@ -260,7 +260,7 @@ public final class CompartmentProxyHelper {
                 logic == proxyTile,
                 !proxyTile.isInvalid(),
                 !targetTile.isInvalid(),
-                firstInv == targetTile,
+                sameCompartment(firstInv, targetTile),
                 secondInv == null,
                 verified == null ? 0 : verified.size(),
                 expectedSlots);
@@ -281,11 +281,13 @@ public final class CompartmentProxyHelper {
         if (expectedSlots <= 0 || expectedSlots > open.inventorySlots.size()) return null;
         List<Slot> result = new ArrayList<>(expectedSlots);
         boolean[] seen = new boolean[expectedSlots];
+        IInventory owner = null;
         for (Object obj : open.inventorySlots) {
             if (!(obj instanceof Slot slot)) continue;
             if (!TCON_CHEST_SLOT_CLASS.equals(slot.getClass().getName())) continue;
-            if (slot.inventory != targetTile) {
-                return null;
+            if (slot.inventory != owner) {
+                if (!sameCompartment(slot.inventory, targetTile)) return null;
+                owner = slot.inventory;
             }
             int idx = slot.getSlotIndex();
             if (idx < 0 || idx >= seen.length || seen[idx]) return null;

@@ -42,7 +42,7 @@ class StorageDepositSessionTest {
     private final EntityClientPlayerMP player = mock(EntityClientPlayerMP.class);
     private final InventoryPlayer bag = new InventoryPlayer(player);
     private final InventoryBasic chestInv = new InventoryBasic("deposit_box", false, 27);
-    private final ContainerChest window = new ContainerChest(bag, chestInv);
+    private ContainerChest window = new ContainerChest(bag, chestInv);
     private final TileEntityChest tile = mock(TileEntityChest.class);
     private final ClickReceipts receipts = ClickReceipts.live();
     private short txId;
@@ -137,6 +137,47 @@ class StorageDepositSessionTest {
         assertTrue(action.sessionResult().hasAnyPhysicalTransfer());
         assertEquals(inChest, action.sessionResult().itemsPutIntoTarget().values().stream().mapToInt(Integer::intValue).sum());
         assertEquals(action.getDepositedCount() * 64, inChest);
+    }
+
+    @Test void lidUpdateWhileDepositIsPendingKeepsTheSameWindowAndReceipt() {
+        var original = barrel();
+        window = new ganymedes01.etfuturum.inventory.ContainerChestGeneric(bag, original);
+        player.openContainer = window;
+        window.windowId = 9;
+        com.gtnhrts.interaction.window.ChestWindowSync.applied(window, 9, window.inventorySlots.size());
+        var item = new Item();
+        for (int i = 9; i < 19; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
+        var runtime = new TestRuntime();
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
+        var state = IExecutionStep.Status.RUNNING;
+        for (int tick = 0; tick < 80 && state == IExecutionStep.Status.RUNNING; tick++) {
+            short before = txId;
+            state = action.tick(mc);
+            if (before == 0 && txId > 0) {
+                original.invalidate();
+                when(world.getBlockMetadata(CHEST_POS.x, CHEST_POS.y, CHEST_POS.z)).thenReturn(8);
+                barrel();
+            }
+            while (before < txId) receipts.confirmed(link, 9, ++before, true);
+            if (receipts.unsettled()) {
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                receipts.reset();
+            }
+        }
+        assertEquals(IExecutionStep.Status.DONE, state, action.getFailureReason());
+        assertTrue(runtime.closedCalled);
+        assertTrue(action.getDepositedCount() >= 4);
+    }
+
+    private ganymedes01.etfuturum.tileentities.TileEntityBarrel barrel() {
+        var barrel = new ganymedes01.etfuturum.tileentities.TileEntityBarrel();
+        barrel.setWorldObj(world);
+        barrel.xCoord = CHEST_POS.x;
+        barrel.yCoord = CHEST_POS.y;
+        barrel.zCoord = CHEST_POS.z;
+        when(world.blockExists(CHEST_POS.x, CHEST_POS.y, CHEST_POS.z)).thenReturn(true);
+        when(world.getTileEntity(CHEST_POS.x, CHEST_POS.y, CHEST_POS.z)).thenReturn(barrel);
+        return barrel;
     }
 
     @Test

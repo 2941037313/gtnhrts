@@ -52,7 +52,7 @@ class PausedStorageWithdrawalTest {
     private final ItemStack coal = new ItemStack(new Item(), 48);
     private final ItemKey key = ItemKeyAdapter.fromStack(coal);
     private final ClickReceipts receipts = ClickReceipts.live();
-    private ContainerChest window;
+    private net.minecraft.inventory.Container window;
     private StorageFetchAction fetch;
     private MockedStatic<Loader> loader;
     private MockedStatic<StationRegistry> registry;
@@ -121,6 +121,69 @@ class PausedStorageWithdrawalTest {
         assertEquals(1, sent);
         assertEquals(48, bag.getItemStack().stackSize);
         assertNull(chest.getStackInSlot(19));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void fullWindowIsRepublishedAfterRebuildDuringWithdrawal(boolean barrel) {
+        registry.close();
+        var stations = spy(StationRegistry.get());
+        registry = mockStatic(StationRegistry.class, CALLS_REAL_METHODS);
+        registry.when(StationRegistry::get).thenReturn(stations);
+        doNothing().when(stations).ensureDiskCacheLoaded(mc);
+        var first = replaceTile(barrel);
+        window = barrel ? new ganymedes01.etfuturum.inventory.ContainerChestGeneric(bag,
+                (ganymedes01.etfuturum.tileentities.TileEntityBarrel) first)
+                : new binnie.core.craftgui.minecraft.ContainerCraftGUI(bag,
+                (binnie.core.machines.TileEntityMachine) first);
+        window.windowId = 89;
+        player.openContainer = window;
+        int size = barrel ? 27 : 400;
+        window.getSlot(0).putStack(coal.copy());
+        var steel = new ItemStack(new Item(), 37, 42);
+        window.getSlot(size - 1).putStack(steel);
+        var ingot = ItemKeyAdapter.fromStack(steel);
+        assertFalse(key.matches(ingot));
+        fetch = new StorageFetchAction(pos, Map.of(key, 1));
+        fetch.bindFetchWindow(window);
+        try (var game = mockStatic(Minecraft.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            ChestWindowSync.applied(window, 89, size);
+            assertFalse(stations.recordInspectedInventory(pos, window));
+            ChestWindowSync.applied(window, 89, size + 36);
+            assertTrue(stations.recordInspectedInventory(pos, window));
+            assertEquals(37, stations.getStoredCountIn(pos, ingot));
+            for (int i = 0; sent == 0 && i < 10; i++) assertEquals(RUNNING, fetch.tick(mc));
+            assertTrue(sent > 0);
+            assertFalse(stations.hasCachedStorage(pos));
+            first.invalidate();
+            if (barrel) when(mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z)).thenReturn(8);
+            replaceTile(barrel);
+            replaceTile(barrel);
+            var other = new ContainerChest(bag, chest);
+            other.windowId = 90;
+            ChestWindowSync.applied(other, 90, other.inventorySlots.size());
+            complete();
+            assertEquals(1, fetch.getTotalFetchedCount());
+            assertEquals(47, stations.getStoredCountIn(pos, key));
+            assertEquals(37, stations.getStoredCountIn(pos, ingot));
+            assertEquals(size - 2, stations.getKnownFreeSlots(pos));
+        } finally {
+            stations.clear();
+        }
+    }
+
+    private net.minecraft.tileentity.TileEntity replaceTile(boolean barrel) {
+        net.minecraft.tileentity.TileEntity current = barrel
+                ? new ganymedes01.etfuturum.tileentities.TileEntityBarrel()
+                : new binnie.core.machines.TileEntityMachine();
+        current.setWorldObj(mc.theWorld);
+        current.xCoord = pos.x;
+        current.yCoord = pos.y;
+        current.zCoord = pos.z;
+        when(mc.theWorld.blockExists(pos.x, pos.y, pos.z)).thenReturn(true);
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(current);
+        return current;
     }
 
     @Test void twoStacksDispatchOnConsecutiveReceiptsAndRefreshOnlyAtWindowBoundaries() {

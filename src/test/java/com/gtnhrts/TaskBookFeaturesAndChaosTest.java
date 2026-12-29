@@ -1201,7 +1201,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(RecipeStep.Kind.TIC_CASTING_BASIN, p5.stages.get(0).recipe.kind);
 
         // Bug #72 + 第 37 号修复：防烫安全助手同时识别熔融/蒸汽/超低温流体单元、原始流体键及 BartWorks 高温热锭
-        assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Molten Steel Cell")));
+        assertFalse(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Molten Steel Cell")));
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=liquid_oxygen", 0, "Liquid Oxygen Cell")));
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.fluid("molten.redstone", "熔融红石")));
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.fluid("molten.stainlesssteel", "熔融不锈钢")));

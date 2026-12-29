@@ -189,7 +189,74 @@ class FluidDeliveryTest {
         return run;
     }
 
-    @Test void onlyAPairedSurplusItemAndOneExtraChargeCanReduceTheReturn() {
+    @Test void unconsumedCoolantCanReturnInOneOrSeveralReceipts() {
+        var coolant = ItemKey.fluid("ic2coolant");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 2, 1, -1);
+        var recipe = new RecipeStep("coolant", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 20,
+                List.of(IngredientSpec.consumed(coolant, 250)), null, false, ItemKey.of("test:part"), 1, List.of());
+        var plan = new PlannedStage(0, recipe, machine, 1, 1, Map.of(coolant, 250), List.of());
+        for (int first : List.of(100, 250, 350, 500)) {
+            var run = new ActiveMachineRun(plan, 0);
+            run.confirmFluidInput(A, coolant, 500, null);
+            assertEquals(250, run.borrowedMb);
+            assertFalse(run.matchesReturnLevel(249));
+            assertTrue(run.matchesReturnLevel(500));
+            assertFalse(run.matchesReturnLevel(501));
+            assertThrows(com.gtnhrts.interaction.click.ClickReceipts.Hold.class, () -> run.confirmReturn(501));
+            run.confirmReturn(first, 500);
+            assertEquals(500 - first, run.borrowedMb);
+            if (first < 500) {
+                assertFalse(run.matchesReturnLevel(501 - first));
+                assertEquals(500 - first, JobRecoveryManager.balances(List.of(run)).get(0).poured());
+                run.confirmReturn(500 - first);
+            }
+            assertFalse(run.hasFluidReturns());
+        }
+    }
+
+    @Test void recoveryReclaimsOnlyOwnCoolantAndClearsOnlyVerifiedEmptySingleInputs() {
+        var balance = new JobRecoveryManager.FluidBalance(A, A, stage(1).station.metaTileId, "ic2coolant", 0, 500, 250);
+        assertTrue(balance.canReclaim(500));
+        assertFalse(balance.canReclaim(501));
+        assertThrows(IllegalArgumentException.class, () -> balance.received(501));
+        assertFalse(balance.received(500).pending());
+        assertEquals(0, balance.received(500).poured());
+        assertEquals(200, balance.received(300).poured());
+        assertEquals(150, balance.received(100).due());
+        assertSame(balance, balance.emptyInput(B, stage(1).station));
+        assertSame(balance, balance.emptyInput(A, null));
+        assertFalse(balance.emptyInput(A, stage(1).station).pending());
+        var hatch = new JobRecoveryManager.FluidBalance(B, A, balance.meta(), balance.fluid(), 0, 500, 250);
+        assertFalse(hatch.canReclaim(500));
+        assertSame(hatch, hatch.emptyInput(B, stage(1).station));
+    }
+
+    @Test void fastSolidifierUsesThreeExtraChargesBeforeTheMoldComesOut() {
+        var steel = ItemKey.fluid("molten.steel");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.fluidsolidifier", "HV", 3, 1, -1);
+        var mold = ItemKey.of("test:longRodMold");
+        var recipe = new RecipeStep("steel", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 1,
+                List.of(IngredientSpec.consumed(steel, 144), IngredientSpec.nonConsumedCatalyst(mold)),
+                null, false, ItemKey.of("test:longSteelRod"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, machine, 2, 2,
+                Map.of(steel, 288), List.of(mold)), 0);
+        run.catalystsToLoad.clear();
+        run.confirmFluidInput(A, steel, 720, null);
+        assertEquals(432, run.borrowedMb);
+        run.solidifierSettled = true;
+        run.collectedOutput = 4;
+        assertFalse(run.reconcileExtraCast(0));
+        run.collectedOutput = 5;
+        assertFalse(run.reconcileExtraCast(1));
+        var balance = JobRecoveryManager.balances(List.of(run)).get(0);
+        assertFalse(balance.emptyInput(A, machine).pending());
+        assertTrue(run.reconcileExtraCast(0));
+        assertEquals(3, run.extraCastItems());
+        assertEquals(0, run.borrowedMb);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void onlyPairedSurplusItemsAndWholeChargesCanReduceTheReturn() {
         var run = delayedCast(8_000);
         assertEquals(7_972, run.borrowedMb);
         run.collectedOutput = 3;
@@ -201,8 +268,7 @@ class FluidDeliveryTest {
         assertFalse(run.reconcileExtraCast(7_972)); // extra item alone
         assertFalse(run.reconcileExtraCast(7_953));
         assertFalse(run.reconcileExtraCast(-1));
-        run.collectedOutput = 4;
-        assertFalse(run.reconcileExtraCast(7_936)); // outside the one-cycle allowance
+        assertFalse(run.reconcileExtraCast(7_936)); // two charges, only one extra item
         assertEquals(7_972, run.borrowedMb);
         run.collectedOutput = 3;
         assertTrue(run.reconcileExtraCast(7_954));
@@ -213,13 +279,13 @@ class FluidDeliveryTest {
         assertTrue(run.canReleaseStation());
     }
 
-    @Test void theExtraCastMayUseTheLastDropButOnlyForAMeteredTransfer() {
+    @Test void theExtraCastMayUseTheLastDropButRequiresVerifiedSupply() {
         var run = delayedCast(46); // 8 L in the machine + 46 L poured = 3 x 18 L
         run.collectedOutput = 3;
         run.solidifierSettled = true;
-        run.meteredCast = false;
+        run.pouredByRunInputFluidMb.clear();
         assertFalse(run.reconcileExtraCast(0));
-        run.meteredCast = true;
+        run.recordPouredInputFluid(run.borrowedFluid, 46);
         assertTrue(run.reconcileExtraCast(0));
         assertFalse(run.hasFluidReturns());
         assertNull(run.borrowedFluid);
@@ -350,7 +416,8 @@ class FluidDeliveryTest {
         run.collectedOutput = 2;
         assertEquals(7972, run.borrowedMb);
         assertTrue(run.matchesReturnLevel(7972));
-        assertFalse(run.matchesReturnLevel(7980));
+        assertTrue(run.matchesReturnLevel(8008));
+        assertFalse(run.matchesReturnLevel(8009));
         run.confirmReturn(7972);
         assertFalse(run.hasFluidReturns());
 
@@ -358,7 +425,7 @@ class FluidDeliveryTest {
         full.recordInitialStandingInputFluid(RUBBER.getFluidName(), 8);
         full.confirmFluidInput(A, RUBBER, 8000, null);
         assertEquals(7964, full.borrowedMb);
-        assertFalse(full.matchesReturnLevel(7973));
+        assertTrue(full.matchesReturnLevel(7973));
         assertTrue(full.matchesReturnLevel(7972));
         full.confirmReturn(7972);
         assertFalse(full.hasFluidReturns());
@@ -544,10 +611,11 @@ class FluidDeliveryTest {
         assertTrue(refund.matches(A,run.assignedStation,run.borrowedFluid));
         assertFalse(refund.matches(B,run.assignedStation,run.borrowedFluid));
         assertTrue(refund.canReclaim(12));
-        assertFalse(refund.canReclaim(13));
-        assertFalse(refund.canReclaim(1));
+        assertTrue(refund.canReclaim(13));
+        assertTrue(refund.canReclaim(1));
         assertTrue(refund.received(10).canReclaim(2));
-        assertFalse(refund.received(12).canReclaim(12));
+        assertEquals(18, refund.received(12).poured());
+        assertFalse(refund.received(12).pending());
         assertTrue(restored.afterHarvest(0).fluidBalances.isEmpty());
     }
 

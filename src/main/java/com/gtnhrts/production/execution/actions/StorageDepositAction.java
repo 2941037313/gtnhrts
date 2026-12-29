@@ -282,6 +282,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private Container depositWindow;
     private int depositWindowId;
     private TileEntity depositHost;
+    private OpeningInventory depositInventory;
     private StorageTransferBalance depositBalance;
     private boolean barrelPending;
     private boolean networkPending;
@@ -547,16 +548,14 @@ public final class StorageDepositAction implements IExecutionStep {
             depositWindow = window;
             depositWindowId = window.windowId;
             depositHost = liveHost(mc);
+            depositInventory = OpeningInventory.capture(depositHost, chestPos);
             if (UnifiedStorageBridge.isAe2MonitorableContainer(window)) aeWindow = window;
         }
 
         @Override
         public boolean isTargetStillValid(Minecraft mc, Container window) {
             if (window == null || window != depositWindow || window.windowId != depositWindowId) return false;
-            if (CompartmentProxyHelper.isBinnieContainer(window)
-                    && !CompartmentProxyHelper.matchesBinnieTargetTile(window, depositHost)) return false;
-            if (depositHost != liveHost(mc) || (depositHost != null && depositHost.isInvalid())) return false;
-            return true;
+            return refreshDepositHost(mc, window);
         }
 
         @Override
@@ -971,6 +970,15 @@ public final class StorageDepositAction implements IExecutionStep {
         }
     }
 
+    private boolean refreshDepositHost(Minecraft mc, Container window) {
+        TileEntity live = liveHost(mc);
+        if (depositInventory == null) return live == depositHost && (live == null || !live.isInvalid())
+                && !CompartmentProxyHelper.isBinnieContainer(window);
+        if (!depositInventory.matchesWindow(window, live)) return false;
+        depositHost = live;
+        return true;
+    }
+
     private TileEntity liveHost(Minecraft mc) {
         return WorldStation.isZeroWalkVirtualStorage(chestPos) ? null
                 : mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
@@ -1117,7 +1125,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private boolean sameDirectMove(Minecraft mc, DirectMove move) {
         var open = HeadlessContainerHelper.getOpenServerContainer(mc);
         return pendingMove == move && move.window() == open && open == depositWindow && open.windowId == depositWindowId
-                && depositHost != null && depositHost == liveHost(mc) && !depositHost.isInvalid()
+                && depositHost != null && refreshDepositHost(mc, open)
                 && StorageAccessConfig.get().isStorageWritable(chestPos, null)
                 && (!(waterFill || recovery) || StorageAccessConfig.get().isStorageReadable(chestPos, null))
                 && open.getSlot(move.source().slotNumber) == move.source()

@@ -651,6 +651,17 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
                 // 首次开窗、停机或取走一组后都等待尾包，避免把客户端占位空槽当作已收齐。
                 if (harvestOutputsOnlyIfWorking && ++settledTicks < 12) return Status.RUNNING;
+                if (harvestOutputsOnlyIfWorking && boundPort == null && !balances.isEmpty()
+                        && MachineProcessAction.emptyMoldTank(open)) {
+                    for (int i = 0; i < balances.size(); i++) {
+                        var balance = balances.get(i);
+                        var settled = balance.emptyInput(currentPos, owners.get(currentPos));
+                        if (settled != balance) {
+                            balances.set(i, settled);
+                            balanceChanged = true;
+                        }
+                    }
+                }
                 phase = Phase.CLOSING;
                 return Status.RUNNING;
             }

@@ -13,6 +13,7 @@ import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageCacheStore;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
@@ -98,7 +99,7 @@ public final class JobRecoveryManager {
 
         public boolean canReclaim(int now) {
             if (initial != 0 || now <= 0 || now > poured) return false;
-            return shared == null ? due <= 0 || now == due
+            return shared == null ? port.equals(controller) || due <= 0 || now == due
                     : now <= shared.remaining && (poured - now) % shared.perBatch == 0;
         }
 
@@ -106,11 +107,19 @@ public final class JobRecoveryManager {
             return new FluidBalance(port, controller, meta, fluid, initial, poured, due, lineId, value);
         }
 
+        /** 仅在原单机唯一的输入槽稳定为空时结清。没有回收实物，不计入收货。 */
+        public FluidBalance emptyInput(BlockPos3 pos, WorldStation owner) {
+            if (!pending() || shared != null || initial != 0 || !port.equals(controller)
+                    || !matches(pos, owner, fluid) || owner.type != StationType.GT_SINGLEBLOCK) return this;
+            return new FluidBalance(port, controller, meta, fluid, initial, 0, 0, lineId, null);
+        }
+
         public FluidBalance received(int amount) {
-            if (amount <= 0 || amount > poured || due > 0 && amount > due)
+            boolean single = shared == null && initial == 0 && port.equals(controller);
+            if (amount <= 0 || amount > poured || !single && due > 0 && amount > due)
                 throw new IllegalArgumentException("Invalid recovery amount");
             var next = shared == null ? null : new SharedReturn(shared.stage, shared.perBatch, shared.remaining - amount);
-            return new FluidBalance(port, controller, meta, fluid, initial, due == amount ? 0 : poured - amount,
+            return new FluidBalance(port, controller, meta, fluid, initial, !single && due == amount ? 0 : poured - amount,
                     Math.max(0, due - amount), lineId, next);
         }
 
@@ -155,7 +164,7 @@ public final class JobRecoveryManager {
                     int due = run.returnDue(name);
                     if ((run.isComplete() || !line.isEmpty()) && due == 0) return;
                     out.add(new FluidBalance(machine.pos, machine.pos, machine.metaTileId, name,
-                            run.getInitialStandingInputFluidMb(name), poured, due, line, null));
+                            run.getInitialStandingInputFluidMb(name), run.outstandingPour(name), due, line, null));
                 });
             }
         }

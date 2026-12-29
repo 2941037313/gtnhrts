@@ -61,9 +61,8 @@ class BulkTankSupplyTest {
         var stage = new PlannedStage(0, recipe, assembler, 1, 1, Map.of(wire, 8, plastic, 144), List.of(), Set.of());
         var run = new ActiveMachineRun(stage, 0);
         assertTrue(run.hasSolidBatchLimit());
-        run.borrowedFluid = plastic.getFluidName();
-        run.borrowedMb = 32000 - 144;
-        run.returnCarrier = ItemKey.of("test:empty_tank");
+        run.confirmFluidInput(assembler.pos, plastic, 32000, ItemKey.of("test:empty_tank"));
+        assertEquals(32000 - 144, run.borrowedMb);
         run.collectedOutput = 1;
         assertFalse(run.canReleaseStation());
         run.confirmReturn(31000);

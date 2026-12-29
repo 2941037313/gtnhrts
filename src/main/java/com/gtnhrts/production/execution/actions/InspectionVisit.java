@@ -80,7 +80,10 @@ final class InspectionVisit {
 
     boolean valid(World world, StorageAccessConfig access, BlockPos3 feet) {
         TileEntity live = loaded(world, pos);
-        if (openingInventory != null && openingInventory.matches(live)) tile = live;
+        if (openingInventory != null) {
+            if (!openingInventory.matches(live)) return false;
+            tile = live;
+        }
         if (live != tile || !Objects.equals(access.chestPartner(pos), partner)
                 || !access.isStorageReadable(pos, feet)) return false;
         if (partner != null && (loaded(world, partner) != other || !pos.equals(access.chestPartner(partner))

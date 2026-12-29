@@ -562,7 +562,7 @@ public final class StorageFetchAction implements IExecutionStep {
         ItemStack sample = held.copy();
         boolean writable = StorageAccessConfig.get().isStorageWritable(chestPos, null);
         return move.recoverCursor(mc, open, host, clicker, false, writable,
-                () -> host == mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z) && !host.isInvalid()
+                () -> move.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), false)
                         && (!usingCraftingStationProxy || verifyProxy(mc, open) != null)
                         && readable(mc, null, lastSolidKey) && permittedStack(lastSolidKey, sample)
                         && (!writable || StorageAccessConfig.get().isStorageWritable(chestPos, null)),
@@ -1445,7 +1445,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 splitReturn = new CursorReturn(mc, open, 0, origin,
                         () -> canReturnHere(mc) && readable(mc, null, lastSolidKey)
-                                && mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z) == host,
+                                && pendingBalance.matches(open, mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), false),
                         () -> {}).verifyBalance(() -> countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove >= splitCredit);
                 return;
             }
@@ -1680,9 +1680,20 @@ public final class StorageFetchAction implements IExecutionStep {
 
     /** 容器取料业务脚本：交由 {@link ContainerInteractionSession} 统一处理开窗、同步、回执屏障与安全关窗。 */
     private final class FetchScript implements ContainerInteractionScript {
+        private OpeningInventory opening;
+
+        @Override
+        public boolean isTargetStillValid(Minecraft mc, Container window) {
+            if (opening == null) return true;
+            var live = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+            return usingCraftingStationProxy ? opening.matches(live) : opening.matchesWindow(window, live);
+        }
+
         @Override
         public void onWindowReady(Minecraft mc, Container open, GuiClickDriver clicks) {
             fetchWindow = open;
+            if (!WorldStation.isZeroWalkVirtualStorage(chestPos))
+                opening = OpeningInventory.capture(mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z), chestPos);
             recordedOpen = withdrewFromWindow = false;
             binnieSettleTicks = 0;
             verifiedProxySlots = null;
@@ -1818,7 +1829,12 @@ public final class StorageFetchAction implements IExecutionStep {
             if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                 if (!repository.observe(mc, open, chestPos)) return StepState.CONTINUE;
             } else {
-                StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                boolean recorded = StationRegistry.get().recordOpenStorageContainer(chestPos, open);
+                if (!recorded && withdrewFromWindow && (opening != null || usingCraftingStationProxy)) {
+                    StationRegistry.get().invalidateStorageSnapshot(chestPos);
+                    GtnhRtsMod.LOG.warn("[StorageFetch] Couldn't verify closing inventory @{} (window {}, slots {}, synced {})",
+                            chestPos, open.windowId, open.inventorySlots.size(), ChestWindowSync.received(open));
+                }
                 withdrewFromWindow = false;
             }
             return StepState.COMPLETE;

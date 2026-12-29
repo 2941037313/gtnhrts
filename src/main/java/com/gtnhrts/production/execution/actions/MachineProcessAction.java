@@ -2648,8 +2648,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             && sameMachine(mc) && (run.castingSwitch == null || run.castingSwitch.stopped)
                             && run.reconcileExtraCast(current)) {
                         String product = stage.recipe.primaryOutput.displayName;
-                        TaskManager.sendChat(RtsI18n.zhEn("可能因服务器延迟，「" + product + "」多做了 1 件，已收下",
-                                "Collected one extra " + product + " (possible server delay)."));
+                        int extra = run.extraCastItems();
+                        TaskManager.sendChat(RtsI18n.zhEn("「" + product + "」多做了 " + extra + " 件，已收下",
+                                "Collected " + extra + " extra " + product + "."));
                         returnSyncWait = 0;
                         return Status.RUNNING;
                     }
@@ -2684,7 +2685,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 && name.equalsIgnoreCase(stage.recipe.primaryOutput.getFluidName());
                         if (!primary && stage.recipe.extraOutputs.stream().anyMatch(ex -> ex.item != null
                                 && ex.item.isFluid() && name.equalsIgnoreCase(ex.item.getFluidName()))) {
-                            var fit = FluidGuiHelper.findDrainContainer(slots, extra, buildLiveReservedSolidItems(), out, false);
+                            var fit = drainContainer(mc, slots, out, extra, false);
                             if (fit != null) {
                                 cleanupDrainAttempts++;
                                 if (beginFluidDrainClick(mc, open, fit, out, extra, extra.amount)) return Status.RUNNING;
@@ -2911,7 +2912,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 : run.catalystsLoaded.isEmpty() && origin.installed(machineTile, slot);
     }
 
-    private static boolean emptyMoldTank(Container open) {
+    static boolean emptyMoldTank(Container open) {
         var tanks = FluidGuiHelper.findFluidHandlers(open).stream().filter(t -> t.canFillSlot()).toList();
         return tanks.size() == 1 && tanks.get(0).getFluidTank() != null
                 && tanks.get(0).getFluidTank().getFluidAmount() == 0;
@@ -3883,7 +3884,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 checkingPreviousDrain = false;
             } else if (phase == Phase.RETRIEVE_AND_CLEANUP && move.fillable) {
                 if (carrierChanged != null && move.source.stackSize == 1) carrierChanged.accept(move.source, move.result);
-                if (run.borrowedMb > 0 && move.name.equalsIgnoreCase(run.borrowedFluid)) run.confirmReturn(amount);
+                if (run.borrowedMb > 0 && move.name.equalsIgnoreCase(run.borrowedFluid)) run.confirmReturn(amount, move.tankBefore);
                 else move.confirmDrain(machineTile, amount);
             } else if (phase == Phase.WAIT_AND_COLLECT) {
                 rememberDrained(move.name, amount);

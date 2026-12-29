@@ -491,7 +491,7 @@ public final class ItemKeyAdapter {
                 && getContainerCapacity(stack) > 1000;
     }
 
-    private static boolean isGtLargeFluidCell(String id, int meta) {
+    public static boolean isGtLargeFluidCell(String id, int meta) {
         return "gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420;
     }
 

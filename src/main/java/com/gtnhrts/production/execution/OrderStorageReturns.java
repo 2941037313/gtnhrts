@@ -106,7 +106,7 @@ final class OrderStorageReturns {
 
     /** Replacing a block, changing dimensions or changing the linked terminal must invalidate the loan. */
     private record Source(BlockPos3 pos, BlockPos3 partner, WeakReference<TileEntity> tile,
-                          WeakReference<TileEntity> other, Object link, WeakReference<Object> grid, OpeningInventory barrel) {
+                          WeakReference<TileEntity> other, Object link, WeakReference<Object> grid, OpeningInventory opening) {
         private static TileEntity tileAt(Minecraft mc, BlockPos3 pos) {
             return pos == null || WorldStation.isZeroWalkVirtualStorage(pos) ? null
                     : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
@@ -119,7 +119,7 @@ final class OrderStorageReturns {
                     : null;
             var tile = tileAt(mc, pos);
             return new Source(pos, partner, new WeakReference<>(tile),
-                    new WeakReference<>(tileAt(mc, partner)), link, null, OpeningInventory.barrel(tile, pos));
+                    new WeakReference<>(tileAt(mc, partner)), link, null, OpeningInventory.capture(tile, pos));
         }
 
         Source onReceipt(Minecraft mc) {
@@ -142,7 +142,7 @@ final class OrderStorageReturns {
             if (WorldStation.AE2_WIRELESS_POS.equals(pos))
                 return link != null && link.equals(UnifiedStorageBridge.wirelessLinkIdentity(
                         UnifiedStorageBridge.findLinkedWirelessTerminalStack(mc.thePlayer)));
-            if (barrel != null) return barrel.sameBarrel(tileAt(mc, pos));
+            if (opening != null) return opening.matches(tileAt(mc, pos));
             return tile.get() != null && tile.get() == tileAt(mc, pos) && !tile.get().isInvalid()
                     && Objects.equals(partner, StorageAccessConfig.get().chestPartner(pos))
                     && (partner == null || other.get() != null && other.get() == tileAt(mc, partner)

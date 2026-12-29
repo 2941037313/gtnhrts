@@ -81,6 +81,12 @@ public final class HotItemSafetyHelper {
      * </ul>
      */
     public static final class ProtectionPolicy {
+        // Only used without a live GT damage reading. A fixed cellMolten and an NBT tank are distinct items.
+        private static boolean safeMoltenCarrier(String id, int meta, String fluid) {
+            return fluid != null && fluid.toLowerCase(Locale.ROOT).startsWith("molten.")
+                    && ("IC2:itemFluidCell".equalsIgnoreCase(id) || ItemKeyAdapter.isGtLargeFluidCell(id, meta));
+        }
+
         private ProtectionPolicy() {}
 
         public static boolean isCryogenicFluidName(String fluidName) {
@@ -118,7 +124,7 @@ public final class HotItemSafetyHelper {
                                                        boolean immuneToFire,
                                                        boolean hasFireResistance,
                                                        Boolean hazmatReflectResult,
-                                                       boolean hasBaubleGloveProtection,
+                                                       boolean hasFullHeatBauble,
                                                        int fallbackProtectedArmorPieces) {
             if (creativeMode) return true;
             if (isCryogenic) {
@@ -133,9 +139,9 @@ public final class HotItemSafetyHelper {
             }
             if (hazmatReflectResult != null) {
                 // 严格采信 HazardProtection.isWearingFullHeatHazmat == false，绝不回退到护甲字符串启发式判断！
-                return hazmatReflectResult || hasBaubleGloveProtection;
+                return hazmatReflectResult || hasFullHeatBauble;
             }
-            return hasBaubleGloveProtection || fallbackProtectedArmorPieces >= 4;
+            return hasFullHeatBauble || fallbackProtectedArmorPieces >= 4;
         }
 
         /**
@@ -249,6 +255,7 @@ public final class HotItemSafetyHelper {
                 return false;
             }
             if (hasHotOreTag) return true;
+            if (safeMoltenCarrier(registryId, meta, containedFluidName)) return false;
             String reg = registryId != null ? registryId.toLowerCase(Locale.ROOT) : "";
             if (reg.contains("gt.metaitem.01") && meta >= 12000 && meta < 13000) return true;
             if (reg.contains("ingothot") || reg.contains("hot_ingot") || reg.contains("hotingot")) return true;
@@ -411,7 +418,8 @@ public final class HotItemSafetyHelper {
         }
         if (reg.contains("#fluid=")) {
             int idx = reg.indexOf("#fluid=");
-            return isHotFluidName(reg.substring(idx + 7));
+            String fluid = reg.substring(idx + 7);
+            return !ProtectionPolicy.safeMoltenCarrier(reg.substring(0, idx), key.meta, fluid) && isHotFluidName(fluid);
         }
         return isHotDisplayName(key.displayName);
     }
@@ -592,7 +600,7 @@ public final class HotItemSafetyHelper {
             return true;
         }
 
-        if (BackpackStorageBridge.hasFireAbility(player) || isWearingHeatProofGlovesInBaubles(player)) return true;
+        if (BackpackStorageBridge.hasFireAbility(player) || hasFullHeatBauble(player)) return true;
         return heatHazmat == null && countFallbackProtectiveArmorPieces(player, enumHazardHeat) >= 4;
     }
 
@@ -629,44 +637,22 @@ public final class HotItemSafetyHelper {
         return protectedPieces;
     }
 
-    private static boolean isWearingHeatProofGlovesInBaubles(EntityPlayer player) {
-        if (player == null) return false;
-        // 1. Baubles / Baubles Expanded 饰品栏槽位（GTNH 2.9.0 隔热手套 / 绝缘手套 / 戒指）
-        if (mBaublesGetBaubles != null) {
-            try {
-                Object invObj = mBaublesGetBaubles.invoke(null, player);
-                if (invObj instanceof net.minecraft.inventory.IInventory) {
-                    net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) invObj;
-                    for (int i = 0; i < inv.getSizeInventory(); i++) {
-                        ItemStack st = inv.getStackInSlot(i);
-                        if (st == null || st.getItem() == null) continue;
-                        if (HazardPolicy.bauble(ItemKeyAdapter.getCachedRegistryId(st.getItem()), st.getItem().getClass().getName())
-                                || isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st)) {
-                            return true;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        // 2. 匠魂（Tinkers' Construct）手套饰品槽（TPlayerStats.armor 槽位 1）
+    static boolean protectsWholeInventory(EntityPlayer player, ItemStack st) {
+        return st != null && st.getItem() != null
+                && (HazardPolicy.bauble(ItemKeyAdapter.getCachedRegistryId(st.getItem()), st.getItem().getClass().getName())
+                || isSingleItemFullHazardProtection(player, st, enumHazardHeat));
+    }
+
+    private static boolean hasFullHeatBauble(EntityPlayer player) {
+        if (player == null || mBaublesGetBaubles == null) return false;
+        // OvenGlove 只保护手中物品。背包格需要全身防火或 GT 明确授予的完整防护。
         try {
-            Class<?> clsStats = Class.forName("tconstruct.armor.player.TPlayerStats");
-            Method mGet = clsStats.getMethod("get", EntityPlayer.class);
-            Object stats = mGet.invoke(null, player);
-            if (stats != null) {
-                java.lang.reflect.Field fArmor = clsStats.getField("armor");
-                Object armorInv = fArmor.get(stats);
-                if (armorInv instanceof net.minecraft.inventory.IInventory) {
-                    net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) armorInv;
-                    for (int i = 0; i < inv.getSizeInventory(); i++) {
-                        ItemStack st = inv.getStackInSlot(i);
-                        if (st != null && (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st))) {
-                            return true;
-                        }
-                    }
+            if (mBaublesGetBaubles.invoke(null, player) instanceof net.minecraft.inventory.IInventory inv) {
+                for (int i = 0; i < inv.getSizeInventory(); i++) {
+                    if (protectsWholeInventory(player, inv.getStackInSlot(i))) return true;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
         return false;
     }
 
@@ -679,23 +665,6 @@ public final class HotItemSafetyHelper {
             } catch (Throwable ignored) {}
         }
         return false;
-    }
-
-    private static boolean isHeatGloveItem(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
-        String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
-        String unloc = stack.getItem().getUnlocalizedName(stack);
-        String lu = unloc != null ? unloc.toLowerCase(Locale.ROOT) : "";
-        String disp = stack.getDisplayName() != null ? stack.getDisplayName().toLowerCase(Locale.ROOT) : "";
-        boolean isGlove = reg.contains("glove") || lu.contains("glove") || disp.contains("glove") || disp.contains("手套");
-        if (!isGlove) return false;
-        // GTNH 绝缘 / 石棉 / 防化 / 隔热 / 热力 / 橡胶 / 皮革内衬手套
-        return reg.contains("heat") || reg.contains("hazmat") || reg.contains("asbestos") || reg.contains("insulat")
-                || reg.contains("thermal") || reg.contains("fire") || reg.contains("gtnh") || reg.contains("dreamcraft")
-                || lu.contains("heat") || lu.contains("hazmat") || lu.contains("asbestos") || lu.contains("insulat")
-                || lu.contains("thermal") || lu.contains("fire")
-                || disp.contains("heat") || disp.contains("insulat") || disp.contains("asbestos") || disp.contains("hazmat")
-                || disp.contains("防烫") || disp.contains("隔热") || disp.contains("石棉") || disp.contains("耐热") || disp.contains("绝缘");
     }
 
     /** 返回当前滞留在玩家主背包中的第一个高温危险 ItemKey，若无则返回 null。 */
@@ -720,7 +689,7 @@ public final class HotItemSafetyHelper {
         Map<Integer, ItemKey> slots = null;
         for (int i = 0, end = ProductionInventory.limit(inventory); i < end; i++) {
             if (!bagScan.hazardous(i)) continue;
-            // Armor, Baubles, gloves and potion effects can change even within the same tick.
+            // Armor, Baubles and potion effects can change even within the same tick.
             var key = unprotectedHotKey(mc.thePlayer, inventory[i]);
             if (key == null) continue;
             if (slots == null) slots = new java.util.LinkedHashMap<>();

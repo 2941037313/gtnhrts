@@ -20,6 +20,9 @@ class ChestWindowSyncTest {
         ChestWindowSync.applied(first, 8, size);
         assertFalse(ChestWindowSync.waiting(first));
         assertTrue(ChestWindowSync.waiting(second));
+        ChestWindowSync.applied(second, 8, size);
+        assertTrue(ChestWindowSync.received(first));
+        assertTrue(ChestWindowSync.received(second));
         first.windowId = 9;
         assertTrue(ChestWindowSync.waiting(first));
     }

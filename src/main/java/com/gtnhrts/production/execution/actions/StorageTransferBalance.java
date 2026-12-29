@@ -4,21 +4,25 @@ import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
 
 /** 一次仓储移动的物品实收量。相同物品换格不改变总量，标签不同的同名工具不能抵扣。 */
 final class StorageTransferBalance {
     private final Container window;
     private final int id;
     private final Object host;
+    private final OpeningInventory opening;
     private final ItemStack item;
     private final int requested;
     private final long source, destination;
@@ -40,6 +44,8 @@ final class StorageTransferBalance {
         this.window = window;
         this.id = window.windowId;
         this.host = host;
+        opening = host instanceof TileEntity tile
+                ? OpeningInventory.capture(tile, new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord)) : null;
         this.item = sample.copy();
         this.requested = requested;
         this.fromSlots = from;
@@ -64,7 +70,9 @@ final class StorageTransferBalance {
     }
 
     boolean matches(Container current, Object liveHost, boolean reopened) {
-        return current != null && liveHost == host
+        boolean same = opening == null ? liveHost == host && !(liveHost instanceof TileEntity te && te.isInvalid())
+                : liveHost instanceof TileEntity tile && opening.matches(tile);
+        return current != null && same
                 && (reopened ? host != null : current == window && current.windowId == id);
     }
 
@@ -113,9 +121,10 @@ final class StorageTransferBalance {
         int keep = deposit ? held.stackSize : requested - received;
         Slot origin = !deposit && allowReturn ? split.source : null;
         clicks.clear();
+        IntSupplier credit = () -> cursorCredit(open, opening == null ? liveHost : opening.liveTile(), null);
         return new CursorReturn(mc, open, keep, origin, permitted,
-                () -> settle.accept(cursorCredit(open, liveHost, null))).verifyBalance(() -> {
-            int moved = cursorCredit(open, liveHost, null);
+                () -> settle.accept(credit.getAsInt())).verifyBalance(() -> {
+            int moved = credit.getAsInt();
             return moved >= received && (!deposit || moved == received);
         });
     }

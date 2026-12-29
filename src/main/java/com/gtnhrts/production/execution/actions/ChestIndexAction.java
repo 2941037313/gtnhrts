@@ -625,7 +625,8 @@ public final class ChestIndexAction {
     /** 实体容器只读盘点脚本：交由 {@link ContainerInteractionSession} 统一处理开窗、等待 S30 同步与安全关窗。 */
     private final class InspectContainerScript implements ContainerInteractionScript {
         private final WorldStation target;
-        private final net.minecraft.tileentity.TileEntity liveTe;
+        private net.minecraft.tileentity.TileEntity liveTe;
+        private final OpeningInventory opening;
         private InteractionFailure failCode;
         private String failDetail = "";
         private boolean ae2Mode;
@@ -634,11 +635,16 @@ public final class ChestIndexAction {
         InspectContainerScript(WorldStation target, net.minecraft.tileentity.TileEntity liveTe) {
             this.target = target;
             this.liveTe = liveTe;
+            opening = OpeningInventory.capture(liveTe, target.pos);
         }
 
         @Override
         public boolean isTargetStillValid(Minecraft mc, Container window) {
-            return liveTe != null && !liveTe.isInvalid();
+            var current = mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z);
+            if (opening == null) return current == liveTe && liveTe != null && !liveTe.isInvalid();
+            if (!opening.matchesWindow(window, current)) return false;
+            liveTe = current;
+            return true;
         }
 
         @Override

@@ -196,15 +196,18 @@ public final class ActiveMachineRun {
         return left;
     }
 
-    boolean extraCastConfirmed;
+    private int extraCastItems;
 
-    /** 停机晚一炉时允许收下额外一件，只有余液也吻合时才核销。 */
+    public int extraCastItems() { return extraCastItems; }
+
+    /** 最多收取已投余液能供给的额外整批，核销还须核对停机后的液位。 */
     public int pickupLimit() {
-        int remaining = Math.max(0, maximumOutput(primaryPerBatch()) - collectedOutput);
-        if (!meteredCast || extraCastConfirmed || borrowedFluid == null || remaining == Integer.MAX_VALUE)
-            return remaining;
-        int per = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
-        return per > 0 && borrowedMb >= per ? remaining + 1 : remaining;
+        long limit = maximumOutput(primaryPerBatch());
+        if (meteredCast && extraCastItems == 0 && borrowedFluid != null) {
+            int per = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
+            if (per > 0) limit += (long) (borrowedMb / per) * primaryPerBatch();
+        }
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0, limit - collectedOutput));
     }
     /** The SAG mill can still be grinding after a bonus roll satisfies the order. */
     public boolean sagSettled;
@@ -600,44 +603,51 @@ public final class ActiveMachineRun {
         return new FluidCredit(credited, keep ? amount - credited : 0);
     }
 
-    /** 同种静置底液随本单一起抽走。已抵扣的底液已包含在 borrowedMb 中，不能重复放宽。 */
-    private int uncreditedStanding() {
-        if (borrowedFluid == null || boundLine != null || parallel != null || assignedStation == null
-                || assignedStation.type != StationType.GT_SINGLEBLOCK || stage.recipe.piped(borrowedFluid)) return 0;
-        int initial = getInitialStandingInputFluidMb(borrowedFluid);
-        int total = stage.consumedInputs.getOrDefault(ItemKey.fluid(borrowedFluid), 0);
-        long accounted = (long) initial + getPouredInputFluidMb(borrowedFluid) - total
-                - (extraCastConfirmed ? 1L : extraFluidBatches) * FluidDelivery.forInput(stage, borrowedFluid).perBatch();
-        return (int) Math.min(initial, Math.max(0L, accounted - borrowedMb - returnedInputMb));
-    }
-
     private int returnedInputMb;
 
+    int outstandingPour(String name) {
+        return Math.max(0, getPouredInputFluidMb(name) - (name.equals(borrowedFluid) ? returnedInputMb : 0));
+    }
+
+    /** 计划耗量不是实际扣液量。独立输入槽最多可取回底液和本单实投量，分次抽取逐次扣减。 */
+    private long returnLimit() {
+        if (borrowedFluid == null || boundLine != null || parallel != null || assignedStation == null
+                || assignedStation.type != StationType.GT_SINGLEBLOCK || stage.recipe.piped(borrowedFluid))
+            return borrowedMb;
+        return (long) getInitialStandingInputFluidMb(borrowedFluid)
+                + getPouredInputFluidMb(borrowedFluid) - returnedInputMb;
+    }
+
     public boolean matchesReturnLevel(int measured) {
-        return measured >= borrowedMb && measured - borrowedMb <= uncreditedStanding();
+        return measured >= borrowedMb && measured <= returnLimit();
     }
 
     public void confirmReturn(int amount) {
-        if (amount <= 0 || borrowedMb <= 0 || amount - borrowedMb > uncreditedStanding())
+        confirmReturn(amount, borrowedMb);
+    }
+
+    public void confirmReturn(int amount, int before) {
+        if (amount <= 0 || borrowedMb <= 0 || amount > returnLimit() || !matchesReturnLevel(before))
             throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("余液实收超过本次投料及原机同种底液");
+        borrowedMb = before;
         int credited = Math.min(borrowedMb, amount);
-        returnedInputMb = credited == borrowedMb ? 0 : returnedInputMb + amount;
+        returnedInputMb = credited == borrowedMb ? 0 : Math.addExact(returnedInputMb, amount);
         reduceOutstandingFluid(credited);
     }
 
-    /** 多收一件且扣液恰好多一炉时，按实物修正回收目标。单凭液位下降不能核销。 */
+    /** 控量有速度限制，事后对账没有。实收产物和输入槽扣液必须同时覆盖每个额外整批。 */
     public boolean reconcileExtraCast(int remainingMb) {
-        if (!meteredCast || extraCastConfirmed || !solidifierSettled || !isDirectSolidifier()
-                || !SolidifierCycle.canMeter(assignedStation, stage.recipe)
-                || hasRemainingInputsToLoad() || stage.batches != stage.expectedOutputCount
-                || (long) collectedOutput != (long) stage.expectedOutputCount + 1
-                || borrowedFluid == null || remainingMb < 0 || !furtherReturns.isEmpty()) return false;
-        int perBatch = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
-        if (perBatch <= 0 || borrowedMb - remainingMb != perBatch) return false;
-        long supplied = (long) getInitialStandingInputFluidMb(borrowedFluid) + getPouredInputFluidMb(borrowedFluid);
-        if (supplied != (long) stage.batches * perBatch + borrowedMb) return false;
-        reduceOutstandingFluid(perBatch);
-        extraCastConfirmed = true;
+        if (extraCastItems > 0 || !solidifierSettled || !isDirectSolidifier() || parallel != null
+                || hasRemainingInputsToLoad() || borrowedFluid == null || !furtherReturns.isEmpty()
+                || !FluidDelivery.ordinaryCellRecipe(stage, ItemKey.fluid(borrowedFluid))) return false;
+        var delivery = FluidDelivery.forInput(stage, borrowedFluid);
+        int batches = delivery.extraBatches(borrowedMb, remainingMb);
+        long items = (long) batches * primaryPerBatch();
+        if (batches <= 0 || collectedOutput < expectedHarvest() + items
+                || returnLimit() < ((long) stage.batches + extraFluidBatches) * delivery.perBatch() + borrowedMb)
+            return false;
+        reduceOutstandingFluid(borrowedMb - remainingMb);
+        extraCastItems = (int) items;
         return true;
     }
 

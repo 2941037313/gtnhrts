@@ -15,6 +15,16 @@ class HazardPolicyTest {
         assertFalse(HazardPolicy.backpack(null, true));
     }
 
+    @Test void handProtectionDoesNotGrantInventoryImmunity() {
+        for (String glove : new String[]{"com.dreammaster.item.baubles.OvenGlove",
+                "tconstruct.armor.items.Glove", "other.HeatGlove"}) {
+            boolean full = HazardPolicy.bauble("dreamcraft:heatGlove", glove);
+            assertFalse(ProtectionPolicy.isProtectedAgainstHazard(false, false, false, false, false, full, 0));
+        }
+        assertTrue(ProtectionPolicy.isProtectedAgainstHazard(false, false, false, true, false, 0));
+        assertTrue(ProtectionPolicy.isProtectedAgainstHazard(false, false, false, false, true, 0));
+    }
+
     @Test void eachFireSourceLeavesColdAndElectricityDangerous() {
         for (boolean fire : new boolean[]{
                 HazardPolicy.backpack("PIGMAN", true), HazardPolicy.backpack("DRAGON", true),

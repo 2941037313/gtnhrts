@@ -1,6 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
+import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.TaskManager.StockCheck;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.world.BlockPos3;
@@ -74,6 +78,113 @@ class ChestIndexActionTest {
 
     private void tick(ChestIndexAction action, int ticks) {
         for (int i = 0; i < ticks; i++) action.tick(mc);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,true", "false,true", "true,false", "false,false"})
+    void rebuildingTheOpeningTileDoesNotHandOffOrSkipAnyTab(boolean barrel, boolean explicit) {
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var original = placeStorage(a, barrel);
+        net.minecraft.inventory.Container open = barrel
+                ? new ganymedes01.etfuturum.inventory.ContainerChestGeneric(bag,
+                        (ganymedes01.etfuturum.tileentities.TileEntityBarrel) original)
+                : new binnie.core.craftgui.minecraft.ContainerCraftGUI(bag,
+                        (binnie.core.machines.TileEntityMachine) original);
+        open.windowId = 7;
+        var registry = spy(StationRegistry.get());
+        doNothing().when(registry).ensureDiskCacheLoaded(mc);
+        var check = explicit ? ChestIndexAction.inspect(mc, targets) : new ChestIndexAction(targets);
+        when(walk.tick(mc)).thenReturn(IExecutionStep.Status.DONE, IExecutionStep.Status.RUNNING);
+        try (var windows = mockStatic(HeadlessContainerHelper.class);
+             var game = mockStatic(Minecraft.class);
+             var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            stores.when(StationRegistry::get).thenReturn(registry);
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(open);
+            check.tick(mc);
+            original.invalidate();
+            if (barrel) when(world.getBlockMetadata(a.x, a.y, a.z)).thenReturn(8);
+            placeStorage(a, barrel);
+            ChestWindowSync.applied(open, 7, open.inventorySlots.size());
+            tick(check, 14);
+            assertFalse(check.manual());
+            assertEquals(barrel ? 27 : 400, registry.getKnownFreeSlots(a));
+            if (explicit) assertEquals(b, check.highlighted(mc, false));
+            else assertTrue(check.getStatusText().contains(b.toString()));
+        }
+    }
+
+    private net.minecraft.tileentity.TileEntity placeStorage(BlockPos3 pos, boolean barrel) {
+        net.minecraft.tileentity.TileEntity tile = barrel
+                ? new ganymedes01.etfuturum.tileentities.TileEntityBarrel()
+                : new binnie.core.machines.TileEntityMachine();
+        tile.xCoord = pos.x;
+        tile.yCoord = pos.y;
+        tile.zCoord = pos.z;
+        tile.setWorldObj(world);
+        when(world.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(tile);
+        return tile;
+    }
+
+    @Test void oldWindowOwnerNeedNotBeMarkedInvalidButCannotChangePositionWorldOrCapacity() {
+        var old = placeStorage(a, false);
+        var opening = OpeningInventory.capture(old, a);
+        var live = (binnie.core.machines.TileEntityMachine) placeStorage(a, false);
+        assertTrue(CompartmentProxyHelper.sameCompartment(old, live));
+        assertTrue(opening.matches(live));
+        live.capacity--;
+        assertFalse(CompartmentProxyHelper.sameCompartment(old, live));
+        assertFalse(opening.matches(live));
+        live.capacity++;
+        live.xCoord++;
+        assertFalse(CompartmentProxyHelper.sameCompartment(old, live));
+        assertFalse(opening.matches(live));
+        live.xCoord--;
+        live.setWorldObj(mock(WorldClient.class));
+        assertFalse(CompartmentProxyHelper.sameCompartment(old, live));
+        assertFalse(opening.matches(live));
+        assertFalse(opening.matches(placeStorage(a, true)));
+    }
+
+    @Test void singleInspectionRechecksAccessAndNeverQueuesTheOtherStorage() throws Exception {
+        var tasks = mock(TaskManager.class, CALLS_REAL_METHODS);
+        var registry = spy(StationRegistry.get());
+        doReturn(targets.get(0)).when(registry).discoveredAt(a);
+        doReturn(targets.get(1)).when(registry).discoveredAt(b);
+        doNothing().when(registry).refreshClientSyncedStorageAt(world, b);
+        access.setTransferMode(b, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
+        try (var claims = mockStatic(ServerUtilitiesClaims.class);
+             var game = mockStatic(Minecraft.class);
+             var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS);
+             var sync = mockStatic(StorageDrawerBridge.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            stores.when(StationRegistry::get).thenReturn(registry);
+            claims.when(ServerUtilitiesClaims::blockedReason).thenReturn("");
+            doReturn(true).when(tasks).terminalBusy();
+            assertEquals(StockCheck.UNAVAILABLE, tasks.checkStorage(b));
+            doReturn(false).when(tasks).terminalBusy();
+            assertEquals(StockCheck.UNAVAILABLE, tasks.checkStorage(b));
+            access.clearMemory();
+            access.ensureLoadedFor("inspection-single", 0);
+            mc.thePlayer.posX += 4096;
+            assertEquals(StockCheck.UNAVAILABLE, tasks.checkStorage(b));
+            mc.thePlayer.posX = a.x;
+            sync.when(() -> StorageDrawerBridge.isClientSyncedStorage(any())).thenReturn(true);
+            assertEquals(StockCheck.SYNCED, tasks.checkStorage(b));
+            verify(registry).refreshClientSyncedStorageAt(world, b);
+            sync.reset();
+            assertEquals(StockCheck.STARTED, tasks.checkStorage(b));
+            assertTrue(tasks.getLastNotice().contains("B"));
+            var field = TaskManager.class.getDeclaredField("activeChestIndex");
+            field.setAccessible(true);
+            var check = (ChestIndexAction) field.get(tasks);
+            tick(check, 5);
+            assertEquals(b, check.highlighted(mc, false));
+            assertTrue(check.skip(mc, false));
+            check.tick(mc);
+            assertTrue(check.isDone());
+            verify(registry, never()).scanAroundPlayer();
+        }
     }
 
     @Test void skipIsOneShotAndAnImmediateSecondKeyCannotRemoveTheNextTarget() {

@@ -1,6 +1,7 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.production.execution.actions.CompartmentProxyHelper;
+import com.gtnhrts.production.execution.actions.OpeningInventory;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -2815,8 +2816,8 @@ public final class StationRegistry {
      * 记录客户端当前打开的存储容器的实时内容（包含流体单元内的流体！），
      * 并将其持久化写入本地客户端磁盘缓存（{@link StorageCacheStore}）。
      */
-    public void recordOpenStorageContainer(BlockPos3 pos, Container container) {
-        recordOpenStorageContainer(pos, container, false);
+    public boolean recordOpenStorageContainer(BlockPos3 pos, Container container) {
+        return recordWindow(pos, container, false);
     }
 
     public void recordOpenStorageContainer(BlockPos3 pos, Container container, boolean allowEmptyAe2) {
@@ -2884,23 +2885,30 @@ public final class StationRegistry {
             }
             return false;
         }
-        if (CompartmentProxyHelper.isBinnieContainer(container)
-                && (!ChestWindowSync.received(container)
-                || !CompartmentProxyHelper.matchesBinnieTargetTile(container, liveStorageTe))) return false;
-        List<Slot> verifiedProxySlots = null;
-        if (CompartmentProxyHelper.isCraftingStationContainer(container)) {
-            verifiedProxySlots = CompartmentProxyHelper.verifyProxyWindowForRecord(container, liveStorageTe);
-            if (verifiedProxySlots == null) return false;
+        if (!OpeningInventory.validBarrelWindow(container, liveStorageTe, pos)) return false;
+        List<Slot> verifiedSlots = null;
+        if (CompartmentProxyHelper.isBinnieContainer(container)) {
+            if (!CompartmentProxyHelper.matchesBinnieTargetTile(container, liveStorageTe)
+                    || !(liveStorageTe instanceof IInventory inventory)) return false;
+            // Count the same full set used for withdrawal, including slots on inactive tabs.
+            var slots = ContainerSlotAdapter.inspect(container, null, liveStorageTe);
+            if (!com.gtnhrts.interaction.window.BinnieSyncPolicy.isFullSlotRegistrationComplete(
+                    slots.playerSlots.size(), slots.storageSlots.size(), inventory.getSizeInventory(),
+                    ChestWindowSync.received(container))) return false;
+            verifiedSlots = slots.storageSlots;
+        } else if (CompartmentProxyHelper.isCraftingStationContainer(container)) {
+            verifiedSlots = CompartmentProxyHelper.verifyProxyWindowForRecord(container, liveStorageTe);
+            if (verifiedSlots == null) return false;
         }
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         int freeSlots = 0;
         int totalStorageSlots = 0;
         Map<ItemKey, ItemStack> partial = new LinkedHashMap<>();
-        Iterable<?> slotSource = verifiedProxySlots != null ? verifiedProxySlots : container.inventorySlots;
+        Iterable<?> slotSource = verifiedSlots != null ? verifiedSlots : container.inventorySlots;
         for (Object obj : slotSource) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
-            if (verifiedProxySlots == null && !ContainerSlotAdapter.isCountableStorageSlot(slot)) {
+            if (verifiedSlots == null && !ContainerSlotAdapter.isCountableStorageSlot(slot)) {
                 continue;
             }
             totalStorageSlots++;
