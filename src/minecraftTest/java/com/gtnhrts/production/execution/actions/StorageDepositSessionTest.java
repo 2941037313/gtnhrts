@@ -5,7 +5,9 @@ import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.interaction.open.IBlockOpener;
 import com.gtnhrts.interaction.session.ContainerInteractionSession;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.RecordedTransfer;
+import com.gtnhrts.production.scheduling.policy.StorageFullGuardPolicy;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
@@ -96,6 +98,52 @@ class StorageDepositSessionTest {
         };
     }
 
+    private void finishDeposit(StorageDepositAction action) {
+        IExecutionStep.Status finalStatus = IExecutionStep.Status.RUNNING;
+        for (int tick = 0; tick < 80 && finalStatus == IExecutionStep.Status.RUNNING; tick++) {
+            short before = txId;
+            finalStatus = action.tick(mc);
+            while (before < txId) {
+                receipts.confirmed(link, 9, ++before, true);
+            }
+            if (receipts.unsettled()) {
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                receipts.reset();
+            }
+        }
+
+        assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
+    }
+
+    @Test void reservedEmptyHotbarCannotSatisfyTheFourthFreeSlot() throws Exception {
+        Item material = new Item();
+        for (int i = 0; i < 33; i++) bag.setInventorySlotContents(i, new ItemStack(material, 1));
+        Item spare = new Item();
+        bag.setInventorySlotContents(26, new ItemStack(spare, 1));
+        var hotbar = Class.forName("com.gtnhrts.production.execution.ProductionHotbar");
+        var begin = hotbar.getDeclaredMethod("beginStep", Minecraft.class);
+        var forget = hotbar.getDeclaredMethod("forget");
+        begin.setAccessible(true);
+        forget.setAccessible(true);
+        try {
+            begin.invoke(null, mc);
+            bag.setInventorySlotContents(0, null);
+            int free = ProductionInventory.freeSlots(mc);
+            assertEquals(3, free);
+            int target = StorageFullGuardPolicy.depositTarget(free, 1, 5);
+            var action = new StorageDepositAction(CHEST_POS, Set.of(), target, instantOpener(window), new TestRuntime());
+            action.protectBorrowedTools(stack -> stack.getItem() == material);
+            finishDeposit(action);
+            assertEquals(1, action.getDepositedCount());
+            assertNull(bag.mainInventory[26]);
+            assertSame(spare, chestInv.getStackInSlot(0).getItem());
+            assertEquals(4, ProductionInventory.freeSlots(mc));
+            assertTrue(action.sessionResult().hasAnyPhysicalTransfer());
+        } finally {
+            forget.invoke(null);
+        }
+    }
+
     @Test
     void sessionDrivesEndToEndChestDepositAndClosesCleanly() {
         // Fill bag with 10 stacks of an unprotected stackable item (targetFreeSlots = 30 -> needs to deposit at least 4 slots)
@@ -108,22 +156,7 @@ class StorageDepositSessionTest {
         var action = new StorageDepositAction(CHEST_POS, Set.of(), 30, instantOpener(window), runtime);
         assertEquals(ContainerInteractionSession.Phase.OPENING, action.sessionPhase());
 
-        var transfers = RecordedTransfer.capture(() -> {
-            IExecutionStep.Status finalStatus = IExecutionStep.Status.RUNNING;
-            for (int tick = 0; tick < 80 && finalStatus == IExecutionStep.Status.RUNNING; tick++) {
-                short before = txId;
-                finalStatus = action.tick(mc);
-                while (before < txId) {
-                    receipts.confirmed(link, 9, ++before, true);
-                }
-                if (receipts.unsettled()) {
-                    assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
-                    receipts.reset();
-                }
-            }
-
-            assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
-        });
+        var transfers = RecordedTransfer.capture(() -> finishDeposit(action));
         String key = ItemKeyAdapter.fromStack(chestInv.getStackInSlot(0)).canonicalKey();
         assertEquals(Collections.nCopies(action.getDepositedCount(), new RecordedTransfer("DEPOSIT", key, 64, "item")), transfers);
         assertEquals(ContainerInteractionSession.Phase.FINISHED, action.sessionPhase());

@@ -126,9 +126,11 @@ public final class GuiClickDriver {
     private boolean fastBurstEnabled;
     private boolean inputDrift;
     private int extraInput;
+    private int topUpLimit;
 
     public boolean inputDrift() { return inputDrift; }
     public int extraInput() { return extraInput; }
+    public int topUpLimit() { return topUpLimit; }
 
     /** Only a verified transfer resets the limit. The original attempt is not a retry. */
     public static final class SplitRetries {
@@ -190,7 +192,7 @@ public final class GuiClickDriver {
         verifyCursor = false;
         cursorAttempts = 0;
         inputDrift = false;
-        extraInput = 0;
+        extraInput = topUpLimit = 0;
     }
 
     public void setCooldown(int ticks) {
@@ -353,7 +355,7 @@ public final class GuiClickDriver {
 
     public void enqueueMachineInput(Container container, Slot src, Slot dst, int amount) {
         inputDrift = false;
-        extraInput = 0;
+        extraInput = topUpLimit = 0;
         enqueuePlannedMove(container, src, dst, amount, false, InputMode.MACHINE);
     }
 
@@ -476,6 +478,12 @@ public final class GuiClickDriver {
                 if (left == 0) queue.removeFirst();
                 else back.step = new StackTransferPlan.Step(true, 0, back.step.source(), back.step.target(), left);
                 extraInput = extra;
+            }
+            // 只有整组左键补满时，机器在途吃料才会减少退回量。记录这次点击实际能投的上限。
+            if (move.input != null && move.input.adaptive && !step.fromSource() && step.button() == 0
+                    && step.cursor() == move.sample.stackSize && step.cursor() > move.requested
+                    && step.target() + move.requested == move.input.limit) {
+                topUpLimit = Math.min(step.cursor(), move.input.limit);
             }
             dispatch(mc, op);
             return;

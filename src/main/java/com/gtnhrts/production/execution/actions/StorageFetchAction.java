@@ -368,6 +368,13 @@ public final class StorageFetchAction implements IExecutionStep {
         }
     }
 
+    private Status walkToTank(Minecraft mc) {
+        if (!WalkAndOpenAction.walkToVisibleStand(mc, chestPos, nextTargetHint))
+            return unavailable("Cannot path to fluid tank @" + chestPos + " (line-of-sight blocked)");
+        phase = Phase.TANK_WORLD_WALK;
+        return Status.RUNNING;
+    }
+
     Status unavailable(String reason) {
         storageUnavailable = true;
         failureReason = reason;
@@ -1041,8 +1048,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
                         phase = Phase.TANK_WORLD_FETCHING;
                     } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
-                        phase = Phase.TANK_WORLD_WALK;
+                        return walkToTank(mc);
                     }
                 } else {
                     if (!proxyUnavailable && holderSide == null && cellFilter == null && lineTank == null
@@ -1304,10 +1310,6 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 NavigationEngine.State bst = NavigationEngine.get().getState();
                 if (bst == NavigationEngine.State.ARRIVED) {
-                    if (InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
-                        phase = Phase.TANK_WORLD_FETCHING;
-                        return Status.RUNNING;
-                    }
                     return unavailable("Arrived near fluid tank @" + chestPos + " but line-of-sight blocked");
                 }
                 if (bst == NavigationEngine.State.FAILED) {
@@ -1357,11 +1359,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 InputOverrideHandler.AimHit aim =
                         InputOverrideHandler.findReachableBlockHit(mc, chestPos);
-                if (aim == null) {
-                    NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
-                    phase = Phase.TANK_WORLD_WALK;
-                    return Status.RUNNING;
-                }
+                if (aim == null) return walkToTank(mc);
                 net.minecraftforge.fluids.FluidStack tankFs =
                         UnifiedStorageBridge.readStandaloneFluidTank(te);
                 for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
@@ -2806,7 +2804,8 @@ public final class StorageFetchAction implements IExecutionStep {
             if (aim == null) {
                 if (++barrelWalkTicks > 300 || (barrelWalkTicks > 1 && !NavigationEngine.get().isBusy()))
                     return finishBarrel(mc);
-                if (barrelWalkTicks == 1) NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+                if (barrelWalkTicks == 1 && !WalkAndOpenAction.walkToVisibleStand(mc, chestPos, nextTargetHint))
+                    return finishBarrel(mc);
                 return Status.RUNNING;
             }
             if (barrelWalkTicks > 0) NavigationEngine.get().cancel();

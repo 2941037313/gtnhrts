@@ -145,6 +145,14 @@ final class MachineTransfer {
     // 仅在同一批点击已收到 S32 且派发时观测到两端等量转移时采信该笔移动。
     static int solidAmount(int requested, int player, int machine, int witnessed, boolean accepted,
                            boolean dynamic) {
+        return solidAmount(requested, player, machine, witnessed, accepted, dynamic, 0);
+    }
+
+    static int solidAmount(int requested, int player, int machine, int witnessed, boolean accepted,
+                           boolean dynamic, int topUpLimit) {
+        // 补满途中机器可能先吃掉原料，服务器退回的余量比客户端预测少。目标格最多回到满格。
+        if (player > requested && player <= topUpLimit && requested > 0 && dynamic && accepted
+                && witnessed == requested && machine <= requested) return player;
         if (player <= 0 || player > requested || witnessed > requested) return 0;
         if (accepted && witnessed > 0 && player != witnessed) return 0;
         if (machine == player) return player;
@@ -165,6 +173,7 @@ final class MachineTransfer {
         int requested;
         Slot inputSource;
         private int witnessed;
+        private int topUpLimit;
         ClickPrediction.MachineOutput output;
         private boolean consistent = true;
         private boolean awaitingAck;
@@ -250,6 +259,7 @@ final class MachineTransfer {
             int after = carried(inventory, sample);
             if (moved != sign * (player - after)) consistent = false;
             witnessed += moved;
+            if (kind == Kind.INPUT && moved > 0) topUpLimit = clicks.topUpLimit();
             if (kind == Kind.INPUT && consistent && moved > 0 && clicks.extraInput() > 0
                     && witnessed == requested + clicks.extraInput() && playerBefore - after == witnessed)
                 requested = witnessed;
@@ -337,7 +347,10 @@ final class MachineTransfer {
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
                     && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE && kind != Kind.UNMOUNT && kind != Kind.REINSTALL
                     && kind != Kind.STORE_INPUT && kind != Kind.RETURN_INPUT;
-            return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
+            int limit = kind == Kind.INPUT && attempted && inventory.getItemStack() == null
+                    && slot.slotNumber == machineSlot && slot.getSlotIndex() == index
+                    && !ContainerSlotAdapter.isPlayerInventorySlot(slot) ? topUpLimit : 0;
+            return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic, limit);
         }
 
         int receivedOnReopen(InventoryPlayer inventory, Slot slot) {

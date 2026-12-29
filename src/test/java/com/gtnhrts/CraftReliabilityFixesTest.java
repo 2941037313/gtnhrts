@@ -4251,6 +4251,8 @@ class CraftReliabilityFixesTest {
         assertFalse(ProductionJob.StorageFullGuardPolicy.tryNextDepositChest(false, 0));
         assertEquals(30, ProductionJob.StorageFullGuardPolicy.depositTarget(28, 2, 32));
         assertEquals(5, ProductionJob.StorageFullGuardPolicy.depositTarget(2, 3, 12));
+        assertEquals(4, ProductionJob.StorageFullGuardPolicy.depositTarget(3, 1, 5));
+        assertEquals(4, ProductionJob.StorageFullGuardPolicy.depositTarget(3, 1, 4));
     }
 
     @Test

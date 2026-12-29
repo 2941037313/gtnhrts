@@ -567,10 +567,22 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
-        var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc,targetPos,excludeFeet,nextTargetHint);
+    private static List<BlockPos3> visibleStands(Minecraft mc, BlockPos3 target, boolean excludeFeet, BlockPos3 hint) {
+        var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc, target, excludeFeet, hint);
         var stops = MinecraftWorldView.liveStops(mc.theWorld);
-        var ranked = plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x,p.y,p.z)).toList();
+        return plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x, p.y, p.z)).toList();
+    }
+
+    /** 无界面容器需要实际命中方块，不能仅凭走到附近就交互。 */
+    static boolean walkToVisibleStand(Minecraft mc, BlockPos3 target, BlockPos3 hint) {
+        var positions = visibleStands(mc, target, true, hint);
+        if (positions.isEmpty()) return false;
+        NavigationEngine.get().setGoalAndPath(new Goals.VisibleStand(target, java.util.Set.copyOf(positions), false));
+        return true;
+    }
+
+    private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
+        var ranked = visibleStands(mc, targetPos, excludeFeet, nextTargetHint);
         // 八个高分站位可能全在楼下。将所有能点到机器的站位同时交给寻路器，由可达路线决定在哪层停。
         return new ApproachCandidates(ranked, ranked);
     }

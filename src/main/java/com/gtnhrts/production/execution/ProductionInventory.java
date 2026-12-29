@@ -75,8 +75,14 @@ public final class ProductionInventory {
     }
 
     public static int freeSlots(Minecraft mc) {
+        return freeSlots(mc, false);
+    }
+
+    /** 调度和开箱后都按玩家实际可用的背包格计数，排除保留格和副手。 */
+    public static int freeSlots(Minecraft mc, boolean backpackOnly) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
-        return countFree(mc.thePlayer.inventory.mainInventory, 0);
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        return backpackOnly ? freeBackpackSlots(inventory) : countFree(inventory, 0);
     }
 
     /** 蓄水仓拆分空单元时不能借用快捷栏。 */

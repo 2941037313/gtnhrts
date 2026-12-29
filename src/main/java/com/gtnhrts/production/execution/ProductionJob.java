@@ -3521,8 +3521,7 @@ public final class ProductionJob {
             ProductionPlan.PlannedStage stage = plan.stages.get(offloadForFetchStage);
             ActiveMachineRun run = runningStages.get(offloadForFetchStage);
             Map<ItemKey, Integer> keep = run == null ? stage.consumedInputs : run.getRemainingTopUpDeficits();
-            int available = isWaterFill(stage) ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
-                    : ProductionInventory.freeSlots(mc);
+            int available = ProductionInventory.freeSlots(mc, isWaterFill(stage));
             int minimum = run != null && run.drainSupply.pending() ? available + 1 : Math.max(4, available + 1);
             StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep, minimum);
             if (deposit != null) {
@@ -5166,8 +5165,7 @@ public final class ProductionJob {
     private StorageDepositAction selectStorageDeposit(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                       Map<ItemKey, Integer> keepInputs, int minFreeSlots,
                                                       boolean filling) {
-        int freeSlots = filling ? ProductionInventory.freeBackpackSlots(mc.thePlayer.inventory.mainInventory)
-                : ProductionInventory.freeSlots(mc);
+        int freeSlots = ProductionInventory.freeSlots(mc, filling);
         if (coverVisit == null && offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
         Map<Integer, ItemKey> surplusBuckets = coverVisit == null ? surplusBucketSlots(mc, stage, keepInputs) : Map.of();
         if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
@@ -5379,11 +5377,14 @@ public final class ProductionJob {
         if (freeSlots + junkSlots >= minFreeSlots) {
             int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, junkSlots, minFreeSlots);
             return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint)
-                    .withDiagnosticContext("触发=杂物腾槽 空槽=" + freeSlots + "/" + minFreeSlots + " 杂物=" + junkSlots
+                    .withDiagnosticContext("触发=杂物腾槽 空槽=" + freeSlots + "/" + targetFree
+                            + " 工序需要=" + minFreeSlots + " 杂物=" + junkSlots
                             + " 候选=" + junkPreview);
         }
-        return new StorageDepositAction(bestChest, immediateKeep, StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots), postDepositHint)
-                .withDiagnosticContext("触发=当步腾槽 空槽=" + freeSlots + "/" + minFreeSlots + " 可驱逐=" + immediateEvictableSlots
+        int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots);
+        return new StorageDepositAction(bestChest, immediateKeep, targetFree, postDepositHint)
+                .withDiagnosticContext("触发=当步腾槽 空槽=" + freeSlots + "/" + targetFree
+                        + " 工序需要=" + minFreeSlots + " 可驱逐=" + immediateEvictableSlots
                         + " 候选=" + immediatePreview);
     }
 

@@ -52,6 +52,19 @@ class MachineTransferTest {
         assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, 5, true));
     }
 
+    @Test void onlyConfirmedWholeStackTopUpsCanSpendThePredictedReturn() {
+        assertEquals(50, solidAmount(44, 50, 44, 44, true, true, 64));
+        assertEquals(50, solidAmount(44, 50, -20, 44, true, true, 64));
+        assertEquals(64, solidAmount(44, 64, 44, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, false, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, true, false, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 43, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 45, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, true, true, 49));
+        assertEquals(0, solidAmount(44, 65, 44, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, -1, 44, 44, true, true, 64));
+    }
+
     @Test
     void neitherOneEndpointNorAnOversizedGainCreditsAnItem() {
         // A different source put the same product in the bag. The clicked output did not change.

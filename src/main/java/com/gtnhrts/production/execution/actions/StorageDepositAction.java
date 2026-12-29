@@ -17,7 +17,6 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
@@ -636,11 +635,8 @@ public final class StorageDepositAction implements IExecutionStep {
             if (pendingMove != null) return confirmDirectMove(mc, slots, clicks);
 
             int nonEmptyPlayer = 0;
-            int freePlayer = 0;
-            for (Slot ps : slots.playerSlots) {
-                if (ps.getHasStack()) nonEmptyPlayer++;
-                else if (!waterFill || (ps.getSlotIndex() >= 9 && ps.getSlotIndex() < 36)) freePlayer++;
-            }
+            for (Slot ps : slots.playerSlots) if (ps.getHasStack()) nonEmptyPlayer++;
+            int freePlayer = ProductionInventory.freeSlots(mc, waterFill);
             lastFreePlayerSlots = freePlayer;
             lastNonEmptyPlayerSlots = nonEmptyPlayer;
             // 等待 S30PacketWindowItems 填满容器槽位后，再检查背包空槽数 freePlayer 或覆写箱子缓存！
@@ -986,6 +982,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     private ItemStack barrelItem;
     private int barrelTicks;
+    private boolean walkingToBarrel;
     private int barrelBefore;
     private int barrelHotbar = -1;
 
@@ -1051,9 +1048,13 @@ public final class StorageDepositAction implements IExecutionStep {
         }
         var aim = InputOverrideHandler.findReachableBlockHit(mc, chestPos);
         if (aim == null) {
-            if (!NavigationEngine.get().isBusy()) NavigationEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+            if (NavigationEngine.get().isBusy()) return Status.RUNNING;
+            if (walkingToBarrel || !WalkAndOpenAction.walkToVisibleStand(mc, chestPos, nextTargetHint))
+                return finishBarrel(mc);
+            walkingToBarrel = true;
             return Status.RUNNING;
         }
+        walkingToBarrel = false;
         NavigationEngine.get().cancel();
         // JABBA 在十 tick 内第二次右击会吸走背包中所有同类物品。
         if (!com.gtnhrts.compat.FunctionalDrawer.canActivate(mc, chestPos, barrelTicks)) return Status.RUNNING;

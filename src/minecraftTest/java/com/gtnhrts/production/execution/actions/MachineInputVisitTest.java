@@ -1337,6 +1337,87 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(6)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void confirmedTopOffReturnsFourteenInsteadOfTwenty(boolean reopen) throws Exception {
+        allowed = true;
+        ingots.stackSize = 64;
+        correct(20, 0);
+        int need = reopen ? 44 : 64;
+        var run = run(IngredientSpec.consumed(key, 1), Map.of(key, need + 20), need + 20);
+        var action = visit(run, Mode.LOAD_ONLY);
+        var receipts = ClickReceipts.live();
+        receipts.reset();
+        ClickReceipts.enterDispatch();
+        short[] sent = {0};
+        try {
+            when(mc.playerController.windowClick(eq(5), anyInt(), eq(0), eq(0), same(player))).thenAnswer(call -> {
+                int slot = call.getArgument(1);
+                var result = window.slotClick(slot, 0, 0, player);
+                receipts.sent(link, 5, slot, 0, 0, ++sent[0]);
+                return result;
+            });
+            for (int i = 0; i < 20 && sent[0] == 0; i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(3, sent[0]);
+            assertEquals(64, machine.getStackInSlot(0).stackSize);
+            assertEquals(20, bag.mainInventory[10].stackSize);
+            assertNull(bag.getItemStack());
+            for (short tx = 1; tx <= 3; tx++) receipts.confirmed(link, 5, tx, true);
+            assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 5));
+            receipts.reset();
+            bag.mainInventory[10].stackSize = 14;
+            assertEquals(need, run.remainingItemsToLoad.get(key));
+            if (reopen) {
+                assertTrue(action.tryAcceptBeforeWindowLoss(mc));
+                machine.decrStackSize(0, 64);
+                var reopened = new Container() {
+                    {
+                        addSlotToContainer(new Slot(machine, 0, 0, 0));
+                        addSlotToContainer(new Slot(machine, 1, 0, 0));
+                        for (int n = 0; n < 36; n++) addSlotToContainer(new Slot(bag, n, 0, 0));
+                    }
+                    @Override public boolean canInteractWith(EntityPlayer player) { return true; }
+                };
+                reopened.windowId = 6;
+                player.openContainer = reopened;
+                var reconcile = MachineProcessAction.class.getDeclaredMethod("reconcileReopened", Minecraft.class, Container.class);
+                reconcile.setAccessible(true);
+                assertEquals(true, reconcile.invoke(action, mc, reopened));
+            } else {
+                for (int i = 0; i < 5 && run.remainingItemsToLoad.get(key) == need; i++) action.tick(mc);
+            }
+            assertEquals(Math.max(0, need - 50), run.remainingItemsToLoad.get(key));
+            assertEquals(3, sent[0]);
+            assertNull(bag.getItemStack());
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+    }
+
+    @Test void extraInputNeedsConfirmationAnEmptyCursorAndTheSameMaterial() {
+        allowed = true;
+        ingots.stackSize = 64;
+        correct(20, 0);
+        var input = window.getSlot(0);
+        var clicks = new GuiClickDriver();
+        var move = new MachineTransfer.Solid(bag, MachineTransfer.Kind.INPUT, input, ingots, key, 44, 0);
+        clicks.enqueueMachineInput(window, window.getSlot(12), input, 44);
+        for (int i = 0; i < 20 && clicks.hasQueuedOps(); i++) {
+            move.accepted();
+            move.dispatch(mc, window, clicks);
+        }
+        assertEquals(44, move.witnessed());
+        bag.mainInventory[10].stackSize = 14;
+        assertEquals(0, move.receivedOnReopen(bag, input));
+        move.accepted();
+        assertEquals(50, move.received(bag, input));
+        bag.setItemStack(new ItemStack(new Item()));
+        assertEquals(0, move.received(bag, input));
+        bag.setItemStack(null);
+        input.putStack(new ItemStack(new Item(), 64));
+        assertEquals(0, move.receivedOnReopen(bag, input));
+    }
+
     @ParameterizedTest @ValueSource(ints = {1, 21})
     void hammerConsumesDuringTopOffAndReturnsOnlyActualRemainder(int eaten) throws Exception {
         allowed = true;
