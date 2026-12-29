@@ -8,7 +8,7 @@
 
 [LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 保留现有的游戏容器、背包点击和 NEI 事件入口。[CommanderWindow](src/main/java/com/gtnhrts/ui/screen/CommanderWindow.java) 在该容器内挂载客户端 ModularUI2 面板。库存和样板里的物品、流体是展示控件，点击时调用原有操作。不要给这些预览添加服务端槽位。输入法、合成树画布和专用工具通过同一个面板接入。世界框选仍由 WorldBinding 和建造视口负责。
 
-[主题索引](src/main/resources/assets/gtnhrts/themes.json) 为经典暗色、STONEBORN 和 CozyUI+ 分别注册独立的 ModularUI2 主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
+[主题索引](src/main/resources/assets/gtnhrts/themes.json) 为浅色、暗色、深铁和像素分别注册独立的 ModularUI2 主题。修改 JSON 后用 [CommanderWidgetTest](src/minecraftTest/java/com/gtnhrts/ui/screen/CommanderWidgetTest.java) 检查 ModularUI2 加载结果和弹窗命中。[InventoryGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/InventoryGridTest.java) 和 [DeviceGridTest](src/minecraftTest/java/com/gtnhrts/ui/screen/DeviceGridTest.java) 检查网格滚动和点击。库存列数随可用宽度变化，背包保留九列。
 
 自动化客户端和界面性能测试使用独立的鼠标处理器，切换世界和界面时不抓取或移动桌面指针。截图时仅忽略界面内的悬停位置，模拟点击直接传给控件。交互式测试 `final_keepopen` 完成后恢复原鼠标处理器。
 

@@ -306,8 +306,7 @@ final class SettingsOptions {
         if (!any) r.link(MATERIALS,"",null);
     }
 
-    private static final int[] STYLES = {RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_PILL,
-            RtsDynamicIsland.STYLE_COMPACT, RtsDynamicIsland.STYLE_BOUNCE, RtsDynamicIsland.STYLE_MUSIC_CAPSULE};
+    private static final int[] STYLES = {RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_COMPACT};
 
     private static void hud(SettingsRows r) {
         r.toggle(SHOW_HUD,zhEn("快捷键 ","Shortcut ") + SettingsServices.key(RtsKeyHandler.KEY_TOGGLE_HUD),
@@ -315,26 +314,24 @@ final class SettingsOptions {
         boolean enabled = RtsConfig.showHud;
         String reason = zhEn("需先开启任务浮窗","Enable the task HUD first");
         r.disabled(enabled ? "" : reason);
-        String[] names = {zhEn("玻璃","Glass"),zhEn("经典","Classic"),zhEn("紧凑","Compact"),
-                zhEn("回弹","Bounce"),zhEn("音乐","Music")};
+        String[] names = java.util.Arrays.stream(STYLES).mapToObj(RtsDynamicIsland::styleName).toArray(String[]::new);
         if (r.accept(HUD_STYLE, title(HUD_STYLE), String.join(" ",names))) {
             var row = Flow.row().size(r.width,58);
             for (int i = 0; i < STYLES.length; i++) {
                 int index = i;
-                row.child(r.k.action(r.width / 5,58,(w,h,o) -> {
+                row.child(r.k.action(r.width / STYLES.length,58,(w,h,o) -> {
                     var p = r.p;
                     boolean selected = RtsConfig.uiIslandStyle == STYLES[index];
                     CommanderSkin.tile(p,2,1,w - 4,h - 2,enabled && o,false);
                     if (selected) LiquidGlassRenderer.drawRoundedOutline(2,1,w - 4,h - 2,5,1,enabled ? p.accent : p.muted);
-                    int width = Math.min(w - 14,index == 2 ? 36 : 58), x = (w - width) / 2;
-                    int y = index == 3 ? 7 : 10;
-                    rect(x,y,width,index == 2 ? 12 : 18,index == 0 ? 4 : 9,p.bg);
+                    boolean compact = STYLES[index] == RtsDynamicIsland.STYLE_COMPACT;
+                    int width = Math.min(w - 14, compact ? 36 : 58), x = (w - width) / 2;
+                    int y = compact ? 13 : 10;
+                    rect(x,y,width,compact ? 12 : 18,compact ? 6 : 4,p.bg);
                     int color = enabled ? p.accent : p.muted;
-                    if (index == 4) RtsIcons.draw(RtsIcons.Icon.MUSIC,x + 8,y + 9,10,color);
-                    else rect(x + 4,y + (index == 2 ? 4 : 6),5,5,2,color);
-                    rect(x + 12,y + (index == 2 ? 5 : 6),width - 18,2,1,p.ink);
-                    if (index != 2) rect(x + 12,y + 11,(width - 18) / 2,2,1,color);
-                    if (index == 3) rect(x + 6,y + 21,width - 12,2,1,p.border);
+                    rect(x + 4,y + (compact ? 4 : 6),5,5,2,color);
+                    rect(x + 12,y + (compact ? 5 : 6),width - 18,2,1,p.ink);
+                    if (!compact) rect(x + 12,y + 11,(width - 18) / 2,2,1,color);
                     center(names[index],2,31,w - 4,23,11,enabled && selected ? p.accent : p.muted);
                     if (o) r.k.tooltip(enabled ? names[index] : reason);
                 }, mouse -> {

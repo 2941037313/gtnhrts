@@ -45,6 +45,16 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     final boolean preview;
     private final ItemKey resolveTarget;
     private boolean resolveMismatch;
+    private RtsRecipeButtonHandler.Controls controls;
+    private RecipeButtonLayout.Point local;
+
+    RtsRecipeButton place(RtsRecipeButtonHandler.Controls controls) {
+        this.controls = controls;
+        local = controls.position(preview);
+        xPosition = local.x();
+        yPosition = local.y();
+        return this;
+    }
 
     public RtsRecipeButton(RecipeHandlerRef handlerRef, int x, int y, boolean resolveMode) {
         this(handlerRef, x, y, resolveMode, null, false);
@@ -73,8 +83,21 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     @Override
     public void drawButton(Minecraft mc, int mouseX, int mouseY) {
         if (resolveMismatch) enabled = false;
+        updatePosition();
         displayString = "";
         super.drawButton(mc, mouseX, mouseY);
+    }
+
+    void updatePosition() {
+        if (controls == null) return;
+        // NEI adds the widget origin for drawing and subtracts it afterwards. Apply
+        // only the local delta so subsequent hover and click tests see the same bounds.
+        var next = controls.position(preview);
+        visible = next != null;
+        if (!visible) return;
+        xPosition += next.x() - local.x();
+        yPosition += next.y() - local.y();
+        local = next;
     }
 
     @Override
@@ -181,7 +204,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (pin == null) return;
         if (!preview) RecipeButtonOrder.order(cardOutKey, outStack, pin, right);
         else if (right) RecipeButtonOrder.showTree(cardOutKey, outStack, pin);
-        else RecipeButtonOrder.preview(cardOutKey, outStack, pin, GuiScreen.isCtrlKeyDown());
+        else RecipeButtonOrder.preview(cardOutKey, outStack, pin);
     }
 
     static void returnToTree(Minecraft mc, LiquidCommanderScreen original, ProductionQueue.QueueEntry order,
@@ -241,7 +264,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (pin != null) {
             int count = RecipeButtonOrder.quickCount(key, stack);
             if (count > 0) RecipeButtonOrder.quickCraft(key, stack, count, pin);
-            else RecipeButtonOrder.preview(key, stack, pin, false);
+            else RecipeButtonOrder.preview(key, stack, pin);
         }
         return true;
     }
@@ -282,16 +305,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.select_desc", "Click to use this recipe & return to RTS"));
             }
         } else {
-            ItemKey key = queriedProduct(Minecraft.getMinecraft().currentScreen);
             String title = preview ? tr("gui.gtnhrts.nei_btn.preview_title", "Crafting preview")
                     : tr("gui.gtnhrts.nei_btn.add_title", "Quick order");
-            if (key != null) title += " · " + key.displayName;
             currenttip.add("\u00a7b" + title);
             String hint = preview ? tr("gui.gtnhrts.nei_btn.preview_desc", RtsRecipeButtonHandler.ButtonPolicy.PREVIEW_HINT_EN)
                     : tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN);
             for (String line : hint.split(" · ")) currenttip.add("\u00a77" + line);
         }
-        if (resolveMachineId(handlerRef.handler).startsWith("unsupported:")) {
+        if (resolveMode && resolveMachineId(handlerRef.handler).startsWith("unsupported:")) {
             currenttip.add("§c" + RtsI18n.zhEn("此炉型没有自动化执行器，请选原版熔炉或 GT 高炉。",
                     "No executor for this furnace. Choose a vanilla furnace or GT blast furnace."));
         }

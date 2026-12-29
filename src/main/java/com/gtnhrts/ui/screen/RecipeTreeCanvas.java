@@ -18,7 +18,6 @@ import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.planner.RecipeTreeSummary;
-import com.gtnhrts.ui.planner.TreeMaterialKind;
 import com.gtnhrts.ui.planner.TreeProcess;
 import com.gtnhrts.ui.planner.RtsTreeLayout;
 import com.gtnhrts.ui.planner.RtsTreeLayout.PositionedNode;
@@ -94,7 +93,6 @@ final class RecipeTreeCanvas {
     private LiquidWidgets.TextInput search;
     private int matchIndex = -1;
     private final ArrayDeque<PositionedNode> jumpHistory = new ArrayDeque<>();
-    private final Map<ItemKey, TreeMaterialKind> materials = new HashMap<>();
     private final Map<ItemKey, Integer> occurrences = new HashMap<>();
     private PositionedNode jumped;
 
@@ -222,12 +220,10 @@ final class RecipeTreeCanvas {
         tree = RtsTreeLayout.layout(plan.rootTree, folded, filtered, slot);
         jumped = null;
         jumpHistory.clear();
-        materials.clear();
         occurrences.clear();
         for (PositionedNode n : tree.nodes) {
             if (n.data.item == null) continue;
             occurrences.merge(n.data.item, 1, Integer::sum);
-            materials.computeIfAbsent(n.data.item, RecipeTreeCanvas::materialKind);
         }
         if (!preview && search != null && !search.value.trim().isEmpty()) {
             // 刷新库存或折叠分支时重新核对匹配标记，保留玩家当前的视角。
@@ -286,7 +282,7 @@ final class RecipeTreeCanvas {
         RtsTheme.Palette pal = CommanderSkin.palette();
         timing = checking || displayed.stages.isEmpty() ? null : OrderTiming.timeline(displayed);
         running = timing != null && OrderTiming.live(displayed);
-        if (toolbar > 0) drawToolbar(top, mx, my, checking, pal, collapsed);
+        if (toolbar > 0) drawToolbar(top, mx, my, pal, collapsed);
         if (timingBar > 0) {
             if (checking) CommanderWidgets.text(zhEn("正在更新工时…", "Updating timing…"), x, y - timingBar, w, timingBar, 11, pal.muted);
             else drawTiming(y - timingBar, mx, my, pal, collapsed);
@@ -361,7 +357,7 @@ final class RecipeTreeCanvas {
         }
     }
 
-    private void drawToolbar(int top, int mx, int my, boolean checking, RtsTheme.Palette pal, Set<String> collapsed) {
+    private void drawToolbar(int top, int mx, int my, RtsTheme.Palette pal, Set<String> collapsed) {
         int controls = x + w - 134;
         ui.icon(controls, top + 3, 26, RtsIcons.Icon.MINUS, "text", zhEn("缩小 · 滚轮向下", "Zoom out · Scroll down"),
                 mx, my, () -> wheel(x + w / 2, y + h / 2, -1));
@@ -407,14 +403,7 @@ final class RecipeTreeCanvas {
 
         String status;
         int color;
-        if (!running && entry != null && plan != null && plan.targetCount != entry.getCount()) {
-            status = zhEn("更新数量中 · 上次 ", "Updating · Previous ") + plan.targetCount
-                    + (entry.target.isFluid() ? " L" : "");
-            color = pal.muted;
-        } else if (checking) {
-            status = zhEn("正在检查…", "Checking…");
-            color = pal.muted;
-        } else if (plan.success) {
+        if (plan.success) {
             status = running ? zhEn("正在合成 ", "Crafting ") + timing.workPercent() + "%"
                     : zhEn("可以合成", "Ready to craft");
             color = pal.trmOk();
@@ -462,11 +451,6 @@ final class RecipeTreeCanvas {
             case WATER_FILL, CAULDRON_WASH -> RtsIcons.Icon.FLUID;
             default -> RtsIcons.Icon.CRAFTING;
         };
-    }
-
-    private static TreeMaterialKind materialKind(ItemKey key) {
-        var fluid = key.isFluid() ? net.minecraftforge.fluids.FluidRegistry.getFluid(key.getFluidName()) : null;
-        return TreeMaterialKind.of(key, fluid == null ? null : fluid.isGaseous());
     }
 
     private void step(Set<String> collapsed, boolean expand) {
@@ -692,69 +676,71 @@ final class RecipeTreeCanvas {
 
     private void inspect(RecipeTreeNode data, boolean pinned, boolean pattern, boolean repeated,
                          boolean process, boolean editable, int mx, int my) {
-        var kind = materials.get(data.item);
-        String role = switch (kind) {
-            case ITEM -> data.catalyst ? zhEn("工具", "Tool") : zhEn("物品", "Item");
-            case LIQUID -> zhEn("液体", "Liquid");
-            case GAS -> zhEn("气体", "Gas");
-        };
-        String item = role + " · " + label(data.item, data.requiredCount);
-        String machine = data.recipe == null ? "" : machineName(data) + " · " + data.batches
-                + zhEn(" 次", data.batches == 1 ? " operation" : " operations");
+        process &= data.recipe != null;
+        String title;
         List<String> lines = new ArrayList<>();
-        if (data.recipe != null) {
-            lines.add(process ? item : machine);
-            if (timing != null) appendTiming(lines, steps.getOrDefault(data.recipe.recipeId, List.of()));
-            if (data.isStationMissing()) lines.add(stationHint(data.recipe));
-            else if (process && data.station != null) {
-                lines.add(data.station.displayName + " · " + data.station.pos);
-                if (data.station.isBlastFurnace()) {
-                    lines.add(StationDiagnostics.furnace(data.station));
-                    if (data.station.blast != null) lines.add(data.station.blast.description());
-                }
+        if (process) {
+            title = machineName(data) + " · " + data.batches
+                    + zhEn(" 次", data.batches == 1 ? " operation" : " operations");
+            if (timing != null && running) appendTiming(lines, steps.getOrDefault(data.recipe.recipeId, List.of()));
+            lines.addAll(processDetails(data, data.isStationMissing() ? stationHint(data.recipe) : ""));
+            if (!data.recipe.extraOutputs.isEmpty()) {
+                var outputs = data.recipe.extraOutputs;
+                var first = outputs.get(0);
+                lines.add(zhEn("单次副产物 ", "Byproduct/operation ") + label(first.item, first.count)
+                        + (outputs.size() > 1 ? " +" + (outputs.size() - 1) : ""));
             }
-            if (process) {
-                var r = data.recipe;
-                List<String> req = new ArrayList<>();
-                if (r.minTier > 0) req.add(r.minTier < RtsTheme.GT_TIER_NAMES.length
-                        ? RtsTheme.GT_TIER_NAMES[r.minTier] : "T" + r.minTier);
-                if (r.requiredHeat > 0) req.add(r.requiredHeat + " K");
-                if (r.requiredCircuit >= 0) req.add(zhEn("电路 ", "Circuit ") + r.requiredCircuit);
-                if (r.requiresCleanroom) req.add(zhEn("无尘室", "Cleanroom"));
-                if (!req.isEmpty()) lines.add(String.join(" · ", req));
-                if (!r.extraOutputs.isEmpty()) {
-                    var first = r.extraOutputs.get(0);
-                    lines.add(zhEn("单次副产物 ", "Byproduct/operation ") + label(first.item, first.count)
-                            + (r.extraOutputs.size() > 1 ? " +" + (r.extraOutputs.size() - 1) : ""));
-                }
-            }
+        } else {
+            title = label(data.item, data.requiredCount);
+            int total = RecipeStock.count(plan.initialStockSnapshot, data.item);
+            lines.add(stockLine(data, total, running));
+            if (data.missing && data.recipe == null && !data.hasUnverifiedBranch && !data.statusNote.isBlank())
+                lines.add(data.statusNote);
         }
-        boolean stockLeaf = data.recipe == null && !data.catalyst && !data.missing
-                && data.fromStockCount >= data.requiredCount;
-        if (!stockLeaf && !data.statusNote.isEmpty()) lines.add(data.statusNote);
-        int total = RecipeStock.count(plan.initialStockSnapshot, data.item);
-        lines.add((running ? zhEn("开工前库存 ", "Stock at start ") : zhEn("可用库存 ", "Available stock "))
-                + kind.quantity(total));
-        if (data.fromStockCount > 0 || data.fromEarlierStages > 0) {
-            String source = data.fromStockCount > 0
-                    ? zhEn("本步取用 ", "From stock ") + kind.quantity(data.fromStockCount) : "";
-            if (data.fromEarlierStages > 0) source += (source.isEmpty() ? "" : " · ")
-                    + zhEn("前序提供 ", "Prior steps ") + kind.quantity(data.fromEarlierStages);
-            lines.add(source);
+        String shortcuts = shortcuts(process, editable && !running, !data.children.isEmpty(), repeated, cycle != null);
+        if (!shortcuts.isEmpty()) lines.add(shortcuts);
+        String suffix = !process && !ProductionQueue.useStock(displayedPins, data.item) ? zhEn(" · 全部制作", " · Make full amount")
+                : !process && ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 使用库存", " · Stock only")
+                : pinned ? zhEn(" · 本次选择", " · Chosen") : pattern ? zhEn(" · 样板", " · Pattern") : "";
+        ui.recipeTooltip(title + suffix, String.join("\n", lines), mx, my, data.recipe == null ? null
+                : (x, y, width, pal) -> preview(data.recipe.physical(), x, y, width, pal));
+    }
+
+    static String stockLine(RecipeTreeNode data, int stock, boolean running) {
+        String unit = TerminalCatalog.fluid(data.item) ? " L" : "";
+        String line = (running ? zhEn("开工前库存 ", "Stock at start ") : zhEn("库存 ", "Stock ")) + stock + unit;
+        if (data.fromStockCount > 0) line += zhEn(" · 本步取用 ", " · Used here ") + data.fromStockCount + unit;
+        if (data.fromEarlierStages > 0) line += zhEn(" · 前序提供 ", " · Prior steps ") + data.fromEarlierStages + unit;
+        return line;
+    }
+
+    static List<String> processDetails(RecipeTreeNode data, String diagnostic) {
+        if (data.isStationMissing()) return List.of(diagnostic);
+        List<String> lines = new ArrayList<>();
+        if (data.station != null) lines.add(data.station.displayName + " · " + data.station.pos);
+        var r = data.recipe;
+        var req = new java.util.StringJoiner(" · ");
+        if (r.minTier > 0) req.add(r.minTier < RtsTheme.GT_TIER_NAMES.length
+                ? RtsTheme.GT_TIER_NAMES[r.minTier] : "T" + r.minTier);
+        if (r.requiredCircuit >= 0) req.add(zhEn("电路 ", "Circuit ") + r.requiredCircuit);
+        if (r.requiredHeat > 0) req.add(r.requiredHeat + " K");
+        if (r.requiresCleanroom) req.add(zhEn("无尘室", "Cleanroom"));
+        if (req.length() > 0) lines.add(req.toString());
+        return lines;
+    }
+
+    static String shortcuts(boolean process, boolean editable, boolean children, boolean repeated, boolean cycle) {
+        var keys = new java.util.StringJoiner(" · ");
+        if (process) {
+            if (editable) keys.add(zhEn("左键切做法", "Click to change recipe"));
+            if (cycle) keys.add(zhEn("Shift+左键换下一种", "Shift-click to cycle"));
+        } else {
+            if (editable) keys.add(zhEn("左键选做法", "Click to choose recipe"));
+            if (children) keys.add(zhEn("右键展开/收起", "Right-click to fold/unfold"));
+            if (repeated) keys.add(zhEn("Shift+左键找下一个", "Shift-click for next"));
+            keys.add(zhEn("R 查配方 / U 查用途", "R recipes / U uses"));
         }
-        if (!running && editable) lines.add(process ? zhEn("左键切换工序", "Click to change process")
-                : zhEn("左键选做法", "Click to choose a recipe"));
-        if (!process) lines.add(zhEn("R 查配方 · U 查用途", "R Recipes · U Uses"));
-        if (!data.children.isEmpty()) lines.add(zhEn("右键展开或收起", "Right-click to fold/unfold"));
-        if (repeated && !process) lines.add(zhEn("Shift + 左键查找下一个相同物品", "Shift-click to find next occurrence"));
-        if (process && cycle != null) lines.add(zhEn("Shift + 左键切换到下一种做法", "Shift-click to cycle recipes"));
-        ui.recipeTooltip((process ? machine : item)
-                + (!ProductionQueue.useStock(displayedPins, data.item) ? zhEn(" · 全部制作", " · Make full amount")
-                : ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 使用库存，不补做", " · Stock only")
-                : pinned ? zhEn(" · 本次选择", " · Chosen")
-                : pattern ? zhEn(" · 样板", " · Pattern") : ""),
-                String.join("\n", lines), mx, my, data.recipe == null ? null
-                        : (x, y, width, pal) -> preview(data.recipe.physical(), x, y, width, pal));
+        return keys.toString();
     }
 
     private void appendTiming(List<String> lines, List<Integer> indices) {

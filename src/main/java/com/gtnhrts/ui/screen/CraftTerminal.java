@@ -487,7 +487,7 @@ final class CraftTerminal {
     static void slotContents(int x, int y, int n, ItemStack icon, String count, boolean marked) {
         int art = Math.max(10, n - 2 * InventoryLayout.iconInset(n));
         drawStack(icon, x + (n - art) / 2, y + (count.isEmpty() ? (n - art) / 2 : 1), art);
-        SlotBadge.draw(count, x, y, n, 0xFFFFFFFF);
+        SlotBadge.draw(count, x, y, n);
     }
 
     static void drawStack(ItemStack icon, int x, int y, int size) {

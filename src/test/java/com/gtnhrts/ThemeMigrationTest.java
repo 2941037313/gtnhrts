@@ -24,7 +24,7 @@ class ThemeMigrationTest {
 
     @Test void installAndSaveRememberAnExplicitChoiceOfIron() {
         var fresh = new Configuration();
-        assertEquals("classic-dark", RtsConfig.readUiTheme(fresh));
+        assertEquals("trm-clear", RtsConfig.readUiTheme(fresh));
         assertTrue(fresh.hasKey("ui", "uiThemeVersion"));
         assertFalse(fresh.hasKey("ui", "uiCustomPaletteJson"));
         RtsConfig.writeUiTheme(fresh, "trm-dark");
@@ -34,32 +34,43 @@ class ThemeMigrationTest {
         RtsConfig.writeUiTheme(saved, "trm-dark");
         assertEquals("trm-dark", RtsConfig.readUiTheme(saved));
         RtsConfig.writeUiTheme(saved, null);
-        assertEquals("classic-dark", RtsConfig.readUiTheme(saved));
+        assertEquals("trm-clear", RtsConfig.readUiTheme(saved));
         saved.get("ui", "uiThemeId", "").set("unknown");
-        assertEquals("classic-dark", RtsConfig.readUiTheme(saved));
+        assertEquals("trm-clear", RtsConfig.readUiTheme(saved));
     }
 
-    @Test void anEnabledOverrideFlagAloneDoesNotMakeTheOldDefaultCustom() {
+    @Test void oldIronIdSurvivesWithoutCustomColors() {
         for (String palette : List.of("", "{}", "{\"trm-dark\":{}}",
                 "{\"trm-light\":{\"accent\":-1}}", "{\"trm-dark\":{\"accent\":null}}",
                 "{\"trm-dark\":{\"invalid\":1}}", "{bad-json")) {
             var cfg = oldConfig("trm-dark", palette, true);
-            assertEquals("classic-dark", RtsConfig.readUiTheme(cfg), palette);
-            assertEquals("classic-dark", cfg.get("ui", "uiThemeId", "").getString());
+            assertEquals("trm-dark", RtsConfig.readUiTheme(cfg), palette);
+            assertEquals("trm-dark", cfg.get("ui", "uiThemeId", "").getString());
             assertPreserved(cfg, palette, true);
             cfg.get("ui", "uiThemeId", "").set("trm-dark");
             assertEquals("trm-dark", RtsConfig.readUiTheme(cfg));
         }
     }
 
-    @Test void migratedUsersCanSwitchBackEvenIfTheyHadNoPaletteFields() {
-        var cfg = new Configuration();
-        cfg.get("ui", "uiThemeId", "").set("trm-dark");
-        assertEquals("classic-dark", RtsConfig.readUiTheme(cfg));
-        assertFalse(cfg.hasKey("ui", "uiUsePaletteOverrides"));
-        assertFalse(cfg.hasKey("ui", "uiCustomPaletteJson"));
-        RtsConfig.writeUiTheme(cfg, "trm-dark");
-        assertEquals("trm-dark", RtsConfig.readUiTheme(cfg));
+    @Test void allExplicitIdsSurviveWithoutPaletteFields() {
+        for (String id : List.of("classic-dark", "trm-dark", "trm-light", "trm-clear")) {
+            var cfg = new Configuration();
+            cfg.get("ui", "uiThemeId", "").set(id);
+            assertEquals(id, RtsConfig.readUiTheme(cfg));
+            assertFalse(cfg.hasKey("ui", "uiUsePaletteOverrides"));
+            assertFalse(cfg.hasKey("ui", "uiCustomPaletteJson"));
+        }
+    }
+
+    @Test void onlyCompactSurvivesAsAnAlternativeToStandard() {
+        assertEquals(6, RtsConfig.readIslandStyle(new Configuration()));
+        for (int legacy : List.of(0, 2, 6, 7, 8, 3, 99)) {
+            var cfg = new Configuration();
+            var value = cfg.get("ui", "uiIslandStyle", 6);
+            value.set(legacy);
+            assertEquals(legacy == 2 ? 2 : 6, RtsConfig.readIslandStyle(cfg));
+            assertEquals(legacy == 2 ? 2 : 6, value.getInt());
+        }
     }
 
     @Test void preserveCozyAndSavedIronColorsEvenWhenOverridesAreDisabled() {
@@ -72,7 +83,7 @@ class ThemeMigrationTest {
                 assertPreserved(cfg, palette, enabled);
             }
             assertEquals("trm-light", RtsConfig.readUiTheme(oldConfig("trm-light", "", enabled)));
-            assertEquals("classic-dark", RtsConfig.readUiTheme(oldConfig("trm-dark", "", enabled)));
+            assertEquals("trm-dark", RtsConfig.readUiTheme(oldConfig("trm-dark", "", enabled)));
         }
     }
 

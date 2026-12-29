@@ -61,11 +61,9 @@ final class CommanderThemesE2E {
     private final boolean stockOnly = RtsConfig.terminalStockOnly, reverse = RtsConfig.terminalReverseSort;
     private final boolean overrides = RtsConfig.uiUsePaletteOverrides, combined = RtsConfig.uiCombinedTerminal;
     // End on the initial preset after covering all four themes in the same mounted screen.
-    private final List<Integer> returnPath = switch (RtsTheme.byId(original).id) {
-        case "classic-dark" -> List.of(1, 0);
-        case "trm-dark" -> List.of(0, 1);
-        default -> List.of(0, 1, THEMES.indexOf(RtsTheme.byId(original).id));
-    };
+    private final int originalIndex = THEMES.indexOf(RtsTheme.byId(original).id);
+    private final List<Integer> returnPath = originalIndex == 0 ? List.of(1, 0)
+            : originalIndex == 1 ? List.of(0, 1) : List.of(0, 1, originalIndex);
     private LiquidCommanderScreen host;
     private Step step = Step.OPEN;
     private List<?> unfiltered;

@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.production.recipe.*;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.screen.LiquidWidgets.MenuOption;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -15,6 +17,39 @@ class RecipeMenuTest {
     private final RecipeStep step = new RecipeStep("gravel", RecipeStep.Kind.CRAFTING_3X3, "crafting", 0, -1, 1,
             List.of(IngredientSpec.tool(List.of(hammer), "hammer"), IngredientSpec.consumed(stone, 1)),
             List.of(), false, gravel, 1, List.of());
+
+    @Test void headerReservesFourIconsIndependentOfTranslatedButtonLabels() {
+        assertEquals(104, LiquidWidgets.recipeHeaderWidth(180, 4) - LiquidWidgets.recipeHeaderWidth(180, 0));
+        assertTrue(LiquidWidgets.recipeHeaderWidth(280, 4) <= 432);
+        assertEquals(Icon.EDIT, MenuOption.editInputs(stone, null).icon);
+        var on = MenuOption.stock(true, false, null);
+        var off = MenuOption.stock(false, false, null);
+        assertEquals(Icon.STORAGE, on.icon);
+        assertTrue(on.selected);
+        assertFalse(off.selected);
+        assertEquals("使用库存（已开启）", on.label);
+        assertEquals("使用库存（已关闭）", off.label);
+        var order = MenuOption.separateOrder(stone, 25, null);
+        assertEquals(Icon.QUEUE_ADD, order.icon);
+        assertEquals("先做此项 ×25", order.label);
+        assertFalse(order.subLabel.isBlank());
+        assertEquals(Icon.SAVE, MenuOption.savePattern(false, null).icon);
+        assertEquals(Icon.CHECK, MenuOption.savePattern(true, null).icon);
+    }
+
+    @Test void matchingMachineHoverHasOneTitleAndOneBill() {
+        var dust = ItemKey.of("test:dust", 0, "硼玻璃粉");
+        var glass = ItemKey.fluid("molten.glass", "熔融硼玻璃");
+        var recipe = new RecipeStep("extract", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor", 0, -1, 24,
+                List.of(IngredientSpec.consumed(dust, 1)), List.of(), false, glass, 144, List.of());
+        var stock = new RecipeStock(Map.of());
+        var row = RecipeMenuRow.compare(recipe, RecipeMenuRow.Equipment.MATCHED, null, stock, 28080);
+        var hint = RecipeChoiceGrid.hint(row);
+        assertEquals(row.station() + " · 3:54", hint.title());
+        assertEquals("硼玻璃粉 0/195 → 熔融硼玻璃 28080 L", hint.details());
+        var missing = RecipeMenuRow.compare(recipe, RecipeMenuRow.Equipment.MISSING, null, stock, 28080);
+        assertEquals(hint.title() + " · 缺少设备", RecipeChoiceGrid.hint(missing).title());
+    }
 
     @Test void machineGridDoesNotHideEitherSectionOrOverflowThePreviewAtAnyDensity() {
         for (var density : UiDensity.values()) {

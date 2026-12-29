@@ -184,20 +184,13 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** 根据持久化 ID（0/2/6/7/8）获取 MuoniumPlayer v2.7.1-gtnh.3 官方灵动岛样式显示名称。 */
     public static String styleName(int styleId) {
-        switch (styleId) {
-            case 0: return RtsI18n.zhEn("经典胶囊", "Classic Pill");
-            case 2: return RtsI18n.zhEn("紧凑状态", "Compact Status");
-            case 6: return RtsI18n.zhEn("液态玻璃", "Liquid Glass");
-            case 7: return RtsI18n.zhEn("回弹胶囊", "Bounce Capsule");
-            case 8: return RtsI18n.zhEn("音乐胶囊", "Music Capsule");
-            default: return RtsI18n.zhEn("紧凑状态", "Compact Status");
-        }
+        return styleId == RtsConfig.ISLAND_COMPACT ? RtsI18n.zhEn("紧凑", "Compact")
+                : RtsI18n.zhEn("标准", "Standard");
     }
 
     public static void setIslandStyle(int styleId) {
-        RtsConfig.uiIslandStyle = styleId;
+        RtsConfig.uiIslandStyle = RtsConfig.normalizeIslandStyle(styleId);
         RtsConfig.save();
     }
 

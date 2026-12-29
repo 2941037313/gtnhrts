@@ -21,8 +21,8 @@ final class RecipeButtonOrder {
         RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft()).openPatternTree(draft);
     }
 
-    static void preview(ItemKey key, ItemStack stack, String pin, boolean ctrl) {
-        StandaloneQuantityPickerOverlay.get().open(key, stack, pin, quickCount(key, stack, false, ctrl));
+    static void preview(ItemKey key, ItemStack stack, String pin) {
+        StandaloneQuantityPickerOverlay.get().open(key, stack, pin, 0);
     }
 
     static void order(ItemKey key, ItemStack stack, String pin, boolean start) {
@@ -52,11 +52,7 @@ final class RecipeButtonOrder {
     }
 
     static int quickCount(ItemKey key, ItemStack stack) {
-        return quickCount(key, stack, GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown());
-    }
-
-    private static int quickCount(ItemKey key, ItemStack stack, boolean shift, boolean ctrl) {
-        return RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(shift, ctrl,
+        return RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(),
                 stack != null ? stack.getMaxStackSize() : 64, key.isFluid() || key.isSmelteryFluid());
     }
 

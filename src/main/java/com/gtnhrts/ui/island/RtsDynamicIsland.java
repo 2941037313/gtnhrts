@@ -28,11 +28,8 @@ import java.util.StringJoiner;
 /** 任务浮窗统一渲染任务详情、空闲状态、通知与控制按钮。 */
 public final class RtsDynamicIsland {
 
-    public static final int STYLE_PILL = 0;
-    public static final int STYLE_COMPACT = 2;
-    public static final int STYLE_LIQUID_GLASS = 6;
-    public static final int STYLE_BOUNCE = 7;
-    public static final int STYLE_MUSIC_CAPSULE = 8;
+    public static final int STYLE_COMPACT = RtsConfig.ISLAND_COMPACT;
+    public static final int STYLE_LIQUID_GLASS = RtsConfig.ISLAND_STANDARD;
 
     private static final double CARD_W = 348;
     private static final double CARD_H = 132;
@@ -277,9 +274,10 @@ public final class RtsDynamicIsland {
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
             double minHeight = expanded ? CARD_H : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
-            boolean showInventory = taskCard && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
+            boolean showInventory = taskCard && style != STYLE_COMPACT
+                    && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
                     || TaskManager.get().hasActiveWorkspaceOperation());
-            if (showInventory && style != STYLE_COMPACT) minHeight += TaskInventory.MIN_HEIGHT + 17;
+            if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + 17;
             var slot = IslandObstacles.place(mc, targetW, minHeight);
             if (expanded && slot.availableHeight() < CARD_H) {
                 expanded = false;
@@ -432,14 +430,7 @@ public final class RtsDynamicIsland {
         static double radius(int style) { return style == STYLE_LIQUID_GLASS ? CARD_R : 5; }
 
         public static double collapsedHeightForStyle(int style) {
-            switch (style) {
-                case STYLE_LIQUID_GLASS: return 38.0;
-                case STYLE_PILL: return 34.0;
-                case STYLE_COMPACT: return 30.0;
-                case STYLE_BOUNCE: return 28.0;
-                case STYLE_MUSIC_CAPSULE: return 30.0;
-                default: return 38.0;
-            }
+            return style == STYLE_COMPACT ? 30.0 : 38.0;
         }
 
         public static double pillTextLeftOffset(int style) {
@@ -452,7 +443,7 @@ public final class RtsDynamicIsland {
         }
 
         public static double pillTextRightMargin(int style) {
-            return style == STYLE_MUSIC_CAPSULE ? 36.0 : 16.0;
+            return 16.0;
         }
 
         /** 计算给定样式 {@code style} 下宽度为 {@code pillW} 的收起态胶囊内部水平文本可用宽度。 */
@@ -890,17 +881,6 @@ public final class RtsDynamicIsland {
             }
         }
 
-        if (style == STYLE_MUSIC_CAPSULE) {
-            double t = (System.currentTimeMillis() % 4000L) / 180.0;
-            int alt = RtsTheme.withAlpha(p.accent, p.dark ? .55f : .48f);
-            for (int i = 0; i < 6; i++) {
-                double amp = cachedRunning ? .35 + .65 * Math.abs(Math.sin(t + i * .85))
-                        : .25 + .30 * Math.abs(Math.sin(t * .45 + i * 1.1));
-                double bar = Math.max(2.5, 12 * amp);
-                LiquidGlassRenderer.drawRoundedRect(x + w - 26 + i * 3.2, cy + 6 - bar, 2, bar, 1,
-                        i % 2 == 0 ? p.accent : alt);
-            }
-        }
         if (cachedRunning && cachedProgress > .01) progress(p, x + 17, y + h - 4, w - 34);
     }
 

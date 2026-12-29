@@ -1,57 +1,53 @@
 package com.gtnhrts.compat.nei;
 
-import com.gtnhrts.compat.nei.RtsRecipeButtonHandler.ButtonPosition;
-import net.minecraft.client.gui.GuiButton;
+import codechicken.nei.recipe.GuiRecipeButton;
+import codechicken.nei.recipe.IRecipeHandler;
+import codechicken.nei.recipe.RecipeHandlerRef;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class RecipeButtonLayoutTest {
-    private static GuiButton button(int x, int y) {
-        return new GuiButton(0, x, y, 12, 12, "");
-    }
-
-    @Test
-    void furnaceAndStackedHammerRecipesLetNeiPositionEachRow() {
-        for (int height : List.of(65, 67)) {
-            GuiButton overlay = button(0, 0);
-            GuiButton favorite = button(0, 0);
-            assertEquals(new ButtonPosition(0, 0),
-                    ButtonPosition.forCard(166, height, List.of(overlay, favorite)));
-            assertEquals(0, overlay.yPosition);
-            assertEquals(0, favorite.yPosition);
+    @Test void postCoordinatesFollowNativeButtonAfterLayout() {
+        var ref = RecipeHandlerRef.of(Mockito.mock(IRecipeHandler.class), 0);
+        var list = new java.util.ArrayList<GuiRecipeButton>();
+        var nativeButton = new RtsRecipeButton(ref, 0, 0, false);
+        list.add(nativeButton);
+        RtsRecipeButtonHandler.addControls(list, ref, 166, 67, null);
+        assertEquals(3, list.size());
+        assertEquals(141, list.get(1).xPosition);
+        assertEquals(49, list.get(1).yPosition);
+        assertEquals(36, list.get(2).yPosition);
+        nativeButton.xPosition = 162;
+        nativeButton.yPosition = 49;
+        for (int i = 1; i <= 2; i++) {
+            var button = (RtsRecipeButton) list.get(i);
+            button.xPosition += 37;
+            button.yPosition += 120;
+            button.updatePosition();
+            assertEquals(149 + 37, button.xPosition);
+            assertEquals(49 + 120 - (i - 1) * 13, button.yPosition);
+            button.xPosition -= 37;
+            button.yPosition -= 120;
+            button.updatePosition();
+            assertEquals(149, button.xPosition);
         }
+        nativeButton.yPosition = 35;
+        ((RtsRecipeButton) list.get(1)).updatePosition();
+        assertEquals(35, list.get(1).yPosition);
     }
 
-    @Test
-    void fixedAddonButtonsDoNotOverrideNeiAutoLayout() {
-        assertEquals(new ButtonPosition(0, 0),
-                ButtonPosition.forCard(166, 67, List.of(button(154, 48), button(0, 0), button(12, 9))));
-    }
-
-    @Test void plusThenStarUseNeiStackingOrSuccessiveLegacyRows() {
-        var ref = codechicken.nei.recipe.RecipeHandlerRef.of(
-                org.mockito.Mockito.mock(codechicken.nei.recipe.IRecipeHandler.class), 0);
-        for (int start : List.of(0, 23, 10)) {
-            var list = new java.util.ArrayList<codechicken.nei.recipe.GuiRecipeButton>();
-            var plus = new ButtonPosition(start == 0 ? 0 : 154, start);
-            RtsRecipeButtonHandler.addControls(list, ref, 166, 67, plus);
-            assertEquals(2, list.size());
-            assertEquals(false, ((RtsRecipeButton) list.get(0)).preview);
-            assertEquals(true, ((RtsRecipeButton) list.get(1)).preview);
-            assertEquals(start == 0 ? 0 : start == 23 ? 10 : 49, list.get(1).yPosition);
-            assertEquals(start == 10 ? 141 : plus.x(), list.get(1).xPosition);
-        }
-    }
-
-    @Test
-    void olderNeiKeepsTheButtonAboveTheRightHandColumn() {
-        assertEquals(new ButtonPosition(154, 23),
-                ButtonPosition.forCard(166, 67, List.of(button(154, 49), button(154, 36), button(3, 2))));
-        assertEquals(new ButtonPosition(141, 10),
-                ButtonPosition.forCard(166, 28, List.of(button(154, 10))));
-        assertEquals(new ButtonPosition(140, 49), ButtonPosition.forCard(152, 67, List.of()));
+    @Test void selectionIsTheOnlyAddedButton() {
+        var ref = RecipeHandlerRef.of(Mockito.mock(IRecipeHandler.class), 1);
+        var nativeButton = new RtsRecipeButton(ref, 154, 49, false);
+        var buttons = new java.util.ArrayList<GuiRecipeButton>(List.of(nativeButton));
+        var selection = new RtsRecipeButton(ref, 0, 0, true);
+        RtsRecipeButtonHandler.addControls(buttons, ref, 166, 67, selection);
+        assertEquals(List.of(nativeButton, selection), buttons);
+        assertEquals(141, selection.xPosition);
+        assertEquals(49, selection.yPosition);
     }
 }

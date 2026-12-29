@@ -1,24 +1,27 @@
 package com.gtnhrts.compat.nei;
 
+import com.gtnhrts.compat.nei.RecipeButtonLayout.Rect;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
+import codechicken.nei.PositionedStack;
 import codechicken.nei.Widget;
 import codechicken.nei.recipe.GuiRecipe;
 import codechicken.nei.recipe.GuiRecipeButton;
 import codechicken.nei.recipe.GuiRecipeButton.UpdateRecipeButtonsEvent;
+import codechicken.nei.recipe.GuiRecipeTab;
 import codechicken.nei.recipe.GuiUsageRecipe;
 import codechicken.nei.recipe.IRecipeHandler;
 import codechicken.nei.recipe.RecipeHandlerRef;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
-import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.client.event.GuiOpenEvent;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -31,44 +34,12 @@ public final class RtsRecipeButtonHandler {
     private static final int MAX_RECIPES_TO_PROBE = 128;
     private static final int MAX_HANDLERS_TO_PROBE = 24;
 
-    record ButtonPosition(int x, int y) {
-        static ButtonPosition forCard(int width, int height, List<? extends GuiButton> buttons) {
-            GuiButton top = null;
-            for (GuiButton button : buttons) {
-                if (button == null) continue;
-                // NEI 2.8.178 在事件结束后统一排列 (0, 0) 的按钮，绘制和点击都使用排好后的位置。
-                // 提前减去一行会把 R 放到 (0, -13)，盖在上一张配方上。
-                if (button.xPosition == 0 && button.yPosition == 0) return new ButtonPosition(0, 0);
-                // 旧版 NEI 已经排好了按钮。找最右列的顶端，避免混用不同列的坐标。
-                if (top == null || button.xPosition > top.xPosition
-                        || (button.xPosition == top.xPosition && button.yPosition < top.yPosition)) {
-                    top = button;
-                }
-            }
-
-            int w = GuiRecipeButton.BUTTON_WIDTH;
-            int h = GuiRecipeButton.BUTTON_HEIGHT;
-            int bottom = Math.max(0, height - h - 6);
-            if (top == null) return new ButtonPosition(Math.max(0, Math.min(166, width) - w), bottom);
-            if (top.yPosition >= h + 1) return new ButtonPosition(top.xPosition, top.yPosition - h - 1);
-            for (int x = top.xPosition - w - 1; x >= 0; x -= w + 1) {
-                int y = bottom;
-                for (var button : buttons) {
-                    if (button != null && Math.abs(button.xPosition - x) < w)
-                        y = Math.min(y, button.yPosition - h - 1);
-                }
-                if (y >= 0) return new ButtonPosition(x, y);
-            }
-            return new ButtonPosition(0, 0);
-        }
-    }
-
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
-        public static final String TOOLTIP_HINT_ZH = "左键加入队列 · 右键立即下单 · 每次 1 个 / 1,000 L";
-        public static final String TOOLTIP_HINT_EN = "Left-click to queue · Right-click to start · 1 item / 1,000 L";
+        public static final String TOOLTIP_HINT_ZH = "左键加入队列 · 右键立即下单";
+        public static final String TOOLTIP_HINT_EN = "Left-click to queue · Right-click to start";
         public static final String PREVIEW_HINT_EN =
-                "Left-click for preview · Ctrl + left-click for 1 stack / 16 buckets · Right-click for crafting tree";
+                "Left-click for preview · Right-click for crafting tree";
 
         private ButtonPolicy() {}
 
@@ -108,10 +79,68 @@ public final class RtsRecipeButtonHandler {
         }
     }
 
-    static void addControls(List<GuiRecipeButton> buttons, RecipeHandlerRef ref, int width, int height, ButtonPosition plus) {
-        buttons.add(new RtsRecipeButton(ref, plus.x(), plus.y(), false));
-        var star = ButtonPosition.forCard(width, height, buttons);
-        buttons.add(RtsRecipeButton.star(ref, star.x(), star.y()));
+    // RecipeWidget (2.8.178) only reflows buttons created at (0,0). Its right margin can
+    // change after Post. Observe the native column after layout, without moving native buttons.
+    static final class Controls {
+        private final int width, height;
+        private final List<GuiRecipeButton> nativeButtons;
+        private final List<Rect> slots = new ArrayList<>();
+        private final boolean single;
+        private final GuiRecipeButton anchor;
+        private int lastX, lastY;
+        private List<RecipeButtonLayout.Point> positions;
+
+        Controls(RecipeHandlerRef ref, int width, int height, List<GuiRecipeButton> buttons, boolean single) {
+            this.width = width;
+            this.height = height;
+            this.single = single;
+            nativeButtons = buttons.stream().filter(java.util.Objects::nonNull).toList();
+            anchor = nativeButtons.stream().filter(b -> b.xPosition == 0 && b.yPosition == 0).findFirst().orElse(null);
+            try {
+                int shift = GuiRecipeTab.getHandlerInfo(ref.handler).getYShift();
+                reserve(ref.handler.getResultStack(ref.recipeIndex), shift);
+                var others = ref.handler.getOtherStacks(ref.recipeIndex);
+                if (others != null) for (var slot : others) reserve(slot, shift);
+                var inputs = ref.handler.getIngredientStacks(ref.recipeIndex);
+                if (inputs != null) for (var slot : inputs) reserve(slot, shift);
+            } catch (RuntimeException | LinkageError ignored) {
+                // Some optional handlers do not expose stacks outside their own render pass.
+            }
+            layout();
+        }
+
+        private void reserve(PositionedStack stack, int shift) {
+            if (stack != null) slots.add(new Rect(stack.relx - 1, stack.rely + shift - 1,
+                    stack.width + 2, stack.height + 2));
+        }
+
+        private void layout() {
+            if (anchor != null) {
+                lastX = anchor.xPosition;
+                lastY = anchor.yPosition;
+            }
+            var rects = nativeButtons.stream().map(b -> new Rect(b.xPosition, b.yPosition, b.width, b.height)).toList();
+            // RecipePageManager can resize an overflowing widget after Post. The first
+            // auto-placed button always starts six pixels above the new bottom edge.
+            int cardHeight = anchor != null && lastY > 0 ? lastY + anchor.height + 6 : height;
+            positions = RecipeButtonLayout.place(width, cardHeight, rects, slots, single);
+        }
+
+        RecipeButtonLayout.Point position(boolean star) {
+            if (anchor != null && (anchor.xPosition != lastX || anchor.yPosition != lastY)) layout();
+            return positions.isEmpty() ? null : positions.get(star ? 1 : 0);
+        }
+    }
+
+    static void addControls(List<GuiRecipeButton> buttons, RecipeHandlerRef ref, int width, int height,
+                            RtsRecipeButton selection) {
+        var controls = new Controls(ref, width, height, buttons, selection != null);
+        if (controls.position(false) == null) return;
+        if (selection != null) buttons.add(selection.place(controls));
+        else {
+            buttons.add(new RtsRecipeButton(ref, 0, 0, false).place(controls));
+            buttons.add(RtsRecipeButton.star(ref, 0, 0).place(controls));
+        }
     }
 
     @SubscribeEvent
@@ -141,13 +170,9 @@ public final class RtsRecipeButtonHandler {
             return;
         }
 
-        ButtonPosition position = ButtonPosition.forCard(card.width, card.height, event.buttonList);
-        int x = position.x();
-        int y = position.y();
-
         boolean resolving = ProductionQueue.get().isResolvingRecipe();
         if (!resolving) {
-            addControls(event.buttonList, ref, card.width, card.height, position);
+            addControls(event.buttonList, ref, card.width, card.height, null);
             return;
         }
 
@@ -169,24 +194,24 @@ public final class RtsRecipeButtonHandler {
 
         switch (decision) {
             case KEEP_RESOLVE_ENABLED: {
-                event.buttonList.add(new RtsRecipeButton(ref, x, y, output));
+                addControls(event.buttonList, ref, card.width, card.height, new RtsRecipeButton(ref, 0, 0, output));
                 break;
             }
             case FALLBACK_TO_ADD_KEEP_PENDING:
             case KEEP_RESOLVE_DISABLED: {
-                RtsRecipeButton btn = new RtsRecipeButton(ref, x, y, true);
+                RtsRecipeButton btn = new RtsRecipeButton(ref, 0, 0, true);
                 btn.markResolveMismatch();
-                event.buttonList.add(btn);
+                addControls(event.buttonList, ref, card.width, card.height, btn);
                 break;
             }
             case CLEAR_AND_FALLBACK_TO_ADD: {
                 ProductionQueue.get().clearPendingResolution();
-                addControls(event.buttonList, ref, card.width, card.height, position);
+                addControls(event.buttonList, ref, card.width, card.height, null);
                 break;
             }
             case NORMAL_ADD:
             default: {
-                addControls(event.buttonList, ref, card.width, card.height, position);
+                addControls(event.buttonList, ref, card.width, card.height, null);
                 break;
             }
         }

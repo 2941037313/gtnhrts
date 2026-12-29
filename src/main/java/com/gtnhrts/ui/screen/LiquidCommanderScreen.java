@@ -124,8 +124,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private Route route = Route.HOME;
     private final List<Route> history = new ArrayList<>();
     private int histIdx = 0;
-    private static String lastLight = "trm-clear";
-    private static String lastDark = RtsConfig.DEFAULT_UI_THEME_ID;
+    private static String lastLight = RtsConfig.DEFAULT_UI_THEME_ID;
+    private static String lastDark = "classic-dark";
     private int stageScroll = 0;
 
     private String aiSubTab = "chat";
@@ -586,67 +586,49 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 .filter(step -> PinnedRecipeSpec.matchesExactRecipe(step, editPin)).findFirst()
                 .map(step -> PatternEditor.hasEditableInput(new PatternInputs(step, indexed.recipes(), editPin),
                         displayed.initialStockSnapshot)).orElse(false)) {
-            actions.add(new LiquidWidgets.MenuOption(zhEn("改用料", "Edit inputs"),
-                    zhEn("更改制作", "Change the inputs for ") + RecipeLabels.name(item) + zhEn("用的材料", ""),
-                    RtsIcons.Icon.PATTERN, false, false, false, () -> {
-                        if (!checkRecipeChoice(choice)) return;
-                        ui.closePopup();
-                        terminal.patterns().openForTreeNode(item, editPin, newPin -> applyDiagnosticChoice(choice, newPin));
-                    }));
+            actions.add(LiquidWidgets.MenuOption.editInputs(item, () -> {
+                if (!checkRecipeChoice(choice)) return;
+                ui.closePopup();
+                terminal.patterns().openForTreeNode(item, editPin, newPin -> applyDiagnosticChoice(choice, newPin));
+            }));
         }
         if (!locked && node != displayed.rootTree && !item.equals(entry.target)) {
             boolean useStock = ProductionQueue.useStock(choice.pins, item);
-            actions.add(new LiquidWidgets.MenuOption(zhEn("使用库存", "Use stock"),
-                    ProductionQueue.stockOnly(choice.pins, item)
-                            ? zhEn("此订单沿用旧设置，缺货不补做。取消勾选可改为全部制作。",
-                                    "This order uses stock only. Uncheck to make the full amount.")
-                            : zhEn("勾选后只补缺少的数量。取消勾选或手选做法后全部制作。",
-                                    "Use stock and craft the shortfall. Uncheck or choose a recipe to make the full amount."),
-                    RtsIcons.Icon.STORAGE, useStock, false, false, () -> {
-                        if (!checkRecipeChoice(choice)) return;
-                        ui.closePopup();
-                        choice.entry.setUseStock(item, !useStock);
-                        refreshRoute(choice.entry, false);
-                    }));
-        }
-        if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
-            actions.add(LiquidWidgets.MenuOption.action(zhEn("在 NEI 查看配方", "View recipes in NEI"),
-                    RtsIcons.Icon.SEARCH, false, () -> {
-                        if (!checkRecipeChoice(choice)) return;
-                        ui.closePopup();
-                        openInNei(entry, item, resolveTreeIcon(item), false, null);
-                    }));
+            actions.add(LiquidWidgets.MenuOption.stock(useStock, ProductionQueue.stockOnly(choice.pins, item), () -> {
+                if (!checkRecipeChoice(choice)) return;
+                ui.closePopup();
+                choice.entry.setUseStock(item, !useStock);
+                refreshRoute(choice.entry, false);
+            }));
         }
 
         var queue = ProductionQueue.get();
         int count = ProductionQueue.childDemand(displayed.rootTree, item);
         if (count > 0 && !item.equals(entry.target)) {
-            actions.add(LiquidWidgets.MenuOption.action(OrderShortcuts.makeFirst(item, count),
-                    RtsIcons.Icon.PLUS, false, () -> {
-                        if (!choice.current()) { checkRecipeChoice(choice); return; }
-                        ui.closePopup();
-                        OrderShortcuts.makeFirst(queue, entry, displayed.rootTree, item,
-                                this::showChildOrder, CraftingUiApi.get()::requestQueuePreview);
-                    }));
+            actions.add(LiquidWidgets.MenuOption.separateOrder(item, count, () -> {
+                if (!choice.current()) { checkRecipeChoice(choice); return; }
+                ui.closePopup();
+                OrderShortcuts.makeFirst(queue, entry, displayed.rootTree, item,
+                        this::showChildOrder, CraftingUiApi.get()::requestQueuePreview);
+            }));
         }
         var shortcut = OrderShortcuts.pattern(queue, item, node, pinned, pinned);
         if (shortcut.pin() != null) {
-            actions.add(LiquidWidgets.MenuOption.action(shortcut.saved() ? zhEn("已存为样板", "Pattern saved")
-                    : zhEn("存为样板", "Save as pattern"), shortcut.saved() ? RtsIcons.Icon.CHECK : RtsIcons.Icon.PATTERN,
-                    false, shortcut.saved() ? null : () -> {
-                        if (!choice.current()) { checkRecipeChoice(choice); return; }
-                        if (!shortcut.save(queue, () -> {
-                            if (entry == patternTree.entry()) patternTree.refresh(displayed);
-                            CraftingUiApi.get().requestQueuePreview();
-                            refreshView();
-                            openRecipeChoices(entry, displayed, node, x, y);
-                        })) showToast(zhEn("无法保存样板，请检查做法", "Could not save pattern"));
-                    }));
+            actions.add(LiquidWidgets.MenuOption.savePattern(shortcut.saved(), () -> {
+                if (!choice.current()) { checkRecipeChoice(choice); return; }
+                if (!shortcut.save(queue, () -> {
+                    if (entry == patternTree.entry()) patternTree.refresh(displayed);
+                    CraftingUiApi.get().requestQueuePreview();
+                    refreshView();
+                    openRecipeChoices(entry, displayed, node, x, y);
+                })) showToast(zhEn("无法保存样板，请检查做法", "Could not save pattern"));
+            }));
         }
         if (locked) {
             var reason = paused ? zhEn("样板已暂停，可在样板页右键恢复", "Pattern paused. Resume it in Patterns.")
                     : zhEn("此订单正在执行，暂时不能换做法", "This order is running. Its method is locked.");
-            ui.openRecipeMenu("craft_diagnostic_choices", x, y, RecipeLabels.name(item), actions,
+            ui.openRecipeMenu("craft_diagnostic_choices", x, y,
+                    zhEn("选择生产方式 · ", "Choose method · ") + RecipeLabels.name(item), actions,
                     List.of(LiquidWidgets.MenuOption.item(reason, false, null)));
             return;
         }
@@ -1360,7 +1342,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         Runnable start = null;
-        if (row != patternTree.entry() && !view.pending() && !view.snapshot() && !view.stalePlan()
+        if (row != patternTree.entry()
                 && !TaskManager.get().isExecutingEntry(row)) {
             if (view.diagnostic()) start = () -> {
                 if (ProductionQueue.get().getLastDiagnosticEntry() != row) return;
@@ -1376,8 +1358,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             };
         }
         Runnable savePatternAction = null;
-        if (!view.pending() && !TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade()
-                && plan.rootTree != null) {
+        if (!TaskManager.get().isExecutingEntry(row) && !row.isToolUpgrade()) {
             var rootChoice = new RecipeChoiceContext(row, plan, plan.rootTree);
             savePatternAction = () -> savePattern(rootChoice, null);
         }
@@ -1389,7 +1370,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ? node -> showToast(zhEn("正在更新合成树，请稍候", "Updating recipe tree…"))
                     : node -> openRecipeChoices(row, plan, node, mx, my);
             recipeCanvas.draw(mc, row, plan, collapsedTreePaths, treeMissingOnly, x, y, width, height, mx, my,
-                    view.pending() && !view.stalePlan(), pick, pick);
+                    false, pick, pick);
         }, this::leaveTree, () -> recipeActions(view), start, savePatternAction);
     }
 

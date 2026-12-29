@@ -22,7 +22,15 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 final class RecipeWorkspace {
     record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean snapshot, boolean locked,
                 boolean diagnostic, boolean missingOnly, boolean draft, int count, boolean manual, boolean busy,
-                boolean showSteps, int active, int done, int smaller) {}
+                boolean showSteps, int active, int done, int smaller, int displayedSmaller, boolean showLoading) {
+        boolean readOnly() { return pending || stalePlan || snapshot; }
+    }
+
+    static int displayedSmaller(int result, boolean checking, int previous) {
+        return checking || result < 0 ? Math.max(0, previous) : result;
+    }
+
+    private long loadingSince;
     private record BatchChange(QueueEntry entry, int original, int next, long updateAt) {}
     private final LiquidCommanderScreen host;
     private final NeiPlanExport export = new NeiPlanExport();
@@ -171,11 +179,18 @@ final class RecipeWorkspace {
         boolean showSteps = stepsExpanded == null ? liveSteps : stepsExpanded;
         var time = liveSteps && showSteps ? OrderTiming.timeline(plan) : null;
         boolean locked = row == null || !draft && (row.isToolUpgrade() || TaskManager.get().isQuantityLocked(row));
+        boolean sameOrder = current != null && current.order == row;
+        boolean checking = pending || stalePlan || batch != null;
+        int result = smaller(row, plan, locked || checking || preview != null);
+        int previous = sameOrder && !locked && hasTree(plan) ? current.displayedSmaller : 0;
+        if (!pending || hasTree(plan)) loadingSince = 0;
+        else if (!sameOrder || loadingSince == 0) loadingSince = System.nanoTime();
+        boolean loading = loadingSince != 0 && System.nanoTime() - loadingSince >= 250_000_000L;
         current = new View(row, plan, pending, stalePlan, snapshot, locked,
                 diagnostic, missingOnly, draft, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 draft ? TaskManager.get().willAppendOrder() : TaskManager.get().terminalBusy(),
                 showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount(),
-                smaller(row, plan, locked || pending || preview != null || stalePlan));
+                Math.max(0, result), displayedSmaller(result, checking, previous), loading);
         return current;
     }
 
@@ -303,6 +318,7 @@ final class RecipeWorkspace {
                 zhEn("返回合成记录", "Back to history"), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
+                : view.pending && !view.showLoading ? ""
                 : ServerUtilitiesClaims.checkingStations() && !ServerUtilitiesClaims.workspaceStatus().isEmpty()
                         ? ServerUtilitiesClaims.workspaceStatus()
                 : view.pending ? zhEn("正在检查材料和机器…", "Checking materials and machines…")
@@ -352,10 +368,10 @@ final class RecipeWorkspace {
                     v.pending || v.stalePlan ? null : () -> exportMenu(k, v.plan));
             space = space.before(32);
         }
-        if (v.smaller != 0) {
+        if (v.displayedSmaller > 0) {
             boolean available = v.smaller > 0;
-            String amount = v.smaller + (TerminalCatalog.fluid(v.order.target) ? " L" : zhEn(" 个", ""));
-            String label = available ? zhEn("先做 ", "Make ") + amount : zhEn("试算中…", "Checking…");
+            String amount = v.displayedSmaller + (TerminalCatalog.fluid(v.order.target) ? " L" : zhEn(" 个", ""));
+            String label = zhEn("先做 ", "Make ") + amount;
             String tip = available ? zhEn("只下单 ", "Order only ") + amount
                     + zhEn("，剩下的不排队", ". The rest will not be queued.") + "\n" + OrderMaterials.issue(v.plan)
                     : zhEn("正在核对当前能完成的数量", "Checking how many can be completed now");
@@ -377,18 +393,18 @@ final class RecipeWorkspace {
         } else if (start != null && space.w() >= 135) {
             String action = v.diagnostic ? zhEn("重试", "Retry")
                     : v.locked ? zhEn("继续合成", "Resume") : zhEn("开始合成", "Start");
-            k.button(space.right(90), action, Icon.PLAY, Style.PRIMARY, null, start);
+            k.button(space.right(90), action, Icon.PLAY, Style.PRIMARY, null, v.readOnly() ? null : start);
             space = space.before(96);
         }
         if (savePattern != null && space.w() >= 120) {
             int saveW = space.w() >= 280 ? 94 : 33;
             k.button(space.right(saveW), saveW > 40 ? zhEn("保存样板", "Save pattern") : "", Icon.SAVE, Style.OUTLINE,
                     zhEn("保存根节点和本次改过的节点为样板", "Save the root and modified nodes as patterns"),
-                    savePattern);
+                    v.readOnly() ? null : savePattern);
             space = space.before(saveW + 6);
             int editW = space.w() >= 180 ? 92 : 33;
             String label = zhEn("编辑样板", "Edit pattern");
-            k.button(space.right(editW), editW > 40 ? label : "", Icon.EDIT, Style.OUTLINE, label, () -> {
+            k.button(space.right(editW), editW > 40 ? label : "", Icon.EDIT, Style.OUTLINE, label, v.readOnly() ? null : () -> {
                 if (current == null || current.order != v.order || current.plan == null) return;
                 commit(true);
                 host.editTreePattern(current);

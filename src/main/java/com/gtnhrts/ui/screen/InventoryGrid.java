@@ -241,7 +241,7 @@ final class InventoryGrid extends Grid {
                         .displayAmount(false).size(art).pos((width - art) / 2, (grid.slotSize() - art) / 2).invisible().overlay((ctx, x, y, w, h, theme) -> {
                             var stack = source.apply(index);
                             if (stack != null && stack.stackSize > 1)
-                                SlotBadge.draw(compact(stack.stackSize), 0, 0, w, 0xFFFFFFFF);
+                                SlotBadge.draw(compact(stack.stackSize), 0, 0, w);
                         }));
             }
             result.row(cells);

@@ -805,7 +805,7 @@ final class PatternEditor {
             var icon = display(entry.key, stack, cell - 2 * inset).pos(inset, inset);
             if (entry.count > 1) {
                 icon.overlay((ctx, x, y, w, h, theme) ->
-                        SlotBadge.draw(TerminalCatalog.compact(entry.count), 0, 0, w, 0xFFFFFFFF));
+                        SlotBadge.draw(TerminalCatalog.compact(entry.count), 0, 0, w));
             }
             btn.child(icon);
             k.root.child(btn.pos(x0 + i * cell, y0));
@@ -1157,7 +1157,7 @@ final class PatternEditor {
                     rect(0, 0, n, n, 2, p.accent);
                     RtsIcons.draw(Icon.CHEVRON_DOWN, n / 2d, n / 2d, n, p.onAccent());
                 }
-                if (!amount.isEmpty()) SlotBadge.draw(amount, 0, 0, w, 0xFFFFFFFF);
+                if (!amount.isEmpty()) SlotBadge.draw(amount, 0, 0, w);
             });
             button.child(icon);
         } else if (!amount.isEmpty()) button.overlay((ctx,x,y,w,h,theme) ->

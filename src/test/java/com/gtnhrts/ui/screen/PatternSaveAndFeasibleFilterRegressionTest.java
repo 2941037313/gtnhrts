@@ -28,6 +28,15 @@ class PatternSaveAndFeasibleFilterRegressionTest {
         return new WorldStation(pos, StationType.VANILLA_FURNACE, "vanilla:furnace", "Furnace", 0, -1, -1);
     }
 
+    @Test void quantityRefreshKeepsOnlyAnExistingPartialOrderButtonUntilChecked() {
+        assertEquals(0, RecipeWorkspace.displayedSmaller(-1, false, 0));
+        assertEquals(0, RecipeWorkspace.displayedSmaller(0, true, 0));
+        assertEquals(5, RecipeWorkspace.displayedSmaller(0, true, 5));
+        assertEquals(5, RecipeWorkspace.displayedSmaller(-1, false, 5));
+        assertEquals(2, RecipeWorkspace.displayedSmaller(2, false, 5));
+        assertEquals(0, RecipeWorkspace.displayedSmaller(0, false, 5));
+    }
+
     @Test
     void pendingRefreshKeepsDisplayOnlyPlanForSameOrderAndNeverLeaksAcrossOrders() {
         ProductionQueue queue = new ProductionQueue();

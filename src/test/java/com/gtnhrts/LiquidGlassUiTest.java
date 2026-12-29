@@ -36,9 +36,9 @@ public class LiquidGlassUiTest {
 
     @Test
     public void officialThemeCatalogAndGlassLookMath() {
-        assertEquals(List.of("classic-dark", "trm-dark", "trm-light", "trm-clear"),
+        assertEquals(List.of("trm-clear", "classic-dark", "trm-dark", "trm-light"),
                 RtsTheme.all().stream().map(theme -> theme.id).toList());
-        assertEquals("classic-dark", RtsConfig.DEFAULT_UI_THEME_ID);
+        assertEquals("trm-clear", RtsConfig.DEFAULT_UI_THEME_ID);
         assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId("unknown-legacy-id").id);
         assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId(null).id);
         for (var theme : RtsTheme.all()) {
@@ -172,11 +172,11 @@ public class LiquidGlassUiTest {
             assertFalse(MuoniumIslandBridge.isMuoniumIslandActive());
             assertEquals("", MuoniumIslandBridge.getCurrentMusicTitle());
             assertDoesNotThrow(() -> MuoniumIslandBridge.publishNotice("测试通知", "无 MuoniumPlayer 安全运行", "ok"));
-            assertEquals("液态玻璃", MuoniumIslandBridge.styleName(6));
-            assertEquals("音乐胶囊", MuoniumIslandBridge.styleName(8));
-            assertEquals("经典胶囊", MuoniumIslandBridge.styleName(0));
-            assertEquals("紧凑状态", MuoniumIslandBridge.styleName(2));
-            assertEquals("回弹胶囊", MuoniumIslandBridge.styleName(7));
+            assertEquals("标准", MuoniumIslandBridge.styleName(6));
+            assertEquals("标准", MuoniumIslandBridge.styleName(8));
+            assertEquals("标准", MuoniumIslandBridge.styleName(0));
+            assertEquals("紧凑", MuoniumIslandBridge.styleName(2));
+            assertEquals("标准", MuoniumIslandBridge.styleName(7));
         } finally {
             RtsConfig.uiIslandRotate = prevRotate;
             MuoniumIslandBridge.setLockedPage(null);
@@ -316,8 +316,8 @@ public class LiquidGlassUiTest {
         assertFalse(RtsHudOverlay.LayoutPolicy.shouldSuppressForGui(false, false, true, false, true),
                 "Vanilla Pause menu must allow interactive Dynamic Island");
 
-        // 7. 全部 5 种灵动岛样式在空闲状态下的胶囊宽度均可完整容纳快捷键副标题，零省略号截断
-        int[] allStyles = { 6, 0, 2, 7, 8 };
+        // 7. 两种任务浮窗样式在空闲状态下的胶囊宽度均可完整容纳快捷键副标题，零省略号截断
+        int[] allStyles = { 6, 2 };
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(11.5f);
         String idleTitle = "GTNH-RTS 就绪";
@@ -413,7 +413,7 @@ public class LiquidGlassUiTest {
     @Test
     void pass5DynamicIslandStableWidthAndZeroTruncationChecks() {
         // 基于 RtsDynamicIsland.Layout 的纯无头回归测试（零 Minecraft / LWJGL 类加载）
-        int[] allStyles = { 6, 0, 2, 7, 8 }; // 覆盖液态玻璃、经典胶囊、紧凑、弹跳、音乐胶囊全部 5 种样式
+        int[] allStyles = { 6, 2 };
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(RtsDynamicIsland.Layout.FONT_BOLD_SIZE);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(RtsDynamicIsland.Layout.FONT_SUB_SIZE);
         RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(RtsDynamicIsland.Layout.FONT_UNIT_SIZE);
@@ -459,7 +459,7 @@ public class LiquidGlassUiTest {
                 com.gtnhrts.ui.island.RtsDynamicIsland.Layout.stabilizeTaskDigitsForWidth("[RTS] 投影 5 · 拆除 0", '8'),
                 com.gtnhrts.ui.island.RtsDynamicIsland.Layout.stabilizeTaskDigitsForWidth("[RTS] 投影 120 · 拆除 15", '8'));
 
-        // 3. 在全部 5 种样式下：常规轮播页（空闲页 <-> 状态监控页、不同时间戳、
+        // 3. 在两种样式下：常规轮播页（空闲页 <-> 状态监控页、不同时间戳、
         //    不同 FPS/Ping/时钟数值）计算出的目标胶囊宽度严格恒定一致（delta == 0）且零截断！
         boolean prevRotate = RtsConfig.uiIslandRotate;
         try {
@@ -536,7 +536,7 @@ public class LiquidGlassUiTest {
                     }
                 }
 
-                // 验证全部 5 种样式下的空闲 RTS_QUEUE 页面完整显示无省略号截断
+                // 验证两种样式下的空闲 RTS_QUEUE 页面完整显示无省略号截断
                 double idleContentW = RtsDynamicIsland.Layout.computeRtsContentWidth(idleTitle, idleSub);
                 assertTrue(idleContentW <= availIdleW + 0.01,
                         "Idle RTS line must fit inside pill available text width for style=" + style);
@@ -546,12 +546,7 @@ public class LiquidGlassUiTest {
                         - com.gtnhrts.ui.island.RtsDynamicIsland.Layout.RTS_TITLE_SUB_GAP - fReg.width("· ");
                 assertEquals(idleSub, fReg.trim(idleSub, (float) subAvail),
                         "Idle subtitle must not truncate for style=" + style);
-                if (style == 8) {
-                    // 音乐胶囊右侧预留 36px 安全间距，确保文字与 w-26 处的 6 段频谱柱至少保持 >=10px 间距
-                    double textEndX = RtsDynamicIsland.Layout.pillTextLeftOffset(style) + availIdleW;
-                    assertTrue(textEndX <= expectedIdleCarouselW - 36.0 + 0.01,
-                            "Music capsule text area must never encroach on right equalizer bars");
-                }
+                assertEquals(16, RtsDynamicIsland.Layout.pillTextRightMargin(style));
 
                 // 4. 活跃长任务模式：进入任务态时平滑过渡一次宽度，
                 //    随后在进度百分比/计数跳变与页面轮播期间保持宽度严格恒定（delta == 0）

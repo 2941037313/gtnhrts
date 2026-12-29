@@ -86,7 +86,7 @@ final class TaskInventory {
         CommanderSkin.backpackSlot(p, x + 1, y + 1, pitch - 2, pitch - 2, false, selected, false);
         if (stack != null) {
             LiquidWidgets.drawItemStack(mc, mc.fontRenderer, stack, x + 2, y + 2, pitch - 4);
-            if (stack.stackSize > 1) SlotBadge.draw(Integer.toString(stack.stackSize), x, y, pitch, 0xFFFFFFFF);
+            if (stack.stackSize > 1) SlotBadge.draw(Integer.toString(stack.stackSize), x, y, pitch);
         }
         if (changed) LiquidGlassRenderer.drawRoundedOutline(x, y, pitch, pitch, 3, 1.5f, p.trmOk());
     }

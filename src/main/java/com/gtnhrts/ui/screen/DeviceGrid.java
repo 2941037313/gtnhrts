@@ -148,7 +148,7 @@ final class DeviceGrid extends VirtualGrid<Group> {
             }
             if (tile.single()) return;
             int offset = current.voltageColor != 0 && !device.removed() ? 3 : 1;
-            SlotBadge.draw(tile.badge(), 0, -offset, w - 1, 0xFFFFFFFF);
+            SlotBadge.draw(tile.badge(), 0, -offset, w - 1);
         }));
         // Share the tile's hit area. The top left remains available for status and multi-selection.
         if (showFluids) {

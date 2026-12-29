@@ -30,17 +30,17 @@ import java.util.Objects;
 import java.util.function.ToIntFunction;
 
 /**
- * 经典暗色、STONEBORN 深铁、CozyUI+、晴空浅色与 10 槽位 HSB 自定义调色板。
+ * 浅色、暗色、深铁、像素与 10 槽位 HSB 自定义调色板。
  * 保留已有主题 ID、渲染接口和 GT 电压色，旧存档的自定义颜色仍按原 ID 生效。
  */
 public final class RtsTheme {
 
     /** 主题决定资源和语义色，明暗只决定前景对比度。 */
     public enum UiStyle {
-        CLASSIC("TRM UI", "classic", UiTone::classic, ClassicColors.SHADOW, ClassicColors.DANGER_BUTTON),
-        STONEBORN("STONEBORN", "dark", UiTone::stoneborn, ForgePalette.ON_GOLD, ForgePalette.DANGER_BUTTON),
-        COZY("CozyUI+", "light", UiTone::cozy, CozyColors.BUTTON_INK, CozyColors.LIGHT_RED),
-        CLEAR("Clear", "clear", RtsTheme::clearTone, 0xFF1B2736, 0xFFB63427);
+        CLASSIC("Dark", "classic", UiTone::classic, ClassicColors.SHADOW, ClassicColors.DANGER_BUTTON),
+        STONEBORN("Dark Iron", "dark", UiTone::stoneborn, ForgePalette.ON_GOLD, ForgePalette.DANGER_BUTTON),
+        COZY("Pixel", "light", UiTone::cozy, CozyColors.BUTTON_INK, CozyColors.LIGHT_RED),
+        CLEAR("Light", "clear", RtsTheme::clearTone, 0xFF1B2736, 0xFFB63427);
 
         public final String displayName;
         private final String modularId, resourcePath;
@@ -648,34 +648,31 @@ public final class RtsTheme {
 
     static {
         // 保留存档及自定义色使用的 ID，材质选择由风格字段决定。
-        THEMES.add(new ThemeDef(UiStyle.CLASSIC, RtsConfig.DEFAULT_UI_THEME_ID,
-                "TRM UI · 经典暗色", "TRM UI · Classic Dark",
-                "经典暗色", "Classic Dark", "经典暗色", "Classic Dark",
+        THEMES.add(new ThemeDef(UiStyle.CLEAR, RtsConfig.DEFAULT_UI_THEME_ID,
+                "浅色", "Light", "浅色", "Light", "浅色", "Light",
+                GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
+                new Palette(clearTone(UiTone.BACKGROUND), clearTone(UiTone.PANEL), clearTone(UiTone.HOVER),
+                        clearTone(UiTone.TEXT), clearTone(UiTone.MUTED), clearTone(UiTone.ACCENT),
+                        clearTone(UiTone.ACCENT_EDGE), clearTone(UiTone.INPUT), clearTone(UiTone.TITLE),
+                        clearTone(UiTone.BORDER), false, NameplateTokens.forTheme(UiStyle.CLEAR))));
+        THEMES.add(new ThemeDef(UiStyle.CLASSIC, "classic-dark",
+                "暗色", "Dark", "暗色", "Dark", "暗色", "Dark",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(ClassicColors.BACKGROUND, ClassicColors.PANEL, ClassicColors.HOVER,
                         ClassicColors.TEXT, ClassicColors.MUTED, ClassicColors.ACCENT, ClassicColors.ACCENT_HOVER,
                         ClassicColors.INPUT, ClassicColors.TITLE, ClassicColors.BORDER, true,
                         NameplateTokens.forTheme(UiStyle.CLASSIC))));
         THEMES.add(new ThemeDef(UiStyle.STONEBORN, "trm-dark",
-                "STONEBORN · 深铁", "STONEBORN · Dark Iron",
-                "STONEBORN", "STONEBORN", "STONEBORN 深铁", "STONEBORN Dark Iron",
+                "深铁", "Dark Iron", "深铁", "Dark Iron", "深铁", "Dark Iron",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(ForgePalette.BACKGROUND, ForgePalette.PANEL, ForgePalette.HOVER, ForgePalette.TEXT, ForgePalette.MUTED,
                         ForgePalette.GOLD, ForgePalette.GOLD_HOVER, ForgePalette.INPUT, ForgePalette.TITLE, ForgePalette.BORDER, true)));
         THEMES.add(new ThemeDef(UiStyle.COZY, "trm-light",
-                "CozyUI+ · 浅色", "CozyUI+ · Light",
-                "CozyUI+", "CozyUI+", "CozyUI+ 浅色", "CozyUI+ Light",
+                "像素", "Pixel", "像素", "Pixel", "像素", "Pixel",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(CozyColors.LIGHT_BACKGROUND, CozyColors.LIGHT_PANEL, CozyColors.LIGHT_HOVER,
                         CozyColors.LIGHT_TEXT, CozyColors.LIGHT_MUTED, CozyColors.LIGHT_ACCENT, CozyColors.LIGHT_ACCENT_HOVER,
                         CozyColors.LIGHT_INPUT, CozyColors.LIGHT_TITLE, CozyColors.LIGHT_BORDER, false)));
-        THEMES.add(new ThemeDef(UiStyle.CLEAR, "trm-clear",
-                "晴空 · 浅色", "Clear · Light", "晴空浅色", "Clear Light", "晴空浅色", "Clear Light",
-                GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
-                new Palette(clearTone(UiTone.BACKGROUND), clearTone(UiTone.PANEL), clearTone(UiTone.HOVER),
-                        clearTone(UiTone.TEXT), clearTone(UiTone.MUTED), clearTone(UiTone.ACCENT),
-                        clearTone(UiTone.ACCENT_EDGE), clearTone(UiTone.INPUT), clearTone(UiTone.TITLE),
-                        clearTone(UiTone.BORDER), false, NameplateTokens.forTheme(UiStyle.CLEAR))));
         UiTone.setResolver(RtsTheme::resolveTone);
     }
 

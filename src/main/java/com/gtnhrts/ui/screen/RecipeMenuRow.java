@@ -20,15 +20,6 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
                      long ticks) {
     enum Equipment { HIDDEN, MATCHED, MISSING }
 
-    static String handLabel(RecipeStep.Kind kind) {
-        return kind == RecipeStep.Kind.CHISEL ? zhEn("随身雕刻", "By hand") : zhEn("随身合成", "By hand");
-    }
-
-    private String equipmentLabel() {
-        if (equipment == Equipment.MISSING) return zhEn("缺设备", "No match");
-        if (ProductionPlanner.canRunByHand(kind)) return handLabel(kind);
-        return zhEn("设备匹配", "Matched");
-    }
     record Cell(ItemKey key, String badge, String tooltip, RecipeStock.Material material) {
         Cell(ItemKey key, String badge, String tooltip) { this(key, badge, tooltip, null); }
 
@@ -85,8 +76,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
                     String unit = key != null && key.isFluid() ? " L" : "";
                     if (in.alternatives.size() > 1) name += zhEn(" 等", " or equivalent");
                     if (in.nonConsumed) name += zhEn("（不消耗）", " (reusable)");
-                    String tip = name + zhEn(" · 现有 ", " · Have ") + amount.available() + unit
-                            + zhEn(" / 需要 ", " / Need ") + amount.needed() + unit;
+                    String tip = name + " " + amount.available() + "/" + amount.needed() + unit;
                     inputs.add(new Cell(key, in.nonConsumed ? "◇" : "", tip, amount));
                     continue;
                 }
@@ -109,10 +99,9 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         boolean chance = step.outputChance < 10000;
         int runs = bill != null ? bill.batches() : stage == null ? 1 : stage.batches;
         long ticks = ProductionTimeline.duration(step, matched, runs, 1);
-        String details = machine + " · " + OrderTiming.duration(ticks)
-                + (chance ? " · " + step.outputChance / 100.0 + "%" : "");
-        if (QuestRecipeHints.current().score(step) > 0) details += zhEn(" · 任务材料吻合", " · Quest materials match");
-        if (equipment == Equipment.MISSING) details += zhEn(" · 工作区无匹配设备", " · No matching station in range");
+        String details = machine + " · " + OrderTiming.duration(ticks);
+        if (equipment == Equipment.MISSING) details += zhEn(" · 缺少设备", " · Missing machine");
+        if (chance) output = new Cell(output.key, output.badge, output.tooltip + " (" + step.outputChance / 100.0 + "%)");
         return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance, equipment, step, matched, bill, ticks);
     }
 
@@ -133,21 +122,17 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         return 26 + detailPitch(pitch()) * Math.max(1, (inputs.size() + cols - 1) / cols);
     }
 
-    String stationLabel() {
-        String label = equipment == Equipment.HIDDEN ? station : station + " · " + equipmentLabel();
-        if (bill != null && !bill.inputs().isEmpty()) label += bill.supply() == RecipeStock.Supply.ENOUGH
-                ? zhEn(" · 材料齐全", " · Materials ready") : zhEn(" · 缺材料", " · Missing materials");
-        return label;
-    }
-
-    String explanation() {
-        return details;
-    }
-
     String inputSummary() {
-        var list = new java.util.StringJoiner("  +  ");
+        var list = new java.util.StringJoiner(" + ");
         for (Cell cell : inputs) list.add(cell.tooltip);
-        return list + "  →  " + output.tooltip;
+        String result = (inputs.isEmpty() ? "" : list + " → ") + output.tooltip;
+        if (!recipe.extraOutputs.isEmpty()) {
+            var first = recipe.extraOutputs.get(0);
+            result += "\n" + zhEn("单次副产物 ", "Byproduct/operation ")
+                    + Cell.item(first.item, first.count, false, RecipeLabels.name(first.item)).tooltip;
+            if (recipe.extraOutputs.size() > 1) result += " +" + (recipe.extraOutputs.size() - 1);
+        }
+        return result;
     }
 
     /** The recipe remains readable when many variants use the very same machine. */
@@ -170,7 +155,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
                 drawQuantity(preview, x, y + side, side);
             }
             int badge = Math.max(14, side * 2 / 5);
-            if (first.key == null) SlotBadge.draw(first.badge, x, y, side - 1, 0xFFFFFFFF);
+            if (first.key == null) SlotBadge.draw(first.badge, x, y, side - 1);
             else {
                 var item = icons.apply(first.key);
                 if (item != null) {

@@ -2,7 +2,6 @@ package com.gtnhrts;
 
 import com.gtnhrts.navigation.FlightSafety;
 import com.gtnhrts.navigation.MovementStrategy;
-import com.gtnhrts.ui.theme.SavedPalettes;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
 
@@ -90,7 +89,7 @@ public final class RtsConfig {
     public static String aiLocalServerToken = "";
 
     // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
-    public static final String DEFAULT_UI_THEME_ID = "classic-dark";
+    public static final String DEFAULT_UI_THEME_ID = "trm-clear";
     public static String uiThemeId = DEFAULT_UI_THEME_ID;
     public static String terminalFilter = "ALL";
     public static String terminalSort = "COUNT";
@@ -106,7 +105,8 @@ public final class RtsConfig {
     public static int uiIosBlurLevel = 4;
     public static int uiIosTransparency = 76;
     public static boolean uiIosFrostOnly = false;
-    public static int uiIslandStyle = 6; // 样式：0=PILL（胶囊）, 2=COMPACT（紧凑）, 6=LIQUID_GLASS（液态玻璃）, 7=BOUNCE（弹动）, 8=MUSIC_CAPSULE（音乐胶囊）
+    public static final int ISLAND_STANDARD = 6, ISLAND_COMPACT = 2;
+    public static int uiIslandStyle = ISLAND_STANDARD;
     public static boolean uiIslandRotate = true;
     public static boolean uiIslandShowFps = true;
     public static boolean uiIslandShowPing = true;
@@ -192,23 +192,28 @@ public final class RtsConfig {
         return mode;
     }
 
-    /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
+    public static int normalizeIslandStyle(int style) {
+        return style == ISLAND_COMPACT ? ISLAND_COMPACT : ISLAND_STANDARD;
+    }
+
+    static int readIslandStyle(Configuration cfg) {
+        int style = normalizeIslandStyle(cfg.getInt("uiIslandStyle", "ui", ISLAND_STANDARD, 0, 8,
+                "Task HUD style (6=Standard, 2=Compact)."));
+        cfg.get("ui", "uiIslandStyle", ISLAND_STANDARD).set(style);
+        return style;
+    }
+
     static String readUiTheme(Configuration cfg) {
         String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
-                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+, trm-clear = Clear Light.");
+                "Active interface style. trm-clear = Light, classic-dark = Dark, trm-dark = Dark Iron, trm-light = Pixel.");
         String id = knownTheme(saved);
         boolean firstLoad = !cfg.hasKey("ui", THEME_VERSION);
-        if (firstLoad && "trm-dark".equals(id) && (!cfg.hasKey("ui", "uiCustomPaletteJson")
-                || !SavedPalettes.hasColors(cfg.get("ui", "uiCustomPaletteJson", "").getString(), id))) {
-            id = DEFAULT_UI_THEME_ID;
-        }
         if (firstLoad || !id.equals(saved)) writeUiTheme(cfg, id);
         return id;
     }
 
     static void writeUiTheme(Configuration cfg, String id) {
         cfg.get("ui", "uiThemeId", DEFAULT_UI_THEME_ID).set(knownTheme(id));
-        // 新安装也记录版本，之后玩家主动选择深铁时不能再套用旧默认值迁移。
         cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
     }
 
@@ -242,7 +247,7 @@ public final class RtsConfig {
     }
 
     private static String knownTheme(String id) {
-        return "trm-dark".equals(id) || "trm-light".equals(id) || "trm-clear".equals(id) ? id : DEFAULT_UI_THEME_ID;
+        return "trm-dark".equals(id) || "trm-light".equals(id) || "classic-dark".equals(id) ? id : DEFAULT_UI_THEME_ID;
     }
 
     public static void load(File configDir) {
@@ -363,8 +368,7 @@ public final class RtsConfig {
                     "iOSMusic glass transparency percentage (15..94).");
             uiIosFrostOnly = cfg.getBoolean("uiIosFrostOnly", "ui", false,
                     "iOSMusic frost-only mode (disables 14px RGB dispersion rim).");
-            uiIslandStyle = cfg.getInt("uiIslandStyle", "ui", 6, 0, 8,
-                    "Dynamic Island style ID (0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE).");
+            uiIslandStyle = readIslandStyle(cfg);
             uiIslandRotate = cfg.getBoolean("uiIslandRotate", "ui", true,
                     "Rotate status and queue while the task HUD is idle.");
             uiIslandShowFps = cfg.getBoolean("uiIslandShowFps", "ui", true,
@@ -467,7 +471,7 @@ public final class RtsConfig {
             cfg.get("ui", "uiIosBlurLevel", 4).set(Math.max(0, Math.min(10, uiIosBlurLevel)));
             cfg.get("ui", "uiIosTransparency", 76).set(Math.max(15, Math.min(94, uiIosTransparency)));
             cfg.get("ui", "uiIosFrostOnly", false).set(uiIosFrostOnly);
-            cfg.get("ui", "uiIslandStyle", 6).set(uiIslandStyle);
+            cfg.get("ui", "uiIslandStyle", ISLAND_STANDARD).set(normalizeIslandStyle(uiIslandStyle));
             cfg.get("ui", "uiIslandRotate", true).set(uiIslandRotate);
             cfg.get("ui", "uiIslandShowFps", true).set(uiIslandShowFps);
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);

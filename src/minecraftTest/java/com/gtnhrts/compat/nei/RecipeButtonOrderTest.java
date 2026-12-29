@@ -146,7 +146,7 @@ class RecipeButtonOrderTest {
         }
     }
 
-    @Test void starPrefillsStackOrBucketsAndPlusOnlyAppendsTheSelectedProduct() {
+    @Test void starAlwaysOpensOrdinaryPreviewAndPlusOnlyAppendsTheSelectedProduct() {
         try (var service = Mockito.mockStatic(CraftingUiApi.class);
              var overlay = Mockito.mockStatic(StandaloneQuantityPickerOverlay.class);
              var notices = Mockito.mockStatic(MuoniumIslandBridge.class)) {
@@ -161,12 +161,12 @@ class RecipeButtonOrderTest {
             var stack = new ItemStack(new Item().setMaxStackSize(16), 4);
             var fluid = ItemKey.fluid("ethylene");
 
-            RecipeButtonOrder.preview(item, stack, "wire-a", false);
-            RecipeButtonOrder.preview(item, stack, "wire-b", true);
-            RecipeButtonOrder.preview(fluid, null, "distill", true);
-            Mockito.verify(preview).open(fluid, null, "distill", 16000);
+            RecipeButtonOrder.preview(item, stack, "wire-a");
+            RecipeButtonOrder.preview(item, stack, "wire-b");
+            RecipeButtonOrder.preview(fluid, null, "distill");
+            Mockito.verify(preview).open(fluid, null, "distill", 0);
             Mockito.verify(preview).open(item, stack, "wire-a", 0);
-            Mockito.verify(preview).open(item, stack, "wire-b", 16);
+            Mockito.verify(preview).open(item, stack, "wire-b", 0);
             Mockito.verifyNoInteractions(api);
             assertTrue(queue.getEntries().isEmpty());
 

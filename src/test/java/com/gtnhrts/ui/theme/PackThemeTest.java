@@ -33,8 +33,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PackThemeTest {
-    @Test void classicIsTheDefaultAndTheTwoPackIdsKeepTheirColors() {
-        assertEquals(List.of("classic-dark", "trm-dark", "trm-light", "trm-clear"), RtsTheme.all().stream().map(t -> t.id).toList());
+    @Test void lightIsTheDefaultAndTheTwoPackIdsKeepTheirColors() {
+        assertEquals(List.of("trm-clear", "classic-dark", "trm-dark", "trm-light"), RtsTheme.all().stream().map(t -> t.id).toList());
+        assertEquals(List.of("浅色", "暗色", "深铁", "像素"), RtsTheme.all().stream().map(t -> t.name).toList());
+        assertEquals(List.of("Light", "Dark", "Dark Iron", "Pixel"), RtsTheme.all().stream().map(t -> t.nameEn).toList());
         var first = RtsTheme.all().get(0);
         assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, first.id);
         assertSame(first, RtsTheme.byId(null));
@@ -54,9 +56,8 @@ class PackThemeTest {
                                     RtsTheme.NameplateTokens fallback) {
         var theme = RtsTheme.byId(id);
         assertEquals(style, theme.style);
+        assertEquals(theme.nameEn, theme.style.displayName);
         assertEquals(modularId, theme.modularId());
-        assertTrue(theme.name.startsWith(style == RtsTheme.UiStyle.CLEAR ? "晴空" : theme.style.displayName));
-        assertTrue(theme.nameEn.startsWith(theme.style.displayName));
         assertFalse(theme.trueGlass);
         var p = theme.base;
         assertEquals(style == RtsTheme.UiStyle.CLASSIC || style == RtsTheme.UiStyle.STONEBORN, p.dark);
@@ -120,9 +121,10 @@ class PackThemeTest {
                 var kit = Class.forName(RtsMainlineTheme.class.getName(), true, loader);
                 var text = kit.getField("PRIMARY_TEXT").get(null);
                 var argb = text.getClass().getMethod("toArgb");
-                assertEquals(ClassicColors.TEXT, argb.invoke(text));
+                assertEquals(kitFirst ? ClassicColors.TEXT : RtsTheme.byId("trm-clear").base.ink, argb.invoke(text));
                 Class.forName(RtsTheme.class.getName(), true, loader);
                 var config = Class.forName(RtsConfig.class.getName(), true, loader);
+                assertEquals(RtsTheme.byId("trm-clear").base.ink, argb.invoke(text));
                 config.getField("uiThemeId").set(null, "trm-light");
                 assertEquals(CozyColors.LIGHT_TEXT, argb.invoke(text));
             }
@@ -141,6 +143,7 @@ class PackThemeTest {
             }
         }) {
             var config = Class.forName(RtsConfig.class.getName(), true, loader);
+            config.getField("uiThemeId").set(null, "classic-dark");
             config.getField("uiCustomPaletteJson").set(null, "{\"classic-dark\":{\"accent\":-111}}");
             var themes = Class.forName(RtsTheme.class.getName(), true, loader);
             var resolve = themes.getMethod("resolvedPalette");
@@ -207,7 +210,7 @@ class PackThemeTest {
             RtsConfig.uiCustomPaletteJson = "{\"classic-dark\":{\"accent\":-111,\"hover\":-444},"
                     + "\"trm-dark\":{\"accent\":-222,\"hover\":-555},\"trm-light\":{\"accent\":-333,\"hover\":-666}}";
             for (int i : new int[]{0, 1, 2, 0, 2, 1}) {
-                var theme = RtsTheme.all().get(i);
+                var theme = RtsTheme.byId(List.of("classic-dark", "trm-dark", "trm-light").get(i));
                 RtsConfig.uiThemeId = theme.id;
                 assertTrue(RtsTheme.hasCustomColors(theme.id));
                 assertEquals(-111 * (i + 1), accent.toArgb());

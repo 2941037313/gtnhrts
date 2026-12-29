@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
 /**
  * 在 1:1 CSS 虚拟像素坐标系下渲染的高 DPI TRM-UI 交互组件库。
  *
@@ -396,6 +398,33 @@ public final class LiquidWidgets {
             return new MenuOption("", "", null, selected, dividerBefore, false, onSelect, row, null);
         }
 
+        static MenuOption editInputs(ItemKey item, Runnable edit) {
+            return new MenuOption(zhEn("改用料", "Edit inputs"),
+                    zhEn("更改制作", "Change the inputs for ") + RecipeLabels.name(item) + zhEn("用的材料", ""),
+                    RtsIcons.Icon.EDIT, false, false, false, edit);
+        }
+
+        static MenuOption stock(boolean enabled, boolean stockOnly, Runnable toggle) {
+            String title = enabled ? zhEn("使用库存（已开启）", "Use stock (on)") : zhEn("使用库存（已关闭）", "Use stock (off)");
+            String hint = stockOnly
+                    ? zhEn("此订单沿用旧设置，缺货不补做。取消勾选可改为全部制作。",
+                            "This order uses stock only. Uncheck to make the full amount.")
+                    : zhEn("勾选后只补缺少的数量。取消勾选或手选做法后全部制作。",
+                            "Use stock and craft the shortfall. Uncheck or choose a recipe to make the full amount.");
+            return new MenuOption(title, hint, RtsIcons.Icon.STORAGE, enabled, false, false, toggle);
+        }
+
+        static MenuOption separateOrder(ItemKey item, int count, Runnable create) {
+            return new MenuOption(OrderShortcuts.makeFirst(item, count),
+                    zhEn("将这项需求拆成独立订单并加入队列。", "Queue this requirement as a separate order."),
+                    RtsIcons.Icon.QUEUE_ADD, false, false, false, create);
+        }
+
+        static MenuOption savePattern(boolean saved, Runnable save) {
+            return saved ? action(zhEn("已存为样板", "Pattern saved"), RtsIcons.Icon.CHECK, false, null)
+                    : action(zhEn("存为样板", "Save as pattern"), RtsIcons.Icon.SAVE, false, save);
+        }
+
         static MenuOption material(ItemKey key, String details, boolean selected, Runnable onSelect) {
             return new MenuOption(key.displayName, details, null, selected, false, false, onSelect, null, key);
         }
@@ -650,7 +679,8 @@ public final class LiquidWidgets {
         RtsTrueTypeFont fMain = RtsTrueTypeFont.bold(11.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
         // Keep coordinates, exact fluid amounts and shortcuts visible even with long localized names.
-        float maxTextW = Math.max(80.0f, Math.min(280.0f, vw - 36.0f));
+        boolean recipe = tooltipPreview != null || isPopupOpen() && activePopup.grid != null;
+        float maxTextW = Math.max(80.0f, Math.min(recipe ? 440.0f : 280.0f, vw - 36.0f));
         var titles = fMain.wrap(deferredTooltipText, maxTextW, 3);
         var details = fSub.wrap(deferredTooltipSub, maxTextW, 8);
         double contentW = 0;
@@ -792,17 +822,10 @@ public final class LiquidWidgets {
         }
     }
 
-    private static int recipeActionWidth(MenuOption action, RtsTrueTypeFont font, int available) {
-        if (action.icon == RtsIcons.Icon.SEARCH || action.icon == RtsIcons.Icon.CHECK
-                || action.icon == RtsIcons.Icon.PATTERN && action.subLabel.isEmpty() || available < 58) return 26;
-        return Math.min(available, 31 + (int) Math.ceil(font.width(action.label)));
-    }
+    static final int RECIPE_ACTION_SIZE = 26;
 
-    private static int recipeButtonsWidth(PopupState ps, RtsTrueTypeFont font, int width) {
-        int available = (width - 16) / Math.max(1, ps.recipeActions.size());
-        int total = 0;
-        for (MenuOption action : ps.recipeActions) total += recipeActionWidth(action, font, available);
-        return total;
+    static int recipeHeaderWidth(float titleWidth, int actions) {
+        return 24 + (int) Math.ceil(titleWidth) + actions * RECIPE_ACTION_SIZE;
     }
 
     public void closePopup() {
@@ -1444,10 +1467,14 @@ public final class LiquidWidgets {
         }
         int clampMinX = Math.max(8, popupClampMinX);
         int clampMaxX = Math.min(vw - 8, popupClampMaxX);
-        int maxPopW = Math.min(ps.grid == null ? 360 : 460, Math.max(168, clampMaxX - clampMinX));
+        int availableWidth = Math.max(168, clampMaxX - clampMinX);
+        int maxPopW = Math.min(ps.grid == null ? 360 : 460, availableWidth);
+        if (ps.recipeActions != null && hasHeader) {
+            int headerWidth = recipeHeaderWidth(fItemBold.width(ps.title), ps.recipeActions.size());
+            maxPopW = Math.min(availableWidth, Math.max(maxPopW, headerWidth));
+            contentW = Math.max(contentW, headerWidth);
+        }
         int popW = Math.max(168, Math.min(maxPopW, contentW));
-        if (ps.recipeActions != null && !ps.recipeActions.isEmpty()
-                && popW < 138 + recipeButtonsWidth(ps, fItem, popW)) headerH += 28;
         int detailH = 0;
         int maxPopH = Math.min(ps.grid == null ? 340 : 412, vh - 24);
         int listH = ps.options.isEmpty() ? 38 : 0;
@@ -1510,29 +1537,31 @@ public final class LiquidWidgets {
         int cy = py + pad;
         if (hasHeader) {
             if (ps.recipeActions != null) {
-                int buttons = recipeButtonsWidth(ps, fItem, popW);
-                int titleW = popW - 24 - (headerH > 34 ? 0 : buttons);
-                fItemBold.draw(fItemBold.trim(ps.title, titleW), px + 12, cy + 7, pal.ink);
-                if (ps.open && mx >= px + 8 && mx < px + 12 + titleW && my >= cy && my < cy + 28
-                        && fItemBold.width(ps.title) > titleW) setTooltip(ps.title, "", mx, my);
-                int ax = px + popW - 8 - buttons, ay = cy + headerH - 32;
-                int available = (popW - 16) / Math.max(1, ps.recipeActions.size());
+                int aw = RECIPE_ACTION_SIZE, buttons = aw * ps.recipeActions.size();
+                int titleW = popW - 24 - buttons;
+                float scale = Math.min(1f, titleW / Math.max(1f, fItemBold.width(ps.title)));
+                if (scale == 1f) fItemBold.draw(ps.title, px + 12, cy + 7, pal.ink);
+                else {
+                    var title = new RtsTrueTypeFont.Label(ps.title, px + 12, cy + 15 - fItemBold.height() * scale / 2, scale, pal.ink);
+                    fItemBold.drawLabels(new RtsTrueTypeFont.Label[]{title}, 0);
+                    if (ps.open && mx >= px + 8 && mx < px + 12 + titleW && my >= cy && my < cy + 28)
+                        setTooltip(ps.title, "", mx, my);
+                }
+                int ax = px + popW - 8 - buttons, ay = cy + 2;
                 for (MenuOption action : ps.recipeActions) {
-                    int aw = recipeActionWidth(action, fItem, available);
                     boolean hover = ps.open && mx >= ax && mx < ax + aw && my >= ay && my < ay + 26;
                     if (hover) {
                         LiquidGlassRenderer.drawRoundedRect(ax, ay, aw, 26, 6, pal.trmInkHover());
                         setTooltip(action.label, action.subLabel, mx, my);
                     }
-                    int color = hover ? pal.trmAccentText() : aw > 26 ? pal.ink : pal.muted;
-                    if (action.icon == RtsIcons.Icon.STORAGE) {
-                        LiquidGlassRenderer.drawRoundedRect(ax + 6, ay + 6, 14, 14, 2,
-                                action.selected || hover ? pal.accent : pal.muted);
-                        if (action.selected) RtsIcons.draw(RtsIcons.Icon.CHECK, ax + 13, ay + 13, 12, pal.onAccent());
-                        else LiquidGlassRenderer.drawRoundedRect(ax + 7, ay + 7, 12, 12, 1, pal.trmSurface());
-                    } else RtsIcons.draw(action.icon, ax + 13, ay + 13, 15, color);
-                    if (aw > 26) fItem.draw(fItem.trim(action.label, aw - 27), ax + 23,
-                            ay + (26 - fItem.height()) / 2d, color);
+                    boolean stock = action.icon == RtsIcons.Icon.STORAGE;
+                    int color = action.icon == RtsIcons.Icon.CHECK ? pal.trmOk()
+                            : action.selected || hover ? pal.trmAccentText() : stock ? pal.muted : pal.ink;
+                    RtsIcons.draw(action.icon, ax + 13, ay + 13, 17, color);
+                    if (stock && action.selected) {
+                        LiquidGlassRenderer.drawRoundedRect(ax + 14, ay + 14, 11, 11, 5, pal.accent);
+                        RtsIcons.draw(RtsIcons.Icon.CHECK, ax + 19.5, ay + 19.5, 10, pal.onAccent());
+                    }
                     if (ps.open) popupHits.add(new HitZone(ax, ay, aw, 26, action.onSelect, null));
                     ax += aw;
                 }

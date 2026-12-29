@@ -195,32 +195,28 @@ class InventoryLayoutTest {
         String previous = RtsConfig.uiThemeId;
         try {
             assertEquals(0xFFFFFFFF, SlotBadge.INK);
-            assertEquals(0xFF242424, SlotBadge.shadow(true));
-            RtsConfig.uiThemeId = "trm-dark";
-            var dark = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
-            var first = SlotBadge.measure(dark, "318ML", 0, 0, 34, SlotBadge.INK);
-            checkCountSizes(SlotBadge.INK);
-            RtsConfig.uiThemeId = "trm-light";
-            var light = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
-            var second = SlotBadge.measure(light, "318ML", 0, 0, 34, SlotBadge.LIGHT_INK);
-            assertSame(dark, light);
-            assertEquals(first.x(), second.x());
-            assertEquals(first.y(), second.y());
-            assertEquals(first.scale(), second.scale());
-            assertEquals(0xFF182D43, second.color());
-            assertEquals(0xFFE7EFF7, SlotBadge.shadow(false));
-            checkCountSizes(SlotBadge.LIGHT_INK);
+            assertEquals(0xFF242424, SlotBadge.SHADOW);
+            assertEquals(7, SlotBadge.fontSize(18));
+            assertEquals(10, SlotBadge.fontSize(34));
+            assertEquals(11, SlotBadge.fontSize(54));
+            var font = RtsTrueTypeFont.quantity(SlotBadge.fontSize(34));
+            for (var theme : com.gtnhrts.ui.theme.RtsTheme.all()) {
+                RtsConfig.uiThemeId = theme.id;
+                assertSame(font, RtsTrueTypeFont.quantity(SlotBadge.fontSize(34)));
+                checkCountSizes();
+            }
         } finally {
             RtsConfig.uiThemeId = previous;
         }
     }
 
-    private static void checkCountSizes(int color) {
+    private static void checkCountSizes() {
         for (int size : new int[]{14, 16, 18, 19, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 48, 54}) {
             var font = RtsTrueTypeFont.quantity(SlotBadge.fontSize(size));
             for (String count : new String[]{"1", "64", "128", "99K", "287ML", "318ML", "6.1ML", "9999L", "999ML", "2.1GL", "合成", "Craft"}) {
                 String description = size + "px " + count;
-                var label = SlotBadge.measure(font, count, 17, 23, size, color);
+                var label = SlotBadge.measure(font, count, 17, 23, size);
+                assertEquals(0xFFFFFFFF, label.color());
                 float width = font.width(count), height = Math.min(font.height(), SlotBadge.fontSize(size));
                 float scale = label.scale();
                 assertTrue(scale > 0 && scale <= 1, description);
@@ -231,10 +227,10 @@ class InventoryLayoutTest {
                 // The same one-pixel shadow is used for short counts and compressed fluid units.
                 assertEquals(size - 1, left + Math.ceil(width * scale) + 1, .001, description);
                 assertEquals(size - 1, top + Math.ceil(height * scale) + 1, .001, description);
-                if (count.equals("64")) assertTrue(height * scale >= Math.min(14, size * .32), description);
-                if (count.equals("128")) assertTrue(height * scale >= Math.min(12, size * .28), description);
-                if (count.equals("287ML") && size >= 24) assertTrue(height * scale >= 6, description);
-                if (count.equals("99K") && size == 24) assertTrue(height * scale >= 8, description);
+                if (count.equals("64")) assertTrue(height * scale >= Math.min(11, size * .26), description);
+                if (count.equals("128")) assertTrue(height * scale >= Math.min(11, size * .25), description);
+                if (count.equals("287ML") && size >= 24) assertTrue(height * scale >= 5, description);
+                if (count.equals("99K") && size == 24) assertTrue(height * scale >= 7, description);
             }
         }
     }

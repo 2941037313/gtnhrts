@@ -99,7 +99,11 @@ final class RecipeChoiceGrid {
             page = 0;
         }
         var row = options.get(inspected).recipe;
-        return new Hint(row.stationLabel(), row.inputSummary() + "\n" + row.explanation());
+        return hint(row);
+    }
+
+    static Hint hint(RecipeMenuRow row) {
+        return new Hint(row.details(), row.inputSummary());
     }
 
     private int drawGroup(boolean missing, int start, int limit, int x, int y, int top, int height, int mx, int my,
@@ -144,7 +148,7 @@ final class RecipeChoiceGrid {
         int perPage = RecipeMenuRow.columns(layout.width, UiDensity.current().slot) * layout.rows;
         int pages = Math.max(1, (row.inputs().size() + perPage - 1) / perPage);
         page = Math.min(page, pages - 1);
-        String title = row.stationLabel();
+        String title = row.station();
         CommanderWidgets.rect(x, y, layout.width, 1, 0, p.trmHairline());
         int titleWidth = layout.width - (pages > 1 ? 70 : 4);
         var font = RtsTrueTypeFont.bold(11.5f);
@@ -165,8 +169,8 @@ final class RecipeChoiceGrid {
             }
         }
         String cell = row.draw(x, y + 24, layout.width, layout.rows, page, mx, my, icons);
-        if (cell != null) return new Hint(cell, row.explanation());
-        if (mx >= x && mx < x + titleWidth && my >= y && my < y + 24) return new Hint(title, row.explanation());
+        if (cell != null) return new Hint(cell, row.details());
+        if (mx >= x && mx < x + titleWidth && my >= y && my < y + 24) return hint(row);
         return null;
     }
 }
