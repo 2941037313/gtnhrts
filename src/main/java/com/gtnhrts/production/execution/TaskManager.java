@@ -1933,6 +1933,7 @@ public final class TaskManager {
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
+        if (request.recovery != null) request.recovery.returns.inputs.subtract(stock);
         if (runningQueue && request.entry != null && ghost == null)
             schedule.reserveEarlier(stock, queueIds(), request.entry.entryId);
         Map<String, String> pins = request.recovery != null
@@ -2875,6 +2876,7 @@ public final class TaskManager {
             }
             ProductionHotbar.beginStep(mc);
             try {
+                ProductionInventory.protect(activeJob.heldInputs(), mc.thePlayer.inventory.mainInventory);
                 activeJob.tickOrder(mc, resized);
                 if (activeJob.canFinishDeferredPause()) pauseActiveJob();
                 int previous = activeJob.takePreviousTargetGain();
@@ -2887,6 +2889,7 @@ public final class TaskManager {
                 FailureLog.record(mc, "合成异常", FailureLog.describe(activeJob::diagnosticContext), error.getMessage(), error);
                 throw error;
             } finally {
+                ProductionInventory.protect(null, null);
                 ProductionHotbar.endStep();
             }
             // 同一 tick 发出的点击还没有经过窗口和服务端回执校验，不能提前结束订单或重投。

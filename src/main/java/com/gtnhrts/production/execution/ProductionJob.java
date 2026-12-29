@@ -267,7 +267,7 @@ public final class ProductionJob {
         int index = activeStepStageIdx;
         if (activeStep instanceof StorageFetchAction fetch && fetch.getRequestingStage() >= 0)
             index = fetch.getRequestingStage();
-        if (activeStep instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL)
+        if (activeStep instanceof MachineProcessAction machine && machine.restoring())
             return machine.getStatusText();
         var run = runningStages.get(index);
         if (index < 0 && !runningStages.isEmpty()) {
@@ -519,6 +519,7 @@ public final class ProductionJob {
         if (recorder != null) recorder.guard(() -> recorder.revised(current));
         if (dispatch != null) dispatch.usePlan(current);
         this.reservations = new JobReservations(current, completedStages, runningStages);
+        this.reservations.inputs = orderReturns.inputs;
         this.reservations.queueStock(queuePriority,queueDemand);
         this.supplies = new StageSupplies(reservations);
         cachedStandingCreditsTick = -1;
@@ -582,7 +583,7 @@ public final class ProductionJob {
 
     /** 切换的是角色的下一次操作，已经投料的机器、收货计数和借件始终归原单。 */
     boolean freeForQueue() {
-        return state == State.RUNNING && !userPaused && !pauseAfterMold && !pauseNewDispatches
+        return !orderReturns.inputs.active() && state == State.RUNNING && !userPaused && !pauseAfterMold && !pauseNewDispatches
                 && activeStep == null && cursorReturn == null && noSuspendedAction() && offloadForFetchStage < 0
                 && openCraftingStationPos == null && activeSmelteryMelts.isEmpty()
                 && !needsToolReplan && !drainingForResize && !meteringCell();
@@ -591,6 +592,8 @@ public final class ProductionJob {
     boolean yieldedDispatch() { return yieldedDispatch || furnaceSuspended; }
     boolean awaitingProtection() { return waitingForProtection != null && activeStep == null; }
     Map<ItemKey,Integer> outstanding() { return reservations.outstanding(); }
+
+    com.gtnhrts.production.execution.actions.MachineInputLoans heldInputs() { return orderReturns.inputs; }
 
     boolean started() { return jobTick > 0; }
 
@@ -903,7 +906,7 @@ public final class ProductionJob {
     }
 
     private ActiveMachineRun unregisteredLoad() {
-        if (activeStep instanceof MachineProcessAction machine && machine.getMode() != MachineProcessAction.Mode.RESTORE_TOOL
+        if (activeStep instanceof MachineProcessAction machine && !machine.restoring()
                 && machine.mayHaveInputsInMachine()
                 && !runningStages.containsValue(machine.getRun())) return machine.getRun();
         return null;
@@ -1148,6 +1151,11 @@ public final class ProductionJob {
                 if (orderReturns.mounted.pending()) {
                     if (!HeadlessContainerHelper.readyForResupply(mc)) return;
                     startStep(orderReturns.mounted.restore(), -1, false, true, orderReturns.mounted.destination());
+                    return;
+                }
+                if (orderReturns.inputs.pending()) {
+                    if (!HeadlessContainerHelper.readyForResupply(mc)) return;
+                    startStep(orderReturns.inputs.restore(), -1, false, true, orderReturns.inputs.destination());
                     return;
                 }
                 PutItemAction returnStep = orderReturns.next(mc, plan.target, queueDemand);
@@ -1434,13 +1442,15 @@ public final class ProductionJob {
             throw new com.gtnhrts.interaction.click.ClickReceipts.Hold(
                     "物料转移尚未核对，保留原订单 · " + activeStep.getFailureReason());
         }
-        if (activeStep instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL
+        if (activeStep instanceof MachineProcessAction machine && machine.restoring()
                 && st != IExecutionStep.Status.RUNNING) {
             if (pendingTransfer(machine) || mc.thePlayer.inventory.getItemStack() != null)
-                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("原工具还在转移，请核对机器和背包");
+                throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("归还操作还在进行，请核对机器和背包");
             boolean installed = st == IExecutionStep.Status.DONE;
             if (!installed) machine.cancel(mc);
-            orderReturns.mounted.finish(installed, machine.getFailureReason());
+            if (machine.getMode() == MachineProcessAction.Mode.RESTORE_INPUT)
+                orderReturns.inputs.finish(machine.inputRestored(), machine.getFailureReason());
+            else orderReturns.mounted.finish(installed, machine.getFailureReason());
             activeStep = null;
             activeStepIsCollect = false;
             highlightedTarget = null;
@@ -4156,6 +4166,8 @@ public final class ProductionJob {
                 ? filledCellCounts(Minecraft.getMinecraft()) : null;
         stepStartedAt = jobTick;
         loggedStuckDepositForCurrentStep = false;
+        if (step instanceof MachineProcessAction machine)
+            machine.withInputLoans(orderReturns.inputs, () -> dispatch.spare(machine.getRun()), reservations::protectedIngredients);
         orderReturns.begin(step, plan, stageIdx);
         if (step instanceof StorageFetchAction fetch) meltIngots.watch(fetch);
         if (step instanceof StorageDepositAction deposit) {
@@ -4910,6 +4922,7 @@ public final class ProductionJob {
 
     private boolean waitingForPriority(Minecraft mc) {
         var raw = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        orderReturns.inputs.subtract(raw);
         var free = reservations.afterEarlierOrders(raw);
         for (int i = nextPendingIndex(0); i >= 0; i = nextPendingIndex(i+1)) {
             var stage = plan.stages.get(i);
@@ -6157,6 +6170,7 @@ public final class ProductionJob {
     }
 
     private FluidDisposeAction authorizedWaste(String name, Map<ItemKey, Integer> protectedMap) {
+        if (orderReturns.inputs.protectsFluid(name)) return null;
         var source = wasteSources.get(name);
         var cells = recyclableCells.get(name);
         if (source == null || cells == null || !verifiedByproducts.contains(name)
@@ -6173,6 +6187,8 @@ public final class ProductionJob {
         Map<ItemKey, Integer> protectedMap = reservations.protectedIngredients();
         Set<String> candidates = recyclableFluidNames(mc, protectedMap);
         if (candidates.isEmpty()) return null;
+        candidates = new HashSet<>(candidates);
+        candidates.removeIf(orderReturns.inputs::protectsFluid);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             FluidStack fs = FluidDisposeAction.filledUniversalCell(st);
             if (fs == null) continue;

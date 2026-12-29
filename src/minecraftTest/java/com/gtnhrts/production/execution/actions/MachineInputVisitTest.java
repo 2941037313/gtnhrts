@@ -76,11 +76,11 @@ class MachineInputVisitTest {
         }
         @Override public boolean canInteractWith(EntityPlayer player) { return true; }
         @Override public ItemStack transferStackInSlot(EntityPlayer player, int index) {
-            if (index != 1 || !getSlot(1).getHasStack()) return null;
-            var output = getSlot(1).getStack();
+            if ((index != 0 && index != 1) || !getSlot(index).getHasStack()) return null;
+            var output = getSlot(index).getStack();
             var before = output.copy();
             if (!mergeItemStack(output, 2, inventorySlots.size(), false)) return null;
-            if (output.stackSize == 0) getSlot(1).putStack(null);
+            if (output.stackSize == 0) getSlot(index).putStack(null);
             return before;
         }
     };
@@ -230,6 +230,32 @@ class MachineInputVisitTest {
         }
     }
 
+    @ParameterizedTest @ValueSource(strings = {"molten.iron", "liquid_nitrogen"})
+    void unsafeInputLiquidCannotStartAWithdrawal(String name) throws Exception {
+        var run = run(1);
+        var loans = new MachineInputLoans();
+        var backing = new FluidTank(50_000);
+        var liquid = fluid(50_000);
+        when(liquid.getFluid()).thenReturn(new net.minecraftforge.fluids.Fluid(name));
+        // The shared water fixture's copy() normally constructs another water sample.
+        when(liquid.copy()).thenReturn(liquid);
+        assertTrue(com.gtnhrts.production.execution.HotItemSafetyHelper.isHotKey(ItemKey.fluid(name)));
+        backing.setFluid(liquid);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(liquid, false, false);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var action = visit(run, Mode.LOAD_ONLY);
+            action.withInputLoans(loans, () -> false, Map::of);
+            var warning = assertThrows(ClickReceipts.Hold.class, () -> finish(action));
+            assertTrue(warning.getMessage().contains(name), warning.getMessage());
+            assertFalse(run.drainSupply.pending());
+            assertFalse(loans.pending());
+            verifyNoInteractions(mc.playerController);
+        }
+    }
+
     private IExecutionStep.Status finish(MachineProcessAction action) {
         for (int t = 0; t < 90; t++) {
             var result = action.tick(mc);
@@ -285,7 +311,218 @@ class MachineInputVisitTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(value = Mode.class, names = "RESTORE_TOOL", mode = EnumSource.Mode.EXCLUDE)
+    @ParameterizedTest @ValueSource(strings = {"same", "reserved", "full", "noBulk", "carried"})
+    void measuredStorageTanksOutrankCellsButMustBeAvailableAndRefillable(String scenario) throws Exception {
+        var item = new DirectFluidInputTest.PortableTank();
+        var empty = ItemKey.of("demo:tank", 0);
+        var same = ItemKey.of("demo:tank#fluid=water", 0)
+                .withBulkContents(4_000_000, scenario.equals("full") ? 4_000_000 : 15_000, 1);
+        var cell = new DirectFluidInputTest.PortableTank() {
+            @Override public int getCapacity(ItemStack stack) { return 1000; }
+        };
+        var bagTank = new ItemStack(item);
+        item.fill(bagTank, fluid(5000), true);
+        bag.setInventorySlotContents(9, scenario.equals("carried") ? bagTank : new ItemStack(cell));
+        var a = new BlockPos3(10, 2, 1);
+        var b = new BlockPos3(11, 2, 1);
+        var backing = new FluidTank(50_000);
+        backing.setFluid(fluid(50_000));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        var request = new com.gtnhrts.production.execution.DrainResupply();
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var registry = mockStatic(com.gtnhrts.world.StationRegistry.class);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            var stores = mock(com.gtnhrts.world.StationRegistry.class);
+            registry.when(com.gtnhrts.world.StationRegistry::get).thenReturn(stores);
+            when(stores.getFetchSnapshot(anyMap())).thenReturn(scenario.equals("noBulk") ? Map.of()
+                    : Map.of(a, Map.of(empty, 1), b, Map.of(same, 1)));
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(
+                    same(player), any(ItemStack.class))).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(item)).thenReturn("demo:tank");
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(cell)).thenReturn("IC2:itemFluidCell");
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            adapter.when(() -> ItemKeyAdapter.toStack(empty)).thenAnswer(call -> new ItemStack(item));
+            adapter.when(() -> ItemKeyAdapter.toFluidStack(ItemKey.fluid("water"), 15_000))
+                    .thenAnswer(call -> fluid(15_000));
+            var slots = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(window, station, host);
+            var choice = request.selectInput(mc, pos, slots, tank, false, Map.of(),
+                    scenario.equals("reserved") ? Map.of(same, 1) : Map.of(), new MachineInputLoans());
+            if (scenario.equals("noBulk") || scenario.equals("carried")) {
+                assertNotNull(choice);
+                assertEquals(scenario.equals("carried") ? 50_000 : 1000, choice.unitMb());
+                return;
+            }
+            assertNull(choice);
+            request.requestInput(pos, backing.getFluid());
+            var fetch = request.fetch(mc, Map.of());
+            assertNotNull(fetch);
+            assertTrue(fetch.borrowingCarrier());
+            assertEquals(scenario.equals("same") ? b : a, fetch.getChestPos());
+            assertEquals(1, fetch.remainingUnits(scenario.equals("same") ? same : empty));
+            var live = new ItemStack(item);
+            assertEquals(!scenario.equals("same"), fetch.acceptsCarrier(live));
+            item.fill(live, fluid(15_000), true);
+            assertEquals(scenario.equals("same"), fetch.acceptsCarrier(live));
+            item.fill(live, fluid(4_000_000), true);
+            assertFalse(fetch.acceptsCarrier(live));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"spare", "active", "restore", "changed", "occupied", "unsafe", "wire", "full"})
+    void unrelatedInputsUseIdleLastResortAndReturnOnlyToTheOriginalEmptySlot(String scenario) throws Exception {
+        var run = run(1);
+        var loans = new MachineInputLoans();
+        var old = new ItemStack(new Item(), 12);
+        old.setTagCompound(new NBTTagCompound());
+        old.getTagCompound().setString("grade", "10K");
+        allowed = true;
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(old.getItem())).thenReturn("demo:coolant");
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(
+                    same(player), any(ItemStack.class))).thenReturn(!scenario.equals("unsafe"));
+            machine.setInventorySlotContents(0, old.copy());
+            if (scenario.equals("wire")) {
+                var wire = new ItemKey("demo:wire", 0, "wire", java.util.Set.of("wireGt01Copper"));
+                adapter.when(() -> ItemKeyAdapter.fromStack(machine.getStackInSlot(0))).thenReturn(wire);
+                safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.navigationProtection(player))
+                        .thenReturn(com.gtnhrts.world.HazardPolicy.UNPROTECTED);
+            }
+            if (scenario.equals("full")) for (int i = 0; i < 36; i++) bag.setInventorySlotContents(i, ingots.copy());
+            if (scenario.equals("active")) gt.when(() -> GtMachineInspector.isMachineActive(host)).thenReturn(true);
+            var load = visit(run, Mode.LOAD_ONLY);
+            load.withInputLoans(loans, () -> scenario.equals("spare"), Map::of);
+            if (scenario.equals("unsafe") || scenario.equals("wire")) {
+                var warning = assertThrows(ClickReceipts.Hold.class, () -> finish(load));
+                if (scenario.equals("wire")) assertTrue(warning.getMessage().contains("电击")
+                        || warning.getMessage().contains("Electrical"));
+                assertFalse(loans.pending());
+                verifyNoInteractions(mc.playerController);
+                return;
+            }
+            if (scenario.equals("spare") || scenario.equals("active") || scenario.equals("full")) {
+                assertEquals(FAILED, finish(load));
+                assertEquals(scenario.equals("full"), load.needsOldOutputSpace());
+                assertEquals(!scenario.equals("full"), load.occupiedBeforeLoad());
+                assertFalse(loans.pending());
+                assertEquals(12, MachineTransfer.count(machine.getStackInSlot(0), old));
+                verifyNoInteractions(mc.playerController);
+                return;
+            }
+            assertEquals(DONE, finish(load), load.getFailureReason());
+            assertTrue(loans.pending());
+            assertTrue(loans.protects(old));
+            assertEquals(12, loans.held(old));
+            assertEquals(12, MachineTransfer.carried(bag, old));
+            assertEquals(44, MachineTransfer.count(machine.getStackInSlot(0), ingots));
+            var other = old.copy();
+            other.getTagCompound().setString("grade", "60K");
+            assertFalse(loans.protects(other));
+            assertFalse(loans.latest().original(host, window.getSlot(1)));
+            machine.setInventorySlotContents(0, scenario.equals("occupied") ? other : null);
+            if (scenario.equals("changed")) {
+                when(mc.theWorld.blockExists(pos.x, pos.y, pos.z)).thenReturn(true);
+                when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(mock(TileEntity.class));
+            }
+            player.openContainer = window;
+            var restore = visit(run, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
+            restore.withInputLoans(loans, () -> false, Map::of);
+            boolean success = scenario.equals("restore");
+            assertEquals(success ? DONE : FAILED, finish(restore), restore.getFailureReason());
+            assertEquals(success, restore.inputRestored());
+            assertEquals(success ? 0 : 12, MachineTransfer.carried(bag, old));
+            assertEquals(success ? 12 : 0, MachineTransfer.count(machine.getStackInSlot(0), old));
+            if (!success) {
+                assertFalse(restore.getFailureReason().isEmpty());
+                try (var chat = mockStatic(com.gtnhrts.production.execution.TaskManager.class)) {
+                    loans.finish(false, restore.getFailureReason());
+                    chat.verify(() -> com.gtnhrts.production.execution.TaskManager.sendChat(contains(pos.toString())));
+                }
+                assertTrue(loans.protects(old));
+                assertFalse(loans.pending());
+            }
+            assertNull(bag.getItemStack());
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,true,false", "false,true,false", "true,false,false",
+            "false,false,false", "false,true,true"})
+    void conflictingTankReturnsOnlyTheLiquidTakenInAnEmptyCarrier(boolean topUp, boolean borrowed,
+                                                                  boolean blocked) throws Exception {
+        var run = run(1);
+        var loans = new MachineInputLoans();
+        var item = new DirectFluidInputTest.PortableTank();
+        var carrier = new ItemStack(item);
+        if (topUp) item.fill(carrier, fluid(20_000), true);
+        bag.setInventorySlotContents(9, carrier);
+        var backing = new FluidTank(50_000);
+        backing.setFluid(fluid(50_000));
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        var returns = new java.util.ArrayList<Integer>();
+        if (borrowed) loans.borrow(carrier, result -> returns.add(result == null ? -1
+                : item.getFluid(result) == null ? 0 : item.getFluid(result).amount));
+        allowed = true;
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var registry = mockStatic(com.gtnhrts.world.StationRegistry.class);
+             var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(item)).thenReturn("demo:portable_tank");
+            var stores = mock(com.gtnhrts.world.StationRegistry.class);
+            registry.when(com.gtnhrts.world.StationRegistry::get).thenReturn(stores);
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(
+                    same(player), any(ItemStack.class))).thenReturn(true);
+            safety.when(() -> com.gtnhrts.production.execution.HotItemSafetyHelper.isPlayerProtectedAgainst(
+                    same(player), any(ItemKey.class))).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == item);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenAnswer(call -> {
+                var held = bag.getItemStack();
+                if (backing.getFluidAmount() == 0) backing.setFluid(item.drain(held, 50_000, true));
+                else {
+                    assertEquals(50_000, item.fill(held, backing.getFluid(), true));
+                    backing.setFluid(null);
+                }
+                tank.setValue(backing.getFluid(), false, false);
+                return true;
+            });
+            var load = visit(run, Mode.LOAD_ONLY);
+            load.withInputLoans(loans, () -> false, Map::of);
+            assertEquals(DONE, finish(load), load.getFailureReason());
+            assertEquals(0, backing.getFluidAmount());
+            assertEquals(topUp ? 70_000 : 50_000, item.getFluid(bag.getStackInSlot(9)).amount);
+            assertEquals(!topUp, loans.pending());
+            assertTrue(loans.protects(bag.getStackInSlot(9)));
+            assertEquals(!borrowed ? List.of() : topUp ? List.of(70_000) : List.of(-1), returns);
+            if (topUp) return;
+            assertEquals(50_000, loans.latest().liquid().amount);
+            assertNotNull(MachineTransfer.Fluid.returnEmpty(loans.latest().sample(), loans.latest().liquid()));
+            assertEquals(50_000, loans.latest().capacity());
+            assertTrue(tank.getFilter().test(loans.latest().liquid()));
+            assertEquals(50_000, backing.fill(loans.latest().liquid().copy(), false));
+            machine.setInventorySlotContents(0, null);
+            if (blocked) {
+                backing.setFluid(fluid(1));
+                tank.setValue(backing.getFluid(), false, false);
+            }
+            player.openContainer = window;
+            var restore = visit(run, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
+            restore.withInputLoans(loans, () -> false, Map::of);
+            assertEquals(blocked ? FAILED : DONE, finish(restore), restore.getFailureReason());
+            assertEquals(!blocked, restore.inputRestored());
+            assertEquals(blocked ? 1 : 50_000, backing.getFluidAmount());
+            assertEquals(!borrowed ? List.of() : blocked ? List.of(-1) : List.of(-1, 0), returns);
+            if (blocked) assertEquals(50_000, item.getFluid(bag.getStackInSlot(9)).amount);
+            else assertNull(item.getFluid(bag.getStackInSlot(9)));
+            assertNull(bag.getItemStack());
+        }
+    }
+
+    @ParameterizedTest @EnumSource(value = Mode.class, names = {"RESTORE_TOOL", "RESTORE_INPUT"}, mode = EnumSource.Mode.EXCLUDE)
     void noFictitiousRunOrPowerDiagnosisWhenInputIsRejected(Mode mode) throws Exception {
         var run = run(1);
         var action = visit(run, mode);

@@ -2072,7 +2072,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-            if (s.getHasStack() && matchesSpec(s.getStack(), spec)) {
+            if (ProductionInventory.usable(s.getStack()) > 0 && matchesSpec(s.getStack(), spec)) {
                 return s;
             }
         }

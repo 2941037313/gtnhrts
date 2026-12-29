@@ -1101,7 +1101,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     int space = Math.min(dst.getSlotStackLimit(), src.getStack().getMaxStackSize())
                             - (dst.getHasStack() ? dst.getStack().stackSize : 0);
-                    int move = Math.min(need, Math.min(src.getStack().stackSize, space));
+                    int move = Math.min(need, Math.min(ProductionInventory.usable(src.getStack()), space));
                     if (move <= 0) continue;
                     String mismatch = run.smeltingMismatch(src.getStack());
                     if (mismatch != null) {
@@ -2645,7 +2645,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private static Slot findMatchingPlayerSlot(ContainerSlotAdapter slots, ItemKey key) {
         for (Slot s : slots.playerSlots) {
-            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+            if (ProductionInventory.usable(s.getStack()) > 0 && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
                 return s;
             }
         }

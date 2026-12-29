@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class JobReservations {
+    com.gtnhrts.production.execution.actions.MachineInputLoans inputs;
     private final ProductionPlan plan;
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
@@ -306,6 +307,7 @@ final class JobReservations {
     Map<ItemKey, Integer> playerStockForStage(Minecraft mc, ProductionPlan.PlannedStage stage) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        if (inputs != null) inputs.subtract(inv);
         Map<ItemKey, Integer> remSolidReserve = playerReservationsForStage(stage);
         if (!remSolidReserve.isEmpty() && mc.thePlayer.inventory != null) {
             for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
@@ -337,6 +339,7 @@ final class JobReservations {
     }
 
     private Map<ItemKey, Integer> excludeReservedFluids(Map<ItemKey, Integer> rawTotal) {
+        if (inputs != null) inputs.subtract(rawTotal);
         Map<ItemKey, Integer> remSolidReserve = reservedSolidItems();
         if (remSolidReserve.isEmpty()) return rawTotal;
         Map<ItemKey, Integer> out = new LinkedHashMap<>(rawTotal);

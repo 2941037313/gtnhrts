@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ProductionInventory;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -1053,9 +1055,10 @@ public final class CraftStationAction implements IExecutionStep {
                             }
                         }
                         if (!matchingGridSlots.isEmpty()) {
+                            int usable = slots.playerSlots.contains(playerSrc) ? ProductionInventory.usable(srcStack) : srcStack.stackSize;
                             int amtPerSlot = Math.min(directBatch, Math.min(srcStack.getMaxStackSize(),
-                                    Math.max(1, srcStack.stackSize / matchingGridSlots.size())));
-                            int fillable = Math.min(matchingGridSlots.size(), srcStack.stackSize / amtPerSlot);
+                                    Math.max(1, usable / matchingGridSlots.size())));
+                            int fillable = Math.min(matchingGridSlots.size(), usable / amtPerSlot);
                             java.util.List<Slot> subset = matchingGridSlots.subList(0, fillable);
                             for (Slot gs2 : subset) {
                                 int gi2 = slots.craftGridSlots.indexOf(gs2);
@@ -1461,15 +1464,16 @@ public final class CraftStationAction implements IExecutionStep {
 
     Slot findPlayerSlotForSpec(ContainerSlotAdapter slots, IngredientSpec spec) {
         if (spec.nonConsumed) {
-            Slot borrowed = findBestToolSlotInList(slots.playerSlots, spec, personalTool.negate());
+            java.util.function.Predicate<Slot> free = slot -> ProductionInventory.usable(slot.getStack()) > 0;
+            Slot borrowed = findBestToolSlotInList(slots.playerSlots, spec, free.and(personalTool.negate()));
             if (borrowed != null) return borrowed;
             Slot adjacent = findBestToolSlotInList(slots.storageSlots, spec);
-            return adjacent != null ? adjacent : findBestToolSlotInList(slots.playerSlots, spec);
+            return adjacent != null ? adjacent : findBestToolSlotInList(slots.playerSlots, spec, free);
         }
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
-            if (matchesSpec(st, spec)) {
+            if (ProductionInventory.usable(st) > 0 && matchesSpec(st, spec)) {
                 return s;
             }
         }

@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -79,7 +80,7 @@ final class EnderIoFeed {
             for (var slot : slots.playerSlots) {
                 ItemStack stack = slot.getStack();
                 if (stack == null || !ItemKeyAdapter.stackMatches(stack, entry.getKey())) continue;
-                count += stack.stackSize;
+                count += ProductionInventory.usable(stack);
                 limit = stack.getMaxStackSize();
             }
             if (count > 0) stock.add(new Material(entry.getKey(), Math.min(count, entry.getValue()), limit));
@@ -98,7 +99,7 @@ final class EnderIoFeed {
         var dest = slots.machineInputSlots.get(index);
         for (var slot : slots.playerSlots) {
             var source = slot.getStack();
-            if (source == null || !ItemKeyAdapter.stackMatches(source, load.key())) continue;
+            if (ProductionInventory.usable(source) <= 0 || !ItemKeyAdapter.stackMatches(source, load.key())) continue;
             if (!dest.isItemValid(source) || dest.getHasStack() && MachineTransfer.count(dest.getStack(), source) == 0)
                 return null;
             return new Load(index, load.key(), load.amount());

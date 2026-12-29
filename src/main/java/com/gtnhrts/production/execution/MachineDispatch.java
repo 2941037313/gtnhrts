@@ -246,9 +246,27 @@ final class MachineDispatch {
         return text.toString();
     }
 
+    boolean spare(ActiveMachineRun run) {
+        var mc = Minecraft.getMinecraft();
+        var feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var access = StorageAccessConfig.get();
+        for (var peer : StationRegistry.get().getStations()) {
+            if (peer.type != run.assignedStation.type || peer.pos.equals(run.assignedStation.pos)
+                    || isOccupied(peer.pos) || retryAfter.containsKey(peer.pos) || routeFailed(run.stage, peer.pos)
+                    || !access.isPublicStationPermitted(peer, feet)
+                    || !StationSelectionPolicy.canPeerStationExecuteStage(peer, run.stage)) continue;
+            var pos = peer.getTelemetryPos();
+            if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != null && !running(peer, mc.theWorld)) return true;
+        }
+        return false;
+    }
+
     private boolean externallyBusy(WorldStation station, World world) {
         if (retryAfter.containsKey(station.pos)) return true;
-        if (!RtsConfig.avoidBusyMachines) return false;
+        return RtsConfig.avoidBusyMachines && running(station, world);
+    }
+
+    private static boolean running(WorldStation station, World world) {
         if (world == null || (station.type != StationType.GT_SINGLEBLOCK
                 && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE
                 && station.type != StationType.ENDER_IO)) return false;

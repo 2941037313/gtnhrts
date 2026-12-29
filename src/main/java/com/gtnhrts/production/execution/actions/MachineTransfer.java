@@ -124,8 +124,8 @@ final class MachineTransfer {
     }
 
     enum Kind {
-        INPUT(true), FUEL(true), TOOL_IN(true), RESTORE_MOLD(true), REINSTALL(true), OVEN_EMPTY(true),
-        OUTPUT(false), OVEN_FILLED(false), TOOL_OUT(false), UNMOUNT(false), RESIDUE(false);
+        INPUT(true), FUEL(true), TOOL_IN(true), RESTORE_MOLD(true), REINSTALL(true), RETURN_INPUT(true), OVEN_EMPTY(true),
+        OUTPUT(false), OVEN_FILLED(false), TOOL_OUT(false), UNMOUNT(false), STORE_INPUT(false), RESIDUE(false);
 
         final boolean loading;
         Kind(boolean loading) { this.loading = loading; }
@@ -201,6 +201,8 @@ final class MachineTransfer {
         boolean partialInput() {
             return kind == Kind.INPUT && consistent && witnessed > 0 && witnessed < requested;
         }
+
+        int witnessed() { return witnessed; }
 
         boolean witnessedTransfer(int amount) {
             return consistent && attempted && !awaitingAck && amount > 0 && amount <= requested && witnessed == amount;
@@ -308,10 +310,14 @@ final class MachineTransfer {
             if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
                 return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
             }
+            if ((kind == Kind.STORE_INPUT || kind == Kind.RETURN_INPUT)
+                    && (!witnessedTransfer(player) || slot.slotNumber != machineSlot || slot.getSlotIndex() != index
+                    || slot.getHasStack() && count(slot.getStack(), sample) == 0)) return 0;
             if (kind == Kind.INPUT && slot.getHasStack() && !ClickPrediction.sameKind(slot.getStack(), sample)) return 0;
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
             boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
-                    && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE && kind != Kind.UNMOUNT && kind != Kind.REINSTALL;
+                    && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE && kind != Kind.UNMOUNT && kind != Kind.REINSTALL
+                    && kind != Kind.STORE_INPUT && kind != Kind.RETURN_INPUT;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
         }
 
@@ -379,6 +385,8 @@ final class MachineTransfer {
         boolean watchMold;
         boolean finishCell, canReturnCell;
         boolean reclaimingRemainder;
+        boolean displaced, restoring;
+        int resultBefore;
         final PourThenDrain refill;
         private boolean drainSent;
         boolean keepSharedRemainder;
@@ -518,6 +526,19 @@ final class MachineTransfer {
             return live != null && live.poured() == refill.poured() && live.gain() == refill.gain()
                     && ClickPrediction.same(live.intermediate(), refill.intermediate())
                     && ClickPrediction.same(live.result(), result);
+        }
+
+        static ItemStack returnEmpty(ItemStack source, FluidStack liquid) {
+            if (!ItemKeyAdapter.isPartialFluidContainer(source)) return emptied(source, liquid.amount);
+            var one = source.copy();
+            one.stackSize = 1;
+            try {
+                var drained = ((IFluidContainerItem) one.getItem()).drain(one, liquid.amount, true);
+                return drained != null && drained.amount == liquid.amount && liquid.isFluidEqual(drained)
+                        && ItemKeyAdapter.isEmptyFluidContainer(one) ? one : null;
+            } catch (RuntimeException | LinkageError unsupported) {
+                return null;
+            }
         }
 
         private static ItemStack emptied(ItemStack source, int mb) {

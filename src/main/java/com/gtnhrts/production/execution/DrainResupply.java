@@ -1,5 +1,8 @@
 package com.gtnhrts.production.execution;
 
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.actions.MachineInputLoans;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
@@ -84,6 +87,8 @@ public final class DrainResupply {
 
     public void returning() {
         recheck = false;
+        displaced = false;
+        supply = null;
         sample = null;
         fetching = null;
     }
@@ -98,6 +103,7 @@ public final class DrainResupply {
 
     public String message() {
         if (!pending()) return "";
+        if (displaced && supply == null && unsafe != null) return unsafe + " @" + port;
         if (quotaMb < sample.amount) {
             return RtsI18n.zhEn("仓内有额外库存，请准备单次最多能装 " + quotaMb + " mB 的空容器",
                     "Surplus in tank. Supply a container taking at most " + quotaMb + " mB per fill")
@@ -130,7 +136,7 @@ public final class DrainResupply {
 
     /** 不把整桶容器、预留空单元、工具或专用流体部件计作可供零头使用的空位。 */
     public boolean hasCompatible(Minecraft mc, Map<ItemKey, Integer> reserved) {
-        if (!pending()) return false;
+        if (!pending() || displaced && supply != null) return false;
         var left = new LinkedHashMap<>(reserved);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (acceptedMb(st) == 0) continue;
@@ -204,8 +210,130 @@ public final class DrainResupply {
         return List.of(universal, cell, bucket, clay);
     }
 
+    /** 同液罐至少接走一半才优先；同档优先一趟装完，等量时留用背包里的容器。 */
+    static long rank(boolean bulk, boolean same, boolean universal, int gain, int amount) {
+        if (gain <= 0 || gain > amount || same && (!bulk || 2L * gain < amount)) return 0;
+        int tier = same ? 4 : bulk ? 3 : universal ? 2 : 1;
+        return ((long) tier << 32) + gain;
+    }
+
+    private record Supply(BlockPos3 source, ItemKey key, int held, int capacity, long rank) {
+        boolean matches(ItemStack actual, FluidStack sample) {
+            var content = ItemKeyAdapter.getContainedFluid(actual);
+            return key.equals(ItemKeyAdapter.fromStack(actual)) && capacity == ItemKeyAdapter.getContainerCapacity(actual)
+                    && (held == 0 ? ItemKeyAdapter.isEmptyFluidContainer(actual)
+                    : content != null && content.isFluidEqual(sample) && content.amount == held && held < capacity);
+        }
+    }
+
+    private Supply supply;
+    private boolean displaced;
+
+    private String unsafe;
+
+    private long score(Minecraft mc, FluidSlotSyncHandler tank, ItemStack stack, boolean allowPour) {
+        if (!ItemKeyAdapter.canSupplyMachineFluid(stack)) return 0;
+        boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(stack);
+        boolean same = !ItemKeyAdapter.isEmptyFluidContainer(stack);
+        if (same && !bulk) return 0;
+        var liquid = tank.getValue();
+        var fill = FluidGuiHelper.simulatedDrain(stack, liquid, true);
+        if (fill == null) return 0;
+        if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fill.filled())) {
+            unsafe = HotItemSafetyHelper.carrierWarning(fill.filled());
+            return 0;
+        }
+        if (same && !FluidGuiHelper.canDrainInto(tank, stack)) {
+            var plan = allowPour ? FluidGuiHelper.refillPlan(tank, stack, liquid.amount) : null;
+            if (plan == null || plan.gain() != fill.unitMb()) return 0;
+        }
+        return rank(bulk, same, ItemKeyAdapter.isEmptyUniversalFluidCell(stack), fill.unitMb(), liquid.amount);
+    }
+
+    /** 在关窗前按真实液槽模拟。仓库键不含装量，必须逐仓按实测样本选择并在取件时复查。 */
+    public FluidGuiHelper.DrainFit selectInput(Minecraft mc, BlockPos3 pos, ContainerSlotAdapter slots,
+            FluidSlotSyncHandler tank, boolean allowPour, Map<ItemKey, Integer> local,
+            Map<ItemKey, Integer> demand, MachineInputLoans loans) {
+        unsafe = null;
+        FluidStack liquid = tank.getValue();
+        var fluid = ItemKey.fluid(liquid.getFluid().getName());
+        boolean reservedFluid = demand.getOrDefault(fluid, 0) > 0;
+        var pending = new LinkedHashMap<>(local);
+        long best = 0;
+        FluidGuiHelper.DrainFit carried = null;
+        for (var slot : slots.playerSlots) {
+            var st = slot.getStack();
+            if (st == null || !slot.canTakeStack(mc.thePlayer)) continue;
+            boolean borrowed = loans.awaitingFill(st);
+            if (!borrowed && (loans.protects(st) || ProductionInventory.availableInStack(st, pending) <= 0
+                    || reservedFluid && !ItemKeyAdapter.isEmptyFluidContainer(st))) continue;
+            long score = score(mc, tank, st, allowPour);
+            if (score <= best) continue;
+            var fit = FluidGuiHelper.drainFit(slots, slot, liquid, true);
+            if (fit.room() == 0) continue;
+            best = score;
+            carried = fit;
+        }
+
+        supply = null;
+        if (best >= (4L << 32)) return carried;
+        var registry = StationRegistry.get();
+        var stores = registry.getFetchSnapshot(exhausted);
+        var stock = new LinkedHashMap<>(registry.collectPlayerInventoryStock(mc.thePlayer));
+        loans.subtract(stock);
+        var reserved = FluidContainerReservationPolicy.computeLocalSolidReservationsAfterElsewhereStock(demand, stock);
+        for (var store : stores.entrySet()) {
+            var source = store.getKey();
+            if (source.equals(pos) || WorldStation.isVirtualBackpackPos(source)) continue;
+            for (var entry : store.getValue().entrySet()) {
+                ItemKey key = entry.getKey();
+                if (key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
+                        || key.registryId == null || key.registryId.contains("#tic=")
+                        || exhausted.getOrDefault(key, Set.of()).contains(source)
+                        || entry.getValue() <= FluidContainerReservationPolicy.countMatchingSolidReservation(reserved, key))
+                    continue;
+                if (key.registryId.contains("#fluid=")) {
+                    if (reservedFluid || !liquid.getFluid().getName().equalsIgnoreCase(
+                            ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))) continue;
+                    ItemKeyAdapter.visitRefillableTanks(key, entry.getValue(), (stack, count) ->
+                            consider(mc, source, key, tank, stack, allowPour));
+                } else {
+                    var empty = ItemKeyAdapter.toStack(key);
+                    if (empty != null && ItemKeyAdapter.isEmptyFluidContainer(empty))
+                        consider(mc, source, key, tank, empty, allowPour);
+                }
+            }
+        }
+        if (supply != null && supply.rank > best) return null;
+        supply = null;
+        return carried;
+    }
+
+    private void consider(Minecraft mc, BlockPos3 source, ItemKey key, FluidSlotSyncHandler tank,
+                          ItemStack stack, boolean allowPour) {
+        long score = score(mc, tank, stack, allowPour);
+        if (score <= 0 || supply != null && supply.rank >= score) return;
+        var held = ItemKeyAdapter.getContainedFluid(stack);
+        supply = new Supply(source, key, held == null ? 0 : held.amount, ItemKeyAdapter.getContainerCapacity(stack), score);
+    }
+
+    public void requestInput(BlockPos3 pos, FluidStack liquid) {
+        request(pos, liquid, true, 0);
+        displaced = true;
+    }
+
     public StorageFetchAction fetch(Minecraft mc, Map<ItemKey, Integer> globalReserve) {
         if (!pending() || stalled()) return null;
+        if (displaced && supply != null) {
+            if (ProductionInventory.freeSlots(mc) == 0) return null;
+            if (!budget.beginFetch()) return null;
+            var selected = supply;
+            var liquid = sample.copy();
+            fetching = selected.key;
+            return new StorageFetchAction(selected.source, Map.of(fetching, 1), port)
+                    .forDrainCarrier(stack -> selected.matches(stack, liquid));
+        }
+        if (displaced) return null;
         int slots = ProductionInventory.freeSlots(mc);
         if (slots <= 0) return null;
         var registry = StationRegistry.get();
@@ -237,6 +365,7 @@ public final class DrainResupply {
     }
 
     public void fetched(StorageFetchAction action) {
+        if (displaced && (action.getTotalFetchedCount() > 0 || !action.stoppedByInventorySpace())) recheck = true;
         if (fetching != null && action.getTotalFetchedCount() == 0 && !action.stoppedByInventorySpace())
             exhausted.computeIfAbsent(fetching, ignored -> new HashSet<>()).add(action.getChestPos());
         fetching = null;

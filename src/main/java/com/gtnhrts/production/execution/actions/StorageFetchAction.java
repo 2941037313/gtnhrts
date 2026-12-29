@@ -464,6 +464,17 @@ public final class StorageFetchAction implements IExecutionStep {
     private Map<ItemKey, Integer> reservedSolidItems = java.util.Collections.emptyMap();
     private String failureReason = "";
     private java.util.function.Predicate<ItemStack> cellFilter;
+    private java.util.function.Predicate<ItemStack> drainCarrier;
+
+    public StorageFetchAction forDrainCarrier(java.util.function.Predicate<ItemStack> filter) {
+        drainCarrier = filter;
+        checkedRequestTable = true;
+        return this;
+    }
+
+    public boolean borrowingCarrier() { return drainCarrier != null; }
+
+    public boolean acceptsCarrier(ItemStack stack) { return drainCarrier != null && drainCarrier.test(stack); }
     private final Map<ItemKey, Integer> portions = new LinkedHashMap<>();
     private int hatchCapacity;
     private final Map<ItemKey, com.gtnhrts.production.execution.FluidDelivery> deliveries = new LinkedHashMap<>();
@@ -623,6 +634,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     /** 目录中的通配目标可能涵盖产线端口禁止取出的具体变体。实际发包前按候选物品复核。 */
     private boolean permittedStack(ItemKey key, ItemStack stack) {
+        if (drainCarrier != null && !drainCarrier.test(stack)) return false;
         if (ToolSet1710.isUnusableForCrafting(stack)) return false;
         ItemKey actual = ItemKeyAdapter.fromStack(stack);
         return actual != null && (key.equals(actual) || StorageAccessConfig.get().isStorageReadable(chestPos, null, actual));
@@ -1145,7 +1157,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (itemsNeeded <= 0) continue;
                     int inventory = countInPlayerMainInv(mc, key);
                     int available = Math.min(match.storedCount, maxStack);
-                    if (!takeFullStack && available <= unreservedDrawerCount && canReturnHere(mc))
+                    if (drainCarrier == null && !takeFullStack && available <= unreservedDrawerCount && canReturnHere(mc))
                         bulk = BulkStorageReturn.plan(mc, chestPos, te, match.slotIndex, key, match.prototype,
                                 itemsNeeded, available, freeSpace);
                     takeFullStack |= bulk != null;
@@ -1754,6 +1766,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (cursor != null && ae2LastKey != null) {
                     int need = remainingUnits(ae2LastKey);
                     if (ae2Transfer == null || ae2CursorUnits != 0 || !ItemKeyAdapter.stackMatches(cursor, ae2LastKey)
+                            || drainCarrier != null && !drainCarrier.test(cursor)
                             || !fitsPortion(ae2LastKey, cursor, need))
                         return unknown("AE2 光标物品与取料不符，请核对 " + ae2LastKey.displayName);
                     if (!ae2Transfer.cursorReady(cursor)) {
@@ -1836,12 +1849,13 @@ public final class StorageFetchAction implements IExecutionStep {
                         ae2NoSpace = false;
                         trySingleCarrier = false;
                         java.util.function.Predicate<ItemStack> filter = stack ->
-                                (cellFilter != null ? cellFilter.test(stack) : fitsPortion(key, stack, need)) && canCarry(mc, stack);
+                                (drainCarrier == null || drainCarrier.test(stack))
+                                && (cellFilter != null ? cellFilter.test(stack) : fitsPortion(key, stack, need)) && canCarry(mc, stack);
                         int budget = MAX_WITHDRAW_PACKETS_PER_VISIT - ae2PacketsSent;
                         var transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key,
                                 fullStack, need, stack -> filter.test(stack)
                                         && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget,
-                                cellFilter == null, canReturnHere(mc));
+                                cellFilter == null && drainCarrier == null, canReturnHere(mc));
                         // 只有部分满单元可供液时走单件，不能 Shift 连同其他工序的实物预留一起拿走。
                         if (transfer == null && fullStack && trySingleCarrier) {
                             transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key, false, need,
@@ -2698,7 +2712,7 @@ public final class StorageFetchAction implements IExecutionStep {
             // 管道可能在点击生效前补货。独立请求只在整组也不会超量时使用整组点击。
             int maxStack = sample.getMaxStackSize();
             boolean fullStack = takeBarrelStack(need, space, directFetch ? maxStack : stored.count, maxStack);
-            if (!fullStack && canReturnHere(mc))
+            if (drainCarrier == null && !fullStack && canReturnHere(mc))
                 bulk = BulkStorageReturn.plan(mc, chestPos, tile, -1, key, sample, need,
                         Math.min(stored.count, maxStack), space);
             fullStack |= bulk != null;

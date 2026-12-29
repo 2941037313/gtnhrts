@@ -8,6 +8,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MachineToolLoans;
+import com.gtnhrts.production.execution.actions.MachineInputLoans;
 import com.gtnhrts.production.execution.actions.CraftStationAction;
 import com.gtnhrts.production.execution.actions.OpeningInventory;
 import com.gtnhrts.production.execution.actions.PutItemAction;
@@ -163,8 +164,9 @@ final class OrderStorageReturns {
     }
 
     private static final class Receipt {
-        final Kind kind;
-        final Counts before;
+        Kind kind;
+        Counts before;
+        boolean carrier;
         final Source borrowedFrom;
         final boolean reusable;
         final Set<BlockPos3> refused = new HashSet<>();
@@ -179,6 +181,7 @@ final class OrderStorageReturns {
         }
 
         boolean enabled() {
+            if (carrier) return true;
             return borrowedFrom == null ? RtsConfig.storeByproducts : RtsConfig.returnBorrowedTools
                     && StorageReturnPolicy.applies(RtsConfig.toolReturnList, kind.key, reusable);
         }
@@ -198,9 +201,10 @@ final class OrderStorageReturns {
     private BlockPos3 destination;
     private int skipped;
 
+    final MachineInputLoans inputs = new MachineInputLoans();
     final MachineToolLoans mounted = new MachineToolLoans();
 
-    boolean hasReceipts() { return !receipts.isEmpty() || mounted.pending(); }
+    boolean hasReceipts() { return !receipts.isEmpty() || mounted.pending() || inputs.pending(); }
 
     private boolean currentWorld() {
         return Objects.equals(world, StorageAccessConfig.get().worldId());
@@ -247,9 +251,9 @@ final class OrderStorageReturns {
         collecting = null;
         priorExtras = null;
         intermediate = null;
-        if (step instanceof MachineProcessAction machine && machine.getMode() == MachineProcessAction.Mode.RESTORE_TOOL)
+        if (step instanceof MachineProcessAction machine && machine.restoring())
             return;
-        if (step instanceof StorageFetchAction fetch && (RtsConfig.returnBorrowedTools || RtsConfig.storeByproducts)
+        if (step instanceof StorageFetchAction fetch && (fetch.borrowingCarrier() || RtsConfig.returnBorrowedTools || RtsConfig.storeByproducts)
                 && !WorldStation.isVirtualBackpackPos(fetch.getChestPos())) {
             var mc = Minecraft.getMinecraft();
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
@@ -257,7 +261,35 @@ final class OrderStorageReturns {
             before = inventory(mc);
             var source = Source.observe(mc, fetch.getChestPos());
             fetch.onSolidReceipt((key, count) -> {
-                if (before == null || !currentWorld() || key.matches(plan.target)) return;
+                if (before == null || !currentWorld()) return;
+                if (fetch.borrowingCarrier()) {
+                    var now = inventory(mc);
+                    var receipt = credit(key, count, now, source.onReceipt(mc), false);
+                    if (receipt == null || count != 1) throw new ClickReceipts.Hold("借用容器回执与背包不符");
+                    receipt.carrier = true;
+                    for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+                        if (!receipt.kind.equals(Kind.of(stack))) continue;
+                        if (!fetch.acceptsCarrier(stack)) throw new ClickReceipts.Hold("借回的实物与选定容器不符");
+                        inputs.borrow(stack, result -> {
+                            // 仅由该笔借罐的双端转换回执更新。暂存液未回倒前不得交出容器。
+                            receipt.remaining = 0;
+                            if (result == null) return;
+                            receipt.kind = Kind.of(result);
+                            var counts = inventory(mc).get(receipt.kind);
+                            if (counts == null || counts.total < 1) throw new ClickReceipts.Hold("未核实借罐归位");
+                            receipt.before = new Counts();
+                            receipt.before.total = counts.total - 1;
+                            // 同款空罐可能逆序回倒，按实际转换顺序结算新的背包基线。
+                            receipts.remove(receipt);
+                            receipts.add(receipt);
+                            receipt.remaining = 1;
+                        });
+                        break;
+                    }
+                    before = now;
+                    return;
+                }
+                if (key.matches(plan.target)) return;
                 boolean reusable = reusable(plan, key);
                 boolean loan = StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable);
                 var now = inventory(mc);
@@ -309,7 +341,7 @@ final class OrderStorageReturns {
         priorExtras = null;
     }
 
-    private void credit(ItemKey key, int count, Map<Kind, Counts> now, Source source, boolean reusable) {
+    private Receipt credit(ItemKey key, int count, Map<Kind, Counts> now, Source source, boolean reusable) {
         // An unrelated pickup, an ambiguous NBT variant or an unsettled receipt must not create credit.
         Kind received = null;
         Counts baseline = null;
@@ -319,21 +351,25 @@ final class OrderStorageReturns {
             Counts old = before.getOrDefault(kind, new Counts());
             int increase = entry.getValue().total - old.total;
             if (increase <= 0) continue;
-            if (received != null || increase != count) return;
+            if (received != null || increase != count) return null;
             received = kind;
             baseline = old;
         }
-        if (received != null) receipts.add(new Receipt(received, baseline, source, reusable, count));
+        if (received == null) return null;
+        var receipt = new Receipt(received, baseline, source, reusable, count);
+        receipts.add(receipt);
+        return receipt;
     }
 
     void protectLoans(Set<ItemKey> protectedItems) {
         mounted.protect(protectedItems);
+        inputs.protect(protectedItems);
         protectedItems.addAll(craftedTools);
         for (var item : receipts) if (item.borrowedFrom != null) protectedItems.add(item.kind.key);
     }
 
     boolean protects(ItemStack stack) {
-        if (mounted.protects(stack) || personal != null && personal.containsKey(Kind.of(stack))) return true;
+        if (inputs.protects(stack) || mounted.protects(stack) || personal != null && personal.containsKey(Kind.of(stack))) return true;
         for (var tool : craftedTools) if (ItemKeyAdapter.stackMatches(stack, tool)) return true;
         for (var item : receipts) {
             if (item.borrowedFrom != null && ItemKeyAdapter.stackMatches(stack, item.kind.key)) return true;
@@ -387,7 +423,8 @@ final class OrderStorageReturns {
             if (item.borrowedFrom == null && !otherDemand.isEmpty())
                 keep = Math.max(keep, StorageCapacity.countMatching(otherDemand,item.kind.key));
             if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= keep
-                    || item.kind.key.matches(target) || !item.enabled()) {
+                    || !item.carrier && item.kind.key.matches(target) || !item.enabled()) {
+                if (item.carrier && item.remaining > 0) skipped++;
                 receipts.remove(receipts.size() - 1);
                 continue;
             }
@@ -403,6 +440,7 @@ final class OrderStorageReturns {
                         counts.slots[slot], Math.max(item.before.slots[slot], own.slots[slot]));
                 if (amount <= 0) continue;
                 var stack = mc.thePlayer.inventory.mainInventory[slot];
+                if (!item.carrier && inputs.protects(stack)) continue;
                 BlockPos3 selected = selectDestination(mc, item, stack, amount);
                 if (selected == null) continue;
                 var source = item.borrowedFrom != null ? item.borrowedFrom : Source.observe(mc, selected);

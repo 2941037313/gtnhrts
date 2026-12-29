@@ -461,7 +461,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     if (src == null || !src.getHasStack()) continue;
                     ItemStack st = src.getStack();
                     int perCellMb = carrier != null ? carrier.volume() : 1;
-                    int itemCountToMove = carrier != null ? carrier.count() : Math.min(st.stackSize, need);
+                    int itemCountToMove = carrier != null ? carrier.count() : Math.min(ProductionInventory.usable(st), need);
                     Slot dst = findDestinationSlot(dstSlots, st, run.usesMachineIo() ? itemCountToMove : 1);
                     if (dst == null) {
                         sawFullInputPort = true;

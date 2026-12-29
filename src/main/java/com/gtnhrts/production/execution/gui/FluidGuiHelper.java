@@ -338,11 +338,29 @@ public final class FluidGuiHelper {
             return DrainFit.NONE;
         }
         ItemStack empty = source.getStack();
-        if (empty == null || empty.stackSize <= 0) return DrainFit.NONE;
+        var result = simulatedDrain(empty, fluid, topUp);
+        if (result == null) return DrainFit.NONE;
+        ItemStack filled = result.filled();
+        int unitMb = result.unitMb();
+
+        // 只有一个空容器时，成品可以放回原格。拿起整组时给剩下的空容器留住这一格。
+        int room = empty.stackSize == 1 ? 1 : 0;
+        for (Slot slot : slots.playerSlots) {
+            if (room >= empty.stackSize) break;
+            if (slot == source || !slot.isItemValid(filled)) continue;
+            room += filledRoom(slot.getStack(), filled, slot.getSlotStackLimit());
+        }
+        return new DrainFit(source, filled, unitMb, Math.min(room, empty.stackSize));
+    }
+
+    public record DrainResult(ItemStack filled, int unitMb) {}
+
+    public static DrainResult simulatedDrain(ItemStack empty, FluidStack fluid, boolean topUp) {
+        if (empty == null || empty.stackSize <= 0) return null;
         if (!ItemKeyAdapter.isEmptyFluidContainer(empty)) {
             FluidStack held = ItemKeyAdapter.getContainedFluid(empty);
             if (!topUp || empty.stackSize != 1 || held == null || !held.isFluidEqual(fluid)
-                    || held.amount >= ItemKeyAdapter.getContainerCapacity(empty)) return DrainFit.NONE;
+                    || held.amount >= ItemKeyAdapter.getContainerCapacity(empty)) return null;
         }
 
         // 用副本模拟实际装罐。通用单元能装余下的 200 mB，普通单元则按注册表的定量装。
@@ -354,22 +372,15 @@ public final class FluidGuiHelper {
                 unitMb = container.fill(filled, fluid.copy(), true);
             } else {
                 filled = simulateFixedFill(filled, fluid.copy());
-                if (filled == null) return DrainFit.NONE;
+                if (filled == null) return null;
                 unitMb = ItemKeyAdapter.getContainedFluid(filled).amount;
             }
         } catch (RuntimeException | LinkageError ignored) {
-            return DrainFit.NONE;
+            return null;
         }
-        if (unitMb <= 0 || unitMb > fluid.amount) return DrainFit.NONE;
+        if (unitMb <= 0 || unitMb > fluid.amount) return null;
 
-        // 只有一个空容器时，成品可以放回原格。拿起整组时给剩下的空容器留住这一格。
-        int room = empty.stackSize == 1 ? 1 : 0;
-        for (Slot slot : slots.playerSlots) {
-            if (room >= empty.stackSize) break;
-            if (slot == source || !slot.isItemValid(filled)) continue;
-            room += filledRoom(slot.getStack(), filled, slot.getSlotStackLimit());
-        }
-        return new DrainFit(source, filled, unitMb, Math.min(room, empty.stackSize));
+        return new DrainResult(filled, unitMb);
     }
 
     static int filledRoom(ItemStack existing, ItemStack filled, int slotLimit) {
@@ -649,7 +660,7 @@ public final class FluidGuiHelper {
                 if (pst == null || pst.stackSize <= 0) continue;
                 ItemKey pk = ItemKeyAdapter.fromStack(pst);
                 if (pk != null) {
-                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                    invTotals.merge(pk, ProductionInventory.usable(pst), Integer::sum);
                 }
             }
         }
@@ -678,14 +689,15 @@ public final class FluidGuiHelper {
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
-                int maxPourable = st.stackSize;
+                int maxPourable = ProductionInventory.usable(st);
+                if (maxPourable <= 0) continue;
                 if (!invTotals.isEmpty()) {
                     ItemKey stKey = ItemKeyAdapter.fromStack(st);
                     int totalMatching = countMatchingItemsInMap(invTotals, stKey);
                     int reservedCount = ProductionJob.FluidContainerReservationPolicy
                             .countMatchingSolidReservation(reservedSolidItems, stKey);
                     maxPourable = ProductionJob.FluidContainerReservationPolicy
-                            .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                            .computeMaxPourableFromSlot(maxPourable, totalMatching, reservedCount);
                 }
                 if (maxPourable <= 0) {
                     continue;
@@ -967,7 +979,7 @@ public final class FluidGuiHelper {
                 if (pst == null || pst.stackSize <= 0) continue;
                 ItemKey pk = ItemKeyAdapter.fromStack(pst);
                 if (pk != null) {
-                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                    invTotals.merge(pk, ProductionInventory.usable(pst), Integer::sum);
                 }
             }
         }
@@ -985,14 +997,15 @@ public final class FluidGuiHelper {
             if (oven && (slots.fluidContainerInSlot == null || !slots.fluidContainerInSlot.isItemValid(st))) continue;
             boolean bulk = !oven && ItemKeyAdapter.isBulkFluidCarrier(st);
             if (!bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
-            int maxUsable = st.stackSize;
+            int maxUsable = ProductionInventory.usable(st);
+            if (maxUsable <= 0) continue;
             if (!invTotals.isEmpty()) {
                 ItemKey stKey = ItemKeyAdapter.fromStack(st);
                 int totalMatching = countMatchingItemsInMap(invTotals, stKey);
                 int reservedCount = ProductionJob.FluidContainerReservationPolicy
                         .countMatchingSolidReservation(reservedSolidItems, stKey);
                 maxUsable = ProductionJob.FluidContainerReservationPolicy
-                        .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                        .computeMaxPourableFromSlot(maxUsable, totalMatching, reservedCount);
                 if (maxUsable <= 0) continue;
             }
             boolean twoClicks = allowPour && !topUp && bulk && !ItemKeyAdapter.isEmptyFluidContainer(st);

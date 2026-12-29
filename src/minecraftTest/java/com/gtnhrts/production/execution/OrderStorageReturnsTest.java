@@ -11,6 +11,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OrderStorageReturnsTest {
     @Test
+    void borrowedCarrierIsNeitherDepositStockNorAnIngredientEvenAfterMerging() {
+        var order = new OrderStorageReturns();
+        var stack = new ItemStack(new Item(), 3);
+        stack.setTagCompound(new NBTTagCompound());
+        stack.getTagCompound().setString("owner", "machine");
+        var personal = stack.copy();
+        personal.getTagCompound().setString("owner", "player");
+        var bag = new ItemStack[]{stack, personal, stack.copy()};
+        var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(stack);
+        order.inputs.borrow(stack, ignored -> fail("no conversion yet"));
+        assertTrue(order.protects(stack));
+        assertFalse(order.protects(personal));
+        var keep = new java.util.HashSet<ItemKey>();
+        order.protectLoans(keep);
+        assertTrue(keep.contains(key));
+        var stock = new java.util.LinkedHashMap<>(java.util.Map.of(key, 9));
+        order.inputs.subtract(stock);
+        assertEquals(8, stock.get(key));
+        ProductionInventory.protect(order.inputs, bag);
+        try {
+            assertEquals(2, ProductionInventory.usable(bag[0]));
+            assertEquals(3, ProductionInventory.usable(bag[1]));
+            assertEquals(3, ProductionInventory.usable(bag[2]));
+            assertEquals(1, ProductionInventory.availableInStack(bag[0],
+                    new java.util.LinkedHashMap<>(java.util.Map.of(key, 1))));
+            bag[0].stackSize = 1;
+            assertEquals(0, ProductionInventory.usable(bag[0]));
+        } finally {
+            ProductionInventory.protect(null, null);
+        }
+        assertEquals(1, ProductionInventory.usable(stack));
+    }
+
+    @Test
     void swappingAnOwnedToolWithTheBorrowedOneWhilePausedStopsTheReturn() {
         var original = new OrderStorageReturns.Counts();
         var inPlace = new OrderStorageReturns.Counts();

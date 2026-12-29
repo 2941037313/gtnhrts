@@ -107,7 +107,7 @@ final class LinePortInventory {
 
     static Slot findMatchingPlayerSlot(List<Slot> playerSlots, ItemKey key) {
         for (Slot s : playerSlots) {
-            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+            if (ProductionInventory.usable(s.getStack()) > 0 && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
                 return s;
             }
         }

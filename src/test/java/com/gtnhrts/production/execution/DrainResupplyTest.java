@@ -17,6 +17,26 @@ class DrainResupplyTest {
     private static final BlockPos3 FAR = new BlockPos3(9, 64, 0);
 
     @Test
+    void fiftyBucketsPreferASubstantialRefillThenAnEmptyTankThenUniversalCells() {
+        long cell = DrainResupply.rank(false, false, true, 1000, 50_000);
+        long empty = DrainResupply.rank(true, false, false, 50_000, 50_000);
+        long same = DrainResupply.rank(true, true, false, 40_000, 50_000);
+        assertTrue(same > empty && empty > cell && cell > 0);
+        assertTrue(DrainResupply.rank(true, true, false, 50_000, 50_000) > same);
+        assertTrue(empty > DrainResupply.rank(true, false, false, 8_000, 50_000));
+        assertTrue(cell > DrainResupply.rank(false, false, false, 1000, 50_000));
+    }
+
+    @Test
+    void fullTinyOrImpossibleRefillsAreNotCandidates() {
+        assertEquals(0, DrainResupply.rank(true, true, false, 0, 50_000));
+        assertEquals(0, DrainResupply.rank(true, true, false, 500, 50_000));
+        assertEquals(0, DrainResupply.rank(false, true, false, 500, 800));
+        assertEquals(0, DrainResupply.rank(true, false, false, 501, 500));
+        assertTrue(DrainResupply.rank(true, true, false, Integer.MAX_VALUE, Integer.MAX_VALUE) > 0);
+    }
+
+    @Test
     void oldOutputIsPackedSeparatelyFromTheCurrentBatch() {
         assertEquals(5, DrainResupply.target(3200, 1000, true, true, 1000));
         assertEquals(3, DrainResupply.target(1200, 1000, true, true, 1000));
