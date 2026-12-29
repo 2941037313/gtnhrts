@@ -2113,7 +2113,7 @@ final class RecipeSearch {
         int remaining = totalRequired;
         Map<ItemKey, Integer> taken = new LinkedHashMap<>();
 
-        List<ItemKey> stockOrder = orderStockAlternatives(spec.alternatives, totalRequired, visiting);
+        List<ItemKey> stockOrder = orderStockAlternatives(spec.stockAlternatives(stock.keySet()), visiting);
         if (isFluidSpec && stockOrder.size() > 1 && spec.alternatives.get(0).isFluid()) {
             // GT 的同一输入槽可用不同流体，但槽内只能放一种。每次用一种流体满足整单，失败后再换。
             int tried = 0;
@@ -2965,7 +2965,8 @@ final class RecipeSearch {
             if (fluid == null) return RecipeTreeNode.unverifiedLeaf(first, required, 0, false);
             spec = IngredientSpec.consumed(fluid, spec.count);
         }
-        List<ItemKey> ordered = orderDiagnosticStockAlternatives(spec.alternatives, required, visiting,
+        List<ItemKey> ordered = orderDiagnosticStockAlternatives(
+                spec.stockAlternatives(inventory.available.keySet()), required, visiting,
                 inventory.available, routes);
         // 有现货也要试一次改用可加工的替代品，给后面只能用这一种材料的工序留料。
         if (!ordered.isEmpty() && ordered.size() < spec.alternatives.size()
@@ -3288,20 +3289,19 @@ final class RecipeSearch {
         return spec;
     }
 
-    private List<ItemKey> orderStockAlternatives(List<ItemKey> alternatives, int totalRequired, Set<ItemKey> visiting) {
+    private List<ItemKey> orderStockAlternatives(List<ItemKey> alternatives, Set<ItemKey> visiting) {
         if (alternatives == null || alternatives.size() <= 1) return alternatives;
         List<ItemKey> ordered = new ArrayList<>(alternatives);
+        Map<ItemKey, Integer> amounts = new HashMap<>();
+        for (ItemKey alt : ordered) amounts.put(alt, countAvailableInMap(stock, alt, visiting));
         ordered.sort(Comparator
                 .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
-                .thenComparingInt(alt -> {
-                    int avail = countAvailableInMap(stock, alt, visiting);
-                    if (avail >= totalRequired) return 0;
-                    if (avail > 0) return 1;
-                    return 2;
-                }).thenComparingInt(RecipeSearch::refinementCost));
+                .thenComparingInt(alt -> -amounts.get(alt))
+                .thenComparing(CircuitIngredient::generic)
+                .thenComparingInt(RecipeSearch::refinementCost));
         if (choices != null && !hasDirectPin(ordered.get(0))) {
             int stocked = 0;
-            while (stocked < ordered.size() && countAvailableInMap(stock, ordered.get(stocked), visiting) > 0) stocked++;
+            while (stocked < ordered.size() && amounts.get(ordered.get(stocked)) > 0) stocked++;
             int position = choices.position(stocked);
             int index = choices.first(position);
             if (index > 0 && index < stocked) Collections.swap(ordered, 0, index);
@@ -3322,6 +3322,7 @@ final class RecipeSearch {
         List<ItemKey> ordered = new ArrayList<>(amounts.keySet());
         ordered.sort(Comparator.comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
                 .thenComparingInt(alt -> amounts.get(alt) >= needed ? 0 : 1)
+                .thenComparingInt(alt -> -amounts.get(alt))
                 .thenComparingInt(RecipeSearch::refinementCost));
         if (ordered.size() > 1 && !hasDirectPin(ordered.get(0))) {
             Collections.swap(ordered, 0, routes.choose(ordered.size()));
@@ -3361,6 +3362,8 @@ final class RecipeSearch {
                                                      Map<ItemKey, Integer> siblingConsumed,
                                                      Set<ItemKey> visiting) {
         List<ItemKey> orderedAlts = new ArrayList<>(alternatives);
+        if (orderedAlts.stream().anyMatch(key -> !CircuitIngredient.generic(key)))
+            orderedAlts.removeIf(CircuitIngredient::generic);
         if (reachability != null) {
             orderedAlts.removeIf(alt -> !reachability.isReachable(alt) && !hasLiveCraftableRecipe(alt, visiting));
         }
@@ -3710,6 +3713,11 @@ final class RecipeSearch {
             scores.put(alt, score);
         }
         if (scores.isEmpty()) return null;
+        if (scores.keySet().stream().anyMatch(key -> !CircuitIngredient.generic(key))) {
+            scores.keySet().removeIf(CircuitIngredient::generic);
+            craftable.removeIf(CircuitIngredient::generic);
+            hasRecipe.removeIf(CircuitIngredient::generic);
+        }
         // 缺卷板机仍要显示真正的制板路线。无配方的同材质板只使用现货或玩家指定的选择。
         if (!hasPinnedChoice && !hasRecipe.isEmpty() && hasRecipe.size() < scores.size()) {
             Set<String> plates = new HashSet<>();
@@ -4485,7 +4493,7 @@ final class RecipeSearch {
         Map<ItemKey, Integer> mirrorMap = (stockMap == this.stock) ? this.mirroredContainers : this.diagMirroredContainers;
         // O(1) 快速路径：当替代项全部为精确具体 meta（不含 WILDCARD_META，也不含裸 meta=0 无 '#' 的匠魂工具通配）
         // 时，直接通过 HashMap.get(alt) 查找而无需在每步环路检测中线性扫描整张 200+ 格仓储库存表。
-        boolean canDirectLookup = stockMap.size() > 8 && spec.alternatives.size() <= stockMap.size();
+        boolean canDirectLookup = !spec.acceptsCircuitStock() && stockMap.size() > 8 && spec.alternatives.size() <= stockMap.size();
         if (canDirectLookup) {
             for (ItemKey alt : spec.alternatives) {
                 if (alt == null) continue;
@@ -4676,6 +4684,7 @@ final class RecipeSearch {
     }
 
     private static ItemKey firstOrPlaceholder(IngredientSpec spec) {
+        if (spec.acceptsCircuitStock()) return spec.displayAlternative();
         return spec.alternatives.isEmpty() ? ItemKey.of("unknown:" + spec.label) : spec.alternatives.get(0);
     }
 

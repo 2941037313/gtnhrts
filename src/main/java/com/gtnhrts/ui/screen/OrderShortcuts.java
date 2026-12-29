@@ -40,7 +40,12 @@ final class OrderShortcuts {
 
     static void makeFirst(ProductionQueue queue, ProductionQueue.QueueEntry parent, RecipeTreeNode root,
                           ItemKey item, Consumer<String> navigate, Runnable refresh) {
-        var child = queue.enqueueChild(parent, root, item);
+        makeFirst(queue, parent, root, item, null, navigate, refresh);
+    }
+
+    static void makeFirst(ProductionQueue queue, ProductionQueue.QueueEntry parent, RecipeTreeNode root,
+                          ItemKey item, RecipeTreeNode selected, Consumer<String> navigate, Runnable refresh) {
+        var child = queue.enqueueChild(parent, root, item, selected);
         if (child == null) return;
         queue.clearLastDiagnosticPlan();
         queue.flushQueue();

@@ -1112,7 +1112,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     beginBusTransfer(mc, slots, key, src, dst, move, true);
-                    clicker.enqueueMachineInput(open, src, dst, move);
+                    clicker.enqueueBusInput(open, src, dst, move);
                     pendingBus.receipt().dispatch(mc, open, clicker);
                     return Status.RUNNING;
                 }

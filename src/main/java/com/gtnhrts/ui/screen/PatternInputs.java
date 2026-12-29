@@ -57,11 +57,17 @@ final class PatternInputs {
     }
 
     PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom) {
-        this(step, recipes, pin, productsFrom, null, -1, null, null);
+        this(step, recipes, pin, productsFrom, Map.of());
+    }
+
+    PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom,
+                  Map<ItemKey, Integer> stock) {
+        this(step, recipes, pin, productsFrom, null, -1, null, null, stock);
     }
 
     private PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom,
-                          PatternInputs previous, int slot, ItemKey chosen, ItemKey chosenOutput) {
+                          PatternInputs previous, int slot, ItemKey chosen, ItemKey chosenOutput,
+                          Map<ItemKey, Integer> stock) {
         this.step = step;
         this.recipes = recipes;
         this.productsFrom = productsFrom;
@@ -83,7 +89,9 @@ final class PatternInputs {
             IngredientSpec input = focused.inputs.get(i);
             if (input == null || input.alternatives.isEmpty()) continue;
             ItemKey item = i == slot ? chosen : previous == null ? null : previous.get(i);
-            if (item == null || !input.accepts(item)) item = PinnedRecipeSpec.patternDisplay(input, pin, i);
+            if (item == null || !input.accepts(item)) {
+                item = PinnedRecipeSpec.patternDisplay(input, pin, i, stock);
+            }
             if (item == null) continue;
             selected.put(i, item);
             // 另一条机器配方可以手选，但不能借矿辞开关自动换成它。
@@ -184,7 +192,7 @@ final class PatternInputs {
         if (!choices(slot).contains(choice) && (choice.step != step || !hasWildcard(slot)
                 || step.inputs.get(slot).count != choice.count || !matchesWildcard(slot, choice.item)))
             throw new IllegalArgumentException("Invalid input choice");
-        return new PatternInputs(choice.step, recipes, null, productsFrom, this, slot, choice.item, output);
+        return new PatternInputs(choice.step, recipes, null, productsFrom, this, slot, choice.item, output, Map.of());
     }
 
     /** 背包里是实物，GT 的冷却单元等配方条目可能带通配耐久。只允许切换到实际存在的做法。 */
@@ -244,7 +252,7 @@ final class PatternInputs {
         RecipeStep product = product(nextOutput);
         if (product != null) {
             return new PatternInputs(product, productsFrom.enabledProductionRecipes(nextOutput), null,
-                    productsFrom, this, -1, null, product.primaryOutput);
+                    productsFrom, this, -1, null, product.primaryOutput, Map.of());
         }
         if (!PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, nextOutput)) return null;
         return new PatternInputs(this, allowOres, nextOutput);

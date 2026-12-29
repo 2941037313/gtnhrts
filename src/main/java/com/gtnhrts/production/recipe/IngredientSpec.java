@@ -37,6 +37,8 @@ public final class IngredientSpec {
     public final int circuitNumber;
     public final String label;
 
+    private final Set<String> circuitOres;
+    private final boolean variantInput;
     private final Set<String> indexedRegistryIds;
     private final Set<ItemKey> exactAlternatives;
     private final Set<String> wildcardRegistryIds;
@@ -59,6 +61,20 @@ public final class IngredientSpec {
         this.label = (label != null && !label.isEmpty())
                 ? label
                 : (this.alternatives.isEmpty() || this.alternatives.get(0) == null ? "?" : this.alternatives.get(0).displayName);
+
+        Set<String> ores = null;
+        boolean variants = false;
+        if (!nonConsumed && !isProgrammedCircuit) {
+            for (ItemKey alt : this.alternatives) {
+                if (alt != null && alt.hasVariantWildcard()) variants = true;
+                String ore = CircuitIngredient.ore(alt);
+                if (ore == null) continue;
+                if (ores == null) ores = new HashSet<>();
+                ores.add(ore);
+            }
+        }
+        circuitOres = ores == null ? Collections.emptySet() : ores;
+        variantInput = variants;
 
         if (this.alternatives.size() >= INDEXED_LOOKUP_THRESHOLD) {
             int cap = Math.max(8, (int) (this.alternatives.size() / 0.75f) + 1);
@@ -110,7 +126,41 @@ public final class IngredientSpec {
     public ItemKey displayAlternative() {
         if (alternatives.isEmpty()) return null;
         ItemKey iron = plainIronAlternative();
-        return iron != null ? iron : preferredPlate(alternatives.get(0));
+        if (iron != null) return iron;
+        for (ItemKey item : alternatives)
+            if (item != null && !CircuitIngredient.generic(item)) return preferredPlate(item);
+        return alternatives.get(0);
+    }
+
+    public boolean acceptsCircuitStock() { return !circuitOres.isEmpty(); }
+
+    /** Expand only the input, never ItemKey.matches or the requested output. */
+    public List<ItemKey> stockAlternatives(Iterable<ItemKey> stock) {
+        if (!acceptsCircuitStock() && !variantInput) return alternatives;
+        var items = new java.util.LinkedHashSet<>(alternatives);
+        if (variantInput) items.removeIf(item -> item != null && item.hasVariantWildcard());
+        for (ItemKey item : stock) if (accepts(item)) items.add(item);
+        return new ArrayList<>(items);
+    }
+
+    private boolean matchesCircuit(ItemKey item) {
+        if (item == null || item.meta == ItemKey.WILDCARD_META || CircuitIngredient.generic(item)) return false;
+        for (String tag : circuitOres) if (item.oreTags.contains(tag)) return true;
+        return false;
+    }
+
+    public ItemKey preferredStock(java.util.Map<ItemKey, Integer> stock, ItemKey fallback) {
+        if (fallback == null || stock.isEmpty() || isProgrammedCircuit || alternatives.isEmpty() || !acceptsCircuitStock()
+                && alternatives.size() == 1 && !alternatives.get(0).hasVariantWildcard()) return fallback;
+        ItemKey best = fallback;
+        int largest = stock.getOrDefault(fallback, 0);
+        for (var entry : stock.entrySet()) {
+            if (entry.getValue() > largest && accepts(entry.getKey()) && !entry.getKey().hasVariantWildcard()) {
+                best = entry.getKey();
+                largest = entry.getValue();
+            }
+        }
+        return best;
     }
 
     static boolean specificPlate(String tag) {
@@ -157,6 +207,7 @@ public final class IngredientSpec {
 
     public boolean accepts(ItemKey candidate) {
         if (candidate == null) return false;
+        if (acceptsCircuitStock() && matchesCircuit(candidate)) return true;
         if (indexedRegistryIds != null) {
             if (candidate.meta == ItemKey.WILDCARD_META && indexedRegistryIds.contains(candidate.registryId)
                     || exactAlternatives.contains(candidate) || wildcardRegistryIds.contains(candidate.registryId)) {
@@ -179,6 +230,7 @@ public final class IngredientSpec {
     /** 先分配只能使用指定材料的槽，再让可替换槽从剩余库存挑选。有序配方的格子坐标保持原样。 */
     public int allocationPriority() {
         if (nonConsumed) return 0;
+        if (acceptsCircuitStock()) return Integer.MAX_VALUE;
         if (alternatives.size() == 1 && alternatives.get(0) != null
                 && alternatives.get(0).meta == ItemKey.WILDCARD_META) return Integer.MAX_VALUE;
         return alternatives.size();

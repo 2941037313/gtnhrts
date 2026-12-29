@@ -91,6 +91,8 @@ class RecipeTreeCanvasTest {
         var folds = new HashSet<>(Set.of("0"));
         var chosen = new AtomicReference<RecipeTreeNode>();
         var station = new AtomicReference<RecipeTreeNode>();
+        var subtree = new AtomicReference<ProductionQueue.QueueEntry>();
+        canvas.onSubtree(child -> subtree.set(ProductionQueue.childDraft(row, root, child)));
         var viewport = new AtomicReference<CommanderBounds>();
         var font = Mockito.mock(RtsTrueTypeFont.class);
         var palette = RtsTheme.resolvedPalette();
@@ -125,6 +127,11 @@ class RecipeTreeCanvasTest {
             assertNull(chosen.get());
             assertNull(station.get());
             draw.run();
+            assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 2));
+            assertEquals(PLATE, subtree.get().target);
+            assertTrue(subtree.get().hasRoutePin(PLATE));
+            assertNull(chosen.get());
+            assertNull(station.get());
             assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 0));
             assertSame(plate, chosen.get());
             assertNull(station.get());

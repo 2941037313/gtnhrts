@@ -88,7 +88,7 @@ final class RecipeStock {
             var input = recipe.inputs.get(index);
             int need = input.nonConsumed ? Math.max(1, input.count) : multiply(input.count, batches);
             var keys = new LinkedHashSet<ItemKey>();
-            for (var alt : input.alternatives) {
+            for (var alt : input.stockAlternatives(stock.keySet())) {
                 if (alt == null) continue;
                 if (alt.meta != ItemKey.WILDCARD_META && alt.meta != 0) {
                     if (stock.containsKey(alt)) keys.add(alt);
@@ -101,7 +101,10 @@ final class RecipeStock {
             ItemKey preferred = input.displayAlternative();
             ItemKey shown = preferred;
             int available = 0, largest = 0, remaining = need;
-            for (var key : keys) {
+            var ordered = new ArrayList<>(keys);
+            ordered.sort(Comparator.comparingInt((ItemKey key) -> stock.get(key) - used.getOrDefault(key, 0))
+                    .reversed().thenComparing(key -> !key.equals(preferred)));
+            for (var key : ordered) {
                 int count = stock.get(key) - used.getOrDefault(key, 0);
                 if (count <= 0) continue;
                 if (count > largest || count == largest && key.equals(preferred)) {

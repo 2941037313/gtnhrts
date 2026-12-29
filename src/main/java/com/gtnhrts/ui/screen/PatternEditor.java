@@ -207,7 +207,8 @@ final class PatternEditor {
     }
 
     private PatternInputs inputs(RecipeStep step, List<RecipeStep> recipes, String pin) {
-        return new PatternInputs(step, recipes, pin, treeCommit == null ? InGameRecipeSource.get() : null);
+        return new PatternInputs(step, recipes, pin, treeCommit == null ? InGameRecipeSource.get() : null,
+                CraftingUiApi.get().getAvailableStockMap());
     }
 
     private enum Destination { SAVE, QUEUE, TREE }
@@ -298,7 +299,7 @@ final class PatternEditor {
     }
 
     // 同一做法只查一次通配品种和矿辞。搜索、背包变化和库存刷新不重扫配方索引。
-    private static List<ItemKey> knownVariants(RecipeStep step) {
+    static List<ItemKey> knownVariants(RecipeStep step) {
         Set<String> ids = new HashSet<>();
         for (var input : step.inputs) {
             if (input == null || input.isProgrammedCircuit) continue;
@@ -890,8 +891,15 @@ final class PatternEditor {
             }
         }
 
-        // 先列背包、仓库中已有的候选，在同一组内把当前选择放在前面。
+        // 输入按背包与仓库合计排序，平手时保留原先的选择。
         result.sort((a, b) -> {
+            if (pickingSlot != PICK_OUTPUT) {
+                int byCount = Long.compare((long) b.bagCount + b.stockCount, (long) a.bagCount + a.stockCount);
+                if (byCount != 0) return byCount;
+                int byTier = Boolean.compare(com.gtnhrts.production.recipe.CircuitIngredient.generic(a.item),
+                        com.gtnhrts.production.recipe.CircuitIngredient.generic(b.item));
+                if (byTier != 0) return byTier;
+            }
             if ((a.bagCount > 0) != (b.bagCount > 0)) return a.bagCount > 0 ? -1 : 1;
             if ((a.stockCount > 0) != (b.stockCount > 0)) return a.stockCount > 0 ? -1 : 1;
             if (a.selected != b.selected) return a.selected ? -1 : 1;

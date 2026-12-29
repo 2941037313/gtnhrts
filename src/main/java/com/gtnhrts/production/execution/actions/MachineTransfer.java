@@ -161,7 +161,9 @@ final class MachineTransfer {
         final Kind kind;
         final ItemKey key;
         final ItemStack sample;
-        final int machineSlot, index, requested, reserved, machineBefore, playerBefore;
+        final int machineSlot, index, reserved, machineBefore, playerBefore;
+        int requested;
+        Slot inputSource;
         private int witnessed;
         ClickPrediction.MachineOutput output;
         private boolean consistent = true;
@@ -224,6 +226,7 @@ final class MachineTransfer {
             Slot slot = open.getSlot(machineSlot);
             int before = count(slot.getStack(), sample);
             if (kind.loading && slot.getHasStack() && before == 0 && clicks.hasQueuedOps()) {
+                if (kind == Kind.INPUT && inputSource != null) { clicks.cancelInputForRetry(); return; }
                 throw new ClickReceipts.Hold("机器目标格物品已变化，请核对投料");
             }
             int player = carried(mc.thePlayer.inventory, sample);
@@ -247,6 +250,9 @@ final class MachineTransfer {
             int after = carried(inventory, sample);
             if (moved != sign * (player - after)) consistent = false;
             witnessed += moved;
+            if (kind == Kind.INPUT && consistent && moved > 0 && clicks.extraInput() > 0
+                    && witnessed == requested + clicks.extraInput() && playerBefore - after == witnessed)
+                requested = witnessed;
             if (moved != 0) attempted = true;
             // 两端在派发时等量转移，整窗回包前机器可能已经吃掉原料。仅放宽目标格的减少。
             if (kind == Kind.INPUT && consistent && moved > 0 && witnessed <= requested

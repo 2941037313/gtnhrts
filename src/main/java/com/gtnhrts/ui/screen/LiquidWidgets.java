@@ -467,6 +467,10 @@ public final class LiquidWidgets {
         List<MenuOption> options = new ArrayList<>();
         List<MenuOption> recipeActions;
         RecipeChoiceGrid grid;
+        RecipeAlternatives alternatives;
+        RecipeAlternatives.Layout strip;
+        java.util.function.Consumer<RecipeAlternatives.Option> switchInput;
+        int firstAlternative;
         String hoverLabel;
         String hoverDetails;
         long hoverSince;
@@ -822,6 +826,11 @@ public final class LiquidWidgets {
         }
     }
 
+    void alternatives(RecipeAlternatives materials, java.util.function.Consumer<RecipeAlternatives.Option> select) {
+        activePopup.alternatives = materials;
+        activePopup.switchInput = select;
+    }
+
     static final int RECIPE_ACTION_SIZE = 26;
 
     static int recipeHeaderWidth(float titleWidth, int actions) {
@@ -844,7 +853,12 @@ public final class LiquidWidgets {
 
     void addShapedHit(int x, int y, int w, int h, Runnable left, Runnable right,
                       java.util.function.BiPredicate<Integer, Integer> shape) {
-        HitZone zone = new HitZone(x, y, w, h, left, right);
+        addShapedHit(x, y, w, h, left, right, null, shape);
+    }
+
+    void addShapedHit(int x, int y, int w, int h, Runnable left, Runnable right, Runnable middle,
+                      java.util.function.BiPredicate<Integer, Integer> shape) {
+        HitZone zone = new HitZone(x, y, w, h, left, right, middle);
         zone.shape = shape;
         hits.add(zone);
     }
@@ -913,6 +927,12 @@ public final class LiquidWidgets {
 
     public boolean handleMouseWheel(int mx, int my, int wheelDelta, boolean shiftDown) {
         if (wheelDelta == 0) return false;
+        if (isPopupOpen() && activePopup.strip != null && activePopup.strip.contains(mx, my)) {
+            var ps = activePopup;
+            int delta = (wheelDelta > 0 ? -1 : 1) * computeWheelNotches(wheelDelta);
+            ps.firstAlternative = ps.alternatives.layout(ps.popX, ps.popY, ps.popH, ps.firstAlternative + delta).first();
+            return true;
+        }
         if (activePopup != null && activePopup.open
                 && mx >= activePopup.popX && mx < activePopup.popX + activePopup.popW
                 && my >= activePopup.popY && my < activePopup.popY + activePopup.popH) {
@@ -1005,6 +1025,15 @@ public final class LiquidWidgets {
         lastKnownMouseY = my;
         // 1. 当前展开的顶层悬浮 TRM-UI 下拉框/气泡窗始终享有最高点击优先级！
         if (activePopup != null && activePopup.open) {
+            if (activePopup.strip != null && activePopup.strip.contains(mx, my)) {
+                var strip = activePopup.strip;
+                int row = my - strip.top() - 2;
+                if (button == 0 && row >= 0 && row < strip.rows() * RecipeAlternatives.ROW) {
+                    int index = strip.first() + row / RecipeAlternatives.ROW;
+                    activePopup.switchInput.accept(activePopup.alternatives.options().get(index));
+                }
+                return true;
+            }
             boolean inPop = mx >= activePopup.popX && mx < activePopup.popX + activePopup.popW
                     && my >= activePopup.popY && my < activePopup.popY + activePopup.popH;
             if (inPop) {
@@ -1475,6 +1504,7 @@ public final class LiquidWidgets {
             contentW = Math.max(contentW, headerWidth);
         }
         int popW = Math.max(168, Math.min(maxPopW, contentW));
+        if (ps.alternatives != null) popW = Math.min(popW, clampMaxX - clampMinX - RecipeAlternatives.WIDTH);
         int detailH = 0;
         int maxPopH = Math.min(ps.grid == null ? 340 : 412, vh - 24);
         int listH = ps.options.isEmpty() ? 38 : 0;
@@ -1493,6 +1523,7 @@ public final class LiquidWidgets {
         int px = ps.anchorX;
         if (px + popW > clampMaxX) px = clampMaxX - popW;
         if (px < clampMinX) px = clampMinX;
+        if (ps.alternatives != null) px = RecipeAlternatives.menuLeft(px, clampMinX, clampMaxX, popW);
         int py = openUp ? (ps.anchorY - gap - popH) : (ps.anchorY + ps.anchorH + gap);
         py = Math.max(8, Math.min(vh - popH - 8, py));
 
@@ -1503,6 +1534,10 @@ public final class LiquidWidgets {
         ps.popY = py;
         ps.popW = popW;
         ps.popH = popH;
+        if (ps.alternatives != null) {
+            ps.strip = ps.alternatives.layout(px, py, popH, ps.firstAlternative);
+            ps.firstAlternative = ps.strip.first();
+        }
 
         float eased = easeOutCubic(ps.progress);
         float slideY = (openUp ? 6.0f : -6.0f) * (1.0f - eased);
@@ -1526,6 +1561,38 @@ public final class LiquidWidgets {
             return;
         }
         drawPopupSurfaceAndItems(ps, px, py, popW, popH, pad, headerH, hasHeader, pal, fItem, fItemBold, fSub, mx, my);
+    }
+
+    private void drawAlternatives(PopupState ps, RtsTheme.Palette pal, Minecraft mc, int mx, int my) {
+        var box = ps.strip;
+        var options = ps.alternatives.options();
+        int x = box.left(), top = box.top(), row = RecipeAlternatives.ROW;
+        CommanderSkin.dropdownBox(pal, x, top, RecipeAlternatives.WIDTH, box.height(), 0);
+        var font = RtsTrueTypeFont.bold(10);
+        for (int i = 0; i < box.rows(); i++) {
+            var option = options.get(i + box.first());
+            int y = top + 2 + i * row;
+            boolean hover = ps.open && box.contains(mx, my) && my >= y && my < y + row;
+            CommanderSkin.tile(pal, x + 2, y + 1, 33, row - 2, hover, option.selected());
+            var stack = ps.icon(option.item());
+            if (stack != null && mc != null) drawItemStack(mc, mc.fontRenderer, stack, x + 7, y + 3, 23);
+            else RtsIcons.draw(RtsIcons.Icon.CUBE_3D, x + 18, y + 14, 17, pal.muted);
+            String count = TerminalCatalog.compact(option.stock());
+            double width = Math.min(31, font.width(count) + 4);
+            CommanderSkin.badge(pal, x + 34 - width, y + 21, width, 13, pal.trmSurface());
+            font.drawCentered(font.trim(count, 29), x + 34 - width / 2, y + 27 - font.height() / 2,
+                    option.stock() > 0 ? pal.trmOk() : pal.muted);
+            if (hover) setTooltip(RecipeLabels.name(option.item()), zhEn("现有 / 需要  ", "Owned / needed  ")
+                    + option.stock() + " / " + option.need()
+                    + zhEn("\n左键切换为该材料", "\nClick to use this material"), mx, my);
+        }
+        if (box.rows() < options.size()) {
+            int track = box.height() - 8;
+            int thumb = Math.max(6, track * box.rows() / options.size());
+            int offset = (track - thumb) * box.first() / (options.size() - box.rows());
+            LiquidGlassRenderer.drawRoundedRect(x + 36, top + 4, 2, track, 1, pal.trmHairline());
+            LiquidGlassRenderer.drawRoundedRect(x + 36, top + 4 + offset, 2, thumb, 1, pal.accent);
+        }
     }
 
     private void drawPopupSurfaceAndItems(final PopupState ps, int px, int py, int popW, int popH,
@@ -1604,6 +1671,7 @@ public final class LiquidWidgets {
 
         Minecraft mc = null;
         try { mc = Minecraft.getMinecraft(); } catch (Throwable ignored) {}
+        if (ps.strip != null) drawAlternatives(ps, pal, mc, mx, my);
         boolean clipped = false;
         if (mc != null && scrollable) {
             LiquidGlassRenderer.pushClip(mc, px + 2, listTop, popW - 4, listViewportH);

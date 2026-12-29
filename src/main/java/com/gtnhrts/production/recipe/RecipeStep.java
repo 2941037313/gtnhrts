@@ -510,6 +510,10 @@ public final class RecipeStep {
         return controllerItems;
     }
 
+    public boolean sameIndexedRecipe(RecipeStep other) {
+        return other != null && successfulRouteSignature().equals(other.successfulRouteSignature());
+    }
+
     String successfulRouteSignature() {
         String signature = successfulRouteSignature;
         if (signature == null) {

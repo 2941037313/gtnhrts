@@ -17,6 +17,7 @@ public final class PlanStock {
     private final Set<String> wildcardIds = new HashSet<>();
     private final Set<String> registryIds = new HashSet<>();
     private final Set<String> fluids = new HashSet<>();
+    private final Set<String> circuitOres = new HashSet<>();
     private boolean watchesTools;
     private boolean unknownDemand;
     private boolean hasShortage;
@@ -111,7 +112,7 @@ public final class PlanStock {
         }
     }
 
-    private static void watchTree(RecipeTreeNode node, Map<ItemKey, Integer> demand,
+    private void watchTree(RecipeTreeNode node, Map<ItemKey, Integer> demand,
                                   Map<ItemKey, Integer> alternatives, Set<ItemKey> tools) {
         if (node == null) return;
         if (node.item != null) {
@@ -122,7 +123,7 @@ public final class PlanStock {
         for (RecipeTreeNode child : node.children) watchTree(child, demand, alternatives, tools);
     }
 
-    private static void watchAlternatives(RecipeStep step, int batches, Map<ItemKey, Integer> alternatives,
+    private void watchAlternatives(RecipeStep step, int batches, Map<ItemKey, Integer> alternatives,
                                           Set<ItemKey> tools) {
         if (step == null) return;
         for (IngredientSpec spec : step.inputs) {
@@ -132,6 +133,8 @@ public final class PlanStock {
             var unique = spec.alternatives.size() < 2 ? spec.alternatives : new HashSet<>(spec.alternatives);
             for (ItemKey alt : unique) {
                 if (alt == null) continue;
+                String ore = CircuitIngredient.ore(alt);
+                if (ore != null && spec.acceptsCircuitStock()) circuitOres.add(ore);
                 if (spec.nonConsumed) tools.add(alt);
                 else alternatives.merge(alt, Math.max(1, qty), PlanStock::add);
             }
@@ -139,6 +142,8 @@ public final class PlanStock {
     }
 
     private int limit(ItemKey key) {
+        if (!circuitOres.isEmpty() && !limits.containsKey(key)
+                && !java.util.Collections.disjoint(circuitOres, key.oreTags)) return Integer.MAX_VALUE;
         if (wildcardIds.contains(key.registryId)
                 || (key.meta == ItemKey.WILDCARD_META && registryIds.contains(key.registryId))) return Integer.MAX_VALUE;
         int tic = key.registryId.indexOf("#tic=");

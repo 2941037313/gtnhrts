@@ -44,6 +44,21 @@ class CraftInputPlanTest {
         }
     }
 
+    @Test void genericCircuitCellsReceiveActualStockEvenWhenTheyAreTheOnlyIndexedOption() {
+        var hv = consumed(ItemKey.of("dreamcraft:CircuitHV"), 1);
+        var processor = new ItemKey("test:processor", 0, "Processor", java.util.Set.of("circuitAdvanced"));
+        var step = recipe(hv, hv);
+        var plan = ProductionPlanner.plan(RESULT, 1, Map.of(processor, 26), List.of(),
+                item -> item.equals(RESULT) ? List.of(step) : List.of());
+        assertTrue(plan.success, plan.summary);
+        assertEquals(Map.of(processor, 2), plan.stages.get(0).consumedInputs);
+        for (int size : new int[]{4, 9}) {
+            var wave = CraftInputPlan.create(plan.stages.get(0), size).wave(0);
+            assertEquals(List.of(processor), wave.pattern()[0].alternatives);
+            assertEquals(List.of(processor), wave.pattern()[1].alternatives);
+        }
+    }
+
     @Test void plannedVariantsSurviveTransferFromSearchToGrid() {
         var recipe = recipe(AB, AC);
         var plan = ProductionPlanner.plan(RESULT, 1, true, Map.of(A, 1, B, 1), List.of(),

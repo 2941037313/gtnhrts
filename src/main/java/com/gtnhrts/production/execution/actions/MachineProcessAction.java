@@ -504,6 +504,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private boolean freshInventory, refreshingRemote;
     private boolean openedMachine;
     private MachineTransfer.Solid solid;
+    private int inputRetries;
     private MachineTransfer.Fluid fluid;
     private FluidSlotSyncHandler fluidTank;
     private RefillSwitch refillSwitch;
@@ -3311,7 +3312,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!src.canTakeStack(mc.thePlayer)) throw unresolved("原料来源槽不可取");
         solid = new MachineTransfer.Solid(mc.thePlayer.inventory, kind, dst, src.getStack(), key, amount, reserved);
         if (kind == Kind.INPUT || kind == Kind.FUEL) {
-            if (kind == Kind.INPUT) clicker.enqueueMachineInput(open, src, dst, amount);
+            if (kind == Kind.INPUT) {
+                solid.inputSource = src;
+                clicker.enqueueMachineInput(open, src, dst, amount);
+            }
             else clicker.enqueueDeposit(open, src, dst, amount);
             solid.dispatch(mc, open, clicker);
         } else clicker.enqueueMoveExact(open, src, dst, amount);
@@ -3400,6 +3404,24 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     private boolean advanceSolid(Minecraft mc, Container open) {
         solid.accepted();
+        if (solid.kind == Kind.INPUT && clicker.inputDrift()) {
+            if (!sameMachine(mc)) throw unresolved("投料归位时机器已变化");
+            if (ClickReceipts.live().unsettled() || !clicker.returnInput(mc, open, solid.inputSource)) return true;
+            // Only an accepted prefix belongs to this order. A pipe's deposits never count.
+            int moved = solid.witnessed();
+            if (moved != 0 && (!solid.witnessedTransfer(moved) || -solid.gain(mc.thePlayer.inventory) != moved)) {
+                if (++solid.wait <= 3) return true;
+                throw unresolved("投料归位后背包与已确认数量不符");
+            }
+            clicker.clear();
+            if (moved > 0) settleSolid(mc, moved);
+            else {
+                if (++inputRetries > 3) throw unresolved("投料连续重试后槽位仍在变化，请核对机器");
+                solid = null;
+            }
+            // Re-enter the normal slot selection on the next tick with fresh window contents.
+            return true;
+        }
         // A fast machine can start and stop in the confirmation delay, before the first
         // WAIT_AND_COLLECT tick. Keep that observation attached to the accepted deposit.
         if (solid.kind == Kind.INPUT && !solid.startedDuringDeposit && solid.witnessedTransfer(solid.requested)
@@ -3510,6 +3532,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         windowRecovery.onProgress();
         switch (move.kind) {
             case INPUT -> {
+                inputRetries = 0;
                 int remaining = run.remainingItemsToLoad.get(move.key) - amount;
                 run.remainingItemsToLoad.put(move.key, remaining <= move.reserved ? 0 : remaining);
                 run.inputCheck.remember(run, move, amount, machineConnection, machineTile);

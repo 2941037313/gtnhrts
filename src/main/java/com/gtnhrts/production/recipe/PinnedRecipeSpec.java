@@ -289,6 +289,10 @@ public final class PinnedRecipeSpec {
 
     /** 可替代的物品只在编辑器记住显示项。重新校验候选，避免索引更新后复用失效物品。 */
     public static ItemKey patternDisplay(IngredientSpec input, String pin, int slot) {
+        return patternDisplay(input, pin, slot, Map.of());
+    }
+
+    public static ItemKey patternDisplay(IngredientSpec input, String pin, int slot, Map<ItemKey, Integer> stock) {
         if (pin != null && selectable(input)) {
             String marker = DISPLAY_INPUT + slot + "=";
             int start = pin.indexOf(marker);
@@ -299,14 +303,15 @@ public final class PinnedRecipeSpec {
                     String saved = pin.substring(start, end);
                     for (var item : input.alternatives)
                         if (item != null && !item.isFluid() && !item.isSmelteryFluid()
-                                && item.canonicalKey().equals(saved)) return item;
+                                && item.canonicalKey().equals(saved))
+                            return CircuitIngredient.generic(item) ? input.preferredStock(stock, item) : item;
                     ItemKey actual = parsePinnedItem(saved);
                     if (actual != null && actual.meta != ItemKey.WILDCARD_META && !actual.isFluid()
                             && !actual.isSmelteryFluid() && input.accepts(actual)) return actual;
                 }
             }
         }
-        return defaultPatternItem(input);
+        return input.preferredStock(stock, defaultPatternItem(input));
     }
 
     // 遵循编辑器实际展示的物品。纯通配品种显示的是 meta 0，耐久物品则按注册名固定型号。
@@ -321,11 +326,17 @@ public final class PinnedRecipeSpec {
 
     /** Keep the grade shown in the menu without fixing unrelated ore-dictionary inputs or tools. */
     public static String encodeMenuChoice(RecipeStep step, ProductionPlan.PlannedStage stage) {
+        return encodeMenuChoice(step, stage, Map.of());
+    }
+
+    public static String encodeMenuChoice(RecipeStep step, ProductionPlan.PlannedStage stage,
+                                          Map<ItemKey, Integer> stock) {
         List<String> locks = new ArrayList<>();
         for (IngredientSpec in : step.inputs) {
             if (in == null) continue;
             ItemKey shown = in.plainIronAlternative();
             if (shown == null) continue;
+            shown = in.preferredStock(stock, shown);
             if (stage != null) {
                 shown = null;
                 for (ItemKey actual : stage.consumedInputs.keySet()) {
@@ -344,6 +355,35 @@ public final class PinnedRecipeSpec {
         if (locks.isEmpty()) return encodeIndexedChoice(step);
         Collections.sort(locks);
         return encodeLocks(step, step, locks);
+    }
+
+    /** Tree shortcut: lock one indexed slot and preserve the other slots, including open ones. */
+    public static String switchInput(RecipeStep step, String pin, int slot, ItemKey item) {
+        if (slot < 0 || slot >= step.inputs.size() || item == null || item.hasVariantWildcard()) return null;
+        IngredientSpec source = step.inputs.get(slot);
+        if (!selectable(source) || source.isProgrammedCircuit || !source.accepts(item)) return null;
+        RecipeStep prior = narrowStepToPinnedInputs(step, pin);
+        List<IngredientSpec> inputs = new ArrayList<>(prior.inputs);
+        inputs.set(slot, lockMaterial(source, item));
+        List<String> locks = new ArrayList<>();
+        for (int i = 0; i < inputs.size(); i++) {
+            IngredientSpec input = inputs.get(i);
+            if (input == step.inputs.get(i)) continue;
+            ItemKey actual = i == slot ? item : input.alternatives.get(0);
+            locks.add("#" + i + ":" + (input.nonConsumed ? "NC:" : "")
+                    + actual.canonicalKey() + "x" + input.count);
+        }
+        String next = encodeLocks(step, step.withPinnedInputs(inputs, step.craftingGrid), locks);
+        ItemKey output = pinnedOutputOverride(pin);
+        if (output != null) {
+            String ore = sharedOutputOre(step.primaryOutput, output);
+            if (ore == null) return null;
+            int tail = next.lastIndexOf(SEP);
+            next = next.substring(0, tail) + OUTPUT_OVERRIDE + sanitizePart(output.canonicalKey())
+                    + OUTPUT_ORE + sanitizePart(ore) + next.substring(tail);
+        }
+        next = withStockOnlyInputs(next, stockOnlyInputs(pin));
+        return next != null && matchesExactRecipe(step, next) && restoresInputs(step, inputs, next) ? next : null;
     }
 
     private static String encodeLocks(RecipeStep step, RecipeStep focused, List<String> locks) {
@@ -596,6 +636,15 @@ public final class PinnedRecipeSpec {
         // 反序列化的键没有耐久信息。先匹配回索引原物品，才能区分同型号耐久和任意子类型。
         if (key.hasVariantWildcard() || input.alternatives.size() == 1 && key.equals(input.alternatives.get(0)))
             return input;
+        String ore = CircuitIngredient.ore(key);
+        if (ore != null && !input.nonConsumed) {
+            var sameTier = new ArrayList<ItemKey>();
+            sameTier.add(key);
+            for (ItemKey alt : input.alternatives)
+                if (alt != null && !alt.equals(key) && alt.oreTags.contains(ore)) sameTier.add(alt);
+            return IngredientSpec.consumedAny(sameTier, input.count, key.displayName)
+                    .withConsumptionChance(input.consumptionChance);
+        }
         return new IngredientSpec(List.of(key), input.count, input.nonConsumed,
                 input.isProgrammedCircuit, input.circuitNumber, key.displayName).withConsumptionChance(input.consumptionChance);
     }
@@ -612,6 +661,7 @@ public final class PinnedRecipeSpec {
             if (spec == null || spec.isProgrammedCircuit || (partial && !selectable(spec))) continue;
             count++;
             for (int j = 0; j < slots.size(); j++) {
+                if (slots.get(j) instanceof ParsedSigToken token && token.slot >= 0 && token.slot != i) continue;
                 if (accepts.test(spec, slots.get(j))) scores[j][i] = 1;
             }
         }
@@ -769,6 +819,8 @@ public final class PinnedRecipeSpec {
         final int count;
         final boolean nonConsumed;
 
+        int slot = -1;
+
         ParsedSigToken(ItemKey key, String fluidName, int count, boolean nonConsumed) {
             this.key = key;
             this.fluidName = fluidName;
@@ -808,6 +860,15 @@ public final class PinnedRecipeSpec {
                 }
                 continue;
             }
+            int slot = -1;
+            if (p.startsWith("#")) {
+                int end = p.indexOf(':');
+                if (end < 2) return Collections.emptyList();
+                try { slot = Integer.parseInt(p.substring(1, end)); }
+                catch (NumberFormatException invalid) { return Collections.emptyList(); }
+                if (slot < 0) return Collections.emptyList();
+                p = p.substring(end + 1);
+            }
             boolean nc = p.startsWith("NC:");
             String body = nc ? p.substring(3) : p;
             int xIdx = body.lastIndexOf('x');
@@ -827,6 +888,7 @@ public final class PinnedRecipeSpec {
                 if (ik == null) return Collections.emptyList();
                 out.add(new ParsedSigToken(ik, null, cnt, nc));
             }
+            out.get(out.size() - 1).slot = slot;
         }
         return out;
     }
@@ -1085,6 +1147,7 @@ public final class PinnedRecipeSpec {
 
     private static ItemKey pickDisplayRepresentative(IngredientSpec sp) {
         if (sp == null || sp.alternatives.isEmpty()) return null;
+        if (sp.acceptsCircuitStock()) return sp.displayAlternative();
         if (sp.alternatives.size() == 1) return sp.alternatives.get(0);
         for (ItemKey alt : sp.alternatives) {
             if (alt != null && alt.registryId != null && alt.registryId.startsWith("gregtech:")) {

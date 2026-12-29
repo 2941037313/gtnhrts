@@ -60,13 +60,27 @@ class StackTransferPlanTest {
         assertTrue(progress.accepts(steps.get(2), 41, 64));
     }
 
-    @Test void topOffRejectsConsumptionIncreasesAndChangedLimit() {
+    @Test void topOffReplacesConsumptionButRejectsRefillsAndChangedLimit() {
         var step = StackTransferPlan.shortest(64, 26, 38, 64, 64, false).get(1);
         var progress = new GuiClickDriver.InputProgress(64);
-        assertFalse(progress.accepts(step, 25, 64));
+        assertTrue(progress.accepts(step, 25, 64));
+        assertEquals(1, progress.extra());
+        assertTrue(progress.accepts(step, 0, 64));
+        assertEquals(26, progress.extra());
         assertFalse(progress.accepts(step, 27, 64));
         assertFalse(progress.accepts(step, 26, 63));
         assertFalse(progress.accepts(new StackTransferPlan.Step(false, 1, 0, 64, 4), 63, 64));
+    }
+
+    @Test void topOffRecomputesEveryPossibleReturnWithoutExceedingBusQuotas() {
+        var step = StackTransferPlan.shortest(64, 21, 43, 64, 64, false).get(1);
+        for (int count = 0; count <= 21; count++) {
+            var single = new GuiClickDriver.InputProgress(64);
+            assertTrue(single.accepts(step, count, 64));
+            assertEquals(count, step.cursor() - 43 - single.extra());
+            var bus = new GuiClickDriver.InputProgress(64, false);
+            assertEquals(count == 21, bus.accepts(step, count, 64));
+        }
     }
 
     @Test void regularDepositsTolerateConsumptionButNeverRefills() {

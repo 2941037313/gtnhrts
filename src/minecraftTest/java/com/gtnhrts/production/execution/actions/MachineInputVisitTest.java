@@ -608,7 +608,8 @@ class MachineInputVisitTest {
         long sent = clicks.dispatchCount();
         bag.mainInventory[10].stackSize--;
         clicks.setCooldown(0);
-        assertThrows(ClickReceipts.Hold.class, () -> move.dispatch(mc, window, clicks));
+        move.dispatch(mc, window, clicks);
+        assertTrue(clicks.inputDrift());
         assertEquals(sent, clicks.dispatchCount());
         assertFalse(clicks.hasQueuedOps());
         assertEquals(0, move.receivedOnReopen(bag, input));
@@ -1154,6 +1155,80 @@ class MachineInputVisitTest {
         verify(mc.playerController, times(6)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
     }
 
+    @ParameterizedTest @ValueSource(ints = {1, 21})
+    void hammerConsumesDuringTopOffAndReturnsOnlyActualRemainder(int eaten) throws Exception {
+        allowed = true;
+        ingots.stackSize = 64;
+        correct(21, 0);
+        var run = run(IngredientSpec.consumed(key, 1), Map.of(key, 85), 85);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int i = 0; i < 20 && bag.getItemStack() == null; i++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(64, bag.getItemStack().stackSize);
+        machine.decrStackSize(0, eaten);
+        assertEquals(RUNNING, action.tick(mc));
+        assertEquals(64, machine.getStackInSlot(0).stackSize);
+        if (eaten == 1) assertEquals(20, bag.getItemStack().stackSize);
+        else assertNull(bag.getItemStack());
+        for (int i = 0; i < 15 && run.remainingItemsToLoad.get(key) == 64; i++) action.tick(mc);
+        assertEquals(21 - eaten, run.remainingItemsToLoad.get(key));
+        assertEquals(21 - eaten, MachineTransfer.count(bag.mainInventory[10], ingots));
+        assertNull(bag.getItemStack());
+        verify(mc.playerController, times(eaten == 1 ? 3 : 2)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"pipe", "cursor", "source", "full", "window", "repeated"})
+    void inputDriftReturnsBeforeReadingFreshSlots(String change) throws Exception {
+        allowed = true;
+        var run = run(1);
+        var action = visit(run, Mode.LOAD_ONLY);
+        for (int i = 0; i < 20 && bag.getItemStack() == null; i++) assertEquals(RUNNING, action.tick(mc));
+        assertEquals(44, bag.getItemStack().stackSize);
+        switch (change) {
+            case "window" -> {
+                player.openContainer = null;
+                assertThrows(ClickReceipts.Hold.class, () -> {
+                    for (int i = 0; i < 16; i++) action.tick(mc);
+                });
+                verify(mc.playerController, times(1)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+                return;
+            }
+            case "full" -> {
+                for (int i = 9; i < 36; i++) bag.mainInventory[i] = new ItemStack(new Item(), 64);
+                assertThrows(ClickReceipts.Hold.class, () -> {
+                    for (int i = 0; i < 6; i++) action.tick(mc);
+                });
+                assertEquals(44, bag.getItemStack().stackSize);
+                return;
+            }
+            case "repeated" -> {
+                assertThrows(ClickReceipts.Hold.class, () -> {
+                    for (int i = 0; i < 80; i++) {
+                        if (bag.getItemStack() != null) correct(1, 0);
+                        action.tick(mc);
+                        if (bag.getItemStack() == null) correct(0, 0);
+                    }
+                });
+                assertNull(bag.getItemStack());
+                verify(mc.playerController, times(8)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
+                return;
+            }
+            case "cursor" -> {
+                bag.getItemStack().stackSize--;
+                bag.mainInventory[11] = new ItemStack(ingots.getItem(), 1);
+            }
+            case "source" -> bag.mainInventory[10] = new ItemStack(new Item());
+            default -> correct(1, 0);
+        }
+        for (int i = 0; i < 8 && bag.getItemStack() != null; i++) assertEquals(RUNNING, action.tick(mc));
+        assertNull(bag.getItemStack());
+        assertEquals(44, run.remainingItemsToLoad.get(key));
+        if (change.equals("pipe")) correct(0, 0);
+        assertEquals(DONE, finish(action), action.getFailureReason());
+        assertEquals(44, machine.getStackInSlot(0).stackSize);
+        assertEquals(0, run.remainingItemsToLoad.get(key));
+        assertNull(bag.getItemStack());
+    }
+
     @ParameterizedTest @ValueSource(strings = {"ok", "consumed", "source", "cursor", "item", "tag"})
     void leftClickTopOffChecksBothSlotsAndReturnsOnlyTheSurplus(String change) {
         allowed = true;
@@ -1167,7 +1242,15 @@ class MachineInputVisitTest {
         assertNull(bag.mainInventory[10]);
         clicks.setCooldown(0);
         switch (change) {
-            case "consumed" -> machine.decrStackSize(0, 1);
+            case "consumed" -> {
+                machine.decrStackSize(0, 1);
+                assertTrue(clicks.tick(mc));
+                assertEquals(25, bag.getItemStack().stackSize);
+                assertTrue(clicks.tick(mc));
+                assertEquals(25, bag.mainInventory[10].stackSize);
+                assertNull(bag.getItemStack());
+                return;
+            }
             case "source" -> bag.mainInventory[10] = new ItemStack(ingots.getItem(), 1);
             case "cursor" -> bag.getItemStack().stackSize--;
             case "item" -> input.putStack(new ItemStack(new Item(), 26));
@@ -1187,8 +1270,8 @@ class MachineInputVisitTest {
                 return;
             }
         }
-        if (change.equals("cursor")) assertFalse(clicks.tick(mc));
-        else assertThrows(ClickReceipts.Hold.class, () -> clicks.tick(mc));
+        clicks.tick(mc);
+        assertTrue(clicks.inputDrift());
         assertEquals(1, clicks.dispatchCount());
         assertFalse(clicks.hasQueuedOps());
     }

@@ -88,6 +88,61 @@ class OrderShortcutsTest {
         assertEquals(288, ProductionQueue.childDemand(node(machine, 1, 0, node(fluid, 432, 144)), fluid));
     }
 
+    @Test void subtreeDraftAndMakeFirstShareTheDisplayedRouteWithoutWritingPatterns() {
+        var parent = new ProductionQueue.QueueEntry(machine, null, 3);
+        var foil = ItemKey.of("test:foil");
+        var cleared = ItemKey.of("test:cleared");
+        var stored = ItemKey.of("test:stored");
+        var auto = node(foil, 1, 0);
+        var branch = node(board, 6, 1, node(wire, 5, 0), auto, node(cleared, 1, 0), node(stored, 1, 0));
+        var root = node(machine, 3, 0, branch, node(board, 4, 2));
+        parent.selectRecipe(wire, "draw");
+        parent.setRoutePin(cleared, null);
+        parent.setStockOnly(stored, true);
+        queue.enqueueDraft(parent);
+        var before = queue.getEffectivePinnedRecipes(parent);
+        var draft = ProductionQueue.childDraft(parent, root, branch);
+        assertEquals(7, draft.getCount());
+        assertEquals(List.of(parent), queue.getEntries());
+        assertSame(parent, queue.getSelectedEntry());
+        assertEquals(3, parent.getCount());
+        assertEquals(before, queue.getEffectivePinnedRecipes(parent));
+        var pins = queue.getEffectivePinnedRecipes(draft);
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(branch.recipe, pins.get(board.canonicalKey())));
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(auto.recipe, pins.get(foil.canonicalKey())));
+        assertEquals("draw", pins.get(wire.canonicalKey()));
+        assertTrue(draft.clearedRouteKeys().contains(cleared.canonicalKey()));
+        assertFalse(draft.hasRoutePin(cleared));
+        assertTrue(ProductionQueue.stockOnly(pins, stored));
+        assertEquals(pins, queue.getEffectivePinnedRecipes(queue.enqueueChild(parent, root, board)));
+        assertTrue(queue.manualPins().isEmpty());
+    }
+
+    @Test void selectedOccurrenceWinsWhenOneItemHasTwoAutomaticMethods() {
+        var first = node(board, 1, 0);
+        var method = new RecipeStep("alternate", RecipeStep.Kind.GT_MACHINE, "test:etch", 1, -1, 10,
+                List.of(), List.of(), false, board, 1, List.of());
+        var second = new RecipeTreeNode(board, 2, 0, 2, method, null, 2, false, false, "", List.of());
+        var root = node(machine, 1, 0, first, second);
+        var draft = ProductionQueue.childDraft(null, root, second);
+        var queued = queue.enqueueChild(null, root, board, second);
+        for (var entry : List.of(draft, queued)) {
+            assertEquals(3, entry.getCount());
+            assertTrue(PinnedRecipeSpec.matchesExactRecipe(method, queue.getEffectivePinnedRecipes(entry).get(board.canonicalKey())));
+        }
+    }
+
+    @Test void fullyStockedChildrenStillOpenAClampedDraft() {
+        for (int count : new int[]{1, 42, Integer.MAX_VALUE}) {
+            var child = RecipeTreeNode.fromStock(board, count, false);
+            var root = node(machine, 1, 0, child);
+            assertEquals(Math.min(count, 9999), ProductionQueue.childDraft(null, root, child).getCount());
+            assertNull(ProductionQueue.childDraft(null, root, root));
+            assertNull(queue.enqueueChild(null, root, board));
+        }
+        assertTrue(queue.getEntries().isEmpty());
+    }
+
     @Test void childKeepsOnlyItsOwnBranchPinsAndPrecedesParent() {
         var other = ItemKey.of("test:other");
         var root = node(machine, 1, 0, node(board, 5, 2, node(wire, 2, 0)), node(other, 1, 0));

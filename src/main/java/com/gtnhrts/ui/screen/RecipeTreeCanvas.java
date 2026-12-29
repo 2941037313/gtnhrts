@@ -47,6 +47,8 @@ final class RecipeTreeCanvas {
     private Consumer<ItemKey> focusMaterial;
     void onFocusMaterial(Consumer<ItemKey> action) { focusMaterial = action; }
     private Consumer<RecipeTreeNode> cycle;
+    private Consumer<RecipeTreeNode> subtree;
+    void onSubtree(Consumer<RecipeTreeNode> action) { subtree = action; }
     void options(boolean stepsVisible, Consumer<RecipeTreeNode> cycle) {
         preview = false;
         sideSummary = false;
@@ -568,7 +570,9 @@ final class RecipeTreeCanvas {
         if (process != null) drawProcess(n, process, route, processHover, pal);
         if (hover) inspect(data, pinned, pattern, repeated, processHover,
                 chooseProcess != null, mx, my);
-        ui.addShapedHit(nx, ny, nw, nh, pick, n.expandable ? toggle : pick, this::inside);
+        var open = subtree;
+        Runnable middle = n.parent == null || open == null ? null : () -> open.accept(data);
+        ui.addShapedHit(nx, ny, nw, nh, pick, n.expandable ? toggle : pick, middle, this::inside);
         if (process != null) {
             Runnable processPick = chooseProcess == null ? pick : () -> {
                 focusPath = n.path;
@@ -577,7 +581,7 @@ final class RecipeTreeCanvas {
                 else chooseProcess.accept(data);
             };
             ui.addShapedHit(process.x(), process.y(), process.w(), process.h(), processPick,
-                    n.expandable ? toggle : processPick, this::inside);
+                    n.expandable ? toggle : processPick, middle, this::inside);
         }
         if (!n.hasToggle() || s < .38) return;
         int radius = Math.min(13, Math.max(3, (int) Math.round(s * RtsTreeLayout.FOLD_RADIUS)));
@@ -592,7 +596,7 @@ final class RecipeTreeCanvas {
             ui.deferTooltip(hint + " · " + name(data.item), mx, my);
         }
         ui.addShapedHit(cx - radius, by - radius, radius * 2 + 1, radius * 2 + 1,
-                select ? pick : toggle, null, this::inside);
+                select ? pick : toggle, null, middle, this::inside);
     }
 
     private static void corner(RtsTheme.Palette pal, RtsIcons.Icon icon, int cx, int cy, int side, int color) {
@@ -666,7 +670,7 @@ final class RecipeTreeCanvas {
             if (input.isProgrammedCircuit) {
                 CommanderWidgets.center("#" + input.circuitNumber, x + i * pitch, y + 19, pitch, 31, 11, pal.ink);
             } else if (!input.alternatives.isEmpty()) {
-                var key = input.displayAlternative();
+                var key = input.preferredStock(plan.initialStockSnapshot, input.displayAlternative());
                 if (key != null) drawItem(key, Math.max(1, input.count), x + i * pitch, y + 19, pitch - 1, pal);
             }
         }
@@ -698,6 +702,8 @@ final class RecipeTreeCanvas {
                 lines.add(data.statusNote);
         }
         String shortcuts = shortcuts(process, editable && !running, !data.children.isEmpty(), repeated, cycle != null);
+        if (subtree != null && plan != null && data != plan.rootTree)
+            shortcuts += (shortcuts.isEmpty() ? "" : " · ") + zhEn("中键看子树", "Middle-click for subtree");
         if (!shortcuts.isEmpty()) lines.add(shortcuts);
         String suffix = !process && !ProductionQueue.useStock(displayedPins, data.item) ? zhEn(" · 全部制作", " · Make full amount")
                 : !process && ProductionQueue.stockOnly(displayedPins, data.item) ? zhEn(" · 使用库存", " · Stock only")

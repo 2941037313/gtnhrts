@@ -798,19 +798,37 @@ public final class ProductionQueue {
 
     /** Insert a separate order without changing the parent's count, pins or running plan. */
     public QueueEntry enqueueChild(QueueEntry parent, RecipeTreeNode root, ItemKey target) {
+        return enqueueChild(parent, root, target, null);
+    }
+
+    public QueueEntry enqueueChild(QueueEntry parent, RecipeTreeNode root, ItemKey target, RecipeTreeNode selected) {
         int count = childDemand(root, target);
         if (count == 0 || parent != null && parent.target.equals(target)) return null;
-        var child = new QueueEntry(target, null, count);
-        if (parent != null) {
-            child.manualTree = parent.manualTree;
-            inheritBranch(parent, child, root, false);
-        }
+        var child = branch(parent, root, target, count, selected);
         int index = entries.indexOf(parent);
         if (index < 0) index = entries.size();
         while (index < entries.size() && executing.test(entries.get(index))) index++;
         entries.add(index, child);
         selectedIndex = index;
         invalidateFrom(index + 1);
+        return child;
+    }
+
+    /** The constructor clamps the fallback quantity, including fully stocked branches. */
+    public static QueueEntry childDraft(QueueEntry parent, RecipeTreeNode root, RecipeTreeNode node) {
+        if (node == null || root == null || node == root || node.item == null || node.item.equals(root.item))
+            return null;
+        int demand = childDemand(root, node.item);
+        return branch(parent, root, node.item, demand > 0 ? demand : node.requiredCount, node);
+    }
+
+    private static QueueEntry branch(QueueEntry parent, RecipeTreeNode root, ItemKey target, int count,
+                                     RecipeTreeNode selected) {
+        var child = new QueueEntry(target, null, count);
+        if (parent != null) child.manualTree = parent.manualTree;
+        // One pin per item. If repeated occurrences use different routes, the clicked branch wins.
+        if (selected != null && target.equals(selected.item)) inheritBranch(parent, child, selected, true);
+        inheritBranch(parent, child, root, false);
         return child;
     }
 
@@ -840,10 +858,18 @@ public final class ProductionQueue {
         inside |= child.target.equals(node.item);
         if (inside && node.item != null) {
             String key = node.item.canonicalKey();
-            if (source.routePins.containsKey(key)) child.routePins.put(key, source.routePins.get(key));
-            if (source.clearedRouteKeys.contains(key)) child.clearedRouteKeys.add(key);
-            if (!node.item.equals(child.target) && source.routePins.containsKey(STOCK_ONLY + key))
+            if (source != null && !node.item.equals(child.target) && source.routePins.containsKey(STOCK_ONLY + key))
                 child.routePins.put(STOCK_ONLY + key, source.routePins.get(STOCK_ONLY + key));
+            if (source != null && source.routePins.containsKey(key)) {
+                child.routePins.put(key, source.routePins.get(key));
+            } else if (source != null && source.clearedRouteKeys.contains(key)) {
+                child.clearedRouteKeys.add(key);
+            } else if (node.recipe != null && !"1".equals(child.routePins.get(STOCK_ONLY + key))
+                    && !child.routePins.containsKey(key)) {
+                String pin = PinnedRecipeSpec.encodeIndexedChoice(node.recipe.physical());
+                String focused = PinnedRecipeSpec.patternFromTree(node, pin);
+                child.routePins.put(key, focused == null ? pin : focused);
+            }
         }
         for (var input : node.children) inheritBranch(source, child, input, inside);
     }
