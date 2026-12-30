@@ -103,7 +103,8 @@ public final class ClickPrediction {
             if (input) return inputBalance(sample, gain, source.getStack());
             if (!matchesPickup(sample, gain)) return false;
             ItemStack next = source.getStack();
-            if (next == null) return gain >= sample.stackSize;
+            // 管道在 Shift 到达前取走部分产物，空槽不能否定玩家实际收到的那部分。
+            if (next == null) return true;
             return sameKind(sample, next) && next.stackSize > 0
                     && next.stackSize <= Math.min(next.getMaxStackSize(), source.getSlotStackLimit());
         }

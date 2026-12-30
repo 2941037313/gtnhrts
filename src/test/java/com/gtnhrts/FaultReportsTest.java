@@ -45,6 +45,15 @@ class FaultReportsTest {
         assertFalse(text.contains("hidden-private"));
     }
 
+    @Test void aFilteredMachineErrorRetainsOnlyTheOperationWhenTheCauseIsUnknown() {
+        var report = FaultReports.encode(tube("token=hidden-private"), "", "test", "");
+        var text = new String(report, StandardCharsets.UTF_8);
+        assertTrue(text.contains("单机加工中断"));
+        assertFalse(text.contains("hidden-private"));
+        assertEquals("机器供液或余液待核对", FaultReports.category("输出仓余液未确认"));
+        assertEquals("交互窗口变化", FaultReports.category("控制器窗口关闭"));
+    }
+
     @Test void reportContainsRealSlotFactsWithoutRawClientOrIdentityData() {
         var bytes = FaultReports.encode(tube("窗口已变化"), "Alex", "test",
                 "Alex CLICK_PENDING slot=7 window=12\norder=11223344-ffff-abcd-0000-123456789012\n"

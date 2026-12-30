@@ -3262,17 +3262,14 @@ public final class StorageFetchAction implements IExecutionStep {
         if (FunctionalDrawer.isDrawer(te)) {
             var stand = FunctionalDrawer.standForTake(mc, chestPos, te, nextDrawerSlot(mc, te));
             if (stand != null) {
-                NavigationEngine.get().setGoalAndPath(Goals.block(stand), RtsConfig.allowPathBreakBlocks,
-                        RtsConfig.allowPathPlaceBlocks, true, false);
+                NavigationEngine.get().approach(Goals.block(stand), RtsConfig.allowPathBreakBlocks,
+                        RtsConfig.allowPathPlaceBlocks, false);
                 return;
             }
         }
         BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
-        if (isStandTileBlocked(mc, exactFront)) {
-            NavigationEngine.get().setGoalAndPath(new Goals.GoalNear(exactFront, 1));
-        } else {
-            NavigationEngine.get().setGoalAndPath(Goals.block(exactFront));
-        }
+        var goal = isStandTileBlocked(mc, exactFront) ? new Goals.GoalNear(exactFront, 1) : Goals.block(exactFront);
+        NavigationEngine.get().approach(goal, RtsConfig.allowPathBreakBlocks, RtsConfig.allowPathPlaceBlocks);
     }
 
     /** 检查候选站位格脚部或头部两格空间是否被阻挡移动的实体方块占据。 */

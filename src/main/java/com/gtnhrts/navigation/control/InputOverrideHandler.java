@@ -573,6 +573,11 @@ public final class InputOverrideHandler {
         return computeLineOfSightVantagePlan(mc, target, excludeCurrentFeet, nextTargetHint).allRankedVantages;
     }
 
+    public static double vantageReach(Minecraft mc) {
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        return Math.max(3.3D, rawReach - 0.45D);
+    }
+
     /**
      * 计算 {@code target} 周围 {@code reach - 0.45} 范围内的无遮挡视线候选站位，
      * 并大幅奖励无需走动即可同时触及 {@code nextTargetHint} 的共享视线“甜点”格！
@@ -588,8 +593,20 @@ public final class InputOverrideHandler {
         if (!world.blockExists(target.x, target.y, target.z)) {
             return new VantagePlan(java.util.Collections.emptyList(), java.util.Collections.emptyList());
         }
-        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
-        double reach = Math.max(3.3D, rawReach - 0.45D);
+        return vantagePlan(mc, target, excludeCurrentFeet, nextTargetHint, vantageReach(mc));
+    }
+
+    /** From a nearby stop, include the last fraction of reach reserved for motion.
+     * The actual interaction still uses a fresh ray from the player's eyes. */
+    public static java.util.List<BlockPos3> fullReachVantages(Minecraft mc, BlockPos3 target, BlockPos3 hint) {
+        if (!mc.theWorld.blockExists(target.x, target.y, target.z)) return java.util.List.of();
+        double reach = mc.playerController == null ? 4.5 : mc.playerController.getBlockReachDistance();
+        return vantagePlan(mc, target, true, hint, reach).allRankedVantages;
+    }
+
+    private static VantagePlan vantagePlan(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet,
+                                           BlockPos3 nextTargetHint, double reach) {
+        net.minecraft.world.World world = mc.theWorld;
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
         boolean useAir = NavigationEngine.get().canUseFlightVantages(mc);
         ForgeDirection termFace = null;

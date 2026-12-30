@@ -1067,6 +1067,82 @@ class DirectFluidInputTest {
         }
     }
 
+    @Test void remainingPlasticCanUseAStoredPartialTankWithoutTakingReservedFluid() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var port = new BlockPos3(2, 3, 4);
+        var store = new BlockPos3(1, 2, 3);
+        var stored = ItemKey.of("demo:tank#fluid=water", 0).withBulkContents(4_000_000, 20_000, 1);
+        var empty = ItemKey.of("demo:tank", 0);
+        var loans = mock(MachineInputLoans.class);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var registry = mockStatic(StationRegistry.class)) {
+            var stores = mock(StationRegistry.class);
+            registry.when(StationRegistry::get).thenReturn(stores);
+            when(stores.getFetchSnapshot(anyMap())).thenReturn(Map.of(store, Map.of(stored, 1)));
+            adapter.when(() -> ItemKeyAdapter.toStack(empty)).thenAnswer(call -> new ItemStack(new PortableTank()));
+            adapter.when(() -> ItemKeyAdapter.toFluidStack(ItemKey.fluid("water"), 20_000)).thenAnswer(call -> fluid(20_000));
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenReturn(true);
+            for (int left : List.of(10_832, 32)) {
+                var backing = new FluidTank(64_000);
+                var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
+                backing.setFluid(fluid(left));
+                tank.setValue(fluid(left), false, false);
+                var supply = new com.gtnhrts.production.execution.DrainResupply();
+                supply.requestReturn(port, tank.getValue());
+                supply.planReturnCarrier(mc, tank, true, Map.of(ItemKey.fluid("water"), 1), loans);
+                assertNull(supply.fetch(mc, Map.of()));
+                supply.planReturnCarrier(mc, tank, true, Map.of(), loans);
+                var pickup = supply.fetch(mc, Map.of());
+                assertNotNull(pickup);
+                assertEquals(store, pickup.getChestPos());
+                assertEquals(1, pickup.remainingUnits(stored));
+                assertEquals(left, backing.getFluidAmount());
+            }
+        }
+    }
+
+    @Test void largeTankForSixtyFiveRodsAccountsForExistingLiquidBeforeCasting() {
+        var key = ItemKey.fluid("water");
+        var mold = ItemKey.of("test:rod_mold");
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 2, 3), "gt.recipe.fluidsolidifier", "HV", 3, 3, -1);
+        var recipe = new RecipeStep("rod", RecipeStep.Kind.GT_MACHINE, machine.machineId, 3, -1, 100,
+                List.of(IngredientSpec.consumed(key, 72), IngredientSpec.nonConsumedCatalyst(mold)),
+                null, false, ItemKey.of("test:rod"), 1, List.of());
+        var stage = new PlannedStage(0, recipe, machine, 65, 65, Map.of(key, 4680), List.of(mold));
+        var bag = new InventoryPlayer(null);
+        var slots = ContainerSlotAdapter.inspect(new ContainerChest(bag, new InventoryBasic("test", false, 9)), null, null);
+        var item = new PortableTank();
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenReturn(true);
+            for (int initial : List.of(0, 144)) {
+                int carried = initial == 0 ? 4896 : 9648;
+                var run = new ActiveMachineRun(stage, 0);
+                run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+                var tank = new FluidSlotSyncHandler(new FluidTank(64000)).canDrainSlot(true).canFillSlot(true);
+                if (initial > 0) {
+                    var standing = fluid(initial);
+                    ((FluidTank) tank.getFluidTank()).setFluid(standing);
+                    tank.setValue(standing, false, false);
+                    assertEquals(initial, tank.getFluidTank().getFluidAmount());
+                    run.recordInitialStandingInputFluid("water", initial);
+                    assertEquals(4536, run.creditStandingInput(key, initial));
+                }
+                var carrier = new ItemStack(item);
+                item.fill(carrier, fluid(carried), true);
+                bag.setInventorySlotContents(9, carrier);
+                var selected = FluidGuiHelper.selectPlayerSlotWithFluid(slots, "water", 4680 - initial,
+                        Map.of(), run, tank, true, true);
+                assertNotNull(selected, "existing " + initial);
+                assertTrue(selected.watchMold || selected.finishCell);
+                assertEquals(4680 - initial, run.confirmFluidInput(machine.pos, key, carried, null));
+                assertEquals(carried + initial - 4680, run.borrowedMb);
+                assertEquals(0, run.collectedOutput);
+            }
+        }
+    }
+
     @Test void steelCellFeedsCopperBlockAndReturnsOnlyTheUnspentMetal() {
         var copper = new Fluid("molten.copper");
         var key = ItemKey.fluid(copper.getName());

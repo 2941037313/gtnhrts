@@ -158,11 +158,13 @@ final class FaultReports {
     static String category(String reason) {
         if (reason == null) return "";
         if (reason.contains("光标")) return "光标归位未确认";
+        if (reason.contains("重同步") || reason.contains("服务器纠正")) return "服务器纠正了物品转移";
+        if (reason.contains("窗口") || reason.contains("关窗") || reason.contains("界面关闭")) return "交互窗口变化";
+        if (reason.contains("余液") || reason.contains("供液")) return "机器供液或余液待核对";
         if (reason.contains("电路")) return "机器电路未同步";
         if (reason.contains("回执") || reason.contains("未确认")) return "物品转移未确认";
-        if (reason.contains("控制器") || reason.contains("空访")) return "机器停滞，已复核控制器";
+        if (reason.contains("控制器") || reason.contains("空访")) return "控制器状态待核对";
         if (reason.contains("输出") || reason.contains("收货")) return "机器输出未收齐";
-        if (reason.contains("余液") || reason.contains("供液")) return "机器供液或余液待核对";
         if (reason.contains("寻路") || reason.contains("无法到达")) return "目标不可达";
         if (reason.contains("空位") || reason.contains("腾位")) return "背包空间不足";
         if (reason.contains("缺料") || reason.contains("原料")) return "取料未完成";
@@ -183,6 +185,14 @@ final class FaultReports {
         if (f.reason() != null && EXCLUDED.matcher(f.reason()).find()) {
             String category = category(f.reason());
             if (!category.isEmpty()) reason = head(category + "\n" + reason, 768);
+        }
+        if (reason.isBlank() && "合成执行".equals(f.type()) && f.context() != null) {
+            // 仅从固定的动作类型生成分类，杜绝把被过滤的原始报错或玩家输入带回来。
+            String context = f.context();
+            if (context.contains("action=MultiblockProcessAction")) reason = "多方块加工中断";
+            else if (context.contains("action=MachineProcessAction")) reason = "单机加工中断";
+            else if (context.contains("action=ProductionLineAction")) reason = "产线收发中断";
+            else if (context.contains("action=StorageFetchAction")) reason = "仓储取料中断";
         }
         data.put("reason", reason.isBlank() ? f.type() : reason);
         data.put("location", clean(f.location(), player, 256));

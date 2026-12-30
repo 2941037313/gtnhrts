@@ -713,6 +713,8 @@ public final class StationRegistry {
     public boolean skipChestInspection(World world, BlockPos3 pos) {
         if (world == null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
         if (loadedStorageChunk(world, pos.x, pos.y, pos.z) == null) return true;
+        var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (tile != null && StorageTilePolicy.excluded(tile.getClass().getName())) return true;
         Block block = world.getBlock(pos.x, pos.y, pos.z);
         if (block == null || block != Blocks.chest && block != Blocks.trapped_chest) return false;
         StorageAccessConfig access = StorageAccessConfig.get();
@@ -1920,13 +1922,19 @@ public final class StationRegistry {
 
         // 包名中的 storage 会命中通用箱子规则。驱动器里的元件是网络硬件，不能当作可取库存。
         private static final String ME_DRIVE = "appeng.tile.storage.TileDrive";
+        // Railcraft removes one item from every occupied slot every eight ticks.
+        private static final String VOID_CHEST = "mods.railcraft.common.blocks.machine.beta.TileChestVoid";
+
+        public static boolean excluded(String type) {
+            return isMeDrive(type) || VOID_CHEST.equals(type) || type != null && type.startsWith(VOID_CHEST + "/");
+        }
 
         static boolean isMeDrive(String classOrTileKey) {
             return ME_DRIVE.equals(classOrTileKey) || classOrTileKey != null && classOrTileKey.startsWith(ME_DRIVE + "/");
         }
 
         public static boolean isGenericStorageClassName(String clsName) {
-            if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable") || isMeDrive(clsName)) return false;
+            if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable") || excluded(clsName)) return false;
             String lower = clsName.toLowerCase(java.util.Locale.ROOT);
             return lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
                     || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
@@ -2448,6 +2456,12 @@ public final class StationRegistry {
         return false;
     }
 
+    void refreshWatchedStorage(World world, BlockPos3 pos, TileEntity tile) {
+        if (tile == null || !StorageDrawerBridge.isClientSyncedStorage(tile)
+                || !allowsLocalStorage(world, pos, null)) return;
+        if (tryImportClientSyncedStorageTile(pos, tile)) bumpStorageRevision();
+    }
+
     /** 刷新单个客户端同步存储容器的库存缓存（例如从储物抽屉取物后立即刷新）。 */
     public void refreshClientSyncedStorageAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return;
@@ -2549,7 +2563,7 @@ public final class StationRegistry {
 
     private void reconcileStorageTile(World world, BlockPos3 pos, TileEntity te) {
         if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)
-                || te != null && StorageTilePolicy.isMeDrive(te.getClass().getName())) {
+                || te != null && StorageTilePolicy.excluded(te.getClass().getName())) {
             if (observations.containsKey(pos) || stations.containsKey(pos)) forgetRemovedStation(pos);
             return;
         }
@@ -2781,7 +2795,7 @@ public final class StationRegistry {
     boolean cacheStorageSnapshot(BlockPos3 pos, BlockPos3 paired, Map<ItemKey, Integer> counts, int freeSlots,
                                  long nowMs, Source source, String tile, Map<ItemKey, ItemStack> samples,
                                  boolean complete, int tankAmount) {
-        if (StorageTilePolicy.isMeDrive(tile)) return false;
+        if (StorageTilePolicy.excluded(tile)) return false;
         if (source == Source.HOLO && (!acceptsPassive(pos, source) || !acceptsPassive(paired, source))) return false;
         StorageObservation old = observations.get(pos);
         if (old != null && !Objects.equals(old.partner(), paired)) invalidateStorageSnapshot(pos);
@@ -3112,7 +3126,7 @@ public final class StationRegistry {
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
         if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)
-                || liveStorageTe != null && StorageTilePolicy.isMeDrive(liveStorageTe.getClass().getName())) return false;
+                || liveStorageTe != null && StorageTilePolicy.excluded(liveStorageTe.getClass().getName())) return false;
         if (UnifiedStorageBridge.isGtDigitalTank(liveStorageTe)) {
             if (!com.gtnhrts.compat.GtStorageTank.matchesWindow(container, liveStorageTe)) return false;
             UnifiedStorageBridge.TankReading reading = UnifiedStorageBridge.readTank(liveStorageTe);

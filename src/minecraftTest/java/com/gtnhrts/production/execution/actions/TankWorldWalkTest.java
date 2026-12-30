@@ -4,6 +4,7 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
@@ -69,7 +70,7 @@ class TankWorldWalkTest {
             bridge.when(() -> UnifiedStorageBridge.isStandaloneFluidTank(tile)).thenReturn(true);
             var fetch = new StorageFetchAction(tank, Map.of(water, 1000));
             assertEquals(RUNNING, fetch.tick(mc));
-            verify(engine).setGoalAndPath(new Goals.VisibleStand(tank, Set.of(east), false));
+            verify(engine).approach(eq(new Goals.VisibleStand(tank, Set.of(east), false)), anyBoolean(), anyBoolean());
 
             mc.thePlayer.posX = east.x + 0.5;
             assertEquals(RUNNING, fetch.tick(mc));
@@ -77,13 +78,14 @@ class TankWorldWalkTest {
             visible.clear();
             visible.add(west.x);
             assertEquals(RUNNING, fetch.tick(mc));
-            verify(engine).setGoalAndPath(new Goals.VisibleStand(tank, Set.of(west), false));
+            verify(engine).approach(eq(new Goals.VisibleStand(tank, Set.of(west), false)), anyBoolean(), anyBoolean());
 
             visible.clear();
+            assertTrue(InputOverrideHandler.fullReachVantages(mc, tank, null).isEmpty());
             var sealed = new StorageFetchAction(tank, Map.of(water, 1000));
             assertEquals(FAILED, sealed.tick(mc));
             assertTrue(sealed.getFailureReason().contains("line-of-sight blocked"));
-            verify(engine, times(2)).setGoalAndPath(any());
+            verify(engine, times(2)).approach(any(), anyBoolean(), anyBoolean());
         }
     }
 }

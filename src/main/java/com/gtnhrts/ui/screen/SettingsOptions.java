@@ -218,7 +218,7 @@ final class SettingsOptions {
         if (!modes.contains(selected)) note = selected + " · " + note;
         r.choice(PREFERRED_FLUID_CONTAINER, note,
                 new String[]{zhEn("自动", "Auto"), zhEn("通用单元", "UFC"),
-                        zhEn("金属大单元", "Metal"), zhEn("便携缸", "Tank")},
+                    zhEn("金属大单元", "Metal"), zhEn("储罐", "Tank")},
                 modes.indexOf(selected), 0, index -> {
                     RtsConfig.preferredFluidContainer = modes.get(index);
                     RtsConfig.save();

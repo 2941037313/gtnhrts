@@ -762,7 +762,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         sharedWithOtherOrder = harvestOutputsOnlyIfWorking && otherOwner(currentPos, members,
                                 StationRegistry.get().getAllDiscoveredSortedByDistance(currentPos));
                         boundPort = MultiblockWindow.capture(mc, currentPos, port, members);
-                        if (boundPort == null) return blocked("回收仓室或控制器已改变", "Recovery port changed", currentPos);
+                        // 开窗后立即关闭也走下方同一条重开路径。
+                        if (boundPort == null && recoveryWindow != null)
+                            return blocked("回收仓室或控制器已改变", "Recovery port changed", currentPos);
                     }
                     phase = Phase.CLEAN_OPEN_GUI;
                 }
@@ -781,12 +783,12 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         return Status.RUNNING;
                     // A background GUI may disappear when the commander closes. Keep already credited
                     // pickups and inspect only the original block. Never replay an in-flight click or drain.
-                    boolean pending = pickupSource != null || pendingDrainTank != null || recoveryDrain != null
-                            || clicker.hasQueuedOps() || ClickReceipts.live().unsettled() || !failureReason.isEmpty();
+                    boolean pending = unsettledMove() || clicker.hasQueuedOps() || ClickReceipts.live().unsettled()
+                            || !failureReason.isEmpty() || HeadlessContainerHelper.isPlayerOwnedWindow(mc);
                     boolean blastInput = boundPort != null && !sharedWithOtherOrder && owners.get(currentPos).isBlastFurnace()
                             && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
                             || boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH);
-                    if (harvestOutputsOnlyIfWorking && recoveryTile != null && !recoveryTile.isInvalid()
+                    if (recoveryTile != null && !recoveryTile.isInvalid()
                             && canReinspect(reopens, pending, mc.thePlayer.inventory.getItemStack() == null,
                             recoveryConnection, mc.getNetHandler(), recoveryTile,
                             mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z))
@@ -1065,6 +1067,14 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private Status waitForMachine() {
+        var station = owners.getOrDefault(currentPos, currentStation);
+        if (station != null) {
+            var observations = WorkshopObservations.get();
+            observations.watch(station);
+            var sample = observations.sample(station);
+            if (sample != null && !sample.conflict() && sample.progressing(System.currentTimeMillis()))
+                waitWorkingTicks = 0;
+        }
         int limit = orderTarget == null ? 100 : Math.max(100, com.gtnhrts.RtsConfig.machineWaitTimeoutTicks);
         if (++waitWorkingTicks >= limit)
             return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
@@ -1332,6 +1342,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private boolean finishDrain(int confirmed) {
+        if (confirmed > 0) {
+            waitWorkingTicks = 0;
+            reopens = 0;
+        }
         drainReselections = 0;
         if (findingMaterials()) {
             needed = Math.max(0, needed - confirmed);

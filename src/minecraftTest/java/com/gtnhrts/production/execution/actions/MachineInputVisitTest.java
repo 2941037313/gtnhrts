@@ -1898,9 +1898,19 @@ class MachineInputVisitTest {
         var action = visit(run(1), Mode.LOAD_ONLY);
         assertEquals(RUNNING, action.tick(mc));
         when(rules.canOperateDirectly(station)).thenReturn(false);
+        when(rules.stationAccess(station, null)).thenReturn(StorageAccessConfig.Access.MACHINE_DENIED);
         allowed = true;
         assertEquals(FAILED, action.tick(mc));
         assertFalse(action.canReassignBeforeLoad());
+        verifyNoInteractions(mc.playerController);
+    }
+
+    @Test void transientStationRefreshRechecksPermissionWithoutSendingAnyClicks() throws Exception {
+        var action = visit(run(1), Mode.LOAD_ONLY);
+        when(rules.canOperateDirectly(station)).thenReturn(false, true);
+        when(rules.stationAccess(station, null)).thenReturn(StorageAccessConfig.Access.UNKNOWN);
+        assertEquals(RUNNING, action.tick(mc));
+        assertEquals(RUNNING, action.tick(mc));
         verifyNoInteractions(mc.playerController);
     }
 

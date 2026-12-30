@@ -23,6 +23,7 @@ public final class FlightPlan {
     private final Map<Long, Boolean> clearance = new HashMap<>();
     private final double walkCost;
     private final double flyCost;
+    private final BlockPos3 recentLaunch;
 
     public FlightPlan(IWorldView world, BlockPos3 start, MovementStrategy strategy, boolean airborne,
                       boolean canLaunch, List<FlightZone> zones, AStarPathFinder.WalkArea walkArea) {
@@ -31,7 +32,14 @@ public final class FlightPlan {
 
     public FlightPlan(IWorldView world, BlockPos3 start, MovementStrategy strategy, FlightSafety safety,
                       boolean airborne, boolean canLaunch, List<FlightZone> zones, AStarPathFinder.WalkArea walkArea) {
+        this(world, start, strategy, safety, airborne, canLaunch, zones, walkArea, null);
+    }
+
+    public FlightPlan(IWorldView world, BlockPos3 start, MovementStrategy strategy, FlightSafety safety,
+                      boolean airborne, boolean canLaunch, List<FlightZone> zones, AStarPathFinder.WalkArea walkArea,
+                      BlockPos3 recentLaunch) {
         this.world = world;
+        this.recentLaunch = recentLaunch;
         allowNarrowPassages = safety == FlightSafety.AGGRESSIVE;
         this.zones = List.copyOf(zones);
         this.walkArea = walkArea;
@@ -70,8 +78,13 @@ public final class FlightPlan {
                 && (!mustLand || !nearHazard(world,x,y,z));
     }
 
+    public static boolean nearLaunch(BlockPos3 last, double x, double z) {
+        return last != null && Math.abs(x - (last.x + .5)) < 2.5 && Math.abs(z - (last.z + .5)) < 2.5;
+    }
+
     boolean launchSite(int x, int y, int z) {
-        return canLaunch && clear(x,y,z) && clear(x,y+1,z) && landingSite(x,y,z);
+        return canLaunch && !nearLaunch(recentLaunch, x + .5, z + .5)
+                && clear(x,y,z) && clear(x,y+1,z) && landingSite(x,y,z);
     }
 
     boolean clear(int x, int y, int z) {

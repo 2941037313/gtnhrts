@@ -132,9 +132,10 @@ final class DirectPath {
             return highRoute(plan, start, target, minimum, goal, false, cancelled, startTime);
         }
 
-        // 先停在朝向玩家的一侧。机器自身占据方块，绝不把它当成落脚点。
+        // 共用站位要飞到选定位置。其他开窗任务仍可在靠近玩家的一侧提前停下。
         int travel = Math.max(1, length);
-        for (int i = Math.max(0,length-4); i <= length; i++) {
+        boolean shared = goal instanceof Goals.VisibleStand stand && stand.sharedStands().contains(target);
+        for (int i = shared ? length : Math.max(0,length-4); i <= length; i++) {
             int x = start.x + (int) Math.round((double) dx * i / travel);
             int z = start.z + (int) Math.round((double) dz * i / travel);
             if (!goal.canStopAt(world,x,target.y,z) || !plan.clear(x,target.y,z)) continue;

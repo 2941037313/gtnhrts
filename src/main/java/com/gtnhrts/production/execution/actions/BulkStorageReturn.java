@@ -84,21 +84,28 @@ final class BulkStorageReturn {
     int tick(Minecraft mc, GuiClickDriver clicks) {
         var player = mc.thePlayer;
         var inventory = player.inventory;
-        if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile || tile.isInvalid()
-                || HeadlessContainerHelper.isServerContainerOpen(mc) || ++ticks > 160)
-            throw new ClickReceipts.Hold("原仓余量退回未确认，请核对背包和仓库 @" + pos);
+        boolean changed = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile || tile.isInvalid();
+        boolean opened = HeadlessContainerHelper.isServerContainerOpen(mc);
+        int gain = StorageFetchAction.countInPlayerMainInv(mc, key) - before;
+        // 即使最后一次同步来得晚，先结算已确认的退回。已点过原仓的余量绝不重复退。
+        if (sent && !changed && !opened && inventory.getItemStack() == null && gain == keep
+                && (transfer == null || transfer.confirmed(mc, tile))) {
+            restore(mc);
+            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
+            return gain;
+        }
+        if (changed || opened || ++ticks > 160) {
+            String reason = changed ? "原仓已变化" : opened ? "退料时打开了其他窗口"
+                    : sent ? "退回后数量未对上" : "还未能将余量放回原仓";
+            throw new ClickReceipts.Hold(reason + " · " + key.displayName + " 背包净增 " + gain
+                    + "，应留 " + keep + "，应退 " + (pickup - keep) + " @" + pos);
+        }
+        if (sent) return 0;
         if (!clicks.isIdle()) {
             clicks.tick(mc);
             return 0;
         }
         if (inventory.getItemStack() != null) throw new ClickReceipts.Hold("退回余量时光标有物品");
-        int gain = StorageFetchAction.countInPlayerMainInv(mc, key) - before;
-        if (sent) {
-            if (gain != keep || transfer != null && !transfer.confirmed(mc, tile)) return 0;
-            restore(mc);
-            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
-            return gain;
-        }
         if (gain < pickup) return 0;
         if (gain != pickup) throw new ClickReceipts.Hold("整组取料期间出现额外拾取，请核对 " + key.displayName);
         int extra = gain - keep;

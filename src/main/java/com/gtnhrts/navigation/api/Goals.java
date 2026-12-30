@@ -89,7 +89,13 @@ public final class Goals {
 
     /** 候选均已在客户端验证视线。一次搜索全部站位，避免为同个密室逐批重算。 */
     public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath,
-                               WalkExit walkExit) implements Goal {
+                               WalkExit walkExit, List<BlockPos3> sharedStands) implements Goal {
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath, WalkExit walkExit) {
+            this(target, positions, requiresCompletePath, walkExit, List.of());
+        }
+
+        public boolean preferDestination() { return walkExit != null || !sharedStands.isEmpty(); }
+
         public VisibleStand(BlockPos3 target, Set<BlockPos3> positions) {
             this(target, positions, true);
         }
@@ -100,6 +106,7 @@ public final class Goals {
 
         public VisibleStand {
             positions = Set.copyOf(positions);
+            if (!sharedStands.isEmpty()) sharedStands = sharedStands.stream().filter(positions::contains).toList();
             if (positions.isEmpty()) throw new IllegalArgumentException("No visible stand position");
         }
 

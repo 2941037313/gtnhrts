@@ -22,6 +22,7 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.InventoryPlayer;
@@ -69,6 +70,17 @@ final class AdjacentOutput {
     private boolean retriedSample;
     private Pickup pendingExtra;
     private int extraWait;
+
+    boolean discardEmptyShift(Minecraft mc, Container open) {
+        var move = pendingExtra;
+        if (move == null || open != move.window || move.id != open.windowId
+                || move.bag != mc.thePlayer.inventory || MachineTransfer.carried(move.bag, move.stack) != move.beforePlayer
+                || !ClickReceipts.live().resyncedShift(mc.getNetHandler(), open, move.id, move.source.slotNumber))
+            return false;
+        pendingExtra = null;
+        extraWait = 0;
+        return true;
+    }
 
     boolean hasPendingTransfer() {
         return tankFetch != null && tankFetch.hasPendingTransfer()
@@ -356,6 +368,20 @@ final class AdjacentOutput {
             run.outputTank = tank(mc, run, open);
     }
 
+    /** 只在未收齐时记录各处实量。背包库存可能来自别的机器，不据此补记产量。 */
+    static String fluidTrace(Minecraft mc, ActiveMachineRun run, Container open) {
+        var product = run.stage.recipe.primaryOutput;
+        var output = FluidGuiHelper.findSingleblockOutputTankWith(open, product.getFluidName());
+        var before = run.outputTank;
+        var current = tank(mc, run, open);
+        String external = current == null ? "无可读直连罐"
+                : before != null && current.tile() == before.tile() && current.pos().equals(before.pos())
+                ? before.before() + "→" + current.before() + " L" : "无同罐起始量，现有 " + current.before() + " L";
+        return product.displayName + " 本机实收 " + run.collectedOutput + "/" + run.expectedHarvest()
+                + " L，输出槽 " + (output == null ? "未见目标液体" : output.getValue().amount + " L")
+                + "，外接 " + external + "，背包总量 " + JobRecoveryManager.countTargetInInventory(mc, product) + " L";
+    }
+
     boolean collectTank(Minecraft mc, ActiveMachineRun run, Container open) {
         var before = run.outputTank;
         if (before == null) return false;
@@ -440,8 +466,11 @@ final class AdjacentOutput {
             if (!bus && (lidBlocked(mc.theWorld, box) || lidBlocked(mc.theWorld, info.partner()))) {
                 return unavailable(mc, run, "输出箱 @" + box + " 的箱盖被上方方块挡住，请把箱子移到机器侧面并调整输出方向，或换成能在下方打开的容器");
             }
-            if (walk == null) walk = bus ? new WalkAndOpenAction(box, "核对机器输出总线", controller)
-                    : WalkAndOpenAction.storage(box, sampling ? "核对输出箱库存" : "收取自动输出", info.source());
+            if (walk == null) {
+                walk = bus ? new WalkAndOpenAction(box, "核对机器输出总线", controller)
+                        : WalkAndOpenAction.storage(box, sampling ? "核对输出箱库存" : "收取自动输出", info.source());
+                if (bus) walk.preferFurnaceStand(run);
+            }
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return unavailable(mc, run, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;

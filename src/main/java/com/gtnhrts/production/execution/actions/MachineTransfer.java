@@ -367,7 +367,8 @@ final class MachineTransfer {
             if ((kind == Kind.OUTPUT || kind == Kind.OVEN_FILLED) && output != null) {
                 if (awaitingAck || output.received() > 0 && player != output.received()) return 0;
                 // S32 只确认点击。机器已经补货时，来源格的减少量不能代表实收。
-                return player >= machineBefore || slot.getHasStack() ? outputGain(inventory, slot, player) : 0;
+                return output.received() > 0 || player >= machineBefore || slot.getHasStack()
+                        ? outputGain(inventory, slot, player) : 0;
             }
             if ((kind == Kind.STORE_INPUT || kind == Kind.RETURN_INPUT)
                     && (!witnessedTransfer(player) || slot.slotNumber != machineSlot || slot.getSlotIndex() != index

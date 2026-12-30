@@ -5,6 +5,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MiningApproachTest {
+    @Test void dropsUseReachableCellsAroundTheActualLandingPoint() {
+        var pos = new BlockPos3(-3, 65, 8);
+        var goal = OreMiningController.pickupGoal(pos, -2.95, 8.5);
+        assertTrue(goal.isInGoal(pos));
+        assertTrue(goal.isInGoal(-4, 65, 8));
+        assertTrue(goal.isInGoal(-3, 65, 9));
+        assertFalse(goal.isInGoal(-2, 65, 8));
+        assertFalse(goal.isInGoal(-3, 66, 8));
+    }
+
     private static final MiningApproach.Terrain HILL = new MiningApproach.Terrain() {
         public int travelY(int x, int z) { return 70; }
         public int surfaceY(int x, int z) { return 70; }

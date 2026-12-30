@@ -57,6 +57,13 @@ public final class ClickReceipts {
         return link != null && batch != null && confirmation == batch && sent.size() == 1
                 && rejectedPickups(link, owner, number) && new Click(slot, 0, 0).equals(refused);
     }
+
+    /** 整窗和光标均已更新，且本次只点过这一格。交给收货动作按背包实收重选。 */
+    public synchronized boolean resyncedShift(Object link, Object owner, int number, int slot) {
+        return state == Outcome.REJECTED && link != null && sent.size() == 1
+                && canReturnCursor(link, owner, number)
+                && new Click(slot, 0, GuiClickDriver.MODE_SHIFT_CLICK).equals(refused);
+    }
     private Click armed;
     private boolean overlay, specialClick;
     private boolean lostWindow;

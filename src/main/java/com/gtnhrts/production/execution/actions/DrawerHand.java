@@ -17,14 +17,18 @@ final class DrawerHand {
     private boolean restoring;
 
     static int spare(ItemStack[] slots, int selected, ItemStack target) {
-        int candidate = -1;
+        int candidate = -1, ordinary = -1;
         for (int i = 0; i < 9; i++) {
             var stack = slots[i];
             if (stack == null || i == selected || ClickPrediction.sameKind(stack, target)) continue;
-            if (stack.getMaxStackSize() > 1) return i;
+            if (stack.getMaxStackSize() > 1) {
+                if (!TaskManager.isReservedProductionHotbarSlot(i)) return i;
+                // 九格原本都放了东西时，仍可临时借一格，用完按原位置换回。
+                if (ordinary < 0) ordinary = i;
+            }
             if (candidate < 0) candidate = i;
         }
-        return candidate;
+        return ordinary >= 0 ? ordinary : candidate;
     }
 
     static DrawerHand borrow(Minecraft mc, ItemStack target) {

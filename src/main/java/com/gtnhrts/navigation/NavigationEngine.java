@@ -106,6 +106,7 @@ public final class NavigationEngine {
     private boolean manualOverride;
     private double launchY;
     private BlockPos3 lastLaunch;
+    private boolean triedAnotherLaunchSite;
     private boolean takeoffFailed;
     private MovementStrategy routeStrategy;
     private FlightSafety routeSafety;
@@ -297,7 +298,7 @@ public final class NavigationEngine {
         if (input.walkOnly() || !RtsConfig.movementStrategy.canTakeOff() || !InputOverrideHandler.grounded(player)
                 || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
                 || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
-        if (lastLaunch != null && player.ticksExisted - takeoffStartTick < 40) return false;
+        if (lastLaunch != null) return false;
         var feet = InputOverrideHandler.getPlayerFeet(player);
         if (!flightEquipment(player) || !permitsFlight(feet.x,feet.y,feet.z)
                 || !permitsFlight(feet.x,feet.y+1,feet.z)) return false;
@@ -331,6 +332,7 @@ public final class NavigationEngine {
         noPath = false;
         takeoffTicks = 0;
         takeoffFailed = mustLand = walkFallback = false;
+        triedAnotherLaunchSite = false;
         confirmingTicks = settleTicks = 0;
         manualOverride = false;
         flightRoute = false;
@@ -379,9 +381,8 @@ public final class NavigationEngine {
 
         updateWalkingMode(mc);
         boolean flying = observeFlight(mc);
-        if (!RtsConfig.movementStrategy.canTakeOff() || (lastLaunch != null &&
-                (Math.abs(mc.thePlayer.posX - (lastLaunch.x + 0.5D)) >= 2.5D ||
-                 Math.abs(mc.thePlayer.posZ - (lastLaunch.z + 0.5D)) >= 2.5D))) {
+        if (!RtsConfig.movementStrategy.canTakeOff() || mc.thePlayer.ticksExisted - takeoffStartTick >= 40
+                || !FlightPlan.nearLaunch(lastLaunch, mc.thePlayer.posX, mc.thePlayer.posZ)) {
             lastLaunch = null;
         }
         if (AutoInputGuard.manualProductionMovement(mc)) {
@@ -458,6 +459,15 @@ public final class NavigationEngine {
         }
         Goal.StopView stops = MinecraftWorldView.liveStops(mc.theWorld);
         if (flightRoute != flying) {
+            if (!flying && lastLaunch != null && !requestLanding && !mustLand
+                    && activeGoal instanceof Goals.VisibleStand stand && !stand.sharedStands().isEmpty()) {
+                // 换过起飞点仍落回原处，沿已有地面候选去梯口，避免两处反复起跳。
+                if (triedAnotherLaunchSite) takeoffFailed = true;
+                triedAnotherLaunchSite = true;
+                FailureLog.event("起飞后切回地面寻路 feet=" + feet + " ticks=" + (mc.thePlayer.ticksExisted - takeoffStartTick)
+                        + " onGround=" + mc.thePlayer.onGround + " flying=" + mc.thePlayer.capabilities.isFlying
+                        + " motionY=" + mc.thePlayer.motionY + " next=" + getNextWaypoint());
+            }
             takeoffTicks = 0;
             flightRoute = flying;
             settleTicks = 0;
@@ -711,9 +721,12 @@ public final class NavigationEngine {
         boolean mayLaunch = !walkFallback && allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
                 && goal.allowsStep(start.y, start.y + 1) && flightEquipment(mc.thePlayer)
                 && mc.thePlayer.ridingEntity == null;
+        // 刚起飞又回到原处时，原地再飞会被按键控制拒绝。让高炉路线直接比较楼梯和别处起飞。
+        BlockPos3 recent = goal instanceof Goals.VisibleStand stand && !stand.sharedStands().isEmpty()
+                ? lastLaunch : null;
         FlightPlan flight = flightRoute || mayLaunch ? new FlightPlan(worldView, start,
                 walkFallback ? MovementStrategy.WALK : routeStrategy, routeSafety,
-                flightRoute, mayLaunch, routeZones, walkArea) : null;
+                flightRoute, mayLaunch, routeZones, walkArea, recent) : null;
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea, flight);
         if (owner == null) {
             inProgress = finder;
@@ -776,6 +789,10 @@ public final class NavigationEngine {
                 inProgress = null;
                 currentExecutor = new PathExecutor(result.get(), allowBreakForGoal, allowPlaceForGoal,
                         flightRoute, worldView, requireComplete);
+                if (goal instanceof Goals.VisibleStand stand && !stand.sharedStands().isEmpty()) {
+                    FailureLog.event("高炉寻路 首选=" + stand.sharedStands().get(0) + " 本段终点=" + result.get().dest()
+                            + " 移动=" + (flightRoute ? "飞行" : "步行") + " 切换=" + result.get().transition);
+                }
                 state = State.PATHING;
             });
         });

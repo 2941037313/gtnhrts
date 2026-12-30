@@ -796,6 +796,13 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 Status st = activeWalk.tick(mc);
                 if (st == Status.FAILED) {
+                    if (activeWalk.failedBeforeOpen() && (harvestPortIdx + 1 < harvestPorts.size()
+                            || checkingOutputs && !baseline().isEmpty() || visitCollected > 0)) {
+                        com.gtnhrts.FailureLog.event("输出口不可达，改查本产线其他输出口 " + activeWalk.getFailureReason());
+                        harvestPortIdx++;
+                        phase = Phase.HARVEST_NEXT_PORT;
+                        return Status.RUNNING;
+                    }
                     failureReason = activeWalk.getFailureReason();
                     return Status.FAILED;
                 }
@@ -1876,6 +1883,22 @@ public final class ProductionLineAction implements IExecutionStep {
         return true;
     }
 
+    public boolean reselectEmptyOutput(Minecraft mc) {
+        if (phase != Phase.HARVEST_TAKE_ITEMS || pendingMove == null || balance == null
+                || pendingMove.key().isFluid() || mc.thePlayer.inventory.getItemStack() != null
+                || HeadlessContainerHelper.shouldYieldContainerActions(mc)
+                || countPlayerUnits(mc, pendingMove.key()) != pendingMove.before()
+                || !balance.resyncedSourceClick(HeadlessContainerHelper.getOpenServerContainer(mc),
+                        portTile(mc), mc.getNetHandler())) return false;
+        // There is nothing to put down. Revisit on the normal harvest schedule
+        // instead of replaying the queued destination click or spinning on a busy pipe.
+        clicker.clear();
+        balance = null;
+        pendingMove = null;
+        phase = Phase.HARVEST_CLOSE;
+        return true;
+    }
+
     public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
         if (tankFeed != null) return tankFeed.tryAcceptBeforeWindowLoss(mc);
         if (tankHarvest != null) return tankHarvest.tryAcceptBeforeWindowLoss(mc);
@@ -2033,6 +2056,8 @@ public final class ProductionLineAction implements IExecutionStep {
         transportWait = 0;
         // Use the same S32/S30/cursor barrier as other inventory actions before each split.
         balance.dispatch(mc, clicker, phase != Phase.HARVEST_TAKE_ITEMS);
+        if (phase == Phase.FEED_PUT_ITEMS && pendingUnit == 1 && !pendingMove.key().isFluid())
+            balance.allowLineDeposit(mc.thePlayer.inventory);
     }
 
     private void confirmFeed(int delivered) {

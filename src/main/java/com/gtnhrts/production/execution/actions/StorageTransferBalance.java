@@ -12,6 +12,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
@@ -122,22 +123,26 @@ final class StorageTransferBalance {
         return (int) gain;
     }
 
-    // A negative S32 can still leave a full stack on the server cursor. S30 + S2F
-    // identify its origin. Re-evaluate the old-stock floor without guessing pipe traffic.
+    boolean resyncedSourceClick(Container open, Object hostNow, Object link) {
+        return split != null && !depositing && !pausedSplit && consistent && acknowledgements && dispatches == 1
+                && link == connection && matches(open, hostNow, false) && hostNow != null
+                && ClickReceipts.live().resyncedPickup(link, open, id, split.source.slotNumber, lastClick)
+                && open.getSlot(split.source.slotNumber) == split.source && open.getSlot(split.target.slotNumber) == split.target
+                && count(toSlots) == destination && matchesStack(split.target.getStack(), split.targetBefore);
+    }
+
+    // After S30 + S2F, only the server cursor may authorize a deposit into the bag.
     int resyncedQuota(Container open, Object hostNow, Object link, ItemStack held, int floor, int quota) {
-        if (split == null || depositing || pausedSplit || !consistent || !acknowledgements || dispatches != 1
-                || link != connection || !matches(open, hostNow, false) || hostNow == null || held == null
-                || !ClickReceipts.live().resyncedPickup(link, open, id, split.source.slotNumber, lastClick)
-                || open.getSlot(split.source.slotNumber) != split.source || open.getSlot(split.target.slotNumber) != split.target
-                || !matchesStack(held, heldAfter) || heldAfter != witnessed || heldAfter > held.getMaxStackSize()
-                || heldAfter <= 0 || heldAfter > item.stackSize || count(toSlots) != destination
-                || !matchesStack(split.target.getStack(), split.targetBefore) || floor < 0 || quota <= 0) return -1;
+        if (held == null || MachineTransfer.count(held, item) <= 0 || held.stackSize > held.getMaxStackSize()
+                || floor < 0 || quota <= 0 || !resyncedSourceClick(open, hostNow, link)) return -1;
         var live = split.source.getStack();
         long left = count(fromSlots);
         if (live != null && MachineTransfer.count(live, item) <= 0
                 || left - MachineTransfer.count(live, item) != source - item.stackSize
-                || left + heldAfter < source || left + heldAfter < floor) return -1;
-        return (int) Math.min(Math.min(heldAfter, quota), left + heldAfter - floor);
+                || left + held.stackSize < floor) return -1;
+        // The barrel can receive another batch between rendering and pickup. The server
+        // replaced both sides of this single click. Never count the predicted cursor.
+        return (int) Math.min(Math.min(held.stackSize, quota), left + held.stackSize - floor);
     }
 
     CursorReturn recoverOutput(Minecraft mc, Container open, Object hostNow, GuiClickDriver clicks, int keep, int floor,
@@ -149,7 +154,7 @@ final class StorageTransferBalance {
         clicks.clear();
         IntSupplier actual = () -> (int) (count(toSlots) - destination);
         return new CursorReturn(mc, open, keep, writable ? slot : null, permitted, () -> settle.accept(actual.getAsInt()))
-                .originalCapacity(item.stackSize).verifyBalance(() -> matches(open, opening == null ? hostNow : opening.liveTile(), false)
+                .originalCapacity(Math.max(item.stackSize, held.stackSize)).verifyBalance(() -> matches(open, opening == null ? hostNow : opening.liveTile(), false)
                         && open.getSlot(slot.slotNumber) == slot && actual.getAsInt() == keep && count(fromSlots) >= floor
                         && (slot.getStack() == null || MachineTransfer.count(slot.getStack(), item) > 0));
     }
@@ -259,6 +264,22 @@ final class StorageTransferBalance {
         if (loss != gain) consistent = false;
         returnedRemainder = loss < 0 && inventory.getItemStack() == null;
         witnessed += loss;
+    }
+
+    // 无尽箱可以在客户端放下时直接抽走前一组。整窗纠正后只核本次落点和玩家扣量，
+    // 不要求箱内旧库存还在。仍由 ClickReceipts 单独核对光标和来源格。
+    void allowLineDeposit(InventoryPlayer bag) {
+        if (!depositing || split == null || heldAfter != 0 || !acknowledgements
+                || witnessed != requested || requested <= 0 || split.source.inventory != bag
+                || split.target.inventory == bag || !toSlots.contains(split.target)) return;
+        Slot target = split.target;
+        ClickReceipts.live().allowConsumedInput(window, target.slotNumber, () -> {
+            if (window.getSlot(target.slotNumber) != target || bag.getItemStack() != null
+                    || source - count(fromSlots) != requested
+                    || !matchesStack(target.getStack(), (long) split.targetBefore + requested)) return false;
+            consistent = true;
+            return true;
+        });
     }
 
     /** 只读仍属于玩家的格子。丢窗时不再要求原箱库存静止，也不把预测当成回执。 */

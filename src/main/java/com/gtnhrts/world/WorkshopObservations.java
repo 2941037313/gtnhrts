@@ -63,6 +63,8 @@ public final class WorkshopObservations {
     void clear() {
         world = null;
         player = null;
+        waila = null;
+        connected = false;
         origin = null;
         active.clear();
         nearby.clear();
@@ -172,8 +174,18 @@ public final class WorkshopObservations {
         }
         var server = mc.getIntegratedServer();
         if (server == null || !mc.isIntegratedServerRunning()) {
-            active.clear();
             if (outstanding != null) discardPending();
+            // 联机时优先刷新订单点名的抽屉、木桶等，只读已经同步的内容，不开窗。
+            if (tick % 4 == 0 && player.openContainer == player.inventoryContainer) {
+                var it = active.iterator();
+                for (int checked = 0; it.hasNext() && checked < 4; checked++) {
+                    var pos = it.next();
+                    it.remove();
+                    var station = registry.getStationAt(pos);
+                    if (station != null && station.type == StationType.STORAGE && !ports.containsKey(pos))
+                        registry.refreshWatchedStorage(world, pos, tile(pos));
+                }
+            }
             return;
         }
         // 开窗时只认该窗口的同步与回执，防止采样过程中玩家刚好取走或投下物品。

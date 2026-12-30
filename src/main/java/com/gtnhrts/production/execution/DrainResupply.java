@@ -163,7 +163,7 @@ public final class DrainResupply {
 
     /** 不把整桶容器、预留空单元、工具或专用流体部件计作可供零头使用的空位。 */
     public boolean hasCompatible(Minecraft mc, Map<ItemKey, Integer> reserved) {
-        if (!pending() || displaced && supply != null) return false;
+        if (!pending() || supply != null) return false;
         var left = new LinkedHashMap<>(reserved);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (acceptedMb(st) == 0) continue;
@@ -310,6 +310,25 @@ public final class DrainResupply {
 
         supply = null;
         if (best >= (4L << 32)) return carried;
+        findStoredCarrier(mc, pos, tank, allowPour, demand, loans, reservedFluid);
+        if (supply != null && supply.rank > best) return null;
+        supply = null;
+        return carried;
+    }
+
+    /** 成品收齐后也能借用同液的半满罐。离开前按当前槽模拟，回来后仍按实际液位重新选。 */
+    public void planReturnCarrier(Minecraft mc, FluidSlotSyncHandler tank, boolean allowPour,
+                                  Map<ItemKey, Integer> demand, MachineInputLoans loans) {
+        if (!inputReturn || !pending() || tank == null || tank.getValue() == null) return;
+        supply = null;
+        var key = ItemKey.fluid(sample.getFluid().getName());
+        if (demand.getOrDefault(key, 0) == 0)
+            findStoredCarrier(mc, port, tank, allowPour, demand, loans, false);
+    }
+
+    private void findStoredCarrier(Minecraft mc, BlockPos3 pos, FluidSlotSyncHandler tank, boolean allowPour,
+                                   Map<ItemKey, Integer> demand, MachineInputLoans loans, boolean reservedFluid) {
+        var liquid = tank.getValue();
         var registry = StationRegistry.get();
         var stores = registry.getFetchSnapshot(exhausted);
         var stock = new LinkedHashMap<>(registry.collectPlayerInventoryStock(mc.thePlayer));
@@ -337,9 +356,6 @@ public final class DrainResupply {
                 }
             }
         }
-        if (supply != null && supply.rank > best) return null;
-        supply = null;
-        return carried;
     }
 
     private void consider(Minecraft mc, BlockPos3 source, ItemKey key, FluidSlotSyncHandler tank,
@@ -357,7 +373,7 @@ public final class DrainResupply {
 
     public StorageFetchAction fetch(Minecraft mc, Map<ItemKey, Integer> globalReserve) {
         if (!pending() || stalled()) return null;
-        if (displaced && supply != null) {
+        if (supply != null) {
             if (ProductionInventory.freeSlots(mc) == 0) return null;
             if (!budget.beginFetch()) return null;
             var selected = supply;
@@ -407,7 +423,8 @@ public final class DrainResupply {
     }
 
     public void fetched(StorageFetchAction action) {
-        if (displaced && (action.getTotalFetchedCount() > 0 || !action.stoppedByInventorySpace())) recheck = true;
+        if ((displaced || inputReturn && supply != null)
+                && (action.getTotalFetchedCount() > 0 || !action.stoppedByInventorySpace())) recheck = true;
         if (fetching != null && action.getTotalFetchedCount() == 0 && !action.stoppedByInventorySpace())
             exhausted.computeIfAbsent(fetching, ignored -> new HashSet<>()).add(action.getChestPos());
         fetching = null;

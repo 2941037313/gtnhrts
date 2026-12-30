@@ -473,6 +473,7 @@ public final class OreMiningController {
     private EntityItem pickupItem;
     private long nextDropScan;
     private final Map<Integer, Long> skippedDrops = new HashMap<>();
+    private final Map<BlockPos3, Long> blockedPickups = new HashMap<>();
     private BlockPos3 activePrimaryTarget;
     private MiningApproach approach;
     private boolean approachIssued;
@@ -589,6 +590,7 @@ public final class OreMiningController {
         pickupItem = null;
         nextDropScan = 0;
         skippedDrops.clear();
+        blockedPickups.clear();
         this.activePrimaryTarget = null;
         resetApproach();
         this.consecutivePathFailsOnTarget = 0;
@@ -626,6 +628,7 @@ public final class OreMiningController {
         dropTarget = null;
         pickupItem = null;
         skippedDrops.clear();
+        blockedPickups.clear();
         miningTicks = 0;
         dropCollectTicks = 0;
         if (!wasActive) {
@@ -1287,6 +1290,7 @@ public final class OreMiningController {
         if (!scanNow && now < nextDropScan) return false;
         nextDropScan = now + 10;
         skippedDrops.values().removeIf(until -> until <= now);
+        blockedPickups.values().removeIf(until -> until <= now);
         EntityPlayerSP player = mc.thePlayer;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         AxisAlignedBB search = player.boundingBox.expand(8, 2, 8);
@@ -1297,6 +1301,8 @@ public final class OreMiningController {
         for (EntityItem item : items) {
             if (item.isDead || skippedDrops.containsKey(item.getEntityId())
                     || !canPickUp(player, item, noEmptySlot)) continue;
+            if (blockedPickups.containsKey(dropPosition(item))
+                    && !player.boundingBox.expand(1, 0.5, 1).intersectsWith(item.boundingBox)) continue;
             double dx = item.posX - player.posX, dz = item.posZ - player.posZ;
             if (item.posY < currentFace().top() || dx * dx + dz * dz > 64 || Math.abs(item.posY - feet.y) > 2.5
                     || item.posX < area.west() - 1 || item.posX >= area.east() + 1
@@ -1332,6 +1338,20 @@ public final class OreMiningController {
         return false;
     }
 
+    private static BlockPos3 dropPosition(EntityItem item) {
+        return new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY), (int) Math.floor(item.posZ));
+    }
+
+    /** 用实际落点筛选邻格，不能让墙角另一侧超出拾取范围的格子成为终点。 */
+    static Goal pickupGoal(BlockPos3 pos, double x, double z) {
+        List<Goal> options = new ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (Math.abs(pos.x + dx + 0.5 - x) < 1.3 && Math.abs(pos.z + dz + 0.5 - z) < 1.3)
+                options.add(Goals.block(pos.offset(dx, 0, dz)));
+        }
+        return Goals.composite(options);
+    }
+
     private void tickCollectDrops(Minecraft mc, World world) {
         EntityItem item = pickupItem;
         NavigationEngine engine = NavigationEngine.get();
@@ -1347,8 +1367,7 @@ public final class OreMiningController {
             state = State.PATHING_TO_ORE;
             return;
         }
-        BlockPos3 itemPos = new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY),
-                (int) Math.floor(item.posZ));
+        BlockPos3 itemPos = dropPosition(item);
         boolean moved = !itemPos.equals(dropTarget);
         dropTarget = itemPos;
         statusText = RtsI18n.zhEn("拾取 ", "Picking up ") + item.getEntityItem().getDisplayName() + " " + itemPos;
@@ -1356,9 +1375,16 @@ public final class OreMiningController {
             if (engine.isBusy()) engine.cancel();
             return;
         }
-        if (moved || engine.getState() == NavigationEngine.State.IDLE) {
-            engine.approach(onCurrentFloor(Goals.block(itemPos)), false, false);
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (moved || engine.getState() == NavigationEngine.State.IDLE
+                || engine.getState() == NavigationEngine.State.ARRIVED && !itemPos.equals(feet)) {
+            var goal = pickupGoal(itemPos, item.posX, item.posZ);
+            // 已在邻格但实际碰撞箱仍未相交，最后一段走近掉落物。
+            if (goal.isInGoal(feet)) goal = Goals.block(itemPos);
+            engine.approach(onCurrentFloor(goal), false, false);
         } else if (engine.getState() == NavigationEngine.State.FAILED) {
+            // 同一格常同时掉落十几份矿粉，短时间内只为这个位置寻路一次。
+            blockedPickups.put(itemPos, world.getTotalWorldTime() + 100);
             dropCollectTicks = MAX_DROP_COLLECT_TICKS;
         }
     }

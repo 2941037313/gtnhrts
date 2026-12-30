@@ -22,6 +22,13 @@ class Ae2StockIntegrationTest {
         StorageAccessConfig.get().clearMemory();
     }
 
+    @Test void railcraftVoidChestDestroysItemsAndCannotBeAStore() {
+        String type = "mods.railcraft.common.blocks.machine.beta.TileChestVoid";
+        assertFalse(StationRegistry.StorageTilePolicy.isGenericStorageClassName(type));
+        assertTrue(StationRegistry.StorageTilePolicy.excluded(type + "/Railcraft:machine.beta"));
+        assertTrue(StationRegistry.StorageTilePolicy.isGenericStorageClassName(type + "Other"));
+    }
+
     @Test void installedDisksNeverAppearAsLooseStockButTheSameItemStoredNormallyDoes() {
         String type = "appeng.tile.storage.TileDrive";
         var cell = ItemKey.of("ae2fc:fluid_storage1");

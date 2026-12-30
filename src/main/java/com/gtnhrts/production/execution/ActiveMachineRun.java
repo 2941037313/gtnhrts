@@ -155,7 +155,8 @@ public final class ActiveMachineRun {
     }
 
     public boolean requestBusSupply(boolean active, boolean carried) {
-        awaitingBusSupply = !active && !carried && !isComplete() && !waitingForFirstOutput() && hasDirectSolidsToLoad();
+        awaitingBusSupply = !active && !carried && !isComplete() && !waitingForFirstOutput()
+                && hasDirectSolidsToLoad() && !TripCapacity.outstandingWave(this);
         if (awaitingBusSupply) emptyCollectVisits = 0;
         return awaitingBusSupply;
     }
@@ -301,6 +302,22 @@ public final class ActiveMachineRun {
     boolean hudStopped() { return controllerStoppedAt >= 0 && activeControllers == 0; }
     private long controllerStoppedAt = -1;
     private long firstOutputDue = -1;
+    private int observedSingleCycle, lastInputCount = -1, lastReceipt;
+    private long nextSingleDue = -1;
+
+    /** A falling input count or a receipt gives the next batch time to finish.
+     * Reopening an unchanged machine never extends this deadline or credits output. */
+    public boolean waitingForSingleBatch(int present) {
+        if (!loadedOnce || isComplete() || boundLine != null || assignedStation.type != StationType.GT_SINGLEBLOCK)
+            return false;
+        if (present < lastInputCount || collectedOutput > lastReceipt) {
+            int estimated = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+            nextSingleDue = activityTick + Math.max(40, Math.max(estimated, observedSingleCycle));
+        }
+        lastInputCount = present;
+        lastReceipt = collectedOutput;
+        return activityTick < nextSingleDue;
+    }
     private long steamWaveEnd = -1;
     private long solidRefillAt = -1;
     private long solidWaveEnd = -1;
@@ -1265,9 +1282,13 @@ public final class ActiveMachineRun {
         reading = sample;
         sampledCycle = true;
         if (sample.current().interrupted() || sample.stalled()) cycle.invalidate();
+        var work = sample.current().work();
+        if (!sample.conflict() && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
+                && Boolean.TRUE.equals(work.active()) && work.total() != null && work.total() > 0)
+            observedSingleCycle = work.total();
         if (sample.conflict() || isSteamProcess()) return;
         for (var content : sample.current().outputs()) {
-            if (stage.recipe.primaryOutput.equals(content.key())) observedOutput = Math.max(observedOutput, content.amount());
+            if (stage.recipe.primaryOutput.equals(content.key())) observedOutput = StageSupplies.add(observedOutput, content.amount());
         }
     }
 
@@ -1403,7 +1424,8 @@ public final class ActiveMachineRun {
         }
         int controllers = Math.max(1, controllerCount());
         long rounds = (Math.max(0L, batches) + controllers - 1) / controllers;
-        int cycle = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        int cycle = steam && observedSingleCycle > 0 ? observedSingleCycle
+                : WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
         long wave = rounds * cycle;
         if (solid && controllers == 1 && batches > 0 && batches == fed - received) {
             // A top-up does not restart the batch already in the machine. Keep its remaining

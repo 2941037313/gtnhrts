@@ -187,6 +187,8 @@ public final class CraftStationAction implements IExecutionStep {
     private int pickupTicks;
     private CraftResultPickup pickup;
     private ClickReceipts.Confirmation shiftConfirmation;
+    private ClickReceipts.Confirmation toolTaken, toolPlaced;
+    private final Map<Slot, ItemStack> returnedToolEchoes = new IdentityHashMap<>();
     private Container window;
     private int windowId;
     private final Ae2WindowCache terminal = new Ae2WindowCache();
@@ -1211,7 +1213,8 @@ public final class CraftStationAction implements IExecutionStep {
                 if (slots.craftGridSlots.size() != (station == null ? 4 : 9))
                     throw new ClickReceipts.Hold("清理时无法确认合成格，请核对材料和工具");
                 for (Slot g : slots.craftGridSlots) {
-                    if (g.getHasStack()) return reclaim(mc, slots, g);
+                    if (g.getHasStack() && !ClickPrediction.same(g.getStack(), returnedToolEchoes.get(g)))
+                        return reclaim(mc, slots, g);
                 }
                 cleanupGridRetries = 0;
                 phase = Phase.CLOSING;
@@ -1336,6 +1339,9 @@ public final class CraftStationAction implements IExecutionStep {
             }
         }
         dispatchNow(mc);
+        toolTaken = station == null && phase == Phase.CLEANUP_GRID && origin != null
+                ? ClickReceipts.live().confirmation(window) : null;
+        toolPlaced = null;
         return Status.RUNNING;
     }
 
@@ -1350,6 +1356,7 @@ public final class CraftStationAction implements IExecutionStep {
         if (destination != null) {
             clicker.enqueueLeftClick(window, destination.slotNumber);
             dispatchNow(mc);
+            if (toolTaken != null) toolPlaced = ClickReceipts.live().confirmation(window);
             pickupTicks = 0;
             return Status.RUNNING;
         }
@@ -1360,6 +1367,14 @@ public final class CraftStationAction implements IExecutionStep {
         boolean reclaim = phase != Phase.TAKE_RESULT;
         int received = pickup.received(cursor, reclaim);
         ++pickupTicks;
+        if (received == 0 && phase == Phase.CLEANUP_GRID && pickupTicks >= SETTLE_TICKS
+                && toolTaken != null && toolTaken.accepted() && toolPlaced != null && toolPlaced.accepted()) {
+            Slot echo = pickup.returnedToolEcho(cursor);
+            if (echo != null) {
+                returnedToolEchoes.put(echo, echo.getStack().copy());
+                received = 1;
+            }
+        }
         if (received <= 0) {
             if (pickupTicks < RECEIPT_TIMEOUT_TICKS) return Status.RUNNING;
             throw new ClickReceipts.Hold(reclaim ? "材料或工具回收未确认，请核对背包、光标和合成格"

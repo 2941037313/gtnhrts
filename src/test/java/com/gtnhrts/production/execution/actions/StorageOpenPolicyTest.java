@@ -1,11 +1,21 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.open.StorageOpenPolicy;
+import com.gtnhrts.world.PortableGrid;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper.LatePopupPolicy;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StorageOpenPolicyTest {
+    @Test void backpackArrivingAfterSevenSecondsStillBelongsToTheSameRequest() {
+        for (var grid : java.util.List.of(PortableGrid.WORN, PortableGrid.BACKPACK)) {
+            int ticks = WalkAndOpenAction.portableWaitTicks(grid);
+            long budget = LatePopupPolicy.storageBudgetMs(ticks);
+            assertTrue(ticks > 140 && LatePopupPolicy.isPending(5000L, 12000L, budget));
+            assertFalse(LatePopupPolicy.isPending(5000L, 5001L + budget, budget));
+        }
+    }
+
     @Test
     void delayedWindowIsAssociatedOnlyWithTheLongerStorageAttempt() {
         long start = 5000L, arrival = start + 4000L;

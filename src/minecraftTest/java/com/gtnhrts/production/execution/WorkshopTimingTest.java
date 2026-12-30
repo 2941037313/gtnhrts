@@ -67,6 +67,21 @@ class WorkshopTimingTest {
                 List.of(), List.of(), List.of(new MachineReading.Content(HOT, amount, null)));
     }
 
+    @Test void splitOutputsCanTriggerAVisitButNeverCountAsReceipts() {
+        var run = start(stage(0, HEAT, 0, 128, Set.of()));
+        long now = System.currentTimeMillis();
+        run.observeActivity(1, 40);
+        var work = progress(now, 30, 128, false);
+        run.observeReading(new MachineReading.Sample(work, null, false), now);
+        assertFalse(run.idleSignal(null, 40).ready(), "控制器预告的产量不算现货");
+        var actual = new MachineReading(work.source(), now, work.work(), work.power(), work.structure(),
+                List.of(), List.of(new MachineReading.Content(HOT, 28, null),
+                new MachineReading.Content(HOT, 36, null)), work.expected());
+        run.observeReading(new MachineReading.Sample(actual, null, false), now);
+        assertTrue(run.idleSignal(null, 40).ready());
+        assertEquals(0, run.collectedOutput);
+    }
+
     @Test void aLateActivityFlagDoesNotTurnAnEmptyFirstVisitIntoAStallOrAReceipt() {
         var run = start(stage(0, HEAT, 0, 64, Set.of()));
         run.observeActivity(0, 10);
@@ -83,6 +98,23 @@ class WorkshopTimingTest {
         assertTrue(run.countEmptyMultiblockVisit());
         assertFalse(run.hasUntouchedInputs());
         assertEquals(0, run.collectedOutput);
+    }
+
+    @Test void partialDeliveryAndDwindlingInputsGiveOneObservedCycleWithoutReplayingWork() {
+        var machine = new WorldStation(new BlockPos3(0, 64, 0), StationType.GT_SINGLEBLOCK,
+                HEAT.machineId, HEAT.recipeId, 2, 0, -1);
+        var run = start(new PlannedStage(0, HEAT, machine, 16, 16, Map.of(MG, 16), List.of(), Set.of()));
+        run.observeActivity(0, 1);
+        run.observeReading(new MachineReading.Sample(progress(1500, 10, 1, false), null, false), 1500);
+        run.collectedOutput = 6;
+        assertTrue(run.waitingForSingleBatch(10));
+        run.observeActivity(0, 901);
+        assertTrue(run.waitingForSingleBatch(10));
+        run.observeActivity(0, 1301);
+        assertFalse(run.waitingForSingleBatch(10));
+        assertTrue(run.waitingForSingleBatch(9));
+        assertEquals(6, run.collectedOutput);
+        assertFalse(run.hasRemainingInputsToLoad());
     }
 
     @Test void firstWaveWaitsForOneCompleteRecipeIncludingLiquidButDoesNotWaitForTheWholeOrder() {

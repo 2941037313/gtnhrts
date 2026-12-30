@@ -605,6 +605,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     /** [FIX-034]：本轮流式装填访问中手头已投完的固体原料键集合（跳过已投完项以继续装填同一配方的其他输入）。 */
     private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
     private String failureReason = "";
+    private boolean revisitLoadedMachine;
+    private int permissionCheckTicks;
+
+    public boolean revisitLoadedMachine() { return revisitLoadedMachine; }
 
     /**
      * 纯 Java 可无头测试的多输出槽产物安全收取策略（FIX-065 / BUG-065 / BUG-055）：
@@ -687,6 +691,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public boolean hasObservedInputs() { return lastObservedInputSlotsNonEmpty; }
 
     private String machineProblem(Container open, boolean previous) {
+        if (!previous && run.boundLine == null && stage.recipe.primaryFluidInTank() && !run.isComplete()) {
+            com.gtnhrts.FailureLog.event(com.gtnhrts.FailureLog.describe(
+                    () -> AdjacentOutput.fluidTrace(Minecraft.getMinecraft(), run, open)));
+        }
         return GtWindowStatus.single(walkAction.readings(), open, run, previous, ownsStop);
     }
 
@@ -853,15 +861,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return mode != Mode.COLLECT_OR_TOPUP || run.checkingOldOutputs;
     }
 
-    private void creditExistingInputs(ContainerSlotAdapter slots) {
-        if (!simpleMachine() || run.boundLine != null || !initialVisit()
-                || run.loadedOnce || loadedAnythingThisVisit) return;
+    private Map<ItemKey, Integer> liveInputs(ContainerSlotAdapter slots) {
         Map<ItemKey, Integer> present = new LinkedHashMap<>();
         for (Slot slot : slots.machineInputSlots) {
             if (slot == slots.circuitSlot || slot == slots.fuelSlot || !slot.getHasStack()) continue;
             ItemKey material = matchingInput(slot.getStack());
             if (material != null) present.merge(material, slot.getStack().stackSize, Integer::sum);
         }
+        return present;
+    }
+
+    private void creditExistingInputs(ContainerSlotAdapter slots) {
+        if (!simpleMachine() || run.boundLine != null || !initialVisit()
+                || run.loadedOnce || loadedAnythingThisVisit) return;
+        var present = liveInputs(slots);
         if (run.creditInitialSolids(present)) {
             com.gtnhrts.FailureLog.event("复用机器已有原料 @" + station.pos + " 现有=" + present
                     + " 还需投料=" + run.remainingItemsToLoad);
@@ -1663,6 +1676,31 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return run;
     }
 
+    private Phase finishStalledVisit(ContainerSlotAdapter slots) {
+        if (!canRevisit()) return Phase.RETRIEVE_AND_CLEANUP;
+        var left = liveInputs(slots);
+        var sample = GtWindowStatus.live(station);
+        String contents = left.isEmpty() ? RtsI18n.zhEn("输入槽已无本单原料", "No order inputs left")
+                : RtsI18n.zhEn("机内剩余 ", "Still in machine ") + left.entrySet().stream()
+                .map(entry -> entry.getKey().displayName + " ×" + entry.getValue())
+                .collect(java.util.stream.Collectors.joining(", "));
+        if (sample != null && sample.power() != null && sample.power().stored() != null)
+            contents += RtsI18n.zhEn(" · 储能 ", " · Stored energy ") + sample.power().stored()
+                    + (sample.power().capacity() == null ? "" : "/" + sample.power().capacity()) + " EU";
+        failureReason += " · " + contents;
+        com.gtnhrts.FailureLog.event("原机待收 " + station.pos + " " + contents + " 待投=" + run.remainingItemsToLoad);
+        // Keep tooling in the machine. Resume this run, including any earlier delivery.
+        revisitLoadedMachine = true;
+        return Phase.CLOSING;
+    }
+
+    private boolean canRevisit() {
+        return station.type == StationType.GT_SINGLEBLOCK && run.boundLine == null && run.loadedOnce
+                && !run.isComplete() && !run.checkingOldOutputs && !run.hasRemainingInputsToLoad()
+                && !run.isDirectSolidifier() && !run.watchingMold() && run.castingSwitch == null
+                && stage.recipe.outputChance >= 10000 && !stage.recipe.hasChancedInputs();
+    }
+
     public Mode getMode() {
         return mode;
     }
@@ -1671,9 +1709,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     public Status tick(Minecraft mc) {
         if (station != null && !run.directOperationPermitted()) {
             if (hasPendingTransfer()) throw unresolved("工作站权限已变化");
-            failureReason = "工作站受保护，已停止交互 @" + station.pos;
+            var rules = com.gtnhrts.world.StorageAccessConfig.get();
+            var access = rules.stationAccess(station, null);
+            if ((access == com.gtnhrts.world.StorageAccessConfig.Access.UNKNOWN
+                    || access == com.gtnhrts.world.StorageAccessConfig.Access.OUT_OF_RANGE
+                    || access == com.gtnhrts.world.StorageAccessConfig.Access.NOT_LISTED)
+                    && ++permissionCheckTicks <= 20) return Status.RUNNING;
+            String reason = com.gtnhrts.production.recipe.StationDiagnostics.restriction(station, rules, null);
+            if (reason.isEmpty()) reason = RtsI18n.zhEn("产线已接管或端口绑定已变化，请检查产线设置",
+                    "Line ownership or ports changed. Check line settings");
+            failureReason = station.displayName + " · " + reason + " @" + station.pos;
+            revisitLoadedMachine = canRevisit();
             return Status.FAILED;
         }
+        permissionCheckTicks = 0;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
@@ -2280,6 +2329,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 }
                             }
                             if (missingFluidSyncTicks++ < FLUID_SYNC_TICKS) return Status.RUNNING;
+                            // 大罐定量倒入需要槽内实量。旧画面尚未追上液位时，先重读原机再选罐。
+                            if (single && tank.getFluidTank() != null
+                                    && tank.getFluidTank().getFluidAmount() != FluidGuiHelper.getFluidAmountInTank(tank, null)
+                                    && recheckInputWindow(mc)) return Status.RUNNING;
                             fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> supplyDetail(slots, fluidKey.getFluidName()));
                             if (FluidGuiHelper.onlyOversized(slots, fluidKey.getFluidName(), needMb, tank)) {
                                 if (station.type == StationType.GT_SINGLEBLOCK) {
@@ -2842,7 +2895,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    if (run.waitingForFirstOutput() || run.progressing()) {
+                    if (run.waitingForFirstOutput() || run.progressing() || canRevisit()
+                            && run.waitingForSingleBatch(liveInputs(slots).values().stream().mapToInt(Integer::intValue).sum())) {
                         run.emptyCollectVisits = 0;
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
@@ -2886,7 +2940,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 : station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check EU/steam/cleanroom/fluid/circuit #"
                                 + reqCirc + ")";
-                        phase = Phase.RETRIEVE_AND_CLEANUP;
+                        phase = finishStalledVisit(slots);
                         return Status.RUNNING;
                     }
                     phase = Phase.CLOSING;
@@ -2923,7 +2977,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     failureReason = station.type == StationType.GT_SINGLEBLOCK ? machineProblem(open, false)
                             : "Timed out waiting for " + station.displayName + " (" + run.collectedOutput
                             + "/" + stage.expectedOutputCount + " produced)";
-                    phase = Phase.RETRIEVE_AND_CLEANUP;
+                    phase = finishStalledVisit(slots);
                     return Status.RUNNING;
                 }
                 // [FIX-029]：Mode.FULL 原地等待期间若机器已停机且输出流体槽持续 60 tick 因缺空单元无法排空，立即报错交由上层重规划补做空单元
@@ -2950,7 +3004,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             : station.type == StationType.GT_SINGLEBLOCK ? machineProblem(open, false)
                             : station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
                             + reqCirc + ")";
-                    phase = Phase.RETRIEVE_AND_CLEANUP;
+                    phase = finishStalledVisit(slots);
                     return Status.RUNNING;
                 }
                 return Status.RUNNING;
@@ -3064,7 +3118,13 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         return Status.FAILED;
                     }
                     var fit = drainContainer(mc, slots, input, input.getValue(), true);
-                    if (fit == null) return requestDrainSupplies(input.getValue(), false, 0);
+                    if (fit == null) {
+                        Status next = requestDrainSupplies(input.getValue(), false, 0);
+                        if (inputLoans != null && demand != null && station.type == StationType.GT_SINGLEBLOCK
+                                && !isStationWorking(te))
+                            run.drainSupply.planReturnCarrier(mc, input, powerSwitch(open) != null, demand.get(), inputLoans);
+                        return next;
+                    }
                     if (!beginFluidDrainClick(mc, open, fit, input, input.getValue(), current)) {
                         if (ProductionInventory.freeSlots(mc) == 0) return closeForOffload();
                         failureReason = "缺少可回收余液的空容器 " + run.borrowedFluid + " " + current + " L @" + station.pos;

@@ -2888,6 +2888,11 @@ public final class TaskManager {
                 receipts.reset();
                 return;
             }
+            if (status == ClickReceipts.Outcome.REJECTED && activeJob != null && activeJob.reselectEmptyOutput(mc)) {
+                FailureLog.event("输出口已同步，背包未收到物品，按最新库存重选 " + receipts.detail());
+                receipts.reset();
+                return;
+            }
             if (status == ClickReceipts.Outcome.UNKNOWN && activeJob != null && activeJob.reopenLostOutput(mc)) {
                 FailureLog.event("机器收货回执丢失，重开原机核对背包 " + receipts.detail());
                 receipts.reset();
@@ -3446,6 +3451,13 @@ public final class TaskManager {
                         + "\n最终暂停 已完成=" + activeJob.getCompletedStageCount() + "/" + activeJob.getPlan().stages.size()
                         + " 在途=" + activeJob.getRunningMachineCount() + " 重试次数="
                         + (activeJobGuiClosedReplanCount + activeJobAutoReplanCount + activeJobChancedReplanCount));
+                if (!activeJobIsForProjection && !schedule.hasWorkers() && ProductionQueue.get().size() <= 1
+                        && activeJob.pauseForLoadedMachine(mc)) {
+                    rememberPause(mc);
+                    setNotice(issue);
+                    sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + issue);
+                    return;
+                }
                 stoppedReport.remember(activeJob.taskReport(), activeJobIsForProjection ? null : activeQueueEntryId,
                         System.currentTimeMillis(), activeJob.stoppedMachine(), activeJob.stoppedGuidance());
                 GtnhRtsMod.LOG.warn("[CraftPlan] Holding order {} (completed={}/{}, running={}, GUI retries={}, "

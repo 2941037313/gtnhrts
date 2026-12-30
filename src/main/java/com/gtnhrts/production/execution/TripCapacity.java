@@ -1,6 +1,5 @@
 package com.gtnhrts.production.execution;
 
-import com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
@@ -139,8 +138,21 @@ final class TripCapacity {
     }
 
     static int fed(ActiveMachineRun run) {
-        return LineExecutionPolicy.computeFullyFedBatches(run.stage.batches, run.stage.consumedInputs,
-                run.remainingItemsToLoad, run.remainingFluidsToLoad);
+        return run.fullyFedBatches();
+    }
+
+    /** 下一趟取料可以被背包容量裁成零。已投齐的那一波仍可收货。 */
+    static boolean outstandingWave(ActiveMachineRun run) {
+        return run.boundLine == null && run.fedOutputStillDue() && divisible(run.stage);
+    }
+
+    // 例如这趟只欠 127，下一批也要同一种矿。只填满本来就要占的格子，不多占背包。
+    static int roundTrip(int take, int available, int stack, int merge, int futureNeed) {
+        if (stack <= 1 || take <= 0 || take % stack == 0 || futureNeed <= 0) return take;
+        int extra = stack - take % stack;
+        if (extra > take % stack || extra > futureNeed || extra > available - take) return take;
+        int tail = Math.max(0, take - merge) % stack;
+        return (take + extra <= merge || tail > 0 && tail + extra <= stack) ? take + extra : take;
     }
 
     /** 预留两格挡住首批时，普通可堆叠材料可借其中一格，装机后自然归还。 */

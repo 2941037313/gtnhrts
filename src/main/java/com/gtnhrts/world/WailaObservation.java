@@ -13,6 +13,8 @@ final class WailaObservation {
     private final Object accessor;
     private final Field remote, world, player, target, tile, timer;
     private Object seen;
+    private record Focus(BlockPos3 pos, TileEntity tile, long requested) {}
+    private Focus lastFocus, previousFocus;
     private boolean warned;
 
     static WailaObservation connect() {
@@ -42,18 +44,32 @@ final class WailaObservation {
     Packet poll(Minecraft mc, long now, boolean reset) {
         try {
             Object packet = remote.get(accessor);
-            if (packet == seen) return null;
+            boolean fresh = packet != seen;
             seen = packet;
-            if (reset || !(packet instanceof NBTTagCompound tag) || mc == null || mc.theWorld == null
-                    || mc.thePlayer == null || world.get(accessor) != mc.theWorld || player.get(accessor) != mc.thePlayer
-                    || !(target.get(accessor) instanceof MovingObjectPosition hit)
-                    || hit.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK
-                    || !(tile.get(accessor) instanceof TileEntity te) || te.isInvalid()) return null;
-            // 计时器属于最近的正常请求，不能把它当作重复收到响应的凭据。
-            long age = now - timer.getLong(accessor);
-            if (age < 0 || age > MachineReading.VALID_MS) return null;
-            var pos = new BlockPos3(hit.blockX, hit.blockY, hit.blockZ);
-            if (!matches(tag, pos) || te.xCoord != pos.x || te.yCoord != pos.y || te.zCoord != pos.z
+            if (reset || mc == null || mc.theWorld == null || mc.thePlayer == null
+                    || world.get(accessor) != mc.theWorld || player.get(accessor) != mc.thePlayer) {
+                lastFocus = previousFocus = null;
+                return null;
+            }
+            // 转头时原方块的回包可能刚到。用原目标自己的时间和方块实例，不能借新目标的时间续期。
+            if (target.get(accessor) instanceof MovingObjectPosition hit
+                    && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK
+                    && tile.get(accessor) instanceof TileEntity current && !current.isInvalid()) {
+                long requested = timer.getLong(accessor);
+                if (lastFocus == null || lastFocus.tile != current || lastFocus.requested != requested) {
+                    if (lastFocus != null && lastFocus.tile != current) previousFocus = lastFocus;
+                    lastFocus = new Focus(new BlockPos3(hit.blockX, hit.blockY, hit.blockZ), current, requested);
+                }
+            }
+            if (previousFocus != null && now - previousFocus.requested > MachineReading.VALID_MS) previousFocus = null;
+            if (lastFocus != null && now - lastFocus.requested > MachineReading.VALID_MS) lastFocus = null;
+            if (!fresh || !(packet instanceof NBTTagCompound tag)) return null;
+            Focus focus = lastFocus != null && matches(tag, lastFocus.pos) ? lastFocus : previousFocus;
+            if (focus == null || !matches(tag, focus.pos) || now < focus.requested
+                    || now - focus.requested > MachineReading.VALID_MS) return null;
+            var pos = focus.pos;
+            var te = focus.tile;
+            if (te.isInvalid() || te.xCoord != pos.x || te.yCoord != pos.y || te.zCoord != pos.z
                     || te.getWorldObj() != mc.theWorld || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
                     || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != te) return null;
             return new Packet(pos, te, tag);

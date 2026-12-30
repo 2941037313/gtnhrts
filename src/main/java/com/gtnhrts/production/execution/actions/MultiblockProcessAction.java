@@ -422,6 +422,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private int circuitWait;
     private boolean checkingInputBuses;
     private int busSyncWait;
+    private int bindingWait;
     private record BusTransfer(ItemKey key, ItemStack sample, int requested, int playerBefore,
                                int busBefore, Slot destination, boolean loading, MachineTransfer.Solid receipt) {}
     private BusTransfer pendingBus;
@@ -435,6 +436,27 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
     private boolean ownerWasActive;
     private int busSettleTicks;
+
+    /** 服务器已经把玩家背包和光标都纠正回来了。清掉失效的取货意图，下一次按新库存选格。 */
+    public boolean reselectEmptyOutput(Minecraft mc) {
+        if (phase != Phase.IN_OUTPUT_BUS || window == null || !window.valid(mc)
+                || mc.thePlayer.inventory.getItemStack() != null) return false;
+        var open = window.container();
+        if (pendingBus == null) {
+            if (!adjacentOutput.discardEmptyShift(mc, open)) return false;
+        } else {
+            var receipt = pendingBus.receipt();
+            if (pendingBus.loading() || receipt.gain(mc.thePlayer.inventory) != 0
+                    || !ClickReceipts.live().resyncedShift(mc.getNetHandler(), open, open.windowId, receipt.machineSlot))
+                return false;
+            pendingBus = null;
+        }
+        clicker.clear();
+        loggedOutputBus = false;
+        busSyncWait = 0;
+        closeAndThen(Phase.WAIT_PROCESSING);
+        return true;
+    }
     private final BusLoadProgress busLoads = new BusLoadProgress();
     private int collectSettleTicks;
     private int visitCollected;
@@ -1127,11 +1149,24 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         default -> throw hold("无法确认多方块交互类型");
                     };
                     window = MultiblockWindow.capture(mc, activeHatchPos, port, members());
+                    // 开窗和多方块绑定可能相差几刻。此时尚未点击，只重读当前窗口。
+                    if (window == null && HeadlessContainerHelper.isServerContainerOpen(mc)
+                            && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && ++bindingWait <= 4)
+                        return Status.RUNNING;
                     if (afterWalkPhase == Phase.VERIFY_CONTROLLER) {
                         if (window == null || !controllerWalk.ownsMachineWindow(window.container()))
                             return controllerProblem(mc, BlastFurnaceCheck.windowProblem(mc, members().get(verifiedControllers)), true);
                     }
-                    if (window == null) return invalidPort("无法核对多方块窗口的实际方块");
+                    if (window == null) {
+                        if (!HeadlessContainerHelper.isServerContainerOpen(mc)
+                                && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && !hasPendingTransfer()
+                                && mc.thePlayer.inventory.getItemStack() == null
+                                && portReopens.merge(activeHatchPos, 1, Integer::sum) <= 2) {
+                            startWalkTo(activeHatchPos, station.displayName, afterWalkPhase);
+                            return Status.RUNNING;
+                        }
+                        return invalidPort("无法核对多方块窗口的实际方块");
+                    }
                     activeWalk = null;
                     if (afterWalkPhase == Phase.IN_INPUT_BUS || afterWalkPhase == Phase.IN_INPUT_HATCH) openedInput = true;
                     loggedInputBus = false;
@@ -1757,7 +1792,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
                 if (advanceBusClicks(mc, open, slots)) return Status.RUNNING;
                 if (!loggedOutputBus) {
-                    if (++busSyncWait < 12 && slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack))
+                    // 第一帧可能还是上次打开时的输出。等首个整窗同步，未发送整窗的机器仍走短等待。
+                    if (++busSyncWait < 8 && !com.gtnhrts.interaction.window.ChestWindowSync.received(open))
+                        return Status.RUNNING;
+                    if (busSyncWait < 12 && slots.machineOutputSlots.stream().noneMatch(Slot::getHasStack))
                         return Status.RUNNING;
                     if (slots.machineOutputSlots.isEmpty()) return missingPortSlots(mc, "输出总线槽位已变化");
                     loggedOutputBus = true;
@@ -2825,9 +2863,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private void startWalkTo(BlockPos3 pos, String label, Phase nextPhase, BlockPos3 nextTargetHint) {
+        bindingWait = 0;
         activeHatchPos = pos;
         activeWalk = nextPhase == Phase.VERIFY_CONTROLLER ? WalkAndOpenAction.controller(pos, label, nextTargetHint)
                 : new WalkAndOpenAction(pos, label, nextTargetHint);
+        activeWalk.preferFurnaceStand(run);
         if (nextPhase == Phase.VERIFY_CONTROLLER) {
             controllerWalk = activeWalk;
             controllerWalk.delegateWindowClosingToSession();

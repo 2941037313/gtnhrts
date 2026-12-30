@@ -450,6 +450,20 @@ class CraftStationReceiptTest {
         assertEquals(32, hotbar.getStack().stackSize);
     }
 
+    @Test void acceptedPersonalToolEchoNeedsTheExactToolInItsDestination() {
+        var tool = worn(new HammerItem(), 32);
+        Slot source = new Slot(inventory, 1, 0, 0);
+        source.putStack(tool.copy());
+        var pickup = CraftResultPickup.reclaim(List.of(first), source);
+        assertSame(first, pickup.nextDestination(tool.copy()));
+        assertNull(pickup.returnedToolEcho(null));
+        first.putStack(tool.copy());
+        assertNull(pickup.returnedToolEcho(tool));
+        assertSame(source, pickup.returnedToolEcho(null));
+        source.putStack(output.copy());
+        assertNull(pickup.returnedToolEcho(null));
+    }
+
     @Test void refilledCellsAreReclaimedTogetherOnlyAfterBothSidesMatch() {
         stage(table, 1, 1);
         var a = slots.craftGridSlots.get(0);

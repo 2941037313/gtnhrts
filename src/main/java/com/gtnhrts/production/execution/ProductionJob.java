@@ -6,6 +6,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.navigation.NavigationEngine;
@@ -250,6 +251,20 @@ public final class ProductionJob {
     private boolean userPaused;
     private ProductionHud.Visit pausedVisit;
     private int pausedStage = -1, shortageStage = -1;
+
+    private ActiveMachineRun pendingMachineVisit;
+
+    boolean pauseForLoadedMachine(Minecraft mc) {
+        if (state != State.FAILED || pendingMachineVisit == null || activeStep != null || cursorReturn != null)
+            return false;
+        var run = pendingMachineVisit;
+        runningStages.put(run.stage.stageIndex, run);
+        interruptedLoad = null;
+        run.emptyCollectVisits = 0;
+        state = State.RUNNING;
+        pauseByUser(mc);
+        return true;
+    }
 
     boolean pauseForMissingInputs(Minecraft mc) {
         if (state != State.FAILED || shortageStage < 0 || cursorReturn != null || activeStep != null) return false;
@@ -856,6 +871,12 @@ public final class ProductionJob {
                 && craft.reselectRejectedFill(mc);
     }
 
+    boolean reselectEmptyOutput(Minecraft mc) {
+        return state == State.RUNNING && !isPausedOrSuspended() && cursorReturn == null
+                && (activeStep instanceof MultiblockProcessAction multi && multi.reselectEmptyOutput(mc)
+                || activeStep instanceof ProductionLineAction line && line.reselectEmptyOutput(mc));
+    }
+
     boolean recoverCursor(Minecraft mc) {
         if (state != State.RUNNING || isPausedOrSuspended() || activeStep == null || cursorReturn != null
                 || mc.thePlayer.inventory.getItemStack() == null || HeadlessContainerHelper.shouldYieldContainerActions(mc))
@@ -980,6 +1001,11 @@ public final class ProductionJob {
     /** 从 F6 用户手动暂停或熔炉烧制后台自动挂起状态恢复运行。 */
     public void resumeFromPause() {
         idleGate.clear();
+        if (pendingMachineVisit != null) {
+            pendingMachineVisit = null;
+            failureReason = "";
+            failedStepDetail = failedStepContext = "";
+        }
         stopReport = retryReport = powerWait = null;
         stoppedStation = null;
         stoppedGuidance = "";
@@ -1987,6 +2013,10 @@ public final class ProductionJob {
             runningStages.remove(activeStepStageIdx, blockedOutput);
             activeStep.cancel(mc);
             offloadForFetchStage = activeStepStageIdx;
+            // The old stack must fit before loading. Future material types do not
+            // all need their own empty slot just to move this stack out of the way.
+            offloadTarget = offloadGoal(ProductionInventory.freeSlots(mc), 1, true);
+            stickyFetchStageIdx = activeStepStageIdx;
             activeStep = null;
             activeStepStageIdx = -1;
             activeStepIsLoad = activeStepIsCollect = false;
@@ -2093,6 +2123,8 @@ public final class ProductionJob {
         } else if (st == IExecutionStep.Status.FAILED) {
             // 先暂存失败原因与工序索引并在清理现场后交由 BootstrapCompletionPolicy 判定是否可忽略辅助启动阶段错误
             String stepErr = activeStep.getFailureReason();
+            if (activeStep instanceof MachineProcessAction machine && machine.revisitLoadedMachine())
+                pendingMachineVisit = machine.getRun();
             recordStepProblem(stepErr);
             failedStepContext = stepContext();
             failedStepDetail = com.gtnhrts.FailureLog.describe(activeStep::diagnosticDetail);
@@ -3207,7 +3239,8 @@ public final class ProductionJob {
             return;
         }
         boolean waitingForInput = readyToCollect.waitingForInput()
-                && StorageCapacity.countMatching(collectLiveInv, readyToCollect.missingCarriedInput) == 0;
+                && StorageCapacity.countMatching(collectLiveInv, readyToCollect.missingCarriedInput) == 0
+                && !TripCapacity.outstandingWave(readyToCollect);
         if (waitingForInput || readyToCollect.awaitingBusSupply && readyToCollect.hasDirectSolidsToLoad()
                 && !hasSolidPayload(collectLiveInv, readyToCollect)) {
             if (capacityBlockedStage == s.stageIndex) {
@@ -3519,6 +3552,7 @@ public final class ProductionJob {
                         populatePiggybackPreFetch(mc, fetchIntent.storagePos(), carried, available, id, safe,
                                 optionalSlots(mc, primary, free, before - slots));
                     }
+                    completeDrawerStacks(mc, fetchIntent.storagePos(), primary, available, need, safe);
                     stickyFetchStageIdx = id;
                 }
                 fetchIntent = new DispatchIntent.FetchSupplies(fetchIntent.storagePos(), safe, fetchIntent.primaryStageIndex(),
@@ -6299,6 +6333,7 @@ public final class ProductionJob {
             populatePiggybackPreFetch(mc, chosenChest, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
         }
 
+        completeDrawerStacks(mc, chosenChest, primaryStage, chestStock, mandatoryDeficits, batchList);
         if (batchList.size() > mandatoryDeficits.size()
                 || totalMapValues(batchList) > totalMapValues(mandatoryDeficits)) {
             GtnhRtsMod.LOG.info("[ParallelJob] Single-trip chest batch pre-fetch @{} (freeSlots={}, items={}): {}",
@@ -6306,6 +6341,33 @@ public final class ProductionJob {
         }
         return new StorageFetchAction(chosenChest, batchList, postFetchHint).forStage(primaryStageIdx)
                 .withReservedSolidItems(localChestSolidReserve);
+    }
+
+    // 整组多取的部分只进入背包库存。下一批会按实际随身数量扣减，当前批投料数不变。
+    void completeDrawerStacks(Minecraft mc, BlockPos3 pos, ProductionPlan.PlannedStage stage,
+                              Map<ItemKey, Integer> stock, Map<ItemKey, Integer> need, Map<ItemKey, Integer> pickup) {
+        if (stage == null || !stage.recipe.isMachineRecipe() || stock == null || mc.theWorld == null
+                || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        if (!StorageDrawerBridge.isDrawerGroup(tile) && !UnifiedStorageBridge.isJabbaBarrel(tile)) return;
+        for (var next : plan.stages) {
+            if (next.stageIndex <= stage.stageIndex || completedStages[next.stageIndex] || isStageRunning(next.stageIndex)
+                    || !java.util.Objects.equals(next.recipe.recipeId, stage.recipe.recipeId)) continue;
+            for (var entry : pickup.entrySet()) {
+                var key = entry.getKey();
+                int take = entry.getValue(), later = next.consumedInputs.getOrDefault(key, 0);
+                if (later <= 0 || take != need.getOrDefault(key, 0) || !stage.consumedInputs.containsKey(key)
+                        || key.isFluid() || key.isSmelteryFluid() || key.isWaterOrConcreteBucket()) continue;
+                var sample = StorageCapacity.resolveStoredContainerPrototype(mc, pos, stock, key);
+                if (sample == null || sample.hasTagCompound() || sample.isItemStackDamageable()
+                        || sample.getItem().hasContainerItem(sample) || ItemKeyAdapter.isEmptyFluidContainer(sample)
+                        || ItemKeyAdapter.getContainedFluid(sample) != null) continue;
+                int stack = sample.getMaxStackSize();
+                int merge = StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, key, sample, stack);
+                entry.setValue(TripCapacity.roundTrip(take, StorageCapacity.countMatching(stock, key), stack, merge, later));
+            }
+            break;
+        }
     }
 
     private BlockPos3 resolvePostFetchTargetHint(int stageIdx, BlockPos3 currentChest) {

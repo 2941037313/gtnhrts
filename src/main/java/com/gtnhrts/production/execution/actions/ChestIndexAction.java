@@ -236,6 +236,7 @@ public final class ChestIndexAction implements IExecutionStep {
     private int wirelessRetries;
     private int wirelessCooldownTicks;
     private int holdTicks;
+    private boolean retriedInspection;
     private final Ae2WindowCache ae2Sync = new Ae2WindowCache();
     private Container ae2Window;
     private int lookupTicks;
@@ -825,6 +826,21 @@ public final class ChestIndexAction implements IExecutionStep {
         }
         InteractionFailure failCode = res != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
         String failDetail = res != null ? res.detail() : "";
+        // This script is read-only. A listing from a different window is discarded,
+        // and a missing initial inventory is never published as an empty chest.
+        if (!retriedInspection && currentOpen != null && currentOpen.receivedStorageWindow()
+                && (failCode == InteractionFailure.WINDOW_CHANGED || failCode == InteractionFailure.OPEN_TIMEOUT)
+                && mc.thePlayer.inventory.getItemStack() == null && !HeadlessContainerHelper.shouldYieldContainerActions(mc)
+                && !com.gtnhrts.interaction.click.ClickReceipts.live().unsettled()) {
+            retriedInspection = true;
+            com.gtnhrts.FailureLog.event("盘点窗口未完成同步，重读一次 @" + target.pos + " " + failDetail);
+            cancelCurrentSession(mc);
+            ae2Window = null;
+            ae2Sync.reset();
+            targetTicks = 0;
+            if (visit != null) visit.recordProgress();
+            return;
+        }
         if ((verifying || !requiredStock.isEmpty()) && unverified.isEmpty() && failDetail != null && !failDetail.isBlank())
             unverified = zhEn("仓储未能核实 ", "Storage not verified at ") + target.pos + " · " + failDetail;
         if (failCode == InteractionFailure.APPROACH_UNREACHABLE) {
@@ -1253,6 +1269,7 @@ public final class ChestIndexAction implements IExecutionStep {
 
     private void advanceNext() {
         visit = null;
+        retriedInspection = false;
         targetTicks = 0;
         var partner = StorageAccessConfig.get().chestPartner(activeTarget.pos);
         visited.add(activeTarget.pos);

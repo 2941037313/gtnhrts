@@ -105,6 +105,15 @@ final class CraftResultPickup {
         return new CraftResultPickup(players, source.getStack(), List.of(source), null, 1, true, false);
     }
 
+    // On the personal grid an old slot update may echo a tool after both clicks
+    // were accepted. Suppress just this echo for this cleanup, never edit the grid.
+    Slot returnedToolEcho(ItemStack cursor) {
+        if (cursor != null || outstanding != 0 || grid.size() != 1 || output.stackSize != 1
+                || !accountedFor() || !returnedBalance(1)) return null;
+        var cell = grid.get(0);
+        return count(cell) == 1 ? cell : null;
+    }
+
     record ReclaimGroup(List<Slot> sources, Slot destination, CraftResultPickup receipt) {}
 
     /** AE2 can refill eight identical cells at once. Collect plain leftovers in one pass

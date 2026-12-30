@@ -12,6 +12,7 @@ import java.util.Properties;
 import java.util.function.Predicate;
 
 import static com.gtnhrts.ui.core.settings.SettingsId.ONLY_LISTED_STORAGE;
+import static com.gtnhrts.ui.core.settings.SettingsId.PREFERRED_FLUID_CONTAINER;
 import static com.gtnhrts.ui.screen.StorageScopeSwitch.Result.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,6 +63,10 @@ class StorageScopeSwitchTest {
             assertNotNull(hint);
             assertTrue(SettingsRows.matchesQuery(ONLY_LISTED_STORAGE, "", "", label, hint,
                     lang.equals("zh_CN") ? "指定仓储" : "designated storage"));
+            assertTrue(SettingsRows.matchesQuery(PREFERRED_FLUID_CONTAINER, "", "",
+                    labels.getProperty(PREFERRED_FLUID_CONTAINER.labelKey),
+                    labels.getProperty(PREFERRED_FLUID_CONTAINER.hintKey),
+                    lang.equals("zh_CN") ? "储罐优先级" : "tank priority"));
         }
     }
 }

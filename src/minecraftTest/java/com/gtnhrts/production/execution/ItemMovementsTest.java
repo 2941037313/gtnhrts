@@ -51,6 +51,7 @@ class ItemMovementsTest {
         assertEquals(640, restored.computeRemaining(0), "storing existing stock does not manufacture products");
         assertEquals(7, ProductionJob.offloadGoal(5, 7, false));
         assertEquals(7, ProductionJob.offloadGoal(6, 7, false));
+        assertEquals(1, ProductionJob.offloadGoal(0, 4, true));
     }
 
     @Test void aConfirmedLoanAnnotatesOneReceiptAndKeepsPlannedAndUncertainCountsSeparate() {

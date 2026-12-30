@@ -22,6 +22,8 @@ public final class AStarPathFinder {
     private static final int MIN_DIST_PATH = 5;
     /** 已找到能交互的站位后，只在附近多看一小段，找不到更好的就用原路。 */
     private static final int EXIT_SEARCH_NODES = 128;
+    // 四连高炉的楼梯可能在另一侧。给绕到梯口、逐级上楼留出空间，封顶时仍用已找到的侧面。
+    private static final int SHARED_STAND_SEARCH_NODES = 1024;
 
     private final int startX;
     private final int startY;
@@ -117,13 +119,14 @@ public final class AStarPathFinder {
         }
 
         var start = new BlockPos3(startX,startY,startZ);
-        var target = Goals.approach(goal,start);
+        var shared = sharedStand(flight);
+        var target = shared != null ? shared : Goals.approach(goal,start);
         var line = TravelLine.scan(world, start, target, requireComplete);
         if (line != null) {
             PathResult direct = flight == null ? null
                     : DirectPath.fly(world, flight, start, goal, line, () -> cancelRequested, startTime);
             // 平直路线会在第一个可见格停下，需要比较出口时交给下方同一次 A* 搜索。
-            if (direct == null && walkArea == null && (walkExit() == null || line.partial()))
+            if (direct == null && walkArea == null && (walkExit() == null && shared == null || line.partial()))
                 direct = DirectPath.walk(world,flight,start,goal,line,startTime);
             if (cancelRequested) return Optional.empty();
             if (direct != null && !crossesBlockedStep(direct, blockedStepCosts)) return Optional.of(direct);
@@ -142,6 +145,15 @@ public final class AStarPathFinder {
         return search(startTime, primaryDeadline, failureDeadline, blockedStepCosts, requireComplete, flight, guide);
     }
 
+    private BlockPos3 sharedStand(FlightPlan plan) {
+        if (!(goal instanceof Goals.VisibleStand stand)) return null;
+        for (var p : stand.sharedStands()) {
+            if (plan != null && !plan.mustLand && plan.clear(p.x, p.y, p.z)) return p;
+            if (world.isSafeGround(p.x, p.y, p.z)) return p;
+        }
+        return null;
+    }
+
     private Goals.WalkExit walkExit() {
         if (flight != null || !(goal instanceof Goals.VisibleStand stand) || stand.positions().size() < 2) return null;
         var exit = stand.walkExit();
@@ -151,6 +163,8 @@ public final class AStarPathFinder {
     private Optional<PathResult> search(long startTime, long primaryDeadline, long failureDeadline,
                                         Map<Long, Map<Long, Double>> blockedStepCosts, boolean requireComplete,
                                         FlightPlan flight, Goal guide) {
+        var shared = sharedStand(flight);
+        if (shared != null && guide == goal) guide = Goals.block(shared);
         var nodes = new Nodes(guide, flight == null ? 1 : flight.heuristicScale());
         PathNode startNode = nodes.get(startX, startY, startZ, packNodeKey(startX, startY, startZ), flight != null && flight.airborne);
         startNode.cost = 0.0;
@@ -173,7 +187,8 @@ public final class AStarPathFinder {
         int numNodes = 0;
         boolean touchedUnloadedChunk = false;
         Goals.WalkExit exit = walkExit();
-        PathNode firstStand = null, withExit = null;
+        PathNode firstStand = null, withExit = null, bestShared = null;
+        int bestRank = Integer.MAX_VALUE;
         int exitDeadline = Integer.MAX_VALUE;
 
         while (!openSet.isEmpty() && !cancelRequested && numNodes < exitDeadline) {
@@ -189,13 +204,21 @@ public final class AStarPathFinder {
 
             boolean checkExit = false;
             if ((!current.airborne || !flight.mustLand) && goal.canStopAt(world, current.x, current.y, current.z)) {
-                if (exit == null)
+                var pos = new BlockPos3(current.x, current.y, current.z);
+                if (shared == null ? exit == null : shared.equals(pos))
                     return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
+                if (shared != null && goal instanceof Goals.VisibleStand stand) {
+                    int rank = stand.sharedStands().indexOf(pos);
+                    if (rank >= 0 && rank < bestRank) {
+                        bestRank = rank;
+                        bestShared = current;
+                    }
+                }
                 if (firstStand == null) {
                     firstStand = current;
-                    exitDeadline = numNodes + EXIT_SEARCH_NODES;
+                    exitDeadline = numNodes + (shared == null ? EXIT_SEARCH_NODES : SHARED_STAND_SEARCH_NODES);
                 }
-                checkExit = exit.supported().contains(new BlockPos3(current.x, current.y, current.z))
+                checkExit = exit != null && exit.supported().contains(pos)
                         && world.isSafeGround(current.x, current.y, current.z);
             }
             if (firstStand == null && guide != goal && guide.isInGoal(current.x, current.y, current.z)
@@ -248,7 +271,7 @@ public final class AStarPathFinder {
                 }
                 // 复用本次扩展已验证的步子，保留限行、门、落差和受阻路段限制。高处优先能下楼的位置。
                 if (checkExit && (move.dx != 0 || move.dz != 0) && world.isSafeGround(res.x, res.y, res.z)) {
-                    if (current.y <= exit.next().y || res.y < current.y)
+                    if (shared == null && (current.y <= exit.next().y || res.y < current.y))
                         return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
                     if (withExit == null) withExit = current;
                 }
@@ -268,9 +291,11 @@ public final class AStarPathFinder {
             }
         }
 
-        if (!cancelRequested && firstStand != null)
-            return Optional.of(buildPath(withExit != null ? withExit : firstStand, true, numNodes,
+        if (!cancelRequested && firstStand != null) {
+            PathNode fallback = withExit != null ? withExit : firstStand;
+            return Optional.of(buildPath(bestShared != null ? bestShared : fallback, true, numNodes,
                     System.currentTimeMillis() - startTime));
+        }
         if (cancelRequested || requireComplete) {
             return Optional.empty();
         }

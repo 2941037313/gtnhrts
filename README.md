@@ -69,13 +69,13 @@
 > [!NOTE]
 > 适用于 **Minecraft 1.7.10 和 GT New Horizons 2.9.x**（LWJGL3ify，Java 17–26）。只装在自己的客户端，服务器不用装。联机前请先确认服务器允许使用自动化模组。
 
-1. 退出游戏，下载 [gtnhrts-0.2.9.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.9/gtnhrts-0.2.9.jar)。保留整合包里的 **ModularUI2**。
+1. 退出游戏，下载 [gtnhrts-0.2.10.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.10/gtnhrts-0.2.10.jar)。保留整合包里的 **ModularUI2**。
 2. 在启动器里打开整合包的游戏目录，把旧版 gtnhrts 移出 `mods`，再把新 JAR 放进去。只留一份。
 3. 进世界，关掉背包和聊天框，按 **B**。没反应就去 **选项 → 控制**，找到 **GTNH RTS**，把冲突的按键换掉。
 
-**[v0.2.9 更新说明](docs/releases/v0.2.9.md)** · [SHA-256 校验文件](https://github.com/2941037313/gtnhrts/releases/download/v0.2.9/SHA256SUMS.txt) · [操作指南](docs/main-build.md) · [旧版手册](docs/guide.md)
+**[v0.2.10 更新说明](docs/releases/v0.2.10.md)** · [SHA-256 校验文件](https://github.com/2941037313/gtnhrts/releases/download/v0.2.10/SHA256SUMS.txt) · [操作指南](docs/main-build.md) · [旧版手册](docs/guide.md)
 
-合成树会合并重复的做法，点 **开始** 成功下单后自动关闭控制台。手动暂停的订单会一直等你点 **继续合成**。这版还修复了高速机器补料时卡单、抽熔融液时选错容器和组合箱丢失库存记录的问题。
+合成树会合并重复的做法，点 **开始** 成功下单后自动关闭控制台。手动暂停的订单会一直等你点 **继续合成**。这版改进了大单分批取料、单机收货和倒置高炉寻路。在 **设置 → 合成** 里搜索 **储罐** 即可调整装液容器的优先级。
 
 ---
 

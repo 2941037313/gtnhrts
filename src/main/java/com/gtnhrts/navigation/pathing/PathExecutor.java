@@ -90,7 +90,7 @@ public final class PathExecutor {
                         IWorldView worldView, boolean exactDestination) {
         // 途中也可能经过能点到控制器、却无法继续走向下一口的格子。
         this.exactDestination = exactDestination
-                || path.goal instanceof Goals.VisibleStand stand && stand.walkExit() != null;
+                || path.goal instanceof Goals.VisibleStand stand && stand.preferDestination();
         this.worldView = worldView;
         this.allowFlight = allowFlight;
         this.path = path;

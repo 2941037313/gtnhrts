@@ -77,6 +77,29 @@ class ProductionHudTest {
         return run;
     }
 
+    @Test void stalledExtractorResumesTheOriginalReceiptBeforeConsideringMoreInputs() throws Exception {
+        var fluid = ItemKey.fluid("molten.rubber");
+        var recipe = new RecipeStep("extract", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
+                2, -1, 100, List.of(IngredientSpec.consumed(ORE, 1)), List.of(), false, fluid, 144, List.of());
+        var machine = new WorldStation(new BlockPos3(35, 130, 3), StationType.GT_SINGLEBLOCK,
+                recipe.machineId, recipe.recipeId, 2, 0, -1);
+        var stage = new PlannedStage(0, recipe, machine, 16, 2304, Map.of(ORE, 16), List.of(), Set.of());
+        var job = job(fluid, 2304, stage);
+        var run = run(stage, 864);
+        run.emptyCollectVisits = 4;
+        set(job, "state", ProductionJob.State.FAILED);
+        set(job, "pendingMachineVisit", run);
+        assertTrue(job.pauseForLoadedMachine(null));
+        assertTrue(job.isUserPaused());
+        assertFalse(job.canRefreshPausedPlan());
+        job.resumeFromPause();
+        assertEquals(List.of(run), job.getRunningRunsSnapshot());
+        assertEquals(1440, run.expectedHarvest() - run.collectedOutput);
+        assertFalse(run.hasRemainingInputsToLoad());
+        assertEquals(0, run.emptyCollectVisits);
+        assertFalse(job.pauseForLoadedMachine(null));
+    }
+
     @Test void resumedCraftKeepsTheOriginalGoalAndCountsEachReceiptOnce() throws Exception {
         var part = stage(0, ORE, 12, RecipeStep.Kind.CRAFTING_3X3, Set.of());
         var product = stage(1, METAL, 26, RecipeStep.Kind.CRAFTING_3X3, Set.of(0));

@@ -1,8 +1,10 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeStep.ItemAmount;
@@ -15,6 +17,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -22,6 +25,76 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TripCapacityTest {
+    @Test void titaniumOrderReusesTheLastOreWithoutIncreasingTheFeedQuota() {
+        // #369，首批已投 1，剩余三段分别要 127、80、64。
+        int bag = 0, fetched = 0;
+        for (int need : new int[]{127, 80, 64}) {
+            int take = TripCapacity.roundTrip(need - bag, 400 - fetched, 64, bag == 0 ? 0 : 64 - bag,
+                    need == 127 ? 80 : need == 80 ? 64 : 0);
+            if (need == 127) assertEquals(128, take);
+            if (need == 80) assertEquals(79, take);
+            bag += take - need;
+            fetched += take;
+        }
+        assertEquals(271, fetched);
+        assertEquals(0, bag);
+        assertEquals(127, TripCapacity.roundTrip(127, 256, 64, 0, 0));
+        assertEquals(127, TripCapacity.roundTrip(127, 127, 64, 0, 80));
+        assertEquals(127, TripCapacity.roundTrip(127, 256, 64, 63, 80));
+        assertEquals(5, TripCapacity.roundTrip(5, 256, 64, 0, 80));
+    }
+
+    @Test void onlyDrawerTripsForARepeatedRecipeCarryTheLastOreForward() {
+        var first = crush(128);
+        var next = new PlannedStage(1, first.recipe, first.station, 80, 320, Map.of(ROCK, 80), List.of());
+        var job = new ProductionJob(ProductionPlan.ok(SALT, 832, List.of(first, next), Map.of(), Map.of(), null));
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var pos = new BlockPos3(40, 66, 27);
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(tile);
+        var stock = Map.of(ROCK, 271);
+        var need = Map.of(ROCK, 127);
+        var take = new LinkedHashMap<>(need);
+        try (var drawers = mockStatic(StorageDrawerBridge.class); var items = mockStatic(ItemKeyAdapter.class)) {
+            items.when(() -> ItemKeyAdapter.toStack(ROCK)).thenReturn(new ItemStack(new Item(), 1, 0));
+            job.completeDrawerStacks(mc, pos, first, stock, need, take);
+            assertEquals(need, take);
+            drawers.when(() -> StorageDrawerBridge.isDrawerGroup(tile)).thenReturn(true);
+            job.completeDrawerStacks(mc, pos, first, stock, need, take);
+            assertEquals(128, take.get(ROCK));
+            assertEquals(127, need.get(ROCK));
+            take.put(ROCK, 63);
+            job.completeDrawerStacks(mc, pos, first, stock, need, take);
+            assertEquals(63, take.get(ROCK), "保留背包容量限制");
+            job.completeDrawerStacks(mc, pos, next, stock, Map.of(ROCK, 63), take);
+            assertEquals(63, take.get(ROCK), "末批没有额外需求");
+        }
+    }
+
+    @Test void chromiteBalanceFor640TitaniumIncludesBothByproducts() {
+        var ore = ItemKey.of("test:chromite_ore");
+        var mg = ItemKey.of("test:magnesium");
+        var dust = ItemKey.of("test:chromite");
+        var iron = ItemKey.of("test:iron");
+        var recipe = new RecipeStep("chromite", RecipeStep.Kind.GT_MACHINE, "recipe.gtneverreset.ore_processing",
+                2, -1, 10, List.of(IngredientSpec.consumed(ore, 1)), List.of(), false, mg, 2,
+                List.of(new ItemAmount(dust, 4), new ItemAmount(iron, 2)));
+        int stock = 480;
+        for (int batches : new int[]{128, 128, 80, 64}) {
+            var stage = new PlannedStage(0, recipe, crush(1).station, batches, batches * 2, Map.of(ore, batches), List.of());
+            var capacity = new TripCapacity(k -> new BagSpace(64, 0));
+            assertEquals(batches, capacity.firstLoad(stage, Map.of(), stage.consumedInputs, 32).get(ore));
+            if (batches == 128) {
+                assertTrue(capacity.firstLoad(stage, Map.of(), stage.consumedInputs, 12).get(ore) < batches);
+                capacity.expect(stage, batches, null);
+                assertEquals(16, capacity.slots(null));
+            }
+            stock += stage.expectedOutputCount;
+        }
+        assertEquals(640 * 2, stock);
+    }
+
     @Test void borrowOneSlotOnlyToCompleteTheFirstMachineBatch() {
         assertEquals(4, TripCapacity.firstBatchTopUp(0, 128, 2, 64, 0, 2, 6));
         assertEquals(4, TripCapacity.firstBatchTopUp(1, 128, 2, 64, 1, 2, 6));
@@ -98,8 +171,11 @@ class TripCapacityTest {
         var capacity = new TripCapacity(k -> new BagSpace(64, 0));
         assertEquals(32, TripCapacity.fed(run));
         assertTrue(capacity.refill(run, Map.of(), Map.of(ROCK, 96), 12).isEmpty());
+        assertFalse(run.requestBusSupply(false, false), "装不下下一波时，先收已投的 32 批");
+        assertEquals(0, run.collectedOutput);
         run.collectedOutput = 128;
         for (var extra : stage.recipe.extraOutputs) run.receivedByproducts.put(extra.item, 32 * extra.count);
+        assertTrue(run.requestBusSupply(false, false));
         assertEquals(Map.of(ROCK, 32), capacity.refill(run, Map.of(), Map.of(ROCK, 96), 12));
         assertEquals(Map.of(ROCK, 16), capacity.refill(run, Map.of(), Map.of(ROCK, 16), 12));
         assertEquals(Map.of(ROCK, 24), capacity.refill(run, Map.of(ROCK, 8), Map.of(ROCK, 88), 12));

@@ -92,7 +92,7 @@ class ProductionDiagnosticsTest {
             mc.thePlayer.posY = 69;
             assertEquals(RUNNING, fetch.tick(mc));
             assertEquals(RUNNING, fetch.tick(mc));
-            verify(engine, times(2)).setGoalAndPath(eq(Goals.block(stand)), anyBoolean(), anyBoolean(), eq(true), eq(false));
+            verify(engine, times(2)).approach(eq(Goals.block(stand)), anyBoolean(), anyBoolean(), eq(false));
             verify(engine, never()).cancel();
             var aim = mock(InputOverrideHandler.AimHit.class);
             drawers.when(() -> FunctionalDrawer.aim(mc, box, tile, 0)).thenReturn(aim);

@@ -79,6 +79,36 @@ class ClickPredictionTest {
         }
     }
 
+    @Test void outputBusCorrectionDoesNotCreditTheEightOldIngotsOrReplayThePredictedStack() {
+        for (int gain : new int[]{0, 4, 64}) {
+            var player = new InventoryPlayer(null);
+            var tile = new TileEntityFurnace();
+            var window = new ContainerFurnace(player, tile);
+            var link = new Object();
+            var receipts = new ClickReceipts();
+            var item = new Item();
+            tile.setInventorySlotContents(2, new ItemStack(item, 64));
+            player.setInventorySlotContents(9, new ItemStack(item, 8));
+            assertTrue(receipts.arm(link, window, 0, 2, 0, 1));
+            var prediction = new ClickPrediction(player, window, 2, 1);
+            var output = new ClickPrediction.MachineOutput(64);
+            tile.setInventorySlotContents(2, null);
+            player.setInventorySlotContents(10, new ItemStack(item, 64));
+            receipts.sent(link, 0, 2, 0, 1, (short) 1);
+            prediction.record(receipts, output);
+            receipts.finishSend(true);
+            receipts.confirmed(link, 0, (short) 1, false);
+            player.setInventorySlotContents(10, gain == 0 ? null : new ItemStack(item, gain));
+            receipts.windowApplied(link, window, 0);
+            assertFalse(receipts.resyncedShift(link, window, 0, 2));
+            receipts.cursorApplied(link, window);
+            assertEquals(gain == 0 ? REJECTED : RESYNCED, receipts.poll(link, window, 0));
+            assertEquals(gain == 0, receipts.resyncedShift(link, window, 0, 2));
+            assertFalse(receipts.resyncedShift(link, window, 0, 1));
+            assertEquals(gain, output.received());
+        }
+    }
+
     @Test void shiftPickupCreditsTheFullBatchThatFinishedWhileTheWindowWasSyncing() {
         for (String change : new String[]{"two", "merge", "split", "unrelated", "tooMany", "cursor", "tags",
                 "replaced", "leftInMachine", "ordinary", "movedExisting"}) {
