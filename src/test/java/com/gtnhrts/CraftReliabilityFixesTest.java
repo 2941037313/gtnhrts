@@ -924,9 +924,9 @@ class CraftReliabilityFixesTest {
                 true, true, true));
     }
 
-    /** [FIX-010] 验证濒临损坏 GT 工具允许完成最后 1 次单批合成、箱内优先提取高耐久健康工具，以及归仓去重仅保留最优单把工具。 */
+    /** [FIX-010] 验证濒临损坏 GT 工具允许完成最后 1 次单批合成、箱内优先提取高耐久健康工具，保留自带工具。 */
     @Test
-    void gtMetaToolSingleCraftDrainBestChestSlotAndDepositSingleToolDeduplication() {
+    void gtMetaToolSingleCraftDrainBestChestSlotAndToolProtection() {
         // 1. GT 元工具濒临损坏区间（剩余 1..4 次合成）仍允许单批 (safeBatchCap=1) 用尽直至自然碎裂，不足 1 次合成则彻底禁用
         assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(5600L, 6400L, 400, 5));
         assertTrue(ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(5600L, 6400L, 400),
@@ -950,33 +950,15 @@ class CraftReliabilityFixesTest {
         assertEquals(3, bestChestIdx, "Must pick the freshest tool slot in one click instead of pulling worn tools first");
         assertEquals(-1, StorageFetchAction.ToolSlotPolicy.selectBestToolSlotIndex(new long[]{-1L, -1L}));
 
-        // 3. StorageDepositAction 对背包内 7 把研钵 (@24) 与 3 把锻造锤 (@12) 去重：每种工具仅保护 1 把最高耐久槽位，其余全部优先卸入箱子
+        // 3. 工具耐久用于选料，腾槽时不按耐久淘汰副本。
         assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("gregtech:gt.metatool.01", 1, false, false));
         assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("TConstruct:pickaxe#tic=2,1,2", 1, false, false));
         assertFalse(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("IC2:itemFluidCell", 64, false, true));
         assertFalse(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("minecraft:cobblestone", 64, false, false));
 
-        List<StorageDepositAction.EvictionPolicy.ToolSlotCandidate> invTools = Arrays.asList(
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(11, "gregtech:gt.metatool.01:24", wornUsableScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(14, "gregtech:gt.metatool.01:24", healthyFlintScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(19, "gregtech:gt.metatool.01:24", healthyIronScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(22, "gregtech:gt.metatool.01:24", unusableScore, true, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(38, "gregtech:gt.metatool.01:12", healthyIronScore, false, true),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(25, "gregtech:gt.metatool.01:12", healthyIronScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(28, "gregtech:gt.metatool.01:12", wornUsableScore, false, false)
-        );
-        java.util.Set<Integer> keptToolSlots = StorageDepositAction.EvictionPolicy.selectSingleBestProtectedToolSlots(invTools);
-        assertEquals(2, keptToolSlots.size(), "Must keep at most 1 Mortar (@24) and 1 Hard Hammer (@12) in inventory");
-        assertTrue(keptToolSlots.contains(19), "Must keep the single highest-durability Mortar (slot 19)");
-        assertTrue(keptToolSlots.contains(38), "Tie in durability must prefer hotbar Hammer (slot 38) over main inventory");
-
-        int stackClutter = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 64, false, false, false, false);
-        int duplicateMortar = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 1, false, false, false, true);
-        int fluidCells = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 64, false, true, false, false);
-        int keptBestMortar = StorageDepositAction.EvictionPolicy.scoreCandidate(true, false, true, 1, false, false, false, false);
-        assertTrue(stackClutter < duplicateMortar);
-        assertTrue(duplicateMortar < fluidCells, "Duplicate/worn GT MetaTools must be offloaded ahead of fluid cells and normal tools");
-        assertEquals(Integer.MAX_VALUE, keptBestMortar);
+        assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("minecraft:iron_pickaxe", 1, true, false));
+        assertEquals(Integer.MAX_VALUE, StorageDepositAction.EvictionPolicy.scoreCandidate(
+                true, false, true, 1, true, false, false));
     }
 
     /** [FIX-011] 验证 GT 蒸汽单方块排气口朝向识别兼容正面朝向，且绝不因客户端未同步的 0 蒸汽缓存值误拒可用蒸汽机器。 */

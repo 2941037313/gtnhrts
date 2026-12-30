@@ -190,6 +190,12 @@ public final class StorageCacheStore {
     static boolean saveToFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contents,
                               Map<BlockPos3, Integer> freeSlots, Map<BlockPos3, Long> lastUpdatedMs,
                               Map<BlockPos3, StorageObservation> observations, Networks networks) {
+        return saveToFile(file, contents, freeSlots, lastUpdatedMs, observations, networks, null);
+    }
+
+    static boolean saveToFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                              Map<BlockPos3, Integer> freeSlots, Map<BlockPos3, Long> lastUpdatedMs,
+                              Map<BlockPos3, StorageObservation> observations, Networks networks, MaterialLocations locations) {
         if (file == null) return false;
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
@@ -198,6 +204,7 @@ public final class StorageCacheStore {
         long nowMs = System.currentTimeMillis();
         NBTTagCompound root = new NBTTagCompound();
         root.setInteger("v", 6);
+        if (locations != null) locations.save(root);
         var groupIds = new java.util.IdentityHashMap<Object, Integer>();
         root.setLong("savedAt", nowMs);
         NBTTagList chests = new NBTTagList();
@@ -341,6 +348,12 @@ public final class StorageCacheStore {
     static int loadFromFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                             Map<BlockPos3, Integer> freeSlotsOut, Map<BlockPos3, Long> lastUpdatedMsOut,
                             Map<BlockPos3, StorageObservation> observationsOut, Networks networks) {
+        return loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut, observationsOut, networks, null);
+    }
+
+    static int loadFromFile(File file, Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                            Map<BlockPos3, Integer> freeSlotsOut, Map<BlockPos3, Long> lastUpdatedMsOut,
+                            Map<BlockPos3, StorageObservation> observationsOut, Networks networks, MaterialLocations locations) {
         if (file == null || !file.isFile()) return 0;
         try (FileInputStream fis = new FileInputStream(file)) {
             NBTTagCompound root = CompressedStreamTools.readCompressed(fis);
@@ -450,6 +463,7 @@ public final class StorageCacheStore {
                 if (observationsOut != null) observationsOut.put(pos, value.state);
                 loaded++;
             }
+            if (locations != null) locations.load(root);
             return loaded;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[StorageCacheStore] Failed loading cache {}: {}", file.getName(), t.toString());

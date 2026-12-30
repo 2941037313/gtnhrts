@@ -21,6 +21,12 @@ final class MultiblockKitSidebar {
     private QueueEntry before;
     private String childId;
 
+    // Names, icons and the per-build count open the same picker. Only the two
+    // small controls on adjustable rows change quantities.
+    static boolean modelArea(int x, int end, boolean fixed) {
+        return x >= 23 && x < end - (fixed ? 0 : 42);
+    }
+
     private MultiblockKitSidebar(QueueEntry row, MultiblockKitState state, boolean collapsed) {
         this.owner = row;
         this.state = state;
@@ -88,7 +94,11 @@ final class MultiblockKitSidebar {
                     String name = RecipeLabels.name(state.item(i));
                     text(name, 51, 1, w - 52, 16, 11, p.ink);
                     String amount = "×" + state.count(i);
-                    strong(amount, 51, 17, w - (part.fixedCount() ? 52 : 92), 18, 12, p.ink);
+                    int right = w - (part.fixedCount() ? 0 : 42);
+                    boolean picker = editable && part.variants().size() > 1;
+                    strong(amount, 51, 17, right - 52 - (picker ? 16 : 0), 18, 12, p.ink);
+                    if (picker) RtsIcons.draw(Icon.CHEVRON_DOWN, right - 9, 26, 12,
+                            over && modelArea(x, end, part.fixedCount()) ? p.accent : p.muted);
                     if (!part.fixedCount()) {
                         RtsIcons.draw(Icon.MINUS, w - 31, 26, 15, editable && state.canAdjust(i,-1) ? p.ink : p.muted);
                         RtsIcons.draw(Icon.PLUS, w - 10, 26, 15, editable && state.canAdjust(i,1) ? p.ink : p.muted);
@@ -97,7 +107,8 @@ final class MultiblockKitSidebar {
                 }, (i,button) -> {
                     if (host.treeContext() != this) return;
                     int x = host.pointerX() - origin;
-                    if (button == 1 && x >= 23 && x < 50 && state.count(i) > 0) {
+                    boolean model = modelArea(x, end, state.part(i).fixedCount());
+                    if (button == 1 && model && state.count(i) > 0) {
                         int n = Math.multiplyExact(state.count(i), owner.getCount());
                         if (n > QueueEntry.maxAllowedCount(state.item(i))) {
                             host.showToast(zhEn("超过单项预览上限，按上限查看", "Showing the maximum preview quantity"));
@@ -113,7 +124,7 @@ final class MultiblockKitSidebar {
                             else host.showToast(zhEn("至少选择一项数量大于零的部件", "Keep one non-empty row selected"));
                         } else if (!state.part(i).fixedCount() && x >= end - 42) {
                             if (state.adjust(i, x >= end - 21 ? 1 : -1)) refresh(host);
-                        } else if (x < 50) {
+                        } else if (model) {
                             var variants = new ArrayList<>(state.part(i).variants());
                             if (variants.size() == 1) {
                                 host.showToast(zhEn("只有一种型号", "Only one model"));
@@ -124,6 +135,7 @@ final class MultiblockKitSidebar {
                             for (ItemKey key : variants) {
                                 String detail = zhEn("库存 ", "In stock ") + stock.getOrDefault(key, 0);
                                 options.add(LiquidWidgets.MenuOption.material(key, detail, key.equals(state.item(i)), () -> {
+                                    k.ui.closePopup();
                                     if (host.treeContext() == this && state.choose(i, key)) refresh(host);
                                 }));
                             }
@@ -138,7 +150,7 @@ final class MultiblockKitSidebar {
         if (!editable) return zhEn("当前只读", "Read-only");
         if (x < 23) return zhEn("勾选决定本单造什么。取消勾选仍占结构位。",
                 "Select what to make. Unchecked parts still occupy slots.");
-        if (x < 50) return (state.part(i).variants().size() == 1 ? zhEn("固定型号", "Single model")
+        if (modelArea(x, end, state.part(i).fixedCount())) return (state.part(i).variants().size() == 1 ? zhEn("固定型号", "Single model")
                 : zhEn("左键换等级或型号", "Left-click to change tier or model"))
                 + (state.count(i) == 0 ? "" : zhEn("\n右键查看部件树，返回时带回配方", "\nRight-click for part tree. Back applies recipe changes."));
         if (state.isShell(i)) return zhEn("机壳随仓位调整，至少保留 ×", "Casings follow hatch counts. Minimum ×")

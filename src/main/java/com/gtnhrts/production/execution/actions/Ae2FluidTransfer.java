@@ -120,6 +120,17 @@ final class Ae2FluidTransfer {
     }
 
     ItemKey fluid() { return exchange.fluid(); }
+    // PICK/SEND 只整理了背包。WAIT 之后须有服务端返回的实物，禁止重放 ME 请求。
+    int afterClose(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() != null) return -1;
+        if (phase == Phase.PICK || phase == Phase.SEND) return 0;
+        if (rejected) return count(mc, exchange.input()) == inputs && count(mc, exchange.output()) == outputs
+                && StorageFetchAction.countInPlayerMainInv(mc, fluid()) == held ? 0 : -1;
+        int delta = StorageFetchAction.countInPlayerMainInv(mc, fluid()) - held;
+        return count(mc, exchange.input()) == inputs - 1 && count(mc, exchange.output()) == outputs + 1
+                && delta == (exchange.deposit() ? -amount() : amount()) ? amount() : -1;
+    }
+
     int amount() { return rejected ? 0 : exchange.amount(); }
 
     String failure() {
@@ -208,16 +219,24 @@ final class Ae2FluidTransfer {
         ItemStack cursor = mc.thePlayer.inventory.getItemStack();
         switch (phase) {
             case PICK -> {
-                if (cursor != null || !ClickPrediction.same(exchange.input(), landing.getStack()))
-                    throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体容器或光标已变化", "ME container or cursor changed"));
+                if (cursor != null || !ClickPrediction.same(exchange.input(), landing.getStack())
+                        || !landing.canTakeStack(mc.thePlayer)) {
+                    rejected = true;
+                    return true;
+                }
                 clicks.enqueueLeftClick(window, landing.slotNumber);
                 phase = Phase.SEND;
             }
             case SEND -> {
-                if (landing.getHasStack() || !ClickPrediction.same(exchange.input(), cursor)
-                        || count(mc, exchange.input()) != inputs - 1 || count(mc, exchange.output()) != outputs)
-                    throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体操作前未能核实单个容器",
-                            "Could not confirm a single container before ME transfer"));
+                if (rejected || landing.getHasStack() || !ClickPrediction.same(exchange.input(), cursor)
+                        || count(mc, exchange.input()) != inputs - 1 || count(mc, exchange.output()) != outputs) {
+                    rejected = true;
+                    if (!clicks.ensureCursorEmpty(mc, window, false, landing)) {
+                        clicks.tick(mc);
+                        return false;
+                    }
+                    return true;
+                }
                 prior = UnifiedStorageBridge.readAe2Snapshot(mc, window);
                 if (prior.available() && prior.fluidChannel()) {
                     repository.sent(pos, prior);
@@ -267,7 +286,7 @@ final class Ae2FluidTransfer {
                     throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体操作未确认，请核对网络和容器",
                             "Unconfirmed ME fluid transfer. Check the network and container"));
                 }
-                if (cursor == null && ClickPrediction.same(exchange.output(), landing.getStack())
+                if (afterClose(mc) > 0 || cursor == null && ClickPrediction.same(exchange.output(), landing.getStack())
                         && confirmed(prior, after, fluid(),
                         exchange.deposit() ? -amount() : amount(), StorageFetchAction.countInPlayerMainInv(mc, fluid()) - held,
                         count(mc, exchange.input()) - inputs, count(mc, exchange.output()) - outputs)) return true;

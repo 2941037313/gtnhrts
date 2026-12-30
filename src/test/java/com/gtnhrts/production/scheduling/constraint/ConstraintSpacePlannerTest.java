@@ -158,7 +158,7 @@ class ConstraintSpacePlannerTest {
 
         for (int step = 0; step < 40 && simState.completedStages.size() < plan.stages.size(); step++) {
             SchedulingSnapshot snap = toSnapshot(plan, simState);
-            DispatchIntent intent = planner.decide(snap);
+            DispatchIntent intent = planner.propose(snap, Long.MAX_VALUE);
             executedRules.add(intent.trace().selectedRule().isEmpty()
                     ? intent.getClass().getSimpleName()
                     : intent.trace().selectedRule());
@@ -229,11 +229,11 @@ class ConstraintSpacePlannerTest {
         List<SchedulingConstraint> customRules = new ArrayList<>(StandardConstraints.defaults());
         customRules.add(forbidF0);
         ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
-                customRules, new HeuristicJobScheduler(), 4, 3);
+                customRules, 4, 3);
 
         PlanningState state = new PlanningState(
                 0L, new BlockPos3(0, 64, 0), 20, Map.of(IRON_NUGGET, 8), Map.of(), Set.of(), Map.of(), 0);
-        DispatchIntent intent = planner.decide(toSnapshot(plan, state));
+        DispatchIntent intent = planner.propose(toSnapshot(plan, state), Long.MAX_VALUE);
 
         DispatchIntent.VisitMachine load = assertInstanceOf(DispatchIntent.VisitMachine.class, intent);
         assertEquals(1, load.stageIndex(), "自定义约束禁止 f0 后，规划器必须自动转向合法的 f1");
@@ -315,7 +315,12 @@ class ConstraintSpacePlannerTest {
 
         for (int step = 0; step < 6 && sim.completedStages.isEmpty(); step++) {
             SchedulingSnapshot snap = toSnapshot(plan, sim);
-            DispatchIntent intent = planner.decide(snap);
+            DispatchIntent intent = planner.propose(snap, Long.MAX_VALUE);
+            if (step == 0) {
+                var route = assertInstanceOf(DispatchIntent.FetchSupplies.class, new HeuristicJobScheduler().decide(snap));
+                assertEquals(chestA, route.storagePos(), "先顺路取近箱，不能被远箱物料种类多吸引");
+                assertEquals(Map.of(WROUGHT_PLATE, 4), route.itemsToTake());
+            }
             if (intent instanceof DispatchIntent.FetchSupplies fetch) {
                 assertEquals("CONSTRAINT_FETCH", fetch.trace().selectedRule());
                 visitedChests.add(fetch.storagePos());
@@ -358,12 +363,7 @@ class ConstraintSpacePlannerTest {
         WorldStation farTable = WorldStation.craftingStation(farTablePos, "Far Table");
         WorldStation furnace = WorldStation.vanillaFurnace(furnacePos);
 
-        // 哨兵兜底：断言绝不退回 HeuristicJobScheduler，完全由 ConstraintSpacePlanner 原生决策
-        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
-                StandardConstraints.defaults(),
-                snap -> { throw new AssertionError("REUSE_OPEN_GRID 应由约束规划器原生决策，不应委托兜底"); },
-                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
-                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner();
 
         // 场景 A：工作台已打开且有手头就绪合成 vs 远处另一张工作台的同类合成 -> 必须零走位复用已开工作台
         ProductionPlan.PlannedStage sOpen = new ProductionPlan.PlannedStage(
@@ -375,7 +375,7 @@ class ConstraintSpacePlannerTest {
         PlanningState stateOpen = new PlanningState(
                 0L, openTablePos, 20, Map.of(WROUGHT_PLATE, 2, IRON_NUGGET, 2), Map.of(),
                 Set.of(), Map.of(), 0, openTablePos, 0);
-        DispatchIntent intentA = planner.decide(toSnapshot(planTwoCrafts, stateOpen, null));
+        DispatchIntent intentA = planner.propose(toSnapshot(planTwoCrafts, stateOpen, null), Long.MAX_VALUE);
         DispatchIntent.CraftStage craftIntent = assertInstanceOf(DispatchIntent.CraftStage.class, intentA);
         assertEquals(0, craftIntent.stageIndex());
         assertTrue(craftIntent.reuseOpenWindow(), "应标记复用已打开工作台窗口");
@@ -386,7 +386,7 @@ class ConstraintSpacePlannerTest {
                 1, longSmelt, furnace, 1, 1, Map.of(IRON_NUGGET, 2), List.of());
         ProductionPlan planWithBottleneck = ProductionPlan.ok(BOILER, 1, List.of(sOpen, sLong), Map.of(), Map.of(), null);
 
-        DispatchIntent intentB = planner.decide(toSnapshot(planWithBottleneck, stateOpen, null));
+        DispatchIntent intentB = planner.propose(toSnapshot(planWithBottleneck, stateOpen, null), Long.MAX_VALUE);
         DispatchIntent.VisitMachine loadIntent = assertInstanceOf(DispatchIntent.VisitMachine.class, intentB);
         assertEquals(1, loadIntent.stageIndex(), "面对 2000t 瓶颈机时应让路先启动瓶颈机以缩短总完工时间");
         assertEquals(DispatchIntent.VisitMode.LOAD, loadIntent.mode());
@@ -412,11 +412,7 @@ class ConstraintSpacePlannerTest {
                 0, craft, table, 1, 1, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 4), List.of(HAMMER_TOOL));
         ProductionPlan plan = ProductionPlan.ok(BOILER, 1, List.of(s0), Map.of(), Map.of(), null);
 
-        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
-                StandardConstraints.defaults(),
-                snap -> { throw new AssertionError("DepositToChest 应由约束规划器原生规划，不应委托兜底"); },
-                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
-                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner();
 
         // 场景 A：背包仅剩 1 空槽、但有 6 格可卸杂物，取货需占 3 槽（触发 BAG_SLOT_BUDGET 拦截）
         // 规划器应连贯规划：DepositBag (CONSTRAINT_DEPOSIT) -> FetchSupplies (CONSTRAINT_FETCH) -> CraftStage (CONSTRAINT_CRAFT)
@@ -428,8 +424,13 @@ class ConstraintSpacePlannerTest {
         List<String> rules = new ArrayList<>();
         for (int step = 0; step < 6 && sim.completedStages.isEmpty(); step++) {
             SchedulingSnapshot snap = toSnapshot(plan, sim, depositChest);
-            DispatchIntent intent = planner.decide(snap);
+            DispatchIntent intent = planner.propose(snap, Long.MAX_VALUE);
             rules.add(intent.trace().selectedRule());
+            if (step == 0) {
+                var first = assertInstanceOf(DispatchIntent.DepositBag.class, new HeuristicJobScheduler().decide(snap));
+                assertEquals(depositChest, first.storagePos());
+                assertEquals(7, first.targetFreeSlots());
+            }
             if (intent instanceof DispatchIntent.DepositBag dep) {
                 assertEquals(depositChest, dep.storagePos());
                 assertEquals(7, dep.targetFreeSlots());
@@ -454,7 +455,7 @@ class ConstraintSpacePlannerTest {
                 0L, new BlockPos3(0, 64, 0), 6, Map.of(),
                 Map.of(supplyChest, Map.of(WROUGHT_PLATE, 4, COPPER_PLATE, 4, HAMMER_TOOL, 1)),
                 Set.of(), Map.of(), 0, null, 4);
-        DispatchIntent directFetch = planner.decide(toSnapshot(plan, spacious, depositChest));
+        DispatchIntent directFetch = planner.propose(toSnapshot(plan, spacious, depositChest), Long.MAX_VALUE);
         assertInstanceOf(DispatchIntent.FetchSupplies.class, directFetch, "空槽足够时不应无谓插入卸货动作");
         assertEquals("CONSTRAINT_FETCH", directFetch.trace().selectedRule());
 
@@ -473,14 +474,22 @@ class ConstraintSpacePlannerTest {
                 100L, new BlockPos3(0, 64, 0), 0, Map.of(), Map.of(),
                 Set.of(), Map.of(0, doneRun), 1, null, 5);
         SchedulingSnapshot fullSnap = toSnapshot(smeltPlan, fullBagState, depositChest);
-        DispatchIntent firstStep = planner.decide(fullSnap);
+        DispatchIntent firstStep = planner.propose(fullSnap, Long.MAX_VALUE);
         DispatchIntent.DepositBag depBeforeCollect = assertInstanceOf(DispatchIntent.DepositBag.class, firstStep);
         assertEquals("CONSTRAINT_DEPOSIT", depBeforeCollect.trace().selectedRule());
         PlanningState afterDep = fullBagState.apply(new PlannedAction.DepositToChest(
                 depBeforeCollect.storagePos(), depBeforeCollect.targetFreeSlots(), 5), fullSnap);
-        DispatchIntent secondStep = planner.decide(toSnapshot(smeltPlan, afterDep, depositChest));
+        DispatchIntent secondStep = planner.propose(toSnapshot(smeltPlan, afterDep, depositChest), Long.MAX_VALUE);
         DispatchIntent.VisitMachine collectStep = assertInstanceOf(DispatchIntent.VisitMachine.class, secondStep);
         assertEquals(DispatchIntent.VisitMode.COLLECT, collectStep.mode());
+
+        // 背包已满但同类堆栈还能装两锭，不必绕去仓库。
+        var merge = new PlanningState(100L, tablePos, 0, Map.of(WROUGHT_INGOT, 62), Map.of(),
+                Set.of(), Map.of(0, doneRun), 1, null, 5);
+        var mergeSnap = toSnapshot(smeltPlan, merge, depositChest);
+        var collect = new PlannedAction.CollectMachine(0, furnace, false, false, false);
+        assertTrue(StandardConstraints.BAG_SLOT_BUDGET.isSatisfied(merge, collect, mergeSnap));
+        assertEquals(64, merge.apply(collect, mergeSnap).bagStock.get(WROUGHT_INGOT));
     }
 
     @Test
@@ -561,13 +570,16 @@ class ConstraintSpacePlannerTest {
                         parsedState, new PlannedAction.CraftAtStation(2, tableWs, false), tick53Snap),
                 "Stage 0 未完成，DEPENDENCY 必须严格拦下 Stage 2");
 
-        ConstraintSpacePlanner planner = new ConstraintSpacePlanner(
-                StandardConstraints.defaults(),
-                snap -> { throw new AssertionError("同机占用现场不应回退兜底"); },
-                ConstraintSpacePlanner.DEFAULT_BEAM_WIDTH,
-                ConstraintSpacePlanner.DEFAULT_MAX_DEPTH);
+        ConstraintSpacePlanner planner = new ConstraintSpacePlanner();
 
-        DispatchIntent intent = planner.decide(tick53Snap);
+        DispatchIntent intent = planner.propose(tick53Snap, Long.MAX_VALUE);
+        assertNotNull(intent);
+        var actual = new HeuristicJobScheduler().decide(tick53Snap);
+        assertFalse(actual instanceof DispatchIntent.CraftStage);
+        if (actual instanceof DispatchIntent.FetchSupplies fetch) {
+            assertTrue(fetch.prepareAhead());
+            assertFalse(fetch.itemsToTake().containsKey(steelPlate));
+        }
         assertFalse(intent instanceof DispatchIntent.CraftStage,
                 "Stage 0 尚未锻打钢板，绝不能提前派发 CraftStage，实际=" + intent);
         if (intent instanceof DispatchIntent.FetchSupplies fetch) {
@@ -583,10 +595,43 @@ class ConstraintSpacePlannerTest {
                 Map.of(steelIngot, 15, wrench, 1, tinCable, 2),
                 Map.of(steelIngot, 15, wrench, 1, tinCable, 2),
                 Map.of(), List.of(run1), List.of(pv2, pv3), null, 0, Set.of());
-        DispatchIntent waitIntent = planner.decide(allStaticInBagSnap);
+        DispatchIntent waitIntent = planner.propose(allStaticInBagSnap, Long.MAX_VALUE);
         DispatchIntent.WaitIdle wait = assertInstanceOf(DispatchIntent.WaitIdle.class, waitIntent,
                 "静态料已齐且锻造锤被 Stage 1 占用时，应精准等待 Stage 1 到期收货");
         assertEquals(165L, wait.wakeUpJobTick());
+    }
+
+    @Test void productionRouteHonorsFirstLoadLimitBeforeAndAfterChangingChestStock() {
+        var station = WorldStation.gtMachine(new BlockPos3(10, 64, 0), "gt.recipe.hammer", "Press", 2, 1, -1);
+        var recipe = new RecipeStep("press", RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer", 2, -1, 120,
+                List.of(IngredientSpec.consumed(WROUGHT_INGOT, 1)), List.of(), false, WROUGHT_PLATE, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, station, 128, 128,
+                Map.of(WROUGHT_INGOT, 128), List.of());
+        var plan = ProductionPlan.ok(WROUGHT_PLATE, 128, List.of(stage), Map.of(), Map.of(), null);
+        var near = new BlockPos3(2, 64, 0);
+        var far = new BlockPos3(8, 64, 0);
+        var first = Map.of(WROUGHT_INGOT, 32);
+        var finished = new PlanningState.ActiveMachine(0, station, station.pos, 10L, false, false, true, 0, 128);
+        var collectState = new PlanningState(10L, station.pos, 1, Map.of(), Map.of(),
+                Set.of(), Map.of(0, finished), 1, null, 4);
+        var collectSnap = toSnapshot(plan, collectState, near);
+        assertFalse(StandardConstraints.BAG_SLOT_BUDGET.isSatisfied(collectState,
+                new PlannedAction.CollectMachine(0, station, false, false, false), collectSnap),
+                "一格无法装下两组锭，应先预留第二格");
+        var scheduler = new HeuristicJobScheduler();
+        for (var chests : List.of(Map.of(near, Map.of(WROUGHT_INGOT, 128), far, Map.of(WROUGHT_INGOT, 128)),
+                Map.of(far, Map.of(WROUGHT_INGOT, 64)))) {
+            var state = new PlanningState(0L, new BlockPos3(0, 64, 0), 12, Map.of(), chests,
+                    Set.of(), Map.of(), 0);
+            var original = toSnapshot(plan, state);
+            var ready = original.pending(0).withDeficits(first);
+            var snap = new SchedulingSnapshot(plan, 0, state.playerPos, 12, 0, 8, false, false, 0, 0, null, -1, -1,
+                    null, false, Map.of(), Map.of(WROUGHT_INGOT, 128), chests, List.of(), List.of(ready), null, 0, Set.of());
+            var fetch = assertInstanceOf(DispatchIntent.FetchSupplies.class, scheduler.decide(snap));
+            assertTrue(chests.containsKey(fetch.storagePos()));
+            assertEquals(first, fetch.itemsToTake());
+            assertFalse(fetch.prepareAhead());
+        }
     }
 
     private static SchedulingSnapshot toSnapshot(ProductionPlan plan, PlanningState state) {

@@ -156,15 +156,26 @@ final class StageSupplies {
         return out;
     }
 
-    Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
+    static Map<ItemKey, Integer> carriedTopUp(ActiveMachineRun run) {
         Map<ItemKey, Integer> pending = new LinkedHashMap<>();
         for (var req : topUpRequirements(run).entrySet()) {
             pending.put(req.getKey(), FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run));
         }
-        Map<ItemKey, Integer> deficits = deficits(inventory, pending,
-                run.usesMachineIo() && !run.needsDirectInputs() ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
+        return pending;
+    }
+
+    static Map<ItemKey, Integer> topUpGaps(ActiveMachineRun run, Map<ItemKey, Integer> inventory,
+                                               Map<ItemKey, Integer> pending) {
+        return deficits(inventory, pending, run.usesMachineIo() && !run.needsDirectInputs()
+                ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
+    }
+
+    Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
+        var pending = carriedTopUp(run);
+        var deficits = topUpGaps(run, inventory, pending);
         // 余液按已经确认的实际多投量准备，恰好投了 18 L 的容器不需要再去找两只空单元。
-        boolean needsResidualReclaimCell = run.hasFluidReturns();
+        // 分仓补氧可重复使用同一只罐，回收时再按实际余量和容器补给。
+        boolean needsResidualReclaimCell = run.hasFluidReturns() && !run.canTopUpSplitOxygen("oxygen");
         boolean stalledMultiblockWithOutputHatches = !run.usesMachineIo() && run.isMultiblock()
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null
@@ -185,13 +196,13 @@ final class StageSupplies {
                 }
             }
         }
-        if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
-            int wantCells = run.stage.recipe.producesFluid()
+        if (run.stage.recipe.hasTankOutput() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
+            int wantCells = run.stage.recipe.hasTankOutput()
                     ? FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true) : 1;
             if (!needsResidualReclaimCell && !stalledMultiblockWithOutputHatches)
                 wantCells -= FluidContainers.returningCells(mc, pending);
             boolean allowStandardCells = !needsResidualReclaimCell
-                    && run.stage.recipe.producesFluid()
+                    && run.stage.recipe.hasTankOutput()
                     && (FluidContainers.isStageOutputFluidThousandMultiple(run.stage.recipe)
                     || ("railcraft:coke_oven".equals(run.stage.recipe.machineId) && run.stage.recipe.primaryOutput.isFluid()
                         && run.stage.expectedOutputCount - run.collectedOutput >= 1000));
@@ -223,15 +234,7 @@ final class StageSupplies {
         // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
         // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {
-            BlockPos3 maintPos = stage.station.getMaintenanceHatchPos();
-            if (maintPos != null
-                    && GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, stage.station.pos, maintPos)
-                    && MultiblockProcessAction.findDuctTapeOrToolboxSlot(mc) < 0) {
-                ItemKey gtToolbox = ItemKey.of("gregtech:gt.Item_Toolbox", ItemKey.WILDCARD_META, "GT Maintenance Toolbox");
-                ItemKey ic2Toolbox = ItemKey.of("IC2:itemToolbox", ItemKey.WILDCARD_META, "IC2 Toolbox");
-                ItemKey ductTape = ItemKey.of("gregtech:gt.metaitem.01", 32764, "Duct Tape");
-                addFirstAvailable(deficits, gtToolbox, ic2Toolbox, ductTape);
-            }
+            addMaintenance(mc, stage.station, deficits, null);
             // 若多方块机器处于停机状态（红灯，例如更换仓室/线圈后），且玩家的软锤
             // 被收纳在工具箱内或已卸回仓储，则自动从仓储提取一把软锤（Soft Mallet）。
             if (GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, stage.station.pos)
@@ -261,6 +264,29 @@ final class StageSupplies {
         // 原版熔炉燃料补充（焦煤 / 煤炭 / 木炭 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
             addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false);
+        }
+    }
+
+    /** 电力高炉尚能工作时只顺路带工具，不让维修材料占用刚需取料名额。 */
+    static void addMaintenance(Minecraft mc, WorldStation station, Map<ItemKey, Integer> items,
+                               Map<ItemKey, Integer> optionalStock) {
+        var hatch = station.getMaintenanceHatchPos();
+        if (hatch == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, hatch)
+                || MultiblockProcessAction.findDuctTapeOrToolboxSlot(mc) >= 0) return;
+        if (station.blast != null) {
+            var errors = GtMachineInspector.controllerErrors(mc.theWorld, station.pos, System.nanoTime() - 5_000_000_000L);
+            int mask = com.gtnhrts.world.ControllerStatus.MAINTENANCE_ERRORS;
+            boolean optional = errors == null || (errors & mask) != mask;
+            if (optional != (optionalStock != null)) return;
+        } else if (optionalStock != null) return;
+        ItemKey[] tools = {ItemKey.of("gregtech:gt.Item_Toolbox", ItemKey.WILDCARD_META, "GT Maintenance Toolbox"),
+                ItemKey.of("IC2:itemToolbox", ItemKey.WILDCARD_META, "IC2 Toolbox"),
+                ItemKey.of("gregtech:gt.metaitem.01", 32764, "Duct Tape")};
+        if (optionalStock == null) addFirstAvailable(items, tools);
+        else for (var tool : tools) {
+            if (StorageCapacity.countMatching(optionalStock, tool) <= 0) continue;
+            items.putIfAbsent(tool, 1);
+            break;
         }
     }
 

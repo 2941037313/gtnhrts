@@ -51,6 +51,22 @@ class MultiblockKitTest {
         assertEquals(16, state.targets().get(hot));
     }
 
+    @Test void anUncheckedInputCanChangeTierBeforeItIsAddedToTheKit() {
+        var ulv = ItemKey.of("test:input_ulv");
+        var mv = ItemKey.of("test:input_mv");
+        var furnace = new MultiblockKitSpec(controller, new CasingSlot(casing, 16, 8),
+                List.of(new Part("input", List.of(ulv, mv), 1, 0, 4, true)));
+        var kit = new MultiblockKitState(furnace);
+        assertFalse(kit.selected(2));
+        assertTrue(kit.choose(2, mv));
+        kit.apply(row);
+        kit = MultiblockKitState.restore(furnace, row);
+        assertEquals(mv, kit.item(2));
+        assertTrue(kit.toggle(2));
+        assertEquals(1, kit.targets().get(mv));
+        assertFalse(kit.targets().containsKey(ulv));
+    }
+
     @Test void tieredShellChangesTheWholeRemainingCount() {
         var upgraded = ItemKey.of("test:upgraded");
         var tiered = new MultiblockKitState(new MultiblockKitSpec(controller,

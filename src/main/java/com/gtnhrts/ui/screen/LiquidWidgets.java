@@ -409,8 +409,8 @@ public final class LiquidWidgets {
             String hint = stockOnly
                     ? zhEn("此订单沿用旧设置，缺货不补做。取消勾选可改为全部制作。",
                             "This order uses stock only. Uncheck to make the full amount.")
-                    : zhEn("勾选后只补缺少的数量。取消勾选或手选做法后全部制作。",
-                            "Use stock and craft the shortfall. Uncheck or choose a recipe to make the full amount.");
+                    : zhEn("开启时按所选做法只补缺量。关闭后全部制作。选做法不会改变此开关。",
+                            "Use stock and craft only the shortfall. Uncheck to make the full amount. Choosing a recipe keeps this setting.");
             return new MenuOption(title, hint, RtsIcons.Icon.STORAGE, enabled, false, false, toggle);
         }
 

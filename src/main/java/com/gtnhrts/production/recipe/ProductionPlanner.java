@@ -273,6 +273,15 @@ public final class ProductionPlanner {
      * 整单缺料时按同一份库存、做法和设备重新试算。不能拿某一项原料的比例去缩放整棵树，
      * 多道工序可能共用材料或整批产出。只提供已完整通过规划的数量，开工时照常复核。
      */
+    public static int smallerOrder(ProductionPlan failed, List<WorldStation> stations, IRecipeSource recipes,
+                                   Map<String, String> pins, ItemKey cell, BlockPos3 feet,
+                                   Map<ItemKey, Integer> recovered, BooleanSupplier cancelled) {
+        if (!failed.materialShortage()) return 0;
+        return smallerOrder(failed.targetCount, quantity ->
+                planWithPreview(failed.target, quantity, true, failed.initialStockSnapshot, stations,
+                        recipes, pins, cell, feet, null, cancelled, recovered).success, cancelled);
+    }
+
     public static int smallerOrder(int requested, java.util.function.IntPredicate canMake, BooleanSupplier cancelled) {
         if (requested <= 1 || cancelled.getAsBoolean() || !canMake.test(1)) return 0;
         int possible = 1, upper = requested;

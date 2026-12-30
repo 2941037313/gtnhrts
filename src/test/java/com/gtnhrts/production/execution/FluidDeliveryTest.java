@@ -82,6 +82,27 @@ class FluidDeliveryTest {
         }
     }
 
+    @Test void workingAssemblerConsumesOneMoreBatchWithoutInventingAReceipt() {
+        var solder = ItemKey.fluid("molten.solderingalloy");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 3, 1, -1);
+        var step = new RecipeStep("cpu", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, 4, 30,
+                List.of(IngredientSpec.consumed(solder, 72)), null, false, ItemKey.of("test:cpu"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, step, machine, 64, 64,
+                Map.of(solder, 4608), List.of(), Set.of()), 0);
+        run.confirmFluidInput(A, solder, 32040, null);
+        assertEquals(27432, run.borrowedMb);
+        assertFalse(run.accountRunningBatch(27360));
+        run.collectedOutput = 64;
+        assertFalse(run.accountRunningBatch(27361));
+        assertFalse(run.accountRunningBatch(0));
+        assertTrue(run.accountRunningBatch(27360));
+        assertFalse(run.accountRunningBatch(27288));
+        assertEquals(64, run.collectedOutput);
+        run.confirmReturn(16000, 27360);
+        run.confirmReturn(11360, 11360);
+        assertEquals(0, run.borrowedMb);
+    }
+
     @Test void singleFluidMachineRequiresEnoughReceivedOutputForEveryWholeExtraBatch() {
         for (var output : List.of(ItemKey.fluid("heated"), ItemKey.of("test:solid"))) {
             for (int extra : List.of(1, 2)) {

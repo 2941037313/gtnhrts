@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction.HatchOrderPolicy;
+import com.gtnhrts.production.execution.actions.IExecutionStep.PreLoadFailure;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction.Mode;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -90,6 +91,50 @@ class StationRouteScenarioTest {
         dispatch.beginDispatch(300);
         assertNull(dispatch.findMachine(step,FEET,null,stations,access));
         assertFalse(dispatch.waitingForPeer);
+    }
+
+    @Test void failedParallelMemberDoesNotExcludeTheMainController(@TempDir Path dir) {
+        var access = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules.properties").toFile());
+        access.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        var main = grinder(1);
+        var failed = grinder(2);
+        var stations = List.of(main, failed);
+        var stage = stage(main, 0);
+        var plan = ProductionPlan.ok(DUST, 12, List.of(stage), stage.consumedInputs, stage.consumedInputs, null);
+        var dispatch = new MachineDispatch(plan, new boolean[1], new HashMap<>());
+        var run = new ActiveMachineRun(stage, main, 0);
+        assertTrue(dispatch.excludeUnreachable(run, failed, FEET, stations, access));
+        assertTrue(dispatch.routeFailed(stage, failed.pos));
+        assertSame(main, dispatch.findMachine(stage, FEET, null, stations, access));
+    }
+
+    @Test void unreadControllerYieldsThenCanBeSelectedAgainWithoutInventingNoPath(@TempDir Path dir) {
+        var access = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules.properties").toFile());
+        access.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        var first = grinder(1);
+        var peer = grinder(8);
+        var step = stage(first, 0);
+        var plan = ProductionPlan.ok(DUST, 12, List.of(step), step.consumedInputs, step.consumedInputs, null);
+        var dispatch = new MachineDispatch(plan, new boolean[1], new HashMap<>());
+        var run = new ActiveMachineRun(step, 0);
+        var both = List.of(first, peer);
+        String missing = "未收到控制器读数 @" + first.pos;
+        assertTrue(dispatch.retryBeforeLoad(run, first, PreLoadFailure.UNREAD, missing, 10, FEET, both, access));
+        dispatch.beginDispatch(69);
+        assertSame(peer, dispatch.findMachine(step, FEET, null, both, access));
+        assertNull(dispatch.findMachine(step, FEET, null, List.of(first), access));
+        assertEquals(missing, dispatch.waitingForReading());
+        assertFalse(dispatch.routeFailed(step, first.pos));
+        dispatch.beginDispatch(70);
+        assertSame(first, dispatch.findMachine(step, FEET, null, both, access));
+        assertTrue(dispatch.retryBeforeLoad(run, peer, PreLoadFailure.MACHINE, "switch off", 90, FEET, both, access));
+        assertSame(first, dispatch.findMachine(step, FEET, null, both, access));
+        assertFalse(dispatch.retryBeforeLoad(run, first, PreLoadFailure.UNREAD, missing, 100, FEET, both, access));
+        assertFalse(dispatch.routeFailed(step, first.pos));
+        assertFalse(dispatch.routeFailed(step, peer.pos));
+        assertNull(dispatch.findMachine(step, FEET, null, both, access));
+        dispatch.resetRoutes();
+        assertSame(first, dispatch.findMachine(step, FEET, null, both, access));
     }
 
     @Test void neverRerouteAfterTouchingInputsOrOnCollection() {

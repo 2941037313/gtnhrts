@@ -93,7 +93,10 @@ public final class PlanningState {
     public static PlanningState fromSnapshot(SchedulingSnapshot snapshot) {
         Map<Integer, ActiveMachine> running = new LinkedHashMap<>();
         for (SchedulingSnapshot.RunningMachineView r : snapshot.runningMachines()) {
-            long readyTick = r.readyForVisit() ? snapshot.jobTick() : Math.max(snapshot.jobTick(), r.nextCheckTick());
+            long readyTick = r.readyForVisit() ? snapshot.jobTick() : Math.max(snapshot.jobTick() + 1, r.nextCheckTick());
+            // 下次核对不代表整批已完成。只有补投和预清槽才能早于整批交付时刻。
+            if (!r.readyForVisit() && !r.needsTopUp() && !r.willSaturateOutputSlot())
+                readyTick = Math.max(readyTick, r.estimatedFinishTick());
             running.put(r.stageIndex(), new ActiveMachine(
                     r.stageIndex(),
                     r.station(),
@@ -159,6 +162,19 @@ public final class PlanningState {
                 openCraftingPos, depositableBagSlots);
     }
 
+    /** 已分配的机器优先沿用该配方、并行数和机位的实测耗时，未来工序才用名义耗时。 */
+    static long duration(SchedulingSnapshot snapshot, ProductionPlan.PlannedStage stage, WorldStation station) {
+        var view = snapshot.pending(stage.stageIndex);
+        if (view != null && view.estimatedDurationTicks() > 0 && view.freeStation() == station)
+            return view.estimatedDurationTicks();
+        return Math.max(1L, WorldStation.estimateDurationTicksOn(station, stage.recipe, stage.batches));
+    }
+
+    static int perBatch(SchedulingSnapshot snapshot, ProductionPlan.PlannedStage stage, WorldStation station) {
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1L,
+                Math.round(duration(snapshot, stage, station) / (double) Math.max(1, stage.batches))));
+    }
+
     /** 按纯状态转移语义模拟执行一步已通过全部约束校验的 {@link PlannedAction}。 */
     public PlanningState apply(PlannedAction action, SchedulingSnapshot snapshot) {
         if (action instanceof PlannedAction.FetchFromChest fetch) {
@@ -197,14 +213,14 @@ public final class PlanningState {
             int freedSlots = consumeStageInputs(nextBag, stage);
             Map<Integer, ActiveMachine> nextRunning = new LinkedHashMap<>(runningMachines);
 
-            int perBatchTicks = Math.max(1, WorldStation.estimateDurationTicksOn(load.station(), stage.recipe, 1));
+            int perBatchTicks = perBatch(snapshot, stage, load.station());
             boolean singleblockCap64 = load.station() != null && load.station().type == StationType.GT_SINGLEBLOCK;
             MachineTimingModel.WaveSchedule wave = MachineTimingModel.computeSteamWaveSchedule(
                     finishLoadTick, stage.batches, 0, stage.recipe.primaryOutputCount,
                     singleblockCap64, 1, perBatchTicks);
             long readyTick = wave.willSaturateOutputSlot()
                     ? wave.activeDeadlineTick()
-                    : finishLoadTick + Math.max(1L, WorldStation.estimateDurationTicksOn(load.station(), stage.recipe, stage.batches));
+                    : finishLoadTick + duration(snapshot, stage, load.station());
             nextRunning.put(load.stageIndex(), new ActiveMachine(
                     load.stageIndex(), load.station(), pos, readyTick,
                     wave.willSaturateOutputSlot(), false, false, 0, stage.expectedOutputCount));
@@ -228,21 +244,20 @@ public final class PlanningState {
             Map<Integer, ActiveMachine> nextRunning = new LinkedHashMap<>(runningMachines);
             Set<Integer> nextCompleted = new LinkedHashSet<>(completedStages);
             int nextRunningCount = runningMachineCount;
+            boolean wave = run != null && collect.preEmpty() && run.willSaturateOutputSlot() && !run.complete();
+            var cargo = collectionCargo(stage, run, wave);
 
-            if (run != null && collect.preEmpty() && run.willSaturateOutputSlot() && !run.complete()) {
+            if (wave) {
                 // 单方块 64 槽预掏空：收走当前满槽波次产出，机器不停火继续跑下一波
                 int collectedNow = Math.min(MachineTimingModel.SINGLEBLOCK_OUTPUT_SLOT_CAP,
                         Math.max(1, run.expectedOutput() - run.collectedOutput()));
                 int totalCollected = run.collectedOutput() + collectedNow;
-                if (stage.recipe.primaryOutput != null) {
-                    nextBag.merge(stage.recipe.primaryOutput, collectedNow, Integer::sum);
-                }
                 if (totalCollected >= run.expectedOutput()) {
                     nextRunning.remove(collect.stageIndex());
                     nextCompleted.add(collect.stageIndex());
                     nextRunningCount = Math.max(0, nextRunningCount - 1);
                 } else {
-                    int perBatchTicks = Math.max(1, WorldStation.estimateDurationTicksOn(run.station(), stage.recipe, 1));
+                    int perBatchTicks = perBatch(snapshot, stage, run.station());
                     MachineTimingModel.WaveSchedule nextWave = MachineTimingModel.computeSteamWaveSchedule(
                             finishCollectTick, stage.batches, totalCollected, stage.recipe.primaryOutputCount,
                             true, 1, perBatchTicks);
@@ -256,19 +271,13 @@ public final class PlanningState {
                 }
             } else {
                 // 正常完工收货：产物入包、释放机器、标记工序完成
-                int remainingOut = run != null
-                        ? Math.max(0, run.expectedOutput() - run.collectedOutput())
-                        : stage.expectedOutputCount;
-                if (stage.recipe.primaryOutput != null && remainingOut > 0) {
-                    nextBag.merge(stage.recipe.primaryOutput, remainingOut, Integer::sum);
-                }
-                creditExtraOutputs(nextBag, stage);
                 nextRunning.remove(collect.stageIndex());
                 nextCompleted.add(collect.stageIndex());
                 nextRunningCount = Math.max(0, nextRunningCount - 1);
             }
+            int occupied = addCargo(snapshot, nextBag, cargo);
             return new PlanningState(
-                    finishCollectTick, pos, Math.max(0, freeBagSlots - 1),
+                    finishCollectTick, pos, Math.max(0, freeBagSlots - occupied),
                     nextBag, chestStocks, nextCompleted, nextRunning, nextRunningCount,
                     null, depositableBagSlots);
         }
@@ -280,13 +289,10 @@ public final class PlanningState {
             long finishCraftTick = currentTick + travel + overhead;
             Map<ItemKey, Integer> nextBag = new LinkedHashMap<>(bagStock);
             int freedSlots = consumeStageInputs(nextBag, stage);
-            if (stage.recipe.primaryOutput != null && stage.expectedOutputCount > 0) {
-                nextBag.merge(stage.recipe.primaryOutput, stage.expectedOutputCount, Integer::sum);
-            }
-            creditExtraOutputs(nextBag, stage);
+            int occupied = addCargo(snapshot, nextBag, collectionCargo(stage, null, false));
             Set<Integer> nextCompleted = new LinkedHashSet<>(completedStages);
             nextCompleted.add(craft.stageIndex());
-            int nextFreeSlots = Math.min(36, Math.max(0, freeBagSlots + freedSlots - 1));
+            int nextFreeSlots = Math.min(36, Math.max(0, freeBagSlots + freedSlots - occupied));
             if (currentTick == snapshot.jobTick()) {
                 for (SchedulingSnapshot.PendingStageView pv : snapshot.pendingStages()) {
                     if (pv.stageIndex() == craft.stageIndex() && pv.bucketSlotGrowth() < 0) {
@@ -337,9 +343,9 @@ public final class PlanningState {
             if (key == null || qty <= 0) continue;
             int before = countMatching(currentBag, key);
             int stackCap = estimateStackCap(plan, key, qty);
-            int slotsBefore = before <= 0 ? 0 : (before + stackCap - 1) / stackCap;
-            int slotsAfter = (before + qty + stackCap - 1) / stackCap;
-            added += Math.max(0, slotsAfter - slotsBefore);
+            long slotsBefore = ((long) before + stackCap - 1) / stackCap;
+            long slotsAfter = ((long) before + qty + stackCap - 1) / stackCap;
+            added = (int) Math.min(Integer.MAX_VALUE, added + slotsAfter - slotsBefore);
         }
         return added;
     }
@@ -353,6 +359,23 @@ public final class PlanningState {
             }
         }
         return 64;
+    }
+
+    /** 已经分批收走的主产物不可再次占格，最终一趟还要给副产物留空间。 */
+    static Map<ItemKey, Integer> collectionCargo(ProductionPlan.PlannedStage stage, ActiveMachine run, boolean wave) {
+        var cargo = new LinkedHashMap<ItemKey, Integer>();
+        int remaining = run == null ? stage.expectedOutputCount : run.expectedOutput() - run.collectedOutput();
+        if (wave) remaining = Math.min(remaining, MachineTimingModel.SINGLEBLOCK_OUTPUT_SLOT_CAP);
+        var key = stage.recipe.primaryOutput;
+        if (key != null && remaining > 0 && !key.isFluid() && !key.isSmelteryFluid()) cargo.put(key, remaining);
+        if (!wave) creditExtraOutputs(cargo, stage);
+        return cargo;
+    }
+
+    private static int addCargo(SchedulingSnapshot snapshot, Map<ItemKey, Integer> bag, Map<ItemKey, Integer> cargo) {
+        int slots = estimateAddedSlots(snapshot, bag, cargo);
+        cargo.forEach((k, count) -> bag.merge(k, count, Integer::sum));
+        return slots;
     }
 
     private static void creditExtraOutputs(Map<ItemKey, Integer> bag, ProductionPlan.PlannedStage stage) {

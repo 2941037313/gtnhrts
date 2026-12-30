@@ -2,10 +2,14 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.execution.JobRecoveryManager.RecoverySnapshot;
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
@@ -55,6 +59,81 @@ class RecoveryContinuityTest {
         assertFalse(snapshot.matchesOrder(null, TARGET));
         assertFalse(snapshot.matchesOrder("A", INPUT));
         assertFalse(snapshot.matchesOrder("A", ItemKey.of("test:plate", ItemKey.WILDCARD_META)));
+    }
+
+    @Test void sixReceivedIntermediatesSurviveUnloadAndOnlyTwentySixAreStillDue(@TempDir Path dir) {
+        var bucket = ItemKey.of("test:bucket");
+        var press = new RecipeStep("press", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(INPUT, 2)), List.of(), false, TARGET, 1, List.of());
+        var assemble = new RecipeStep("assemble", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(TARGET, 4)), List.of(), false, bucket, 1, List.of());
+        IRecipeSource recipes = key -> key.equals(bucket) ? List.of(assemble) : key.equals(TARGET) ? List.of(press) : List.of();
+        var queue = new ProductionQueue();
+        var row = new ProductionQueue.QueueEntry(bucket, null, 8);
+        row.selectRecipe(TARGET, PinnedRecipeSpec.encodeIndexedChoice(press));
+        row.setUseStock(TARGET, false);
+        var pins = queue.getEffectivePinnedRecipes(row);
+        var order = new RecoverySnapshot(bucket, 8, 0, true, List.of(), 1L, pins, Map.of())
+                .withIntermediates(OrderIntermediates.begin(bucket, pins, item -> 3)).bind("buckets");
+        var plan = ProductionPlanner.plan(bucket, 8, true, Map.of(INPUT, 64, TARGET, 3), List.of(), recipes, pins);
+        assertTrue(plan.success, plan.summary);
+        var job = new ProductionJob(plan);
+        job.recordCraftReceipt(0, 6);
+        job.recordCraftReceipt(0, 6);
+        var paused = order.checkpointJob(null, true, job);
+        assertEquals(0, paused.confirmedOutput);
+        assertEquals(8, paused.computeRemaining(0));
+        assertEquals(Map.of(TARGET, 6), paused.intermediates.available(item -> 19));
+        var verified = order.intermediates.checkpoint(plan, job::isStageCompleted, List.of(), item -> 9,
+                job.partialCraftProduct(), job.partialCraftItems());
+        assertEquals(verified, paused.intermediates.preserveCollected(verified));
+        assertEquals(verified, order.intermediates.preserveCollected(verified));
+        var file = dir.resolve("buckets.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, paused);
+        var saved = JobRecoveryManager.readSnapshot(file).forEntry(8, pins);
+        var recovered = saved.intermediates.available(item -> 9);
+        assertTrue(saved.intermediates.available(item -> 3).isEmpty());
+        var stock = Map.of(TARGET, 9, INPUT, 52);
+        var resume = ProductionPlanner.planWithPreview(bucket, 8, true, stock, List.of(), recipes,
+                queue.resolveRecoveryPins(row, saved.recipePins, saved.confirmedRecipes, saved.committedRecipes),
+                null, null, null, () -> false, recovered);
+        assertTrue(resume.success, resume.summary);
+        assertEquals(26, resume.stages.get(0).batches);
+        assertEquals(Map.of(TARGET, 6, INPUT, 52), resume.baseResourcesUsed);
+        row.setUseStock(TARGET, true);
+        var useStock = queue.resolveRecoveryPins(row, saved.recipePins, saved.confirmedRecipes, saved.committedRecipes);
+        assertEquals(23, ProductionPlanner.plan(bucket, 8, true, stock, List.of(), recipes, useStock).stages.get(0).batches);
+    }
+
+    @Test void firstCompletedWaterSourceDoesNotPinTheOtherNinetyNineCells(@TempDir Path dir) {
+        var water = ItemKey.of("test:water_cell");
+        var stages = new java.util.ArrayList<PlannedStage>();
+        for (int count : new int[] { 10, 36, 63 }) {
+            var input = ItemKey.of("test:feed_" + count);
+            var recipe = new RecipeStep("water" + count, RecipeStep.Kind.GT_MACHINE, "mixer", 1, -1, 20,
+                    List.of(IngredientSpec.consumed(input, 1)), List.of(), false, water, 1, List.of());
+            stages.add(new PlannedStage(stages.size(), recipe, null, count, count, Map.of(input, count), List.of()));
+        }
+        stages.add(stage(3, TARGET, 1));
+        var plan = ProductionPlan.ok(TARGET, 1, stages, Map.of(), Map.of(), null);
+        var committed = JobRecoveryManager.collectPlanBranchPins(plan, Map.of());
+        assertFalse(committed.containsKey(water.canonicalKey()));
+        var job = new ProductionJob(plan);
+        job.markStageCompleted(0);
+        var saved = new RecoverySnapshot(TARGET, 1, 0, true, List.of(), 1L, Map.of(), Map.of(), committed)
+                .checkpointJob(null, true, job);
+        var file = dir.resolve("water.properties").toFile();
+        JobRecoveryManager.writeSnapshot(file, saved);
+        var read = JobRecoveryManager.readSnapshot(file);
+        var queue = new ProductionQueue();
+        var row = new ProductionQueue.QueueEntry(TARGET, null, 1);
+        var pins = queue.resolveRecoveryPins(row, read.recipePins, read.confirmedRecipes, read.committedRecipes);
+        assertNull(ProductionQueue.lookupPinnedValue(pins, water));
+        assertEquals(committed.get(TARGET.canonicalKey()), ProductionQueue.lookupPinnedValue(pins, TARGET));
+        var manual = PinnedRecipeSpec.encodeIndexedChoice(stages.get(2).recipe);
+        row.selectRecipe(water, manual);
+        assertEquals(manual, ProductionQueue.lookupPinnedValue(queue.resolveRecoveryPins(row,
+                read.recipePins, read.confirmedRecipes, read.committedRecipes), water));
     }
 
     @Test void resumeCountsOnlyTheBrassAndSteelMadeForThisTube(@TempDir Path dir) {

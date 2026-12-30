@@ -8,7 +8,10 @@ import net.minecraftforge.fluids.FluidTank;
 import static com.gtnhrts.production.execution.actions.DirectFluidInputTest.fluid;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
+import com.gtnhrts.navigation.NavigationEngine;
+import cpw.mods.fml.common.gameevent.TickEvent;
 import com.gtnhrts.production.execution.actions.MachineProcessAction.Mode;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.ClickReceipts;
@@ -265,6 +268,713 @@ class MachineInputVisitTest {
         assertFalse(action.hasPendingTransfer());
     }
 
+    private void pollLostOutput(MachineProcessAction action, ActiveMachineRun run) throws Exception {
+        var tasks = mock(TaskManager.class, CALLS_REAL_METHODS);
+        var job = new ProductionJob(ProductionPlan.ok(run.stage.recipe.primaryOutput, 100,
+                List.of(run.stage), Map.of(), Map.of(), null));
+        var step = ProductionJob.class.getDeclaredField("activeStep");
+        step.setAccessible(true);
+        step.set(job, action);
+        var active = TaskManager.class.getDeclaredField("activeJob");
+        active.setAccessible(true);
+        active.set(tasks, job);
+        player.openContainer = player.inventoryContainer = mock(Container.class);
+        try (var game = mockStatic(Minecraft.class);
+             var log = mockStatic(com.gtnhrts.FailureLog.class);
+             var nav = mockStatic(NavigationEngine.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            nav.when(NavigationEngine::get).thenReturn(mock(NavigationEngine.class, RETURNS_DEEP_STUBS));
+            tasks.onClientTick(new TickEvent.ClientTickEvent(TickEvent.Phase.START));
+        }
+        assertFalse(ClickReceipts.live().unsettled());
+        assertSame(job, active.get(tasks));
+        assertSame(action, step.get(job));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rollback", "late", "partial", "accepted", "acceptedLate", "acceptedZero", "unsynced", "cursor",
+            "replaced", "depleted", "decreased", "oversize", "unchanged"})
+    void lostOutputWindowReconcilesOnlySyncedInventoryBeforeAnotherPickup(String scenario) throws Exception {
+        var product = new Item();
+        var sample = new ItemStack(product);
+        var recipe = new RecipeStep("lathe", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe", 1, -1, 20,
+                List.of(), List.of(), false, ItemKeyAdapter.fromStack(sample), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 100, 100,
+                Map.of(), List.of()), station, 0L);
+        run.loadedOnce = run.outputBoxesChecked = true;
+        var action = visit(run, Mode.COLLECT_OR_TOPUP);
+        for (int i = 0; i < 10; i++) bag.setInventorySlotContents(i, new ItemStack(product, i == 0 ? 51 : 64));
+        int original = scenario.equals("partial") || scenario.equals("decreased") ? 4 : 1;
+        machine.setInventorySlotContents(1, new ItemStack(product, original));
+        var begin = MachineProcessAction.class.getDeclaredMethod("beginTake", Minecraft.class, Container.class,
+                Slot.class, MachineTransfer.Kind.class, ItemKey.class);
+        begin.setAccessible(true);
+        var receipts = ClickReceipts.live();
+        captureShift();
+        try {
+            begin.invoke(action, mc, window, window.getSlot(1), MachineTransfer.Kind.OUTPUT, null);
+            assertEquals(627 + original, MachineTransfer.carried(bag, sample));
+            ClickReceipts.leaveDispatch();
+            if (scenario.startsWith("accepted")) receipts.confirmed(link, 5, (short) 1, true);
+            if (scenario.equals("acceptedZero") || scenario.equals("acceptedLate") || scenario.equals("rollback"))
+                bag.mainInventory[0].stackSize = 51;
+            try (var walks = mockConstruction(WalkAndOpenAction.class, (walk, context) ->
+                    when(walk.tick(mc)).thenReturn(DONE))) {
+                pollLostOutput(action, run);
+                if (scenario.equals("accepted")) {
+                    assertEquals(1, run.collectedOutput);
+                    assertFalse(action.hasPendingTransfer());
+                    assertTrue(walks.constructed().isEmpty());
+                    return;
+                }
+                if (scenario.startsWith("accepted")) assertEquals(RUNNING, action.tick(mc));
+                assertEquals(1, walks.constructed().size());
+                assertTrue(action.hasPendingTransfer());
+            }
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+        var reopened = new Container() {
+            {
+                addSlotToContainer(new Slot(machine, 0, 0, 0));
+                addSlotToContainer(new Slot(machine, 1, 0, 0));
+                for (int n = 0; n < 36; n++) addSlotToContainer(new Slot(bag, n, 0, 0));
+            }
+            @Override public boolean canInteractWith(EntityPlayer player) { return true; }
+        };
+        player.openContainer = reopened;
+        reopened.windowId = 25;
+        assertEquals(RUNNING, action.tick(mc));
+        // The old window's prediction is still visible until the first full inventory update.
+        assertEquals(RUNNING, action.tick(mc));
+        assertEquals(0, run.collectedOutput);
+        bag.mainInventory[0].stackSize = 51;
+        if (!scenario.equals("depleted")) machine.setInventorySlotContents(1,
+                new ItemStack(scenario.equals("replaced") ? new Item() : product, switch (scenario) {
+                    case "decreased" -> 3;
+                    case "unchanged" -> 1;
+                    default -> 45;
+                }));
+        if (scenario.equals("oversize")) machine.getStackInSlot(1).stackSize = 65;
+        if (scenario.equals("cursor")) bag.setItemStack(new ItemStack(new Item()));
+        if (!scenario.equals("unsynced")) ChestWindowSync.applied(reopened, 25, 38);
+        for (int left = 39; left > 1; left--) {
+            assertEquals(RUNNING, action.tick(mc));
+            assertTrue(action.hasPendingTransfer());
+        }
+        int gain = scenario.equals("late") || scenario.equals("acceptedLate") ? 3 : scenario.equals("partial") ? 2 : 0;
+        bag.mainInventory[0].stackSize += gain;
+        verify(mc.playerController, times(1)).windowClick(anyInt(), anyInt(), anyInt(), anyInt(), same(player));
+        if (gain == 0 && !scenario.equals("rollback") && !scenario.equals("unchanged")) {
+            var unresolved = action;
+            assertThrows(ClickReceipts.Hold.class, () -> unresolved.tick(mc));
+            assertTrue(action.hasPendingTransfer());
+            assertEquals(0, run.collectedOutput);
+            verifyNoMoreInteractions(mc.playerController);
+            return;
+        }
+        assertEquals(RUNNING, action.tick(mc));
+        assertNull(run.interruptedTransfer);
+        assertEquals(gain, run.collectedOutput);
+        verifyNoMoreInteractions(mc.playerController);
+        if (gain == 0) {
+            var available = machine.getStackInSlot(1).stackSize;
+            when(mc.playerController.windowClick(25, 1, 0, 1, player)).thenAnswer(call -> {
+                var taken = window.transferStackInSlot(player, 1);
+                receipts.sent(link, 25, 1, 0, 1, (short) 2);
+                return taken;
+            });
+            ClickReceipts.enterDispatch();
+            try {
+                for (int i = 0; i < 10 && !action.hasPendingTransfer(); i++) assertEquals(RUNNING, action.tick(mc));
+                verify(mc.playerController).windowClick(25, 1, 0, 1, player);
+                receipts.confirmed(link, 25, (short) 2, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, reopened, 25));
+            } finally {
+                ClickReceipts.leaveDispatch();
+                receipts.reset();
+            }
+            for (int i = 0; i < 10 && action.hasPendingTransfer(); i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(available, run.collectedOutput);
+            assertEquals(627 + available, MachineTransfer.carried(bag, sample));
+            verifyNoMoreInteractions(mc.playerController);
+        }
+    }
+
+    private static Item filledCell(String name, int mb) {
+        var liquid = mock(net.minecraftforge.fluids.FluidStack.class);
+        liquid.amount = mb;
+        when(liquid.getFluid()).thenReturn(new net.minecraftforge.fluids.Fluid(name));
+        when(liquid.copy()).thenReturn(liquid);
+        when(liquid.isFluidEqual(liquid)).thenReturn(true);
+        return new DirectFluidInputTest.Cell() {
+            @Override public net.minecraftforge.fluids.FluidStack getFluid(ItemStack stack) { return liquid; }
+        };
+    }
+
+    @ParameterizedTest @ValueSource(ints = {5, 3})
+    void electrolyzerChlorineKeepsReceiptsAcrossOffload(int batches) throws Exception {
+        var carbon = new Item();
+        var hydrogen = filledCell("hydrogen", 1000);
+        var chlorine = filledCell("chlorine", 1000);
+        var run = electrolyzer("gt_cellfl:gt.recipe.electrolyzer:59:fluid:chlorine@0", batches, "chloroform", 3,
+                "chlorine", 3000, List.of(new RecipeStep.ItemAmount(ItemKeyAdapter.fromStack(new ItemStack(carbon)), 1),
+                        new RecipeStep.ItemAmount(ItemKeyAdapter.fromStack(new ItemStack(hydrogen, 1, 30001)), 1)));
+        int delivered = 0;
+        for (int wave : batches == 5 ? new int[]{4, 1} : new int[]{3}) {
+            var action = visit(run, Mode.COLLECT_OR_TOPUP);
+            collectStack(action, new ItemStack(carbon, wave));
+            collectStack(action, new ItemStack(hydrogen, wave, 30001));
+            assertEquals(delivered, run.collectedOutput);
+            collectStack(action, new ItemStack(chlorine, 3 * wave, 30023));
+            delivered += 3000 * wave;
+            assertEquals(delivered, run.collectedOutput);
+            assertEquals(3 * wave, MachineTransfer.carried(bag, new ItemStack(chlorine, 1, 30023)));
+            for (int slot = 0; slot < 3; slot++) bag.setInventorySlotContents(slot, null);
+            assertEquals(0, MachineTransfer.carried(bag, new ItemStack(chlorine, 1, 30023)));
+            assertEquals(delivered, run.collectedOutput);
+        }
+        assertTrue(run.isComplete());
+        assertEquals(batches == 5 ? 15000 : 9000, run.collectedOutput);
+    }
+
+    private ActiveMachineRun electrolysis(boolean cells, int batches, List<RecipeStep.ItemAmount> extras) {
+        String map = "gt.recipe.electrolyzer";
+        String id = (cells ? "gt_cellfl:" : "gt:") + map + (batches == 8 ? ":208:" : ":131:") + "fluid:hydrogen@0";
+        return electrolyzer(id, batches, batches == 8 ? "methanol" : "methane", batches == 8 ? 4 : 3,
+                "hydrogen", 4000, extras);
+    }
+
+    private ActiveMachineRun electrolyzer(String id, int batches, String input, int empties,
+                                          String output, int mb, List<RecipeStep.ItemAmount> extras) {
+        String map = "gt.recipe.electrolyzer";
+        var electrolyzer = WorldStation.gtMachine(pos, map, "Electrolyzer II", 2, 0, -1);
+        when(rules.canOperateDirectly(electrolyzer)).thenReturn(true);
+        var empty = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+        var feed = ItemKey.of("demo:" + input);
+        var recipe = new RecipeStep(id, RecipeStep.Kind.GT_MACHINE, map, 2, -1, 20,
+                List.of(IngredientSpec.consumed(feed, 1), IngredientSpec.consumed(empty, empties)),
+                List.of(), false, ItemKey.fluid(output), mb, extras);
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, electrolyzer, batches, batches * mb,
+                Map.of(feed, batches, empty, batches * empties), List.of()), electrolyzer, 0L);
+        run.remainingItemsToLoad.clear();
+        run.loadedOnce = run.outputBoxesChecked = true;
+        return run;
+    }
+
+    private void collectStack(MachineProcessAction action, ItemStack stack) {
+        collectStack(action, stack, null);
+    }
+
+    private void collectStack(MachineProcessAction action, ItemStack stack, ItemStack byproduct) {
+        // 同批副产物在主产物核销前已占着下一个输出格。
+        if (byproduct != null) {
+            gt.when(() -> GtMachineInspector.inspectSlotLayout(host))
+                    .thenReturn(new GtMachineInspector.SlotLayout(0, 0, 0, 2, -1, -1));
+            machine.setInventorySlotContents(0, stack);
+            machine.setInventorySlotContents(1, byproduct);
+        } else {
+            machine.setInventorySlotContents(1, stack);
+        }
+        for (int tick = 0; tick < 12 && (machine.getStackInSlot(1) != null || action.hasPendingTransfer()); tick++)
+            assertEquals(RUNNING, action.tick(mc));
+        assertNull(machine.getStackInSlot(0));
+        assertNull(machine.getStackInSlot(1));
+        assertFalse(action.hasPendingTransfer());
+        assertNull(bag.getItemStack());
+    }
+
+    @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({"8,32", "2,8", "8,7", "2,3"})
+    void electrolyzerCountsOnlyConfirmedHydrogenCellsAcrossVisits(int batches, int first) throws Exception {
+        Item hydrogen = filledCell("hydrogen", 1000);
+        var carbon = new ItemStack(new Item(), batches);
+        var oxygen = new ItemStack(filledCell("oxygen", 1000), batches, 30002);
+        var extras = new java.util.ArrayList<RecipeStep.ItemAmount>();
+        extras.add(new RecipeStep.ItemAmount(ItemKeyAdapter.fromStack(carbon), 1));
+        if (batches == 8) extras.add(new RecipeStep.ItemAmount(ItemKeyAdapter.fromStack(oxygen), 1));
+        var run = electrolysis(true, batches, extras);
+        var action = visit(run, Mode.COLLECT_OR_TOPUP);
+        bag.setInventorySlotContents(0, new ItemStack(hydrogen, 5, 30001));
+        collectStack(action, carbon);
+        assertEquals(0, run.collectedOutput);
+        if (first < batches * 4) {
+            collectStack(action, new ItemStack(hydrogen, first, 30001));
+            assertEquals(first * 1000, run.collectedOutput);
+            assertEquals(first + 5, bag.mainInventory[0].stackSize);
+            assertFalse(run.isComplete());
+            bag.mainInventory[0].stackSize -= first; // 后续工序先用掉已收部分
+            action = visit(run, Mode.COLLECT_OR_TOPUP);
+        }
+        int last = first < batches * 4 ? batches * 4 - first : first;
+        var cells = new ItemStack(hydrogen, last, 30001);
+        if (batches == 8) {
+            collectStack(action, cells, oxygen);
+            assertEquals(8, MachineTransfer.carried(bag, new ItemStack(oxygen.getItem(), 1, 30002)));
+        } else collectStack(action, cells);
+        assertEquals(last + 5, bag.mainInventory[0].stackSize);
+        assertTrue(run.isComplete());
+        assertEquals(batches * 4000, run.collectedOutput);
+        assertEquals(0, action.drainedFluidMb("hydrogen"));
+        assertNull(run.outputDrainReceipt);
+        bag.mainInventory[0].stackSize = 5;
+        assertEquals(RUNNING, action.tick(mc));
+        assertEquals(batches * 4000, run.collectedOutput);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void electrolyzerReconcilesOnePickupOnceAcrossWindowLoss(boolean accepted) throws Exception {
+        var run = electrolysis(true, 2, List.of());
+        var action = visit(run, Mode.COLLECT_OR_TOPUP);
+        var cell = filledCell("hydrogen", 500);
+        bag.setInventorySlotContents(0, new ItemStack(cell, 6));
+        machine.setInventorySlotContents(1, new ItemStack(cell, 8));
+        var receipts = ClickReceipts.live();
+        captureShift();
+        try {
+            assertEquals(RUNNING, action.tick(mc));
+            assertEquals(14, bag.mainInventory[0].stackSize);
+            assertEquals(0, run.collectedOutput);
+            if (accepted) receipts.confirmed(link, 5, (short) 1, true);
+            assertEquals(ClickReceipts.Outcome.UNKNOWN, receipts.poll(link, null, 0));
+            if (accepted) {
+                assertTrue(receipts.allAcceptedOnSameConnection(link));
+                assertTrue(action.tryAcceptBeforeWindowLoss(mc));
+                assertEquals(4000, run.collectedOutput);
+                assertFalse(action.tryAcceptBeforeWindowLoss(mc));
+            }
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+        player.openContainer = null;
+        action.cancel(mc);
+        player.openContainer = window;
+        window.windowId = 25;
+        if (!accepted) {
+            assertNotNull(run.interruptedTransfer);
+            try (var walks = mockConstruction(WalkAndOpenAction.class, (walk, context) ->
+                    when(walk.tick(mc)).thenReturn(DONE))) {
+                action = new MachineProcessAction(run, Mode.COLLECT_OR_TOPUP, true, Map.of());
+                assertEquals(RUNNING, action.tick(mc));
+            }
+            assertEquals(RUNNING, action.tick(mc));
+            assertEquals(0, run.collectedOutput);
+            bag.mainInventory[0].stackSize = 6;
+            ChestWindowSync.applied(window, 25, window.inventorySlots.size());
+            for (int i = 0; i < 15; i++) assertEquals(RUNNING, action.tick(mc));
+            assertEquals(0, run.collectedOutput);
+            bag.mainInventory[0].stackSize += 3; // 实收小于原点击预测
+            assertEquals(RUNNING, action.tick(mc));
+        }
+        assertNull(run.interruptedTransfer);
+        assertEquals(accepted ? 4000 : 1500, run.collectedOutput);
+        verify(mc.playerController, times(1)).windowClick(anyInt(), anyInt(), anyInt(), anyInt(), same(player));
+    }
+
+    @Test void electrolyzerOldCellsAreNotNewOutput() {
+        var run = electrolysis(true, 2, List.of());
+        run.loadedOnce = false;
+        var cleanup = new IdleOutputCleanup();
+        var slots = ContainerSlotAdapter.inspect(window, run.assignedStation, host);
+        var clicks = new GuiClickDriver();
+        machine.setInventorySlotContents(1, new ItemStack(filledCell("hydrogen", 1000), 8));
+        var status = RUNNING;
+        for (int i = 0; i < 10 && status == RUNNING; i++) status = cleanup.tick(mc, window, slots, clicks, pos, run);
+        assertEquals(DONE, status, cleanup.failure);
+        assertEquals(8, bag.mainInventory[0].stackSize);
+        assertEquals(0, run.collectedOutput);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void electrolyzerSameFluidInTankAndCellsCountsOnlyThePrimaryRoute(boolean cells) throws Exception {
+        var run = electrolysis(cells, 2, List.of(new RecipeStep.ItemAmount(
+                cells ? ItemKey.fluid("hydrogen") : ItemKey.of("demo:hydrogen_cell"), 1)));
+        var action = visit(run, Mode.COLLECT_OR_TOPUP);
+        var product = new ItemStack(filledCell("hydrogen", 1000), 2);
+        collectStack(action, product.copy());
+        assertEquals(cells ? 2000 : 0, run.collectedOutput);
+        var tank = mock(FluidSlotSyncHandler.class);
+        var liquid = ItemKeyAdapter.getContainedFluid(product);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var empty = new ItemStack(new DirectFluidInputTest.Cell());
+            bag.setInventorySlotContents(5, empty);
+            when(tank.canDrainSlot()).thenReturn(true);
+            when(tank.getValue()).thenReturn(liquid);
+            var drain = new MachineTransfer.Fluid(mc, window, tank, empty, liquid, null, product,
+                    1000, 1, false, true, false);
+            for (var entry : Map.of("fluid", drain, "fluidTank", tank).entrySet()) {
+                var field = MachineProcessAction.class.getDeclaredField(entry.getKey());
+                field.setAccessible(true);
+                field.set(action, entry.getValue());
+            }
+            drain.sent = 1;
+            when(tank.getValue()).thenReturn(null);
+            bag.setInventorySlotContents(5, new ItemStack(product.getItem()));
+            assertEquals(RUNNING, action.tick(mc));
+            assertEquals(!cells, run.outputDrainReceipt != null);
+            assertEquals(RUNNING, action.tick(mc));
+            assertNull(run.outputDrainReceipt);
+        }
+        assertEquals(1000, action.drainedFluidMb("hydrogen"));
+        assertEquals(cells ? 2000 : 1000, run.collectedOutput);
+    }
+
+    @Test void onlyThisWindowsPowerPacketConfirmsTheSwitch() {
+        var sync = new com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync(pos, "powerSwitch");
+        var gui = mock(com.cleanroommc.modularui.screen.ModularContainer.class, RETURNS_DEEP_STUBS);
+        var data = mock(com.cleanroommc.modularui.factory.PosGuiData.class);
+        when(gui.getGuiData()).thenReturn(data);
+        when(data.getX()).thenReturn(pos.x);
+        when(data.getY()).thenReturn(pos.y);
+        when(data.getZ()).thenReturn(pos.z);
+        var panel = gui.getSyncManager().getMainPSM();
+        var toggle = mock(BooleanSyncValue.class);
+        var previous = mock(Runnable.class);
+        when(toggle.getChangeListener()).thenReturn(previous);
+        doReturn(toggle).when(panel).findSyncHandlerNullable("powerSwitch");
+        sync.attempt.beginUse();
+        sync.attempt.endUse();
+        sync.attempt.observe("machine", gui, true);
+        var callback = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(toggle).setChangeListener(callback.capture());
+        when(toggle.getBoolValue()).thenReturn(true);
+        assertFalse(sync.powerSynced(gui));
+        callback.getValue().run();
+        verify(previous).run();
+        verify(toggle).setChangeListener(previous);
+        assertTrue(sync.powerSynced(gui));
+        assertFalse(sync.powerSynced(window));
+        verify(panel, never()).findSyncHandlerNullable("mufflerSyncer");
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"finish", "cancel", "lostWindow", "reconnect", "long",
+            "discard", "retry", "disabled", "intent", "nearbyRetry", "staysOff", "noPacket", "permanent", "stutter", "missingSwitch"})
+    void takeOverOldBatchBeforeLoadingAndConfirmRestart(String scenario, @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var dataDir = Minecraft.class.getDeclaredField("mcDataDir");
+        dataDir.setAccessible(true);
+        dataDir.set(mc, dir.toFile());
+        var info = mock(net.minecraft.world.storage.WorldInfo.class);
+        when(mc.theWorld.getWorldInfo()).thenReturn(info);
+        when(info.getWorldName()).thenReturn("lathe-test");
+        var id = java.util.UUID.randomUUID();
+        when(player.getUniqueID()).thenReturn(id);
+        allowed = true;
+        var running = new java.util.concurrent.atomic.AtomicBoolean(true);
+        gt.when(() -> GtMachineInspector.isMachineActive(host)).thenAnswer(c -> running.get());
+        var server = new java.util.concurrent.atomic.AtomicBoolean(!scenario.equals("disabled"));
+        var observed = new java.util.concurrent.atomic.AtomicBoolean(server.get());
+        var delayed = new java.util.concurrent.atomic.AtomicInteger();
+        var changes = new java.util.ArrayList<Boolean>();
+        var power = mock(BooleanSyncValue.class);
+        when(power.getBoolValue()).thenAnswer(c -> observed.get());
+        doAnswer(c -> {
+            boolean on = c.getArgument(0);
+            changes.add(on);
+            if ((scenario.equals("retry") || scenario.equals("nearbyRetry")) && on && changes.size() == 2) delayed.set(14);
+            else if (!on || !scenario.equals("permanent") && (!scenario.equals("staysOff") || changes.size() > 3))
+                server.set(on);
+            observed.set(on); // 按钮的本地预测不能代替第二个窗口的读数
+            return null;
+        }).when(power).setBoolValue(anyBoolean());
+        var rod = new ItemStack(new Item(), 3);
+        try (var windows = mockStatic(HeadlessContainerHelper.class);
+             var controls = mockStatic(MachineProcessAction.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var walks = mockConstruction(WalkAndOpenAction.class, (walk, ctx) -> {
+                 when(walk.tick(mc)).thenAnswer(c -> {
+                     player.openContainer = window;
+                     return DONE;
+                 });
+                 when(walk.powerSynced(window)).thenAnswer(c -> {
+                     if (scenario.equals("missingSwitch")) return false;
+                     if (scenario.equals("noPacket") && changes.size() >= 2 && delayed.getAndIncrement() < 80) return false;
+                     if (scenario.equals("retry") && delayed.getAndDecrement() > 0) {
+                         assertTrue(observed.get());
+                         assertEquals(MachinePower.State.STARTING, MachinePower.pending(mc, station, host));
+                         return false;
+                     }
+                     observed.set(server.get());
+                     return true;
+                 });
+             })) {
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenAnswer(c -> player.openContainer);
+            windows.when(() -> HeadlessContainerHelper.closeServerContainerSafely(mc)).thenAnswer(c -> player.openContainer = null);
+            controls.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(power);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(rod.getItem())).thenReturn("demo:rod");
+            var run = run(1);
+            var load = visit(run, Mode.LOAD_ONLY);
+            load.withInputLoans(new MachineInputLoans(), () -> false, Map::of);
+            if (scenario.equals("stutter")) {
+                var read = IGregTechTileEntity.class.getMethod("getProgress");
+                when((Integer) read.invoke(host)).thenReturn(-100);
+                assertEquals(DONE, finish(load), load::getFailureReason);
+                assertTrue(load.yieldingOldBatch());
+                assertTrue(changes.isEmpty());
+                assertFalse(run.loadedOnce);
+                assertNull(machine.getStackInSlot(0));
+                assertNull(MachinePower.pending(mc, station, host));
+                return;
+            }
+            if (scenario.equals("disabled") || scenario.equals("missingSwitch")) {
+                assertEquals(FAILED, finish(load));
+                if (scenario.equals("missingSwitch")) {
+                    assertFalse(load.occupiedBeforeLoad());
+                    assertEquals(IExecutionStep.PreLoadFailure.UNREAD, load.preLoadFailure());
+                    assertTrue(run.hasUntouchedInputs());
+                }
+                assertTrue(changes.isEmpty());
+                assertNull(machine.getStackInSlot(0));
+                return;
+            }
+            assertEquals(RUNNING, load.tick(mc));
+            assertEquals(List.of(false), changes);
+            assertNull(player.openContainer);
+            assertEquals(MachinePower.State.STOPPING, MachinePower.pending(mc, station, host));
+            if (scenario.equals("discard") || scenario.equals("intent") || scenario.equals("nearbyRetry")) {
+                load.cancel(mc);
+                if (scenario.equals("intent")) MachinePower.unload();
+                when(mc.theWorld.blockExists(pos.x, pos.y, pos.z)).thenReturn(true);
+                try (var registry = mockStatic(StationRegistry.class);
+                     var chat = mockStatic(TaskManager.class);
+                     var factory = mockStatic(WalkAndOpenAction.class)) {
+                    var stations = mock(StationRegistry.class);
+                    registry.when(StationRegistry::get).thenReturn(stations);
+                    if (scenario.equals("nearbyRetry")) {
+                        gt.when(() -> GtMachineInspector.inspectTileEntity(mc.theWorld, host, pos)).thenReturn(station);
+                        when(rules.isPublicStationPermitted(same(station), any())).thenReturn(true);
+                    } else when(stations.getStationAt(pos)).thenReturn(station);
+                    var open = mock(WalkAndOpenAction.class);
+                    factory.when(() -> WalkAndOpenAction.powerMachine(pos, station.displayName, null, true)).thenReturn(open);
+                    when(open.powerSynced(window)).thenReturn(true);
+                    when(open.tick(mc)).thenAnswer(c -> {
+                        player.openContainer = window;
+                        observed.set(server.get());
+                        return DONE;
+                    });
+                    for (int tick = 0; tick < 50; tick++) MachinePower.recoverNearby(mc, true);
+                    if (scenario.equals("intent")) {
+                        assertEquals(List.of(false), changes);
+                        assertEquals(MachinePower.State.UNVERIFIED, MachinePower.pending(mc, station, host));
+                        verifyNoInteractions(open);
+                        return;
+                    }
+                    if (scenario.equals("nearbyRetry")) {
+                        assertEquals(MachinePower.State.STOPPED, MachinePower.pending(mc, station, host));
+                        for (int tick = 0; tick < 640; tick++) MachinePower.recoverNearby(mc, true);
+                        assertEquals(List.of(false, true, true), changes);
+                    } else assertEquals(List.of(false, true), changes);
+                    assertNull(MachinePower.pending(mc, station, host));
+                    assertNull(machine.getStackInSlot(0));
+                    assertFalse(run.loadedOnce);
+                    verifyNoInteractions(mc.playerController);
+                }
+                return;
+            }
+            if (scenario.equals("cancel") || scenario.equals("reconnect")) {
+                if (scenario.equals("reconnect")) {
+                    for (int tick = 0; tick < 3; tick++) assertEquals(RUNNING, load.tick(mc));
+                    assertEquals(MachinePower.State.STOPPED, MachinePower.pending(mc, station, host));
+                    MachinePower.unload();
+                    var file = dir.resolve("config/gtnhrts/recovery").resolve(id.toString()).resolve("local_lathe-test_d0.power");
+                    var data = new java.util.Properties();
+                    try (var in = java.nio.file.Files.newInputStream(file)) { data.load(in); }
+                    data.replaceAll((k, v) -> v.toString().replaceFirst(",[0-9]+,", ",1,"));
+                    try (var out = java.nio.file.Files.newOutputStream(file)) { data.store(out, null); }
+                    var rebuilt = mock(TileEntity.class, withSettings().extraInterfaces(IGregTechTileEntity.class));
+                    when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(rebuilt);
+                    assertEquals(MachinePower.State.STOPPED, MachinePower.pending(mc, station, rebuilt));
+                    when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(host);
+                } else load.cancel(mc);
+                run = run(1);
+                load = new MachineProcessAction(run, Mode.LOAD_ONLY, true, Map.of());
+                load.withInputLoans(new MachineInputLoans(), () -> false, Map::of);
+            }
+            for (int tick = 0; tick < 10; tick++) assertEquals(RUNNING, load.tick(mc));
+            assertEquals(MachinePower.State.STOPPED, MachinePower.pending(mc, station, host));
+            assertEquals(44, ingots.stackSize);
+            assertNull(machine.getStackInSlot(0));
+            if (scenario.equals("long")) {
+                var progress = new java.util.concurrent.atomic.AtomicInteger(1);
+                var read = IGregTechTileEntity.class.getMethod("getProgress");
+                when((Integer) read.invoke(host)).thenAnswer(c -> progress.incrementAndGet());
+                assertEquals(DONE, finish(load));
+                assertTrue(load.yieldingOldBatch());
+                assertFalse(run.loadedOnce);
+                assertNull(machine.getStackInSlot(0));
+                assertFalse(server.get());
+                load = new MachineProcessAction(run, Mode.LOAD_ONLY, true, Map.of());
+                load.withInputLoans(new MachineInputLoans(), () -> false, Map::of);
+            }
+            if (scenario.equals("lostWindow")) {
+                player.openContainer = null;
+                assertEquals(RUNNING, load.tick(mc));
+            }
+            running.set(false);
+            machine.setInventorySlotContents(1, rod.copy());
+            assertEquals(DONE, finish(load), load::getFailureReason);
+            if (scenario.equals("permanent")) {
+                for (int visit = 2; visit <= 3; visit++) {
+                    assertTrue(load.yieldingRestart());
+                    load = new MachineProcessAction(run, Mode.LOAD_ONLY, true, Map.of());
+                    load.withInputLoans(new MachineInputLoans(), () -> false, Map::of);
+                    assertEquals(visit == 2 ? DONE : FAILED, finish(load), load::getFailureReason);
+                    assertEquals(visit, run.restartVisits);
+                    assertEquals(44, machine.getStackInSlot(0).stackSize);
+                    assertEquals(0, run.remainingItemsToLoad.get(key));
+                    assertEquals(0, run.collectedOutput);
+                    assertFalse(run.isComplete());
+                }
+                assertEquals(MachinePower.State.STARTING, MachinePower.pending(mc, station, host));
+                assertFalse(load.yieldingRestart());
+                return;
+            }
+            if (scenario.equals("staysOff") || scenario.equals("noPacket")) {
+                assertTrue(load.yieldingRestart());
+                assertEquals(MachinePower.State.STARTING, MachinePower.pending(mc, station, host));
+                assertEquals(0, run.remainingItemsToLoad.get(key));
+                assertEquals(44, machine.getStackInSlot(0).stackSize);
+                assertFalse(run.isComplete());
+                delayed.set(0);
+                if (scenario.equals("noPacket")) delayed.set(80);
+                var revisit = new MachineProcessAction(run, Mode.LOAD_ONLY, true, Map.of());
+                revisit.withInputLoans(new MachineInputLoans(), () -> false, Map::of);
+                assertEquals(DONE, finish(revisit), revisit::getFailureReason);
+                assertFalse(revisit.yieldingRestart());
+                assertEquals(0, run.restartVisits);
+            }
+            assertEquals(3, MachineTransfer.carried(bag, rod));
+            assertEquals(0, run.collectedOutput);
+            assertEquals(44, machine.getStackInSlot(0).stackSize);
+            assertEquals(0, run.remainingItemsToLoad.get(key));
+            assertEquals(scenario.equals("staysOff") ? List.of(false, true, true, true)
+                    : scenario.equals("retry") ? List.of(false, true, true) : List.of(false, true), changes);
+            assertNull(MachinePower.pending(mc, station, host));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"restore", "full", "slots"})
+    void displacedStacksShareOneBagAndOnlyTheUnreturnedBalanceSurvives(
+            String settlement, @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        var field = Minecraft.class.getDeclaredField("mcDataDir");
+        field.setAccessible(true);
+        field.set(mc, dir.toFile());
+        var info = mock(net.minecraft.world.storage.WorldInfo.class);
+        when(mc.theWorld.getWorldInfo()).thenReturn(info);
+        when(info.getWorldName()).thenReturn("custody");
+        when(player.getUniqueID()).thenReturn(java.util.UUID.randomUUID());
+        allowed = true;
+        gt.when(() -> GtMachineInspector.inspectSlotLayout(host))
+                .thenReturn(new GtMachineInspector.SlotLayout(0, 2, 2, 0, -1, -1));
+        var item = new Item();
+        var sample = new ItemStack(item, 32);
+        sample.setTagCompound(new NBTTagCompound());
+        sample.getTagCompound().setString("grade", "10K");
+        try (var ids = mockStatic(Item.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
+             var chat = mockStatic(TaskManager.class)) {
+            ids.when(() -> Item.getIdFromItem(item)).thenReturn(1234);
+            ids.when(() -> Item.getItemById(1234)).thenReturn(item);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(item)).thenReturn("demo:old");
+            var old = ItemKeyAdapter.fromStack(sample);
+            var first = new MachineInputLoans();
+            var run = run(1);
+            for (int slot = 0; slot < 2; slot++) {
+                machine.setInventorySlotContents(slot, sample.copy());
+                var move = new MachineTransfer.Solid(bag, MachineTransfer.Kind.STORE_INPUT, window.getSlot(slot),
+                        sample, old, 32, 0);
+                machine.setInventorySlotContents(slot, null);
+                bag.setInventorySlotContents(11 + slot, sample.copy());
+                first.take(run, host, move, 32);
+                MachineCustody.remember(mc, first, first.latest());
+            }
+            var next = new MachineInputLoans();
+            MachineCustody.recover(mc, next, run, host, Map::of);
+            assertFalse(next.pending());
+            first.releaseForNextOrder();
+            MachineCustody.clear();
+            player.inventoryContainer = new net.minecraft.inventory.ContainerChest(bag,
+                    new net.minecraft.inventory.InventoryBasic("player", false, 9));
+            bag.setInventorySlotContents(11, null);
+            bag.setInventorySlotContents(12, null);
+            com.gtnhrts.interaction.window.InventoryReturnSync.slotApplied(player.inventoryContainer, 10);
+            MachineInputLoans.observeInventory(mc);
+            MachineCustody.clear();
+            bag.setInventorySlotContents(11, sample.copy());
+            bag.setInventorySlotContents(12, sample.copy());
+            com.gtnhrts.interaction.window.InventoryReturnSync.windowApplied(player.inventoryContainer);
+            MachineInputLoans.observeInventory(mc);
+            bag.setInventorySlotContents(11, null);
+            com.gtnhrts.interaction.window.InventoryReturnSync.slotApplied(player.inventoryContainer, 11);
+            MachineInputLoans.observeInventory(mc);
+            bag.setInventorySlotContents(14, sample.copy());
+            com.gtnhrts.interaction.window.InventoryReturnSync.slotApplied(player.inventoryContainer, 14);
+            for (int i = 0; i < 8; i++) MachineInputLoans.observeInventory(mc);
+            bag.setInventorySlotContents(11, bag.getStackInSlot(14));
+            bag.setInventorySlotContents(14, null);
+            MachineCustody.clear();
+            var extra = sample.copy();
+            extra.stackSize = 1;
+            bag.setInventorySlotContents(13, extra);
+            var fresh = run(1);
+            MachineCustody.recover(mc, next, fresh, host, () -> Map.of(old, 65));
+            assertFalse(next.pending());
+            MachineCustody.recover(mc, next, fresh, host, Map::of);
+            assertEquals(64, next.held(sample));
+            assertEquals(1, next.latest().number());
+            machine.setInventorySlotContents(1, ingots.copy());
+            var blocked = visit(fresh, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
+            blocked.withInputLoans(next, () -> false, Map::of);
+            assertEquals(FAILED, finish(blocked));
+            next.finish(false, blocked.getFailureReason());
+            assertEquals(0, next.latest().number());
+            player.openContainer = window;
+            var restore = visit(fresh, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
+            restore.withInputLoans(next, () -> false, Map::of);
+            assertEquals(DONE, finish(restore));
+            next.finish(true, "");
+            assertFalse(next.pending());
+            assertEquals(32, next.held(sample));
+            next.releaseForNextOrder();
+            MachineCustody.clear();
+            machine.setInventorySlotContents(1, null);
+            player.openContainer = window;
+            var last = new MachineInputLoans();
+            if (!settlement.equals("restore")) {
+                com.gtnhrts.interaction.window.InventoryReturnSync.windowApplied(player.inventoryContainer);
+                MachineInputLoans.observeInventory(mc);
+                bag.setInventorySlotContents(11, null);
+                bag.setInventorySlotContents(12, null);
+                bag.setInventorySlotContents(13, null);
+                if (settlement.equals("slots")) {
+                    for (int slot = 11; slot <= 13; slot++)
+                        com.gtnhrts.interaction.window.InventoryReturnSync.slotApplied(player.inventoryContainer, slot);
+                } else com.gtnhrts.interaction.window.InventoryReturnSync.windowApplied(player.inventoryContainer);
+                for (int i = 0; i < 8; i++) MachineInputLoans.observeInventory(mc);
+                bag.setInventorySlotContents(11, sample.copy());
+                MachineCustody.clear();
+                MachineCustody.recover(mc, last, fresh, host, Map::of);
+                assertFalse(last.pending());
+                return;
+            }
+            MachineCustody.recover(mc, last, fresh, host, Map::of);
+            assertEquals(32, last.held(sample));
+            assertEquals(1, last.latest().number());
+            restore = visit(fresh, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
+            restore.withInputLoans(last, () -> false, Map::of);
+            assertEquals(DONE, finish(restore));
+            last.finish(true, "");
+            assertFalse(last.pending());
+            assertEquals(1, MachineTransfer.carried(bag, sample));
+            MachineCustody.clear();
+            bag.setInventorySlotContents(11, sample.copy());
+            MachineCustody.recover(mc, last, fresh, host, Map::of);
+            assertFalse(last.pending());
+        }
+    }
+
     private ActiveMachineRun run(int perBatch) {
         return run(IngredientSpec.consumed(key, perBatch), Map.of(key, 44), 44 / perBatch);
     }
@@ -276,6 +986,33 @@ class MachineInputVisitTest {
         var run = new ActiveMachineRun(stage, station, 0L);
         run.outputBoxesChecked = true;
         return run;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {10, 2})
+    void delayedCircuitMustAppearAndConfirmBeforeLoading(int number) throws Exception {
+        allowed = true;
+        var recipe = new RecipeStep("configured", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, number, 20,
+                List.of(IngredientSpec.consumed(key, 1)), List.of(), false, ItemKey.of("demo:plate"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 1, 1,
+                Map.of(key, 1), List.of()), station, 0L);
+        run.outputBoxesChecked = true;
+        var action = visit(run, Mode.LOAD_ONLY, "CONFIGURE_CIRCUIT");
+        try (var circuit = mockStatic(com.gtnhrts.interaction.click.GtCircuitHelper.class)) {
+            circuit.when(() -> com.gtnhrts.interaction.click.GtCircuitHelper.normalizeRequiredCircuit(anyInt()))
+                    .thenCallRealMethod();
+            for (int i = 0; i < 12; i++) assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
+            circuit.when(() -> com.gtnhrts.interaction.click.GtCircuitHelper.hasGhostCircuit(eq(window), any()))
+                    .thenReturn(true);
+            for (int i = 0; i < 6; i++) assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
+            assertNull(machine.getStackInSlot(0));
+            assertEquals(1, run.remainingItemsToLoad.get(key));
+            circuit.verify(() -> com.gtnhrts.interaction.click.GtCircuitHelper.trySetCircuit(eq(window), any(), eq(number)), times(1));
+            circuit.when(() -> com.gtnhrts.interaction.click.GtCircuitHelper.readCurrentCircuit(eq(window), eq(host), any()))
+                    .thenReturn(number);
+            assertEquals(DONE, finish(action), action::getFailureReason);
+            assertEquals(0, run.remainingItemsToLoad.get(key));
+            assertEquals(1, machine.getStackInSlot(0).stackSize);
+        }
     }
 
     // Enter the same phase that follows walking, opening and circuit configuration.
@@ -341,7 +1078,7 @@ class MachineInputVisitTest {
              var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
              var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
             access.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(window);
-            walk.when(() -> WalkAndOpenAction.blueprintMachine(pos, station.displayName)).thenReturn(readback);
+            walk.when(() -> WalkAndOpenAction.blueprintMachine(pos, station.displayName, "powerSwitch")).thenReturn(readback);
             machine.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(power);
             adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any())).thenAnswer(call ->
                     call.<ItemStack>getArgument(0).getItem() == item);
@@ -364,8 +1101,9 @@ class MachineInputVisitTest {
                 return true;
             });
             if (abort) {
-                assertThrows(ClickReceipts.Hold.class, () -> finish(action));
+                for (int i = 0; i < 30 && events.size() < 5; i++) assertEquals(RUNNING, action.tick(mc));
                 assertEquals(List.of("read true", "stop", "read false", "start", "read true"), events);
+                assertFalse(action.hasPendingTransfer());
                 assertEquals(500_000, run.borrowedMb);
                 assertNull(bag.getItemStack());
                 return;
@@ -523,7 +1261,7 @@ class MachineInputVisitTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"spare", "active", "restore", "changed", "occupied", "unsafe", "wire", "full"})
+    @ParameterizedTest @ValueSource(strings = {"spare", "active", "restore", "changed", "occupied", "unsafe", "wire", "full", "reorder"})
     void unrelatedInputsUseIdleLastResortAndReturnOnlyToTheOriginalEmptySlot(String scenario) throws Exception {
         var run = run(1);
         var loans = new MachineInputLoans();
@@ -578,9 +1316,21 @@ class MachineInputVisitTest {
                 when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(mock(TileEntity.class));
             }
             player.openContainer = window;
+            if (scenario.equals("reorder")) {
+                loans.releaseForNextOrder();
+                loans = new MachineInputLoans();
+                run = run(1);
+                bag.setInventorySlotContents(10, new ItemStack(ingots.getItem(), 44));
+                var next = visit(run, Mode.LOAD_ONLY);
+                next.withInputLoans(loans, () -> false, Map::of);
+                assertEquals(DONE, finish(next), next::getFailureReason);
+                assertEquals(12, loans.held(old));
+                machine.setInventorySlotContents(0, null);
+                player.openContainer = window;
+            }
             var restore = visit(run, Mode.RESTORE_INPUT, "RETRIEVE_AND_CLEANUP");
             restore.withInputLoans(loans, () -> false, Map::of);
-            boolean success = scenario.equals("restore") || scenario.equals("wire");
+            boolean success = scenario.equals("restore") || scenario.equals("wire") || scenario.equals("reorder");
             assertEquals(success ? DONE : FAILED, finish(restore), restore.getFailureReason());
             assertEquals(success, restore.inputRestored());
             assertEquals(success ? 0 : 12, MachineTransfer.carried(bag, old));
@@ -690,6 +1440,32 @@ class MachineInputVisitTest {
         verifyNoInteractions(mc.playerController);
     }
 
+    @Test void slowInputWindowReopensOnceAndLoadsOnlyTheUnconfirmedRemainder() throws Exception {
+        var run = run(2);
+        run.remainingItemsToLoad.put(key, 42);
+        run.loadedOnce = true;
+        run.collectedOutput = 1;
+        ingots.stackSize = 42;
+        var action = visit(run, Mode.LOAD_ONLY);
+        doAnswer(call -> { player.openContainer = player.inventoryContainer; return null; }).when(player).closeScreen();
+        try (var reopen = mockConstruction(WalkAndOpenAction.class, (walk, context) -> {
+            assertEquals(pos, context.arguments().get(0));
+            when(walk.tick(mc)).thenAnswer(call -> {
+                verifyNoInteractions(mc.playerController);
+                player.openContainer = window;
+                allowed = true;
+                return DONE;
+            });
+        })) {
+            assertEquals(DONE, finish(action), action.getFailureReason());
+            assertEquals(1, reopen.constructed().size());
+        }
+        assertEquals(1, run.collectedOutput);
+        assertEquals(42, machine.getStackInSlot(0).stackSize);
+        assertNull(bag.mainInventory[10]);
+        assertTrue(run.getRemainingTopUpDeficits().isEmpty());
+    }
+
     @ParameterizedTest @EnumSource(value = Mode.class, names = {"LOAD_ONLY", "COLLECT_OR_TOPUP"})
     void aDelayedSlotReceivesAllFortyFourExactlyOnceInTheSameVisit(Mode mode) throws Exception {
         var run = run(1);
@@ -763,16 +1539,22 @@ class MachineInputVisitTest {
             if (exhausted) {
                 var field = MachineProcessAction.class.getDeclaredField("fluidRetries");
                 field.setAccessible(true);
-                var retries = (GuiClickDriver.SplitRetries) field.get(action);
-                for (int i = 0; i < 3; i++) retries.retry("prior attempt");
+                field.setInt(action, 3);
             }
             for (int t = 0; t < 2; t++) assertEquals(RUNNING, action.tick(mc));
             verifyNoInteractions(mc.playerController);
-            if (scenario.equals("unsafe") || scenario.equals("sent") || exhausted) {
-                var hold = assertThrows(ClickReceipts.Hold.class, () -> {
+            if (scenario.equals("unsafe") || exhausted) {
+                for (int t = 0; t < 45 && action.tick(mc) == RUNNING; t++) {}
+                assertFalse(action.hasPendingTransfer());
+                assertEquals(144, run.remainingFluidsToLoad.get(key));
+                verifyNoInteractions(mc.playerController);
+                gui.verify(() -> FluidGuiHelper.clickFluidSlot(any(), anyBoolean()), never());
+                return;
+            }
+            if (scenario.equals("sent")) {
+                assertThrows(ClickReceipts.Hold.class, () -> {
                     for (int t = 0; t < 45; t++) action.tick(mc);
                 });
-                if (exhausted) assertTrue(hold.getMessage().contains("连续重选"), hold::getMessage);
                 String detail = action.diagnosticDetail();
                 assertTrue(detail.contains("cursor=empty"), detail);
                 assertTrue(detail.contains("fluid.source=IC2:itemFluidCell@0x1(" + name + "=144L)"), detail);
@@ -1096,7 +1878,7 @@ class MachineInputVisitTest {
         assertNull(bag.getItemStack());
     }
 
-    @Test void repeatedVisitsWithoutStockExplainTheMissingTopUp() throws Exception {
+    @Test void missingSuppliesOnRevisitReturnOnlyUnloadedMaterialsToDispatch() throws Exception {
         var run = run(2);
         run.loadedOnce = true;
         run.collectedOutput = 1;
@@ -1104,10 +1886,11 @@ class MachineInputVisitTest {
         run.emptyCollectVisits = 3;
         bag.setInventorySlotContents(10, null);
         var action = visit(run, Mode.COLLECT_OR_TOPUP);
-        assertEquals(FAILED, finish(action));
-        assertTrue(action.getFailureReason().contains("2/44"), action.getFailureReason());
-        var report = TaskReport.problem(TaskReport.State.HELD, "", "", action.getFailureReason(), "");
-        assertTrue(report.advice().contains("仓储") || report.advice().contains("storage"), report.advice());
+        assertEquals(DONE, finish(action), action.getFailureReason());
+        assertTrue(run.waitingForInput());
+        assertEquals(1, run.collectedOutput);
+        assertEquals(Map.of(key, 42), run.getRemainingTopUpDeficits());
+        assertEquals(0, run.emptyCollectVisits);
         verifyNoInteractions(mc.playerController);
     }
 
@@ -1708,13 +2491,12 @@ class MachineInputVisitTest {
                 return;
             }
             case "repeated" -> {
-                assertThrows(ClickReceipts.Hold.class, () -> {
-                    for (int i = 0; i < 80; i++) {
-                        if (bag.getItemStack() != null) correct(1, 0);
-                        action.tick(mc);
-                        if (bag.getItemStack() == null) correct(0, 0);
-                    }
-                });
+                for (int i = 0; i < 80; i++) {
+                    if (bag.getItemStack() != null) correct(1, 0);
+                    if (action.tick(mc) != RUNNING) break;
+                    if (bag.getItemStack() == null) correct(0, 0);
+                }
+                assertFalse(action.hasPendingTransfer());
                 assertNull(bag.getItemStack());
                 verify(mc.playerController, times(8)).windowClick(eq(5), anyInt(), anyInt(), anyInt(), same(player));
                 return;

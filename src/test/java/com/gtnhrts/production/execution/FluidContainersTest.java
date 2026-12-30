@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -11,6 +12,29 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class FluidContainersTest {
+    @Test void cellTargetsNeedNoDrainContainersUnlessThereIsRealTankOutput() {
+        var hydrogen = ItemKey.fluid("hydrogen");
+        for (var tank : java.util.Arrays.asList(null, ItemKey.fluid("oxygen"), hydrogen)) {
+            var recipe = new RecipeStep("gt_cellfl:gt.recipe.electrolyzer:208:fluid:hydrogen@0",
+                    RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer", 2, -1, 40,
+                    List.of(), List.of(), false, hydrogen, 4000,
+                    tank == null ? List.of() : List.of(new RecipeStep.ItemAmount(tank, 500)));
+            var stage = new PlannedStage(0, recipe, null, 8, 32000, java.util.Map.of(), List.of());
+            assertEquals(tank == null ? null : tank.getFluidName(), MachineProcessAction.getActualOutputTankFluid(recipe));
+            assertEquals(tank == null ? 0 : 4000, MachineProcessAction.getExpectedOutputTankFluidMb(recipe, 8));
+            assertEquals(tank == null ? java.util.Map.of() : java.util.Map.of(tank, 4000),
+                    FluidContainers.drainDemand(stage, 12000));
+            assertEquals(tank == null ? 0 : 4, FluidContainers.waveDemand(stage, 0));
+            assertEquals(tank == null ? 0 : 4, FluidContainers.drainCellTarget(stage, 0, false));
+            assertEquals(tank == null ? 0 : 3, FluidContainers.drainCellTarget(stage, 16000, true));
+            if (tank == null) {
+                var deficits = new java.util.HashMap<ItemKey, Integer>();
+                FluidContainers.addStartContainers(null, stage, false, deficits, null);
+                assertEquals(java.util.Map.of(), deficits);
+            }
+        }
+    }
+
     @Test void separateOutputKindsRequireDistinctCarriersEvenBelowOneBucket() {
         var water = ItemKey.fluid("water");
         var oxygen = ItemKey.fluid("oxygen");

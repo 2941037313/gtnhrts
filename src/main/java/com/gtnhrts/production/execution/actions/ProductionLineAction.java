@@ -91,7 +91,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private Phase phase = Phase.INIT;
     private WalkAndOpenAction activeWalk;
     private BlastFurnaceCheck furnaceCheck;
-    private boolean furnaceChecked;
+    private boolean furnaceChecked, diagnosing;
     private Ae2PickBlockFetchAction activeAe2Pick;
     private BlockPos3 activePortPos;
     private boolean activePortIsAe2;
@@ -126,9 +126,10 @@ public final class ProductionLineAction implements IExecutionStep {
 
     /** 每个声明的产物都要在首次投料前独立采样，并按本单完整投料批次收取。 */
     private boolean nextOutput(Minecraft mc) {
-        if (mode == Mode.RECOVER_OUTPUT || line.mode != ProductionLine.Mode.BLACK_BOX || run.outputBlockedByInventory) return false;
+        if (mode == Mode.RECOVER_OUTPUT || run.outputBlockedByInventory) return false;
         while (extraIndex + 1 < stage.recipe.extraOutputs.size()) {
             extraIndex++;
+            if (!run.collectsExtra(harvestItem())) continue;
             if (!checkingOutputs && remainingToHarvest() == 0) continue;
             if (!prepareOutputPorts(mc)) throw new ClickReceipts.Hold(failureReason);
             phase = Phase.HARVEST_NEXT_PORT;
@@ -140,7 +141,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     /** 按目标输入端口分组的投料队列：输入端口坐标 ->（ItemKey -> 剩余待投入数量）。 */
     private final List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> feedQueue = new ArrayList<>();
-    private int feedPortIdx;
+    private int feedPortIdx, tankSyncTicks;
     private int unitsFedThisVisit;
     private boolean sawFullInputPort;
     private BlockPos3 lastFullInputPortPos;
@@ -158,12 +159,11 @@ public final class ProductionLineAction implements IExecutionStep {
     private int pendingUnit;
     private int settleWait;
     private Object transferLink;
-    private TileEntity transferHost;
     private int transferWindowId;
     private Container portWindow;
     private int portNumber;
-    private Object portLink;
-    private TileEntity portHost;
+    private ActiveMachineRun.OutputHost portHost;
+    private int outputReopens;
     private int harvestPortIdx;
     private int harvestSettleTicks;
     private int visitCollected;
@@ -186,6 +186,9 @@ public final class ProductionLineAction implements IExecutionStep {
     private int drawerCooldownTicks;
     private StorageFetchAction.DrawerWithdrawal drawerPickup;
     private TileEntity drawerHost;
+    private DrawerHand drawerHand;
+    private boolean releaseDrawerHand;
+    private Status afterDrawerRestore;
     private String failureReason = "";
     private AdjacentOutput adjacentOutput;
 
@@ -199,6 +202,17 @@ public final class ProductionLineAction implements IExecutionStep {
                 ? Mode.LOAD_ONLY : mode;
     }
 
+    void selectRecoveryItem(ItemKey item) {
+        if (stage.recipe.primaryOutput.equals(item)) return;
+        for (int i = 0; i < stage.recipe.extraOutputs.size(); i++) {
+            if (stage.recipe.extraOutputs.get(i).item.equals(item) && run.collectsExtra(item)) {
+                extraIndex = i;
+                return;
+            }
+        }
+        throw new IllegalArgumentException("No output route");
+    }
+
     public boolean checksBeforeDirectLoad() { return mode == Mode.CHECK_OUTPUTS; }
 
     private boolean needsOutputBaseline() {
@@ -209,8 +223,14 @@ public final class ProductionLineAction implements IExecutionStep {
     public boolean hasPendingTransfer() {
         return adjacentOutput != null && adjacentOutput.hasPendingTransfer()
                 || tankFeed != null && tankFeed.pendingLineClick() || tankHarvest != null && tankHarvest.hasPendingTransfer()
-                || pendingMove != null || drawerPickup != null || ae2LastInvCount >= 0
+                || pendingMove != null || drawerPickup != null || drawerHand != null || ae2LastInvCount >= 0
                 || activeAe2Pick != null && activeAe2Pick.pendingTransfer() || clicker.hasQueuedOps();
+    }
+
+    @Override public PreLoadFailure preLoadFailure() {
+        return mode == Mode.LOAD_ONLY && run.usesExternalInput() && !diagnosing && !furnaceChecked
+                && furnaceCheck != null && furnaceCheck.failure() != null && !hasPendingTransfer()
+                && run.hasUntouchedInputs() ? furnaceCheck.failureKind() : null;
     }
 
     public ProductionLineAction withNextTargetHint(BlockPos3 hint) {
@@ -263,9 +283,35 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (drawerHand != null && drawerPickup == null) {
+            if (!drawerHand.ready(mc, releaseDrawerHand)) return Status.RUNNING;
+            if (releaseDrawerHand) {
+                drawerHand = null;
+                releaseDrawerHand = false;
+                if (afterDrawerRestore != null) {
+                    var finished = afterDrawerRestore;
+                    afterDrawerRestore = null;
+                    return finished;
+                }
+            }
+        }
+        var status = tickLine(mc);
+        if (drawerHand != null && drawerPickup == null && (status != Status.RUNNING || phase != Phase.HARVEST_FROM_DRAWER)) {
+            afterDrawerRestore = status;
+            releaseDrawerHand = true;
+            return Status.RUNNING;
+        }
+        return status;
+    }
+
+    private Status tickLine(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Not in world · " + harvestItem().displayName;
+            return Status.FAILED;
+        }
         StorageAccessConfig access = StorageAccessConfig.get();
         if (mode == Mode.RECOVER_OUTPUT && (ProductionLineStore.get().getLine(line.id) != line
-                || !run.loadedOnce || run.baselineOutputSnapshot.isEmpty() || changedOutputHost(mc))) {
+                || !run.loadedOnce || baseline().isEmpty() || changedOutputHost(mc))) {
             failureReason = RtsI18n.zhEn("产线或原始输出记录已变化", "Line or output baseline changed");
             return Status.FAILED;
         }
@@ -281,18 +327,24 @@ public final class ProductionLineAction implements IExecutionStep {
                     + " · " + line.name + " · " + harvestItem().displayName;
             return Status.FAILED;
         }
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
-            failureReason = "Not in world";
-            return Status.FAILED;
+        if (diagnosing) {
+            Status status = furnaceCheck.tick(mc);
+            if (status == Status.FAILED) {
+                if (run.controllerProbes++ == 0) {
+                    furnaceCheck.cancel(mc);
+                    return Status.DONE;
+                }
+                failureReason = furnaceCheck.failure();
+            }
+            return status;
         }
-
         if (tankFeed != null || tankHarvest != null) return advanceTank(mc);
         if (phase == Phase.FEED_PUT_ITEMS || phase == Phase.FEED_CLOSE
                 || phase == Phase.HARVEST_TAKE_ITEMS || phase == Phase.HARVEST_CLOSE) {
             Container current = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (current == null && resumeClosedOutput(mc)) return Status.RUNNING;
             if (current == null || current != portWindow || current.windowId != portNumber
-                    || portLink != mc.getNetHandler() || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
-                    || portHost != null && (portHost.isInvalid() || portHost != portTile(mc))) {
+                    || HeadlessContainerHelper.isPlayerOwnedWindow(mc) || !samePort(mc)) {
                 if (hasPendingTransfer()) throw new ClickReceipts.Hold("产线操作未决时窗口已变化 @" + activePortPos);
                 failureReason = "产线窗口已关闭或端口已更换 @" + activePortPos;
                 return Status.FAILED;
@@ -388,7 +440,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry = feedQueue.get(feedPortIdx);
                 if (!furnaceChecked && run.usesExternalInput() && run.assignedStation.blast != null) {
-                    if (furnaceCheck == null) furnaceCheck = new BlastFurnaceCheck(run.assignedStation, entry.getKey());
+                    if (furnaceCheck == null) furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, entry.getKey(), false);
                     Status status = furnaceCheck.tick(mc);
                     if (status == Status.FAILED) failureReason = furnaceCheck.failure();
                     if (status != Status.DONE) return status;
@@ -610,7 +662,9 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                TileEntity te = mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z);
+                // 远端木桶可能尚未加载。沿原路线开箱后再验归属，也不能把替换它的抽屉当成本单输出。
+                var original = run.baselineOutputHosts.get(activePortPos);
+                TileEntity te = original != null && original.barrel() != null ? null : portTile(mc);
                 if (te != null && StorageDrawerBridge.isStorageDrawer(te)) {
                     // 从储物抽屉（Storage Drawer）执行零 GUI 左键直取收获！
                     Map<ItemKey, Integer> liveContents = StorageDrawerBridge.readContents(te);
@@ -655,7 +709,8 @@ public final class ProductionLineAction implements IExecutionStep {
                     int received = activeAe2Pick.receivedCount();
                     activeAe2Pick = null;
                     recordCollected(received);
-                    if (run.isComplete()) {
+                    if (remainingToHarvest() == 0) {
+                        if (nextOutput(mc)) return Status.RUNNING;
                         return finishHarvestVisit(mc);
                     }
                     // 若单次拉取仅拿到半组且仍需更多数量，继续打开无线终端提取剩余部分
@@ -769,6 +824,10 @@ public final class ProductionLineAction implements IExecutionStep {
                     recordCollected(nowInv - drawerPickup.inventoryBefore);
                     drawerPickup = null;
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, activePortPos);
+                    if (drawerHand != null && (!drawerHand.empty(mc) || remainingToHarvest() <= 0)) {
+                        releaseDrawerHand = true;
+                        return Status.RUNNING;
+                    }
                 }
                 if (remainingToHarvest() <= 0) {
                     harvestPortIdx++;
@@ -807,9 +866,23 @@ public final class ProductionLineAction implements IExecutionStep {
                 transferLink = mc.getNetHandler();
                 drawerPickup = StorageFetchAction.DrawerWithdrawal.begin(mc, te, harvestItem(), nowInv, match,
                         takeStack ? count : 1, perCellMb, true);
+                if (drawerPickup == null) {
+                    failureReason = "抽屉余量已变化 @" + activePortPos;
+                    return Status.FAILED;
+                }
                 var click = StorageDrawerBridge.sendTakeClick(mc, activePortPos, te, match.slotIndex, takeStack);
-                if (click != StorageDrawerBridge.TakeResult.SENT)
-                    throw new ClickReceipts.Hold(click.reason() + " @" + activePortPos);
+                if (click != StorageDrawerBridge.TakeResult.SENT) {
+                    if (click == StorageDrawerBridge.TakeResult.UNKNOWN)
+                        throw new ClickReceipts.Hold(click.reason() + " @" + activePortPos);
+                    drawerPickup = null;
+                    if (click == StorageDrawerBridge.TakeResult.NO_HAND && drawerHand == null
+                            && com.gtnhrts.compat.FunctionalDrawer.isDrawer(te)) {
+                        drawerHand = DrawerHand.borrow(mc, match.prototype);
+                        if (drawerHand != null) return Status.RUNNING;
+                    }
+                    failureReason = click.reason() + " @" + activePortPos;
+                    return Status.FAILED;
+                }
                 drawerCooldownTicks = 3;
                 return Status.RUNNING;
             }
@@ -967,17 +1040,18 @@ public final class ProductionLineAction implements IExecutionStep {
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, null, te);
                 List<Slot> srcSlots = !slots.storageSlots.isEmpty() ? slots.storageSlots : slots.machineOutputSlots;
 
+                if (checkingOutputs && srcSlots.isEmpty()) {
+                    failureReason = RtsI18n.zhEn("输出箱没有可读槽位 · ", "No readable output slots · ") + activePortPos;
+                    return Status.FAILED;
+                }
+                boolean syncing = checkingOutputs && (harvestSettleTicks < 2
+                        || HeadlessContainerHelper.isAsyncSlotSyncPending(open, harvestSettleTicks + 1));
+                if (syncing || (checkingOutputs || portHost.barrel() != null) && ChestWindowSync.waiting(open)) {
+                    if (++harvestSettleTicks < 80) return Status.RUNNING;
+                    failureReason = "产线输出箱尚未同步 @" + activePortPos;
+                    return Status.FAILED;
+                }
                 if (checkingOutputs) {
-                    if (srcSlots.isEmpty()) {
-                        failureReason = RtsI18n.zhEn("输出箱没有可读槽位 · ", "No readable output slots · ") + activePortPos;
-                        return Status.FAILED;
-                    }
-                    if (++harvestSettleTicks < 3 || HeadlessContainerHelper.isAsyncSlotSyncPending(open, harvestSettleTicks)
-                            || ChestWindowSync.waiting(open)) {
-                        if (harvestSettleTicks < 80) return Status.RUNNING;
-                        failureReason = "产线输出箱尚未同步 @" + activePortPos;
-                        return Status.FAILED;
-                    }
                     saveBaseline(mc, countInOutputSlots(srcSlots, harvestItem()));
                     phase = Phase.HARVEST_CLOSE;
                     return Status.RUNNING;
@@ -994,6 +1068,22 @@ public final class ProductionLineAction implements IExecutionStep {
                 int baseline = baseline().getOrDefault(activePortPos, 0);
                 int clampedNeed = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
                         line.mode, remNeed, liveInPort, baseline);
+                // 恢复时最后一件可能还在管道中。只在首笔点击前等新货，已取过的窗口不追加额度。
+                if (mode == Mode.RECOVER_OUTPUT && portHost.barrel() != null && windowAllowance < 0
+                        && clampedNeed == 0 && remNeed > 0 && ++harvestSettleTicks < 30) return Status.RUNNING;
+                if (windowAllowance < 0 && !target.isFluid() && baseline > 0) {
+                    for (var slot : srcSlots) {
+                        var sample = slot.getStack();
+                        if (sample == null || !ItemKeyAdapter.stackMatches(sample, target)) continue;
+                        if (sample.stackSize > sample.getMaxStackSize()) run.oversizedOutputs.add(activePortPos);
+                        if (sample.stackSize > sample.getMaxStackSize()
+                                && OutputPickup.waitForStack(clampedNeed, remNeed, sample.getMaxStackSize(), harvestSettleTicks)) {
+                            harvestSettleTicks++;
+                            return Status.RUNNING;
+                        }
+                        break;
+                    }
+                }
                 if (windowAllowance < 0) windowAllowance = clampedNeed;
                 clampedNeed = Math.min(clampedNeed, windowAllowance);
                 boolean tookAny = false;
@@ -1022,6 +1112,8 @@ public final class ProductionLineAction implements IExecutionStep {
                             takeItems = Math.min(Math.min(st.stackSize, dstSpace), clampedNeed);
                         }
                         takeItems = OutputPickup.amount(s, dst, takeItems);
+                        if (takeItems < Math.min(st.stackSize, st.getMaxStackSize()) && s.isItemValid(st)
+                                && !StorageAccessConfig.get().isAvailableForPort(activePortPos, true)) continue;
                         if (takeItems <= 0) continue;
                         beginMove(mc, open, te, target, st, takeItems, perCellMb, srcSlots, slots.playerSlots);
                         balance.trackSplit(s, dst);
@@ -1157,8 +1249,10 @@ public final class ProductionLineAction implements IExecutionStep {
     }
 
     private void saveBaseline(Minecraft mc, int count) {
-        if (extraIndex < 0 && !WorldStation.isZeroWalkVirtualStorage(activePortPos))
-            run.baselineOutputHosts.put(activePortPos, portTile(mc));
+        if (!WorldStation.isZeroWalkVirtualStorage(activePortPos)) {
+            run.baselineOutputHosts.put(activePortPos, phase == Phase.HARVEST_TAKE_ITEMS ? portHost
+                    : new ActiveMachineRun.OutputHost(portTile(mc), mc.getNetHandler(), null));
+        }
         baseline().put(activePortPos, count);
         run.baselineChestPartners.put(activePortPos, StorageAccessConfig.get().chestPartner(activePortPos));
         com.gtnhrts.FailureLog.event("投料前核对输出口 @" + activePortPos + " 原有=" + count
@@ -1176,46 +1270,151 @@ public final class ProductionLineAction implements IExecutionStep {
         return tile;
     }
 
+    private WalkAndOpenAction tankWalk;
+    private Container tankWindow;
+    private int tankReadAttempts, lostTankFeeds;
+    private String tankProblem;
+    private final Map<ItemKey, java.util.Set<BlockPos3>> triedTanks = new LinkedHashMap<>();
+    private final List<ItemStack> rejectedCarriers = new ArrayList<>();
+    private ItemStack feedingCarrier;
+
+    private void closeTankRead(Minecraft mc) {
+        if (tankWindow != null && tankWindow == HeadlessContainerHelper.getOpenServerContainer(mc)
+                && !HeadlessContainerHelper.isPlayerOwnedWindow(mc))
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+        tankWindow = null;
+        tankWalk = null;
+        tankSyncTicks = 0;
+    }
+
+    // GT 的关窗空读数可能仅仅是客户端默认值。开窗同步后才选容器或登记开工前库存。
+    // null 表示本轮仍在读取，连续两次超时才把未知交给调用方。
+    private UnifiedStorageBridge.TankReading readPortTank(Minecraft mc, TileEntity tile) {
+        boolean gt = UnifiedStorageBridge.isGtDigitalTank(tile);
+        if (gt && tankWindow == null) {
+            if (tankWalk == null) {
+                if (HeadlessContainerHelper.getOpenServerContainer(mc) != null) return null;
+                tankWalk = new WalkAndOpenAction(activePortPos, line.name);
+                tankWalk.delegateWindowClosingToSession();
+            }
+            Status status = tankWalk.tick(mc);
+            if (status == Status.RUNNING) return null;
+            if (status == Status.DONE) tankWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (tankWindow == null) tankSyncTicks = 40;
+        }
+        tankSyncTicks++;
+        if (gt && tankWindow != null && (tankWindow != HeadlessContainerHelper.getOpenServerContainer(mc)
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                || !com.gtnhrts.compat.GtStorageTank.matchesWindow(tankWindow, tile))) {
+            // 丢弃旧读窗，不关闭玩家接手的窗口。走未同步的有限重试和换口。
+            tankWindow = null;
+            tankSyncTicks = 40;
+        }
+        if (!gt || tankWindow != null && tankSyncTicks >= 5 && ChestWindowSync.received(tankWindow)) {
+            var reading = UnifiedStorageBridge.readTank(tile);
+            if (reading.known()) {
+                tankSyncTicks = tankReadAttempts = 0;
+                return reading;
+            }
+        }
+        if (tankSyncTicks < 40) return null;
+        closeTankRead(mc);
+        if (++tankReadAttempts < 2) return null;
+        tankReadAttempts = 0;
+        return new UnifiedStorageBridge.TankReading(false, null);
+    }
+
+    private void deferTank(ItemKey key, int need, String reason) {
+        var tried = triedTanks.computeIfAbsent(key, ignored -> new java.util.HashSet<>());
+        tried.add(activePortPos);
+        for (var port : line.inputsFor(key)) {
+            if (!port.tank || tried.contains(port.pos)
+                    || !StorageAccessConfig.get().isLinePortPermitted(line, port.pos)) continue;
+            run.fullInput(key, activePortPos);
+            feedQueue.add(Map.entry(port.pos, new LinkedHashMap<>(Map.of(key, need))));
+            return;
+        }
+        tankProblem = line.name + " · " + key.displayName + RtsI18n.zhEn(" 还需 ", " needs ")
+                + need + " L @" + activePortPos + " · " + reason;
+    }
+
     private Status feedTank(Minecraft mc, Map<ItemKey,Integer> needs) {
-        var tile = tankHost(mc);
-        if (!UnifiedStorageBridge.readTank(tile).known())
-            throw new ClickReceipts.Hold("未能核实进料罐液位，请检查同步 @" + activePortPos);
-        for (var entry : needs.entrySet()) {
-            if (entry.getValue() <= 0) continue;
-            ItemKey key = entry.getKey();
-            if (!key.isFluid()) throw new ClickReceipts.Hold("储罐只接受流体 @" + activePortPos);
-            var keep = new LinkedHashMap<>(reserved);
-            FluidDisposeAction.TankFeed best = null;
-            int size = 0;
-            boolean gtTank = UnifiedStorageBridge.isGtDigitalTank(tile);
-            for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (ProductionInventory.availableInStack(stack, keep) <= 0) continue;
-                var candidate = FluidDisposeAction.TankFeed.select(stack, gtTank, entry.getValue());
-                if (candidate == null) continue;
-                var held = candidate.fluid();
-                if (held.amount <= size
-                        || !key.getFluidName().equalsIgnoreCase(held.getFluid().getName())) continue;
-                if (!UnifiedStorageBridge.canReturnFluid(tile, held, true)) {
-                    sawFullInputPort = true;
-                    lastFullInputPortPos = activePortPos;
-                    run.fullInput(key, activePortPos);
-                    continue;
-                }
-                best = candidate;
-                size = held.amount;
-            }
-            if (best == null) {
-                if (!sawFullInputPort && countPlayerUnits(mc, key) >= entry.getValue())
-                    throw new ClickReceipts.Hold("进料罐 @" + activePortPos + " 还需 " + key.displayName + " "
-                            + entry.getValue() + " L，请准备不超过该用量的兼容单元");
-                continue;
-            }
-            tankItem = key;
-            tankBefore = countPlayerUnits(mc,key);
-            tankLimit = size;
-            tankFeed = FluidDisposeAction.feed(line, activePortPos, tile, best, mc);
+        if (needs.values().stream().noneMatch(n -> n > 0)) {
+            feedPortIdx++;
             return Status.RUNNING;
         }
+        var tile = tankHost(mc);
+        var reading = readPortTank(mc, tile);
+        if (reading == null) return Status.RUNNING;
+        var current = reading.contents();
+        int capacity = UnifiedStorageBridge.safeTankCapacity(tile);
+        int space = capacity - (current == null ? 0 : current.amount);
+        for (var entry : needs.entrySet()) {
+            int need = entry.getValue();
+            if (need <= 0) continue;
+            ItemKey key = entry.getKey();
+            if (!key.isFluid()) throw new ClickReceipts.Hold("储罐只接受流体 @" + activePortPos);
+            String name = key.getFluidName();
+            boolean gt = tankWindow != null;
+            boolean surface = gt && GtTankClick.tank(tankWindow, name, true) != null;
+            var keep = new LinkedHashMap<>(reserved);
+            FluidDisposeAction.TankFeed best = null;
+            boolean found = false, available = false, mixed = false, rejected = false;
+            int smallest = Integer.MAX_VALUE;
+            for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+                int free = ProductionInventory.availableInStack(stack, keep);
+                var held = ItemKeyAdapter.getContainedFluid(stack);
+                if (held == null || held.getFluid() == null || held.amount <= 0
+                        || !name.equalsIgnoreCase(held.getFluid().getName())) continue;
+                found = true;
+                if (free <= 0) continue;
+                available = true;
+                if (current != null && !current.isFluidEqual(held)) { mixed = true; continue; }
+                smallest = Math.min(smallest, held.amount);
+                if (rejectedCarriers.stream().anyMatch(s -> s.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(s, stack))) {
+                    rejected = true;
+                    continue;
+                }
+                var candidate = FluidDisposeAction.TankFeed.select(stack, gt, need, space, surface);
+                if (candidate != null && (best == null || candidate.amount() > best.amount()
+                        || candidate.amount() == best.amount() && held.amount < best.fluid().amount)) best = candidate;
+            }
+            if (best != null && reading.known() && capacity > 0) {
+                tankItem = key;
+                tankBefore = countPlayerUnits(mc, key);
+                tankLimit = best.amount();
+                feedingCarrier = best.source().copy();
+                tankFeed = FluidDisposeAction.feed(line, activePortPos, tile, best, mc);
+                if (gt) {
+                    tankFeed.useOpenTank(tankWindow, mc);
+                    tankWindow = null;
+                    tankWalk = null;
+                }
+                return Status.RUNNING;
+            }
+            String reason;
+            if (!reading.known()) reason = RtsI18n.zhEn("储罐液位未同步", "Tank level not synchronized");
+            else if (!found) reason = RtsI18n.zhEn("背包缺少这种流体", "Fluid missing from inventory");
+            else if (!available) reason = RtsI18n.zhEn("容器已预留或不可用", "Containers reserved or unavailable");
+            else if (mixed && smallest == Integer.MAX_VALUE)
+                reason = RtsI18n.zhEn("罐中已有其他流体", "Tank contains a different fluid");
+            else if (capacity <= 0) reason = RtsI18n.zhEn("请检查销毁开关和实际容量", "Check void mode and physical capacity");
+            else if (space <= 0) {
+                sawFullInputPort = true;
+                lastFullInputPortPos = activePortPos;
+                reason = RtsI18n.zhEn("输入罐已满", "Input tank full");
+            }
+            else if (rejected) reason = RtsI18n.zhEn("容器或输入槽未接受投液", "Container or input slot did not transfer fluid");
+            else if (smallest > space && space <= need)
+                reason = RtsI18n.zhEn("剩余容量不足整只倒入，仅余 ", "Not enough room for a whole container, free ") + space + " L";
+            else reason = RtsI18n.zhEn("没有可按缺口倒入的容器，最小装量 ", "No suitable container within quota, smallest charge ")
+                        + smallest + " L";
+            deferTank(key, need, reason);
+            // 仅移出本次访问的该端口。订单缺口只在确认实收后扣减。
+            entry.setValue(0);
+        }
+        closeTankRead(mc);
+        rejectedCarriers.clear();
         feedPortIdx++;
         return Status.RUNNING;
     }
@@ -1224,8 +1423,22 @@ public final class ProductionLineAction implements IExecutionStep {
         var tile = tankHost(mc);
         var key = harvestItem();
         if (!key.isFluid()) throw new ClickReceipts.Hold("储罐没有可收取的物品");
-        var reading = UnifiedStorageBridge.readTank(tile);
-        if (!reading.known()) throw new ClickReceipts.Hold("未能核实储罐液位，请检查同步 @" + activePortPos);
+        // 收货时已有正读数可直接交给提取动作复核，避免连开两次窗口。
+        var reading = checkingOutputs || tankWalk != null ? null : UnifiedStorageBridge.readTank(tile);
+        if (reading == null || !reading.known() || reading.contents() == null && UnifiedStorageBridge.isGtDigitalTank(tile))
+            reading = readPortTank(mc, tile);
+        if (reading == null) return Status.RUNNING;
+        closeTankRead(mc);
+        if (!reading.known()) {
+            if (checkingOutputs && baseline().isEmpty() && harvestPortIdx + 1 == harvestPorts.size()) {
+                failureReason = RtsI18n.zhEn("未能核实开工前储罐库存", "Could not verify initial tank inventory")
+                        + " @" + activePortPos;
+                return Status.FAILED;
+            }
+            // 缺少基线的出口在本单后续访问中也会被跳过。
+            harvestPortIdx++;
+            return Status.RUNNING;
+        }
         var fluid = reading.contents();
         int live = fluid != null && fluid.getFluid() != null && key.getFluidName().equalsIgnoreCase(fluid.getFluid().getName())
                 ? fluid.amount : 0;
@@ -1249,16 +1462,42 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Status advanceTank(Minecraft mc) {
         tankHost(mc);
+        if (tankFeed != null && tankFeed.lostUnusedWindow(mc)) {
+            tankFeed = null;
+            if (++lostTankFeeds >= 2) {
+                var needs = feedQueue.get(feedPortIdx).getValue();
+                deferTank(tankItem, needs.get(tankItem), "进料前储罐窗口多次变化");
+                needs.put(tankItem, 0);
+                lostTankFeeds = 0;
+            }
+            return Status.RUNNING;
+        }
         IExecutionStep operation = tankFeed != null ? tankFeed : tankHarvest;
         Status status = operation.tick(mc);
         if (status == Status.RUNNING) return status;
         if (hasPendingTransfer()) throw new ClickReceipts.Hold("储罐操作待核对 @" + activePortPos);
         int after = countPlayerUnits(mc,tankItem);
         if (tankFeed != null) {
+            lostTankFeeds = 0;
             int amount = tankBefore - after;
-            if (tankFeed.getEmptiedCount() != 1 || amount != tankLimit)
-                throw new ClickReceipts.Hold("未确认产线进液及空容器 @" + activePortPos);
+            if (amount == 0 && tankFeed.storedMb() == 0) {
+                tankFeed = null;
+                // 只有未发出液面点击、没有待核对的实物搬运才可能到这里。
+                // 重读真实液位，并尝试其他装量，不以零进展推断满罐。
+                rejectedCarriers.add(feedingCarrier);
+                if (rejectedCarriers.size() >= 3) {
+                    var needs = feedQueue.get(feedPortIdx).getValue();
+                    deferTank(tankItem, needs.get(tankItem),
+                            RtsI18n.zhEn("多次换容器仍未进液", "No transfer after changing containers"));
+                    needs.put(tankItem, 0);
+                    rejectedCarriers.clear();
+                }
+                return Status.RUNNING;
+            }
+            if (amount <= 0 || amount > tankLimit || amount != tankFeed.storedMb())
+                throw new ClickReceipts.Hold("未确认产线进液及容器余量 @" + activePortPos);
             tankFeed = null;
+            rejectedCarriers.clear();
             var needs = feedQueue.get(feedPortIdx).getValue();
             needs.put(tankItem, needs.get(tankItem) - amount);
             decrementRunRemaining(tankItem, amount);
@@ -1280,6 +1519,8 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private boolean buildFeedQueue(Minecraft mc) {
         feedQueue.clear();
+        triedTanks.clear();
+        tankProblem = null;
         Map<BlockPos3, Map<ItemKey, Integer>> grouped = new LinkedHashMap<>();
         int ordinal = 0;
         // 先核对整批物品和流体，防止部分端口受保护时投了一半才发现进不去。
@@ -1315,6 +1556,11 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Status onFeedComplete(Minecraft mc) {
         if (unitsFedThisVisit <= 0 && !feedQueue.isEmpty()) {
+            if (tankProblem != null && visitCollected == 0 && !sawFullInputPort && mode == Mode.LOAD_ONLY) {
+                failureReason = tankProblem;
+                return Status.FAILED;
+            }
+            if (tankProblem != null && mode == Mode.COLLECT_OR_TOPUP) return Status.DONE;
             if (sawFullInputPort && (run.usesMachineIo() || line.mode == ProductionLine.Mode.BLACK_BOX)) {
                 // 满箱时保留全部缺口，按补料节奏再试。没有投完一批就没有可领取的产物。
                 run.loadedOnce = true;
@@ -1348,6 +1594,7 @@ public final class ProductionLineAction implements IExecutionStep {
     /** 每次确实从背包发出一组就记账。暂停后重建动作时，已交给管道的数量仍然有效。 */
     private void updateFedBatches() {
         run.machineIo().recordTransfer();
+        run.recordMachineProgress();
         run.emptyCollectVisits = 0;
         int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
@@ -1499,7 +1746,23 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         run.emptyCollectVisits++;
         if (run.usesMachineIo()) {
-            if (run.outputBlockedByInventory || !run.machineIo().stalledAfterEmptyVisit()) return Status.DONE;
+            if (run.outputBlockedByInventory || run.progressing() || !run.machineIo().stalledAfterEmptyVisit()) return Status.DONE;
+            if (tankProblem != null) {
+                failureReason = tankProblem;
+                return Status.FAILED;
+            }
+            if (!run.hasRemainingInputsToLoad() && run.isMultiblock() && run.loadedOnce) {
+                diagnosing = true;
+                furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, null, true);
+                return Status.RUNNING;
+            }
+            if (!run.hasRemainingInputsToLoad() && run.loadedOnce
+                    && run.assignedStation.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK) {
+                // 外置出料只开了箱子，不能把箱子的控件当成机器读数。
+                failureReason = line.name + " · " + GtWindowStatus.single(null, null, run, false, false)
+                        + RtsI18n.zhEn("，请同时检查输出管道方向", ". Check output routing too");
+                return Status.FAILED;
+            }
             failureReason = line.name + " · " + (run.hasRemainingInputsToLoad()
                     ? RtsI18n.zhEn("输入箱长时间无法补料，请检查空位和物品过滤", "Cannot feed. Check input space and filters")
                     : RtsI18n.zhEn("输出箱长时间没有新成品，请检查机器、供能和管道方向", "Check machine, power and transfer direction"))
@@ -1508,6 +1771,10 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         int maxEmpty = (line.mode == ProductionLine.Mode.PASSIVE) ? 24 : 12;
         if (run.emptyCollectVisits >= maxEmpty) {
+            if (tankProblem != null) {
+                failureReason = tankProblem;
+                return Status.FAILED;
+            }
             failureReason = line.name + RtsI18n.zhEn(" · 等待产物，检查输出口 · ", " · Waiting for output · ")
                     + run.pendingLineOutput();
             return Status.FAILED;
@@ -1539,10 +1806,13 @@ public final class ProductionLineAction implements IExecutionStep {
         if (taken <= 0) return;
         if (extraIndex < 0) run.collectedOutput += taken;
         else run.lineExtras.merge(harvestItem(), taken, Math::addExact);
+        com.gtnhrts.production.execution.ItemMovements.confirmedAt(
+                com.gtnhrts.production.execution.ItemMovements.Action.RECEIVE, activePortPos, harvestItem(), taken);
         visitCollected += taken;
         run.emptyCollectVisits = 0;
         if (!run.usesMachineIo()) return;
         run.machineIo().recordTransfer();
+        run.recordMachineProgress();
         VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(line.id);
         if (sh != null) {
             sh.recordHarvested(harvestItem(), taken);
@@ -1552,7 +1822,9 @@ public final class ProductionLineAction implements IExecutionStep {
     private boolean changedOutputHost(Minecraft mc) {
         if (activePortPos == null || WorldStation.isZeroWalkVirtualStorage(activePortPos)) return false;
         var host = run.baselineOutputHosts.get(activePortPos);
-        return host == null || host.isInvalid() || host != portTile(mc);
+        if (host != null && host.barrel() != null && phase == Phase.HARVEST_WALK_AND_OPEN)
+            return host.link() != mc.getNetHandler();
+        return host == null || !host.matches(portTile(mc), mc.getNetHandler());
     }
 
     private TileEntity portTile(Minecraft mc) {
@@ -1563,8 +1835,67 @@ public final class ProductionLineAction implements IExecutionStep {
     private void bindPort(Minecraft mc) {
         portWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
         portNumber = portWindow == null ? -1 : portWindow.windowId;
-        portLink = mc.getNetHandler();
-        portHost = portTile(mc);
+        var original = run.baselineOutputHosts.get(activePortPos);
+        if (phase == Phase.HARVEST_WALK_AND_OPEN && original != null && original.barrel() != null) {
+            portHost = original;
+            return;
+        }
+        var tile = portTile(mc);
+        var barrel = phase == Phase.HARVEST_WALK_AND_OPEN && OpeningInventory.isBarrel(tile)
+                ? OpeningInventory.capture(tile, activePortPos) : null;
+        portHost = new ActiveMachineRun.OutputHost(tile, mc.getNetHandler(), barrel);
+    }
+
+    private boolean samePort(Minecraft mc) {
+        var live = portTile(mc);
+        if (portHost.tile() == null) return portHost.link() == mc.getNetHandler();
+        if (portHost.barrel() == null) return portHost.matches(live, mc.getNetHandler());
+        return portHost.link() == mc.getNetHandler() && portHost.barrel().matchesWindow(portWindow, live);
+    }
+
+    private boolean closedOutput(Minecraft mc) {
+        return (phase == Phase.HARVEST_TAKE_ITEMS || phase == Phase.HARVEST_CLOSE)
+                && !activePortIsAe2 && portHost != null && portHost.link() != null
+                && (portHost.barrel() != null || portHost.tile() != null && portHost.matches(portTile(mc), mc.getNetHandler()))
+                && portWindow != null && portWindow.windowId == portNumber
+                && mc.thePlayer.openContainer == mc.thePlayer.inventoryContainer
+                && mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId == 0
+                && !HeadlessContainerHelper.shouldYieldContainerActions(mc)
+                && mc.thePlayer.inventory.getItemStack() == null && samePort(mc) && sameOutputChest(mc);
+    }
+
+    private boolean resumeClosedOutput(Minecraft mc) {
+        if (ClickReceipts.live().unsettled() || !closedOutput(mc)) return false;
+        if (pendingMove != null && !settleClosedOutput(mc)) return false;
+        if (hasPendingTransfer()) return false;
+        // 该关窗时已经关好，直接推进。否则保留端口索引，重走原开窗及同步流程。
+        if (phase == Phase.HARVEST_CLOSE || !checkingOutputs && (windowAllowance == 0 || remainingToHarvest() == 0))
+            harvestPortIdx++;
+        else if (outputReopens++ >= 2) return false;
+        phase = Phase.HARVEST_NEXT_PORT;
+        return true;
+    }
+
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        if (tankFeed != null) return tankFeed.tryAcceptBeforeWindowLoss(mc);
+        if (tankHarvest != null) return tankHarvest.tryAcceptBeforeWindowLoss(mc);
+        return pendingMove != null && mc.theWorld != null && closedOutput(mc) && permittedPort(StorageAccessConfig.get())
+                && (mode != Mode.RECOVER_OUTPUT || ProductionLineStore.get().getLine(line.id) == line)
+                && settleClosedOutput(mc);
+    }
+
+    private boolean settleClosedOutput(Minecraft mc) {
+        if (phase != Phase.HARVEST_TAKE_ITEMS || pendingMove.window() != portWindow
+                || transferWindowId != portNumber || transferLink != mc.getNetHandler()
+                || clicker.hasQueuedOps() || pendingMove.key().isFluid() || pendingUnit != 1) return false;
+        int received = balance.acceptedSplit(transferLink, mc.thePlayer.inventory);
+        if (received == 0 || received > windowAllowance || received > remainingToHarvest()
+                || pendingMove.confirmed(countPlayerUnits(mc, pendingMove.key()), received, 1, false) != received)
+            return false;
+        balance = null;
+        clicker.clear();
+        confirmHarvest(received);
+        return true;
     }
 
     private static int countExactInBag(Minecraft mc, ItemStack sample) {
@@ -1592,7 +1923,6 @@ public final class ProductionLineAction implements IExecutionStep {
             throw new ClickReceipts.Hold("产线窗口或数量无法确认 @" + activePortPos);
         pendingMove = new PendingMove(open, key, countPlayerUnits(mc, key), items * unit);
         transferLink = mc.getNetHandler();
-        transferHost = host;
         transferWindowId = open.windowId;
         pendingUnit = unit;
         balance = new StorageTransferBalance(open, host, sample, items, from, to);
@@ -1615,14 +1945,29 @@ public final class ProductionLineAction implements IExecutionStep {
         // An output binding grants withdrawal only. Returning its own surplus must
         // additionally respect a player's explicit no-deposit restriction.
         boolean writable = !feeding && StorageAccessConfig.get().isAvailableForPort(activePortPos, true);
-        return balance.recoverCursor(mc, move.window(), transferHost, clicker, feeding, writable,
-                () -> pendingMove == move && permittedPort(StorageAccessConfig.get()) && transferLink == mc.getNetHandler()
-                        && transferHost == portTile(mc) && !transferHost.isInvalid()
+        java.util.function.BooleanSupplier permitted = () -> pendingMove == move && permittedPort(StorageAccessConfig.get()) && transferLink == mc.getNetHandler()
+                        && samePort(mc)
                         && move.window() == HeadlessContainerHelper.getOpenServerContainer(mc)
                         && move.window().windowId == transferWindowId
                         && IdleOutputCleanup.matchesWindow(mc, move.window(), activePortPos)
                         && (feeding || sameOutputChest(mc))
-                        && (!writable || StorageAccessConfig.get().isAvailableForPort(activePortPos, true)), moved -> {
+                        && (!writable || StorageAccessConfig.get().isAvailableForPort(activePortPos, true));
+        if (!feeding && !move.key().isFluid() && pendingUnit == 1 && baseline().containsKey(activePortPos)
+                && ClickReceipts.live().rejectedPickups(transferLink, move.window(), transferWindowId)) {
+            int floor = baseline().get(activePortPos);
+            int keep = balance.resyncedQuota(move.window(), portTile(mc), mc.getNetHandler(),
+                    mc.thePlayer.inventory.getItemStack(), floor, remainingToHarvest());
+            if (keep >= 0) {
+                return balance.recoverOutput(mc, move.window(), portTile(mc), clicker, keep, floor, writable, permitted, moved -> {
+                    if (moved != keep || moved > remainingToHarvest() || countPlayerUnits(mc, move.key()) - move.before() != moved)
+                        throw new ClickReceipts.Hold("产线同步后背包实收不符 @" + activePortPos);
+                    balance = null;
+                    windowAllowance = moved;
+                    confirmHarvest(moved);
+                });
+            }
+        }
+        return balance.recoverCursor(mc, move.window(), portTile(mc), clicker, feeding, writable, permitted, moved -> {
             int after = countPlayerUnits(mc, move.key());
             int units = move.confirmed(after, moved, pendingUnit, feeding);
             if (units == 0 && (moved != 0 || after != move.before())
@@ -1642,10 +1987,11 @@ public final class ProductionLineAction implements IExecutionStep {
     }
 
     private int confirmMove(Minecraft mc, Container open, boolean feeding) {
-        var slots = ContainerSlotAdapter.inspect(open, null, transferHost);
+        var live = portTile(mc);
+        var slots = ContainerSlotAdapter.inspect(open, null, live);
         var port = !slots.storageSlots.isEmpty() ? slots.storageSlots
                 : feeding ? slots.machineInputSlots : slots.machineOutputSlots;
-        int moved = balance.moved(open, transferHost, feeding ? slots.playerSlots : port,
+        int moved = balance.moved(open, live, feeding ? slots.playerSlots : port,
                 feeding ? port : slots.playerSlots, false);
         int units = pendingMove.confirmed(countPlayerUnits(mc, pendingMove.key()), moved, pendingUnit, feeding,
                 balance.verified());
@@ -1660,22 +2006,12 @@ public final class ProductionLineAction implements IExecutionStep {
     /** 同一动作的所有点击都要在原连接和窗口确认，不能将服务器退回的物品记入产量。 */
     private boolean moveSettled(Minecraft mc, Container open) {
         if (pendingMove != null && (pendingMove.window() != open || open.windowId != transferWindowId
-                || transferLink != mc.getNetHandler() || transferHost.isInvalid()
-                || transferHost != mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z)
+                || transferLink != mc.getNetHandler() || !balance.matches(open, portTile(mc), false)
                 || HeadlessContainerHelper.isPlayerOwnedWindow(mc)))
             throw new ClickReceipts.Hold("产线操作过程中端口或窗口已变化 @" + activePortPos);
         if (pendingMove != null && phase == Phase.HARVEST_TAKE_ITEMS && clicker.isIdle()
                 && mc.thePlayer.inventory.getItemStack() != null) {
-            // 服务器拒绝拿取时，整个源堆仍可能留在光标上，其中包含开工前就有的旧货。
-            // 此时通用的清空光标逻辑会把旧货也放进背包，必须优先退回刚才的输出箱。
-            TileEntity te = mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z);
-            ContainerSlotAdapter ports = ContainerSlotAdapter.inspect(open, null, te);
-            Slot back = findDestinationSlot(ports.storageSlots, mc.thePlayer.inventory.getItemStack());
-            if (back == null) {
-                failureReason = RtsI18n.zhEn("输出箱已满，无法退回余料 · ", "No room to return output · ") + activePortPos;
-                return false;
-            }
-            clicker.enqueueLeftClick(open, back.slotNumber);
+            throw new ClickReceipts.Hold("产线输出尚在光标上，需核对原槽和本单额度 @" + activePortPos);
         }
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open, meTransfer != null)) {
             if (pendingMove != null) {
@@ -1704,6 +2040,8 @@ public final class ProductionLineAction implements IExecutionStep {
         pendingMove = null;
         Map<ItemKey, Integer> needs = feedQueue.get(feedPortIdx).getValue();
         needs.put(move.key(), Math.max(0, needs.get(move.key()) - delivered));
+        com.gtnhrts.production.execution.ItemMovements.confirmedAt(
+                com.gtnhrts.production.execution.ItemMovements.Action.LOAD, activePortPos, move.key(), delivered);
         decrementRunRemaining(move.key(), delivered);
         if (line.mode == ProductionLine.Mode.BLACK_BOX) run.loadedOnce = true;
         unitsFedThisVisit = (int) Math.min(Integer.MAX_VALUE, (long) unitsFedThisVisit + delivered);
@@ -1766,9 +2104,11 @@ public final class ProductionLineAction implements IExecutionStep {
             run.baselineOutputSnapshot.clear();
             run.baselineChestPartners.clear();
             run.baselineOutputHosts.clear();
+            run.oversizedOutputs.clear();
         }
         if (hasPendingTransfer() && activePortPos != null)
             StationRegistry.get().invalidateStorageSnapshot(activePortPos);
+        if (tankWalk != null) tankWalk.cancel(mc);
         if (activeWalk != null) {
             activeWalk.cancel(mc);
             activeWalk = null;
@@ -1780,7 +2120,9 @@ public final class ProductionLineAction implements IExecutionStep {
         NavigationEngine.get().cancel();
         clicker.clear();
         HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (tankWalk != null) closeTankRead(mc);
+        else if (tankFeed == null && !HeadlessContainerHelper.isPlayerOwnedWindow(mc))
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 
     @Override public boolean needsEmptySlotForCover() {

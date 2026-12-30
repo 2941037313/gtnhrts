@@ -2,7 +2,11 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
+import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.execution.ItemMovements;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
@@ -14,7 +18,7 @@ import net.minecraft.item.ItemStack;
 
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 
-/** 首次投料前与完工后均验证输出槽减少量和背包增量。只有开工前的旧产物影响订单基线。 */
+/** 用输出槽减量和背包增量确认收货。腾位置收的旧物单独记账。 */
 final class IdleOutputCleanup {
     private final boolean finishing;
 
@@ -26,10 +30,10 @@ final class IdleOutputCleanup {
     private int beforePlayer, beforeOutput, wait;
     private Container window;
     private int windowId;
-    private com.gtnhrts.production.recipe.ItemKey finishingKey;
+    private ItemKey finishingKey;
 
     boolean hasPendingTransfer() { return pending != null; }
-    boolean needsSpace;
+    boolean needsSpace, unavailableSlot;
     String failure = "";
 
     static boolean transferConfirmed(int inventoryGain, int outputLoss, int clicked) {
@@ -60,7 +64,13 @@ final class IdleOutputCleanup {
     }
 
     Status tick(Minecraft mc, Container open, ContainerSlotAdapter slots, GuiClickDriver clicks, BlockPos3 pos,
-                com.gtnhrts.production.execution.ActiveMachineRun run) {
+                ActiveMachineRun run) {
+        return tick(mc, open, slots, clicks, pos, run, false);
+    }
+
+    /** 收料期间只清无关固体，主产物和副产物仍走正常的收货、配额和进度路径。 */
+    Status tick(Minecraft mc, Container open, ContainerSlotAdapter slots, GuiClickDriver clicks, BlockPos3 pos,
+                ActiveMachineRun run, boolean unrelatedOnly) {
         if (!matchesWindow(mc, open, pos)) {
             return fail("窗口与目标机器不符，已停止收取旧产物", pos);
         }
@@ -83,34 +93,38 @@ final class IdleOutputCleanup {
                 return fail("未确认收取旧产物 " + pending.getDisplayName() + "，点击 " + pending.stackSize
                         + "，输出减少 " + removed + "，背包增加 " + received, pos);
             }
-            if (!finishing) run.confirmPreviousOutput(mc);
-            else if (finishingKey != null) run.creditCleanup(finishingKey, received);
+            ItemMovements.machine(finishingKey != null ? ItemMovements.Action.RECEIVE : ItemMovements.Action.PREVIOUS,
+                    ItemKeyAdapter.fromStack(pending), received, false, pos, sourceSlot.getSlotIndex(), -1);
+            if (finishingKey == null) run.confirmPreviousOutput(mc);
+            else run.creditCleanup(finishingKey, received);
             if (finishing) com.gtnhrts.FailureLog.event("完工收取 @" + pos + " " + pending.getDisplayName() + " × " + received
                     + " recipe=" + run.stage.recipe.recipeId);
             pending = null;
             sourceSlot = null;
             output = null;
             window = null;
+            // 选下一格之前让多方块动作复查控制器，不能在同一刻继续清正在加工的总线。
+            if (!finishing && run.isMultiblock()) return Status.RUNNING;
         }
-        Slot source = slots.fluidContainerOutSlot;
+        Slot source = unrelatedOnly ? null : slots.fluidContainerOutSlot;
         for (Slot slot : slots.machineOutputSlots) {
             if (!slot.getHasStack()) continue;
-            if (finishing && run.surplusOnBus(pos, com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(slot.getStack()),
-                    slot.getStack().stackSize)) continue;
+            var stack = slot.getStack();
+            if (unrelatedOnly && run.isRecipeOutput(stack)) continue;
+            if (finishing && run.surplusOnBus(pos, ItemKeyAdapter.fromStack(stack), stack.stackSize)) continue;
             source = slot;
             break;
         }
         if (source == null || !source.getHasStack()) return Status.DONE;
         ItemStack stack = source.getStack();
-        if (finishing) {
-            finishingKey = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(stack);
-            if (run.surplusOnBus(pos, finishingKey, stack.stackSize)) return Status.DONE;
-            if (!run.mayClearRemainder(pos, finishingKey, stack.stackSize))
-                return fail("总线有超出本批配额或来源不明的物品，已保留现场", pos);
-        } else if (run.sharedOutputPorts.contains(pos)) {
-            return fail("共用输出总线有旧物品，请先核对归属", pos);
+        finishingKey = null;
+        if (finishing && run.isRecipeOutput(stack)) {
+            var key = ItemKeyAdapter.fromStack(stack);
+            if (!run.mayClearRemainder(pos, key, stack.stackSize)) return Status.DONE;
+            finishingKey = key;
         }
-        if (!source.canTakeStack(mc.thePlayer)) return fail("旧产物输出槽不可取", pos);
+        unavailableSlot = !source.canTakeStack(mc.thePlayer);
+        if (unavailableSlot) return fail("旧产物输出槽不可取", pos);
         if (!HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack)) {
             return fail("收取旧产物 " + stack.getDisplayName() + " 需要防热或防寒装备", pos);
         }
@@ -118,7 +132,7 @@ final class IdleOutputCleanup {
             needsSpace = true;
             return fail("背包空间不足，无法收取旧产物", pos);
         }
-        if (!finishing) run.beforePreviousOutput(mc);
+        if (finishingKey == null) run.beforePreviousOutput(mc);
         pending = stack.copy();
         beforePlayer = count(slots.playerSlots, pending);
         beforeOutput = outputCount(slots, pending);

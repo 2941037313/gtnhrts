@@ -23,6 +23,20 @@ public final class CursorReturn {
     private final Runnable reconcile;
     private BooleanSupplier balanced;
     private int rereads;
+    private int observedLimit;
+
+    /** Only the original bulk slot may exceed the vanilla item limit. */
+    public CursorReturn originalCapacity(int observed) {
+        observedLimit = observed;
+        return this;
+    }
+
+    private int room(Slot slot) {
+        if (slot != origin || observedLimit <= held.getMaxStackSize()) return GuiClickDriver.room(slot, held);
+        var stack = slot.getStack();
+        if (!slot.isItemValid(held) || stack != null && !ClickPrediction.sameKind(stack, held)) return 0;
+        return Math.max(0, Math.max(observedLimit, slot.getSlotStackLimit()) - (stack == null ? 0 : stack.stackSize));
+    }
 
     /** Wait for inventory and container updates without replaying a placement. */
     public CursorReturn verifyBalance(BooleanSupplier check) {
@@ -78,7 +92,7 @@ public final class CursorReturn {
         int keep = Math.min(space.capacity(), toBag);
         int back = held.stackSize - keep;
         if (back > 0 && (!current(origin) || ContainerSlotAdapter.isPlayerInventorySlot(origin)
-                || !ClickPrediction.same(originBefore, origin.getStack()) || GuiClickDriver.room(origin, held) < back)) {
+                || !ClickPrediction.same(originBefore, origin.getStack()) || room(origin) < back)) {
             throw new ClickReceipts.Hold(RtsI18n.zhEn("背包和原槽均无法放下光标物品，请腾出空间后继续",
                     "No room in the backpack or original slot. Free space before resuming."));
         }
@@ -115,7 +129,7 @@ public final class CursorReturn {
             return false;
         }
         destination = destination();
-        int amount = Math.min(held.stackSize, GuiClickDriver.room(destination, held));
+        int amount = Math.min(held.stackSize, room(destination));
         if (amount <= 0) throw changed();
         // Left-click fills the destination. Use a single right-click only if it would overdraw the order.
         if (destination != origin && amount > toBag) {

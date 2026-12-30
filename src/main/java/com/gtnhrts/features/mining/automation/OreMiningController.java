@@ -1105,16 +1105,16 @@ public final class OreMiningController {
             float damage = engine.input().isForced(Input.CLICK_LEFT)
                     ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0;
             if (layerProgress.stalled(feet, pos, damage)) {
-                deferLayerBlock(RtsI18n.zhEn("接近目标时长时间没有进展", "no approach progress"));
+                deferApproach(RtsI18n.zhEn("接近目标时长时间没有进展", "no approach progress"));
                 return;
             }
-            if (sameTarget && engine.getState() == NavigationEngine.State.FAILED && ++consecutivePathFailsOnTarget >= 4) {
-                deferLayerBlock(RtsI18n.zhEn("四次寻路失败", "four failed paths"));
+            if (sameTarget && engine.getState() == NavigationEngine.State.FAILED && ++consecutivePathFailsOnTarget >= 2) {
+                deferApproach(RtsI18n.zhEn("两次寻路失败", "two failed paths"));
                 return;
             }
             state = State.PATHING_TO_ORE;
             statusText = RtsI18n.zhEnf("前往采面 Y=%d %s", "Approaching layer Y=%d %s", pos.y, pos);
-            engine.setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
+            engine.approach(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             return;
         }
     }
@@ -1141,6 +1141,19 @@ public final class OreMiningController {
     private static boolean unsafeUnderFallingColumn(World world, BlockPos3 feet, BlockPos3 pos) {
         return feet.x == pos.x && feet.z == pos.z && pos.y > feet.y
                 && world.getBlock(pos.x, pos.y + 1, pos.z) instanceof BlockFalling;
+    }
+
+    private void deferApproach(String reason) {
+        var pos = layers.current();
+        if (deferredReasons.containsKey(pos)) {
+            NavigationEngine.get().cancel();
+            FailureLog.event("跳过本轮不可达矿点 " + pos + " " + reason);
+            layers.skip();
+            miningTarget = activePrimaryTarget = null;
+            state = State.PATHING_TO_ORE;
+            return;
+        }
+        deferLayerBlock(reason);
     }
 
     private void deferLayerBlock(String reason) {
@@ -1226,8 +1239,8 @@ public final class OreMiningController {
             return;
         }
         if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || hasAdjacentLava(world, pos)) {
-            deferLayerBlock(hasAdjacentLava(world, pos) ? RtsI18n.zhEn("紧邻岩浆", "adjacent lava")
-                    : RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
+            if (hasAdjacentLava(world, pos)) deferLayerBlock(RtsI18n.zhEn("紧邻岩浆", "adjacent lava"));
+            else deferApproach(RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
             return;
         }
 
@@ -1241,7 +1254,7 @@ public final class OreMiningController {
             miningTicks = 0;
             NavigationEngine.get().input().stopAll(mc);
             activePrimaryTarget = pos;
-            NavigationEngine.get().setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
+            NavigationEngine.get().approach(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             state = State.PATHING_TO_ORE;
             return;
         }
@@ -1344,7 +1357,7 @@ public final class OreMiningController {
             return;
         }
         if (moved || engine.getState() == NavigationEngine.State.IDLE) {
-            engine.setGoalAndPath(onCurrentFloor(Goals.block(itemPos)), false, false);
+            engine.approach(onCurrentFloor(Goals.block(itemPos)), false, false);
         } else if (engine.getState() == NavigationEngine.State.FAILED) {
             dropCollectTicks = MAX_DROP_COLLECT_TICKS;
         }

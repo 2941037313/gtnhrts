@@ -49,7 +49,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
  *       确保后续任务与下次启动游戏都无需重复翻箱倒柜。</li>
  * </ul>
  */
-public final class ChestIndexAction {
+public final class ChestIndexAction implements IExecutionStep {
 
     /**
      * 可无头测试的纯 Java 动态贪心最近邻寻路辅助类（零 Minecraft 运行时依赖）。
@@ -214,6 +214,10 @@ public final class ChestIndexAction {
 
     private final List<WorldStation> remainingQueue;
     private final List<ItemKey> missingHints;
+    private Map<ItemKey, Integer> requiredStock = Map.of();
+    private final Set<BlockPos3> visited = new HashSet<>();
+    private final Set<BlockPos3> checked = new HashSet<>();
+    private int readBeforeVisit;
     private final boolean findItStaleLookupOnly;
 
     private WorldStation activeTarget;
@@ -245,24 +249,21 @@ public final class ChestIndexAction {
         private MultiItemFindItPolicy() {}
 
         public static boolean hasHintInStock(Map<ItemKey, Integer> stock, ItemKey hint) {
-            if (stock == null || stock.isEmpty() || hint == null) return false;
-            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0
-                        && e.getKey().matches(hint)) {
-                    return true;
-                }
-            }
-            return false;
+            return stock != null && hint != null && count(stock, hint) > 0;
         }
 
-        public static int selectNextMissingHintIndex(List<ItemKey> missingHints,
-                                                     int startIdx,
+        public static int selectNextMissingHintIndex(List<ItemKey> missingHints, int startIdx,
                                                      Map<ItemKey, Integer> currentStock) {
+            return selectNextMissingHintIndex(missingHints, startIdx, currentStock, Map.of());
+        }
+
+        static int selectNextMissingHintIndex(List<ItemKey> missingHints, int startIdx,
+                                               Map<ItemKey, Integer> currentStock, Map<ItemKey, Integer> required) {
             if (missingHints == null || missingHints.isEmpty()) return -1;
             for (int i = Math.max(0, startIdx); i < missingHints.size(); i++) {
                 ItemKey hint = missingHints.get(i);
                 if (hint == null || hint.isFluid() || hint.isSmelteryFluid()) continue;
-                if (hasHintInStock(currentStock, hint)) continue;
+                if (currentStock != null && count(currentStock, hint) >= required.getOrDefault(hint, 1)) continue;
                 return i;
             }
             return -1;
@@ -277,6 +278,195 @@ public final class ChestIndexAction {
     private boolean anyFindItHitFound;
     private final Set<BlockPos3> forceRefreshPositions = new HashSet<>();
     private final Set<BlockPos3> findItPriorityPositions = new HashSet<>();
+
+    /** 缺料时只查相关来源。普通盘点仍使用玩家选择的范围。 */
+    public static ChestIndexAction recheck(Minecraft mc, Map<ItemKey, Integer> gaps, Set<BlockPos3> sources) {
+        return recheck(mc, gaps, sources, gaps.keySet(), Set.of());
+    }
+
+    // 开工计划确实用到了上次搬运地的历史库存时，只复查这一处，随后按新读数重算。
+    public static ChestIndexAction verifyRecorded(Minecraft mc, Map<ItemKey, Integer> used, Map<ItemKey, Integer> available,
+                                                  Set<BlockPos3> excluded) {
+        if (used.isEmpty()) return null;
+        var registry = StationRegistry.get();
+        var places = new HashSet<BlockPos3>();
+        for (var pos : registry.priorStorage(used.keySet())) {
+            if (excluded.contains(pos)) continue;
+            var confidence = registry.storageEvidence(pos).confidence();
+            if (confidence == StationRegistry.Confidence.HISTORICAL
+                    || confidence == StationRegistry.Confidence.CONFLICT) places.add(pos);
+        }
+        if (places.isEmpty()) return null;
+        var visible = registry.getStorageContentsSnapshot();
+        var spare = new HashMap<ItemKey, Integer>();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        for (var station : registry.inspectionStations(mc.theWorld, feet)) {
+            var pos = station.pos;
+            if (excluded.contains(pos) || WorldStation.isVirtualBackpackPos(pos)) continue;
+            var partner = StorageAccessConfig.get().chestPartner(pos);
+            if (partner != null && excluded.contains(partner) || !publicSource(pos, partner)) continue;
+            if (!places.contains(pos) && (partner == null || !places.contains(partner))) continue;
+            var stock = visible.getOrDefault(pos, Map.of());
+            if (stock.isEmpty() && partner != null) stock = visible.getOrDefault(partner, Map.of());
+            for (var item : used.keySet()) {
+                int n = count(stock, item);
+                if (n == 0) continue;
+                int extra = spare.computeIfAbsent(item, key -> count(available, key) - used.get(key));
+                spare.put(item, extra - n);
+                if (extra >= n) continue;
+                var check = new ChestIndexAction(List.of(station));
+                check.forceRefreshPositions.add(pos);
+                check.verifying = true;
+                return check;
+            }
+        }
+        return null;
+    }
+
+    /** 只复查上一批已投未收的外接箱。即使找不到，也可以沿原计划开工。 */
+    public static ChestIndexAction verifyOutput(Minecraft mc, Set<BlockPos3> boxes, Set<BlockPos3> occupied) {
+        if (boxes.isEmpty()) return null;
+        var registry = StationRegistry.get();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        for (var station : registry.inspectionStations(mc.theWorld, feet)) {
+            var pos = station.pos;
+            var other = StorageAccessConfig.get().chestPartner(pos);
+            if (occupied.contains(pos) || other != null && occupied.contains(other)
+                    || !boxes.contains(pos) && (other == null || !boxes.contains(other))
+                    || !publicSource(pos, other)) continue;
+            var check = new ChestIndexAction(List.of(station));
+            check.forceRefreshPositions.add(pos);
+            check.verifying = true;
+            check.optionalOutput = true;
+            return check;
+        }
+        return null;
+    }
+
+    /** 补取缺口已扣过背包和预留，只用此次实际读到的来源判断能否返回派工。 */
+    private boolean stageCheck;
+    private final Map<ItemKey, Integer> carriedBefore = new java.util.LinkedHashMap<>();
+
+    public String progressLabel() {
+        int total = visitedCount + remainingQueue.size() + (activeTarget == null ? 0 : 1);
+        return zhEn("查箱 ", "Search ") + (visitedCount + 1) + (total > visitedCount ? "/" + total : "");
+    }
+    public static ChestIndexAction recheckStage(Minecraft mc, Map<ItemKey, Integer> gaps,
+                                                 Set<BlockPos3> sources, Set<BlockPos3> occupied) {
+        var check = recheck(mc, gaps, sources, gaps.keySet(), occupied);
+        if (check != null) {
+            check.requiredStock = Map.copyOf(gaps);
+            check.stageCheck = true;
+            gaps.keySet().forEach(key -> check.carriedBefore.put(key,
+                    com.gtnhrts.production.execution.JobRecoveryManager.countTargetInInventory(mc, key)));
+        }
+        return check;
+    }
+
+    public static ChestIndexAction verifyIntermediate(Minecraft mc, Map<ItemKey, Integer> wanted,
+                                                       Set<BlockPos3> occupied) {
+        if (wanted.isEmpty()) return null;
+        var registry = StationRegistry.get();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var prior = registry.priorStorage(wanted.keySet());
+        for (var station : registry.inspectionStations(mc.theWorld, feet)) {
+            var pos = station.pos;
+            var partner = StorageAccessConfig.get().chestPartner(pos);
+            if (occupied.contains(pos) || partner != null && occupied.contains(partner)
+                    || !registry.isStorageCacheOlderThan(pos, 10_000)) continue;
+            if (!publicSource(pos, partner)) continue;
+            if (!prior.contains(pos) && !(partner != null && prior.contains(partner))
+                    && wanted.keySet().stream().noneMatch(key -> registry.getStoredCountIn(pos, key) > 0
+                        || partner != null && registry.getStoredCountIn(partner, key) > 0)) continue;
+            var check = new ChestIndexAction(List.of(station));
+            check.forceRefreshPositions.add(pos);
+            check.verifying = check.optionalOutput = true;
+            return check;
+        }
+        return null;
+    }
+
+    private static boolean publicSource(BlockPos3 pos, BlockPos3 partner) {
+        var lines = com.gtnhrts.production.lines.ProductionLineStore.get();
+        return !lines.isBlockedFromPublicStorageFetch(pos) && (partner == null || !lines.isBlockedFromPublicStorageFetch(partner));
+    }
+
+    private boolean optionalOutput;
+    public boolean optionalOutput() { return optionalOutput; }
+    private boolean verifying;
+    private final Set<BlockPos3> unread = new HashSet<>();
+    public Set<BlockPos3> unreadSources() { return Set.copyOf(unread); }
+
+    private final Map<ItemKey, Integer> alternativeStock = new java.util.LinkedHashMap<>();
+    private boolean foundAlternative;
+    public boolean foundAlternative() { return foundAlternative; }
+    private String unverified = "";
+    public String unverified() { return unverified; }
+
+    public static ChestIndexAction recheck(Minecraft mc, Map<ItemKey, Integer> gaps, Set<BlockPos3> sources,
+                                          Set<ItemKey> wanted, Set<BlockPos3> occupied) {
+        if (gaps.isEmpty() || mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
+        var registry = StationRegistry.get();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var stock = registry.collectAvailableStock(mc.thePlayer);
+        var goals = new java.util.LinkedHashMap<ItemKey, Integer>();
+        gaps.forEach((key, amount) -> {
+            if (key != null && amount > 0 && !key.isSmelteryFluid()) {
+                // 库存里已有 1 件、还缺 15 件时，达到 16 件才结束复查。
+                goals.put(key, (int) Math.min(Integer.MAX_VALUE, (long) count(stock, key) + amount));
+            }
+        });
+        if (goals.isEmpty()) return null;
+        var targets = new ArrayList<WorldStation>();
+        var priority = new LinkedHashSet<BlockPos3>();
+        var hints = new LinkedHashSet<>(registry.priorStorage(wanted));
+        hints.addAll(sources);
+        var access = StorageAccessConfig.get();
+        for (var station : registry.inspectionStations(mc.theWorld, feet)) {
+            var pos = station.pos;
+            var other = access.chestPartner(pos);
+            if (occupied.contains(pos) || other != null && occupied.contains(other)) continue;
+            boolean requested = hints.contains(pos) || other != null && hints.contains(other);
+            boolean known = wanted.stream().anyMatch(key -> registry.getStoredCountIn(pos, key) > 0
+                    || other != null && registry.getStoredCountIn(other, key) > 0);
+            if (!requested && !known || !publicSource(pos, other)) continue;
+            priority.add(pos);
+            targets.add(station);
+        }
+        var action = new ChestIndexAction(targets, List.copyOf(wanted), false, false);
+        action.visited.addAll(occupied);
+        action.findItPriorityPositions.addAll(priority);
+        // 先复查已知位置，仍有缺口只追加 FindIt 精确命中。
+        if (!priority.isEmpty()) action.findItPhaseDone = true;
+        for (var key : wanted) if (!goals.containsKey(key)) {
+            int before = count(stock, key);
+            action.alternativeStock.put(key, before);
+            goals.put(key, before == Integer.MAX_VALUE ? before : before + 1);
+        }
+        if (targets.isEmpty() && action.findItPhaseDone) return null;
+        action.requiredStock = goals;
+        action.scanCenter = feet;
+        for (var station : targets) action.forceRefreshPositions.add(station.pos);
+        GtnhRtsMod.LOG.info("[ChestIndex] Rechecking {} before reporting a shortage, known sources={}", gaps, targets.size());
+        return action;
+    }
+
+    /** 旧版附近容器的盘点建议。不能据此将容器加入生产复查。 */
+    @Deprecated
+    public static boolean inspectUncertainSource(StationRegistry.Confidence confidence, BlockPos3 feet, BlockPos3 pos) {
+        if (confidence == StationRegistry.Confidence.CONFLICT) return true;
+        return (confidence == StationRegistry.Confidence.UNKNOWN || confidence == StationRegistry.Confidence.HISTORICAL)
+                && !WorldStation.isZeroWalkVirtualStorage(pos) && feet.distSq(pos) <= 25;
+    }
+
+    private static int count(Map<ItemKey, Integer> stock, ItemKey hint) {
+        long total = 0;
+        for (var entry : stock.entrySet())
+            if (entry.getValue() > 0 && entry.getKey().matches(hint)) total += entry.getValue();
+        return (int) Math.min(Integer.MAX_VALUE, total);
+    }
+
+    public Set<BlockPos3> checkedSources() { return Set.copyOf(checked); }
 
     public ChestIndexAction(List<WorldStation> uncachedChests) {
         this(uncachedChests, Collections.emptyList(), false, false);
@@ -327,12 +517,25 @@ public final class ChestIndexAction {
         return false;
     }
 
+    // 工序缺口已经扣过随身、预留和已知库存。不能拿同一份旧缓存再抵一次，漏查实际位置。
+    private Map<ItemKey, Integer> searchStock(Minecraft mc) {
+        if (!stageCheck) return mc != null && mc.thePlayer != null
+                ? StationRegistry.get().collectAvailableStock(mc.thePlayer) : Collections.emptyMap();
+        var verified = new java.util.LinkedHashMap<ItemKey, Integer>();
+        var visible = StationRegistry.get().getStorageContentsSnapshot();
+        for (var key : requiredStock.keySet()) {
+            long read = (long) com.gtnhrts.production.execution.JobRecoveryManager.countTargetInInventory(mc, key)
+                    - carriedBefore.getOrDefault(key, 0);
+            for (var pos : checked) read += count(visible.getOrDefault(pos, Map.of()), key);
+            verified.put(key, (int) Math.max(0, Math.min(Integer.MAX_VALUE, read)));
+        }
+        return verified;
+    }
+
     private boolean hasRemainingFindItHints(Minecraft mc) {
         if (nextFindItHintIdx >= missingHints.size() || !FindItBridge.isAvailable()) return false;
-        Map<ItemKey, Integer> stock = (mc != null && mc.thePlayer != null)
-                ? StationRegistry.get().collectAvailableStock(mc.thePlayer)
-                : Collections.emptyMap();
-        return MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock) >= 0;
+        Map<ItemKey, Integer> stock = searchStock(mc);
+        return MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock, requiredStock) >= 0;
     }
 
     public int getNextFindItHintIdx() {
@@ -454,7 +657,13 @@ public final class ChestIndexAction {
         StationRegistry.get().flushStorageCacheIfNeeded(true);
     }
 
-    public void tick(Minecraft mc) {
+    @Override
+    public Status tick(Minecraft mc) {
+        advance(mc);
+        return done ? Status.DONE : Status.RUNNING;
+    }
+
+    private void advance(Minecraft mc) {
         if (done || mc == null || mc.thePlayer == null || mc.theWorld == null) {
             done = true;
             return;
@@ -464,6 +673,10 @@ public final class ChestIndexAction {
             return;
         }
         if (scanCenter == null) scanCenter = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (activeTarget == null && !requiredStock.isEmpty() && shouldExitEarlyAfterCacheUpdate(mc)) {
+            done = true;
+            return;
+        }
 
         // 阶段 0：针对所有仍缺失的非流体物品执行可选的 GTNH FindIt（Y 键）精准定位查询
         if (!findItPhaseDone) {
@@ -498,6 +711,7 @@ public final class ChestIndexAction {
                 return;
             }
             activeTarget = remainingQueue.remove(nextIdx);
+            readBeforeVisit = readCount;
             nearestDistance = (int) activeTarget.pos.dist(liveFeet);
             if (inspection != null && !WorldStation.isZeroWalkVirtualStorage(activeTarget.pos)) {
                 visit = plannedVisits.remove(activeTarget.pos);
@@ -611,6 +825,8 @@ public final class ChestIndexAction {
         }
         InteractionFailure failCode = res != null ? res.failure() : InteractionFailure.INTERNAL_ERROR;
         String failDetail = res != null ? res.detail() : "";
+        if ((verifying || !requiredStock.isEmpty()) && unverified.isEmpty() && failDetail != null && !failDetail.isBlank())
+            unverified = zhEn("仓储未能核实 ", "Storage not verified at ") + target.pos + " · " + failDetail;
         if (failCode == InteractionFailure.APPROACH_UNREACHABLE) {
             skipCurrent(mc);
             return;
@@ -739,7 +955,7 @@ public final class ChestIndexAction {
     }
 
     private void pruneAlreadyCachedFromRemaining() {
-        remainingQueue.removeIf(ws -> ws == null
+        remainingQueue.removeIf(ws -> ws == null || visited.contains(ws.pos)
                 || (!forceRefreshPositions.contains(ws.pos) && !StationRegistry.get().needsStorageInspection(ws.pos)));
     }
 
@@ -757,7 +973,7 @@ public final class ChestIndexAction {
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             int rad = FindItBridge.getSearchRadius();
             double radSq = (double) (rad + 2) * (rad + 2);
-            boolean anyNearbyChest = findItStaleLookupOnly;
+            boolean anyNearbyChest = findItStaleLookupOnly || !requiredStock.isEmpty();
             if (!anyNearbyChest) {
                 for (WorldStation ws : remainingQueue) {
                     if (!WorldStation.isZeroWalkVirtualStorage(ws.pos) && ws.pos.distSq(feet) <= radSq) {
@@ -772,8 +988,8 @@ public final class ChestIndexAction {
                 return;
             }
 
-            Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-            int hintIdx = MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock);
+            Map<ItemKey, Integer> stock = searchStock(mc);
+            int hintIdx = MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock, requiredStock);
             if (hintIdx < 0) {
                 nextFindItHintIdx = missingHints.size();
                 if (findItStaleLookupOnly && !anyFindItHitFound && findItPriorityPositions.isEmpty()) {
@@ -854,7 +1070,9 @@ public final class ChestIndexAction {
         // 同时纳入 FindIt 指示如今已存入缺失物品的已缓存旧箱子（精准刷新过期缓存！）
         int staleAdded = 0;
         for (BlockPos3 hp : hitSet) {
-            if (mc.theWorld == null) continue;
+            if (mc.theWorld == null || visited.contains(hp)) continue;
+            var partner = StorageAccessConfig.get().chestPartner(hp);
+            if (!requiredStock.isEmpty() && (!publicSource(hp, partner) || partner != null && visited.contains(partner))) continue;
             if (!StationRegistry.get().ensureStorageRegisteredAt(mc.theWorld, hp)) continue;
             WorldStation ws = StationRegistry.get().getStationAt(hp);
             if (ws == null) continue;
@@ -866,7 +1084,7 @@ public final class ChestIndexAction {
                     break;
                 }
             }
-            if (!alreadyCachedWithHint) {
+            if (!alreadyCachedWithHint || !requiredStock.isEmpty()) {
                 prioritized.add(ws);
                 findItPriorityPositions.add(hp);
                 forceRefreshPositions.add(hp);
@@ -970,11 +1188,8 @@ public final class ChestIndexAction {
                 readCount++;
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                if (shouldExitEarlyAfterCacheUpdate(mc)) {
-                    done = true;
-                    return;
-                }
                 advanceNext();
+                if (shouldExitEarlyAfterCacheUpdate(mc)) done = true;
             }
             return;
         }
@@ -1019,19 +1234,17 @@ public final class ChestIndexAction {
 
     private boolean shouldExitEarlyAfterCacheUpdate(Minecraft mc) {
         if (missingHints.isEmpty() || mc == null || mc.thePlayer == null) return false;
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        var stock = searchStock(mc);
+        if (stageCheck) return requiredStock.entrySet().stream()
+                .allMatch(gap -> stock.getOrDefault(gap.getKey(), 0) >= gap.getValue());
+        for (var item : alternativeStock.entrySet())
+            if (count(stock, item.getKey()) > item.getValue()) {
+                foundAlternative = true;
+                return true;
+            }
         for (ItemKey hint : missingHints) {
-            if (hint == null) continue;
-            int have = 0;
-            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                if (e.getValue() > 0 && e.getKey().matches(hint)) {
-                    have += e.getValue();
-                    break;
-                }
-            }
-            if (have <= 0) {
-                return false;
-            }
+            if (hint == null || alternativeStock.containsKey(hint)) continue;
+            if (count(stock, hint) < requiredStock.getOrDefault(hint, 1)) return false;
         }
         GtnhRtsMod.LOG.info("[ChestIndex] All {} missing hint item(s) now found in local cache — stopping early!",
                 missingHints.size());
@@ -1041,8 +1254,25 @@ public final class ChestIndexAction {
     private void advanceNext() {
         visit = null;
         targetTicks = 0;
+        var partner = StorageAccessConfig.get().chestPartner(activeTarget.pos);
+        visited.add(activeTarget.pos);
+        if (partner != null) visited.add(partner);
+        if (readCount > readBeforeVisit) {
+            checked.add(activeTarget.pos);
+            StationRegistry.get().inspectedOutput(activeTarget.pos, null);
+            if (partner != null) {
+                checked.add(partner);
+                StationRegistry.get().inspectedOutput(partner, null);
+            }
+        } else if (verifying || !requiredStock.isEmpty()) {
+            unread.add(activeTarget.pos);
+            if (partner != null) unread.add(partner);
+            if (unverified.isEmpty())
+                unverified = zhEn("仓储未能核实 ", "Storage not verified at ") + activeTarget.pos;
+        }
         forceRefreshPositions.remove(activeTarget.pos);
         findItPriorityPositions.remove(activeTarget.pos);
+        if (partner != null) findItPriorityPositions.remove(partner);
         openedBag = null;
         currentSession = null;
         currentOpen = null;

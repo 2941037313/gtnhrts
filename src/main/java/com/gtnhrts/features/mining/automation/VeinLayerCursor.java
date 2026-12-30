@@ -17,6 +17,11 @@ final class VeinLayerCursor {
     private int nextLayer;
     private final Deque<BlockPos3> pending = new ArrayDeque<>();
     private final Deque<BlockPos3> deferred = new ArrayDeque<>();
+    private final Set<BlockPos3> skipped = new java.util.HashSet<>();
+    void skip() {
+        skipped.add(current());
+        advance(false);
+    }
     private boolean retrying;
     private boolean changed;
     private BlockPos3 blocked;
@@ -74,9 +79,11 @@ final class VeinLayerCursor {
         if (!pending.isEmpty()) return;
         if (changed) {
             // 沙砾可能回填已挖过的位置，换层前复查同层所有计划格。
-            for (int i = nextLayer - 1; i >= layerStart; i--) pending.addLast(route.get(i));
+            for (int i = nextLayer - 1; i >= layerStart; i--)
+                if (!skipped.contains(route.get(i))) pending.addLast(route.get(i));
             deferred.clear();
             retrying = true;
+            if (pending.isEmpty()) openNextLayer();
         } else if (deferred.isEmpty()) {
             openNextLayer();
         } else if (retrying) {

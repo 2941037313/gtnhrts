@@ -151,7 +151,7 @@ class ProductionDiagnosticsTest {
         }
     }
 
-    @Test void activePeerIsNamedInTheVisibleWaitSubtitle() {
+    @Test void preferIdleButTakeOverOnlyPermittedUnreservedBusyMachine() {
         var dispatch = new MachineDispatch(plan, new boolean[1], Map.of());
         var pos = machine.pos;
         when(mc.theWorld.blockExists(pos.x, pos.y, pos.z)).thenReturn(true);
@@ -160,6 +160,14 @@ class ProductionDiagnosticsTest {
         try (var gt = mockStatic(GtMachineInspector.class)) {
             gt.when(() -> GtMachineInspector.isMachineActive(tile)).thenReturn(true);
             dispatch.beginDispatch(0);
+            var idle = WorldStation.gtMachine(box, machine.machineId, "idle", 1, 0, -1);
+            when(rules.isPublicStationPermitted(idle, box)).thenReturn(true);
+            assertSame(idle, dispatch.findMachine(stage, box, mc.theWorld, List.of(machine, idle), rules));
+            assertSame(machine, dispatch.findMachine(stage, box, mc.theWorld, List.of(machine), rules));
+            when(rules.isPublicStationPermitted(machine, box)).thenReturn(false);
+            assertNull(dispatch.findMachine(stage, box, mc.theWorld, List.of(machine), rules));
+            when(rules.isPublicStationPermitted(machine, box)).thenReturn(true);
+            dispatch.queueMachines(List.of(new ActiveMachineRun(stage, machine, 0)));
             assertNull(dispatch.findMachine(stage, box, mc.theWorld, List.of(machine), rules));
             var report = dispatch.waitReport("dust", 1, 10, false);
             assertNotNull(report);

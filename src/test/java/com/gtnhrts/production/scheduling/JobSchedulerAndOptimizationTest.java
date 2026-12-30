@@ -236,8 +236,6 @@ class JobSchedulerAndOptimizationTest {
         assertFalse(busy.allowPrepareAhead());
         assertTrue(busy.inFlightOrFutureStageOutputs(java.util.Set.of()).contains(WROUGHT_INGOT));
         assertInstanceOf(DispatchIntent.WaitIdle.class, scheduler.decide(busy));
-        assertInstanceOf(DispatchIntent.WaitIdle.class,
-                new com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner().decide(busy));
 
         DispatchIntent criticalIntent = scheduler.decide(snapCritical);
         DispatchIntent.VisitMachine loadMachine = assertInstanceOf(DispatchIntent.VisitMachine.class, criticalIntent);

@@ -22,6 +22,7 @@ import java.io.FileOutputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -33,6 +34,50 @@ class StorageObservationTest {
     private final BlockPos3 b = a.offset(1, 0, 0);
     private final BlockPos3 c = b.offset(1, 0, 0);
     private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
+
+    @Test void lostWindowHidesBothFormsOfTheCellButKeepsOtherItemsAndThePairedSource() {
+        var cell = ItemKey.of("test:filled_cell");
+        var fluid = ItemKey.fluid("water");
+        registry.cacheStorageSnapshot(a, b, Map.of(iron, 30, cell, 4, fluid, 4000), 51, System.currentTimeMillis());
+        registry.quarantine(b, Set.of(cell, fluid));
+        assertEquals(Map.of(iron, 30), registry.terminalStock());
+        assertTrue(registry.needsStorageInspection(a));
+        assertTrue(registry.needsStorageInspection(b));
+        registry.cacheStorageSnapshot(b, a, Map.of(iron, 22, cell, 1, fluid, 1000), 51, System.currentTimeMillis());
+        assertEquals(Map.of(iron, 22, cell, 1, fluid, 1000), registry.terminalStock());
+        registry.invalidateStorageSnapshot(a);
+        assertTrue(registry.terminalStock().isEmpty());
+    }
+
+    @Test void movementHintsSurviveReloadWithoutRestoringInventoryOrMatchingAnotherMachine(@TempDir File dir) {
+        var file = new File(dir, "player_d0.dat");
+        var places = new MaterialLocations();
+        var press = WorldStation.gtMachine(a, "press", "Press", 1, 3, -1);
+        places.note(a, iron, MaterialLocations.identity(press), 640);
+        places.note(b, iron, "", 57);
+        places.note(b, iron, "", -57);
+        places.output(press, iron, Set.of(b), true);
+        assertTrue(StorageCacheStore.saveToFile(file, Map.of(), Map.of(), Map.of(), Map.of(), null, places));
+        var restored = new MaterialLocations();
+        var contents = new LinkedHashMap<BlockPos3, Map<ItemKey, Integer>>();
+        StorageCacheStore.loadFromFile(file, contents, new LinkedHashMap<>(), new LinkedHashMap<>(),
+                new LinkedHashMap<>(), null, restored);
+        assertTrue(contents.isEmpty());
+        assertEquals(Set.of(b), restored.storage(Set.of(iron)));
+        assertEquals(Set.of(iron), restored.wanted(press, Set.of(iron)));
+        assertTrue(restored.loaded(press, Set.of(iron)));
+        assertTrue(restored.pending(press, iron));
+        assertEquals(Set.of(b), restored.pending(Set.of(iron), Set.of(), false));
+        assertTrue(restored.pending(Set.of(iron), Set.of(a), false).isEmpty());
+        restored.inspected(a, iron);
+        assertFalse(restored.pending(press, iron));
+        assertEquals(Set.of(b), restored.pending(Set.of(iron), Set.of(), false));
+        restored.inspected(b, null);
+        assertTrue(restored.pending(Set.of(iron), Set.of(), false).isEmpty());
+        restored.note(a, iron, MaterialLocations.identity(press), -13);
+        assertFalse(restored.loaded(press, Set.of(iron)));
+        assertTrue(restored.wanted(WorldStation.gtMachine(a, "lathe", "Lathe", 1, 8, -1), Set.of(iron)).isEmpty());
+    }
 
     @Test void fetchViewIsSharedUntilStorageOrAccessChangesAndExclusionsDoNotReplaceIt() {
         registry.cacheStorageSnapshot(a, null, Map.of(iron, 7), 26, 100);

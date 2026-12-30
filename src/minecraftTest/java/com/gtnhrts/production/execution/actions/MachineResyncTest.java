@@ -1,6 +1,12 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import net.minecraftforge.fluids.FluidTank;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -99,7 +105,7 @@ class MachineResyncTest {
         var pos = new BlockPos3(0, 64, 0);
         var station = byproduct == null
                 ? WorldStation.gtMultiblock(pos, id, "Centrifuge", 1, 1, 0, false,
-                        List.of(), List.of(), List.of(bus), List.of(), List.of())
+                        List.of(), List.of(), List.of(bus), List.of(), primary.isFluid() ? List.of(bus) : List.of())
                 : WorldStation.gtMachine(pos, id, "Centrifuge", 1, 1, -1);
         var recipe = new RecipeStep("spin", RecipeStep.Kind.GT_MACHINE, id, 1, -1, 20,
                 List.of(), List.of(), false, primary, 1,
@@ -108,9 +114,294 @@ class MachineResyncTest {
                 Map.of(), List.of()), 0);
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void sharedOutputClearsOldStockWithoutCreditingTheNewOrder(boolean beforeLoading) {
+        var old = new ItemStack(item, 7);
+        var target = beforeLoading ? com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(old) : ItemKey.of("test:target");
+        var run = outputRun(target, null);
+        run.sharedOutputPorts.add(bus);
+        run.loadedOnce = !beforeLoading;
+        var slots = ContainerSlotAdapter.inspect(window, null, null);
+        slots.machineOutputSlots.clear();
+        slots.machineOutputSlots.add(slot);
+        slot.putStack(old);
+        var cleanup = new IdleOutputCleanup();
+        assertEquals(IExecutionStep.Status.RUNNING, cleanup.tick(mc, window, slots, clicks, bus, run, !beforeLoading));
+        assertEquals(1, id);
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        var result = IExecutionStep.Status.RUNNING;
+        for (int i = 0; i < 12 && result == IExecutionStep.Status.RUNNING; i++)
+            result = cleanup.tick(mc, window, slots, clicks, bus, run, !beforeLoading);
+        assertEquals(IExecutionStep.Status.DONE, result, cleanup.failure);
+        assertEquals(7, MachineTransfer.carried(bag, new ItemStack(item)));
+        assertFalse(slot.getHasStack());
+        assertEquals(0, run.collectedOutput);
+        assertEquals(1, id);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"direct", "external", "incomplete", "lateZero", "missing", "offAfterLoad", "advancing",
+            "minor", "externalMinor", "allBroken", "lampError", "noPath", "externalMissing"})
+    void controllerVisitUsesThisWindowAndKeepsItsBatch(String scenario) throws Exception {
+        boolean advancing = scenario.equals("advancing");
+        boolean external = scenario.startsWith("external") || scenario.equals("offAfterLoad") || advancing || scenario.equals("lampError");
+        boolean missing = scenario.equals("missing") || scenario.equals("externalMissing");
+        var pos = new BlockPos3(0, 64, 0);
+        var furnace = WorldStation.gtMultiblock(pos, "gt.recipe.blastfurnace", "EBF", 3, 1000, 1800,
+                false, List.of(), List.of(pos.down()), List.of(bus), List.of(), List.of());
+        var attach = WorldStation.class.getDeclaredMethod("withBlastReport", com.gtnhrts.world.BlastFurnaceScan.Report.class);
+        attach.setAccessible(true);
+        var station = (WorldStation) attach.invoke(furnace, new com.gtnhrts.world.BlastFurnaceScan.Report(
+                com.gtnhrts.world.BlastFurnaceScan.Issue.NONE, null, null, "coil", 1, 1800, 512, false, Map.of()));
+        var recipe = new RecipeStep("smelt", RecipeStep.Kind.GT_MACHINE, station.machineId, 2, -1, 60,
+                List.of(), List.of(), false, ItemKey.of("test:ingot"), 1, List.of());
+        var dust = ItemKey.of("test:dust");
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 2, 2,
+                Map.of(dust, 2), List.of()), 0);
+        run.outputBoxesChecked = true;
+        if (scenario.equals("offAfterLoad") || advancing || scenario.equals("lampError")) {
+            run.loadedOnce = true;
+            run.remainingItemsToLoad.put(dust, 0);
+        }
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        when(mc.theWorld.blockExists(0, 64, 0)).thenReturn(true);
+        var port = mock(MultiblockWindow.class);
+        when(port.container()).thenReturn(window);
+        when(port.valid(mc)).thenReturn(true);
+        var rules = mock(StorageAccessConfig.class);
+        when(rules.canOperateDirectly(station)).thenReturn(true);
+        when(rules.isPublicStationPermitted(same(station), any())).thenReturn(true);
+        when(rules.stationAccess(same(station), any())).thenReturn(StorageAccessConfig.Access.ALLOWED);
+        var sync = mock(com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync.class);
+        when(sync.received(window, "powerSwitch")).thenReturn(!scenario.equals("offAfterLoad"));
+        if (advancing) {
+            when(sync.received(window, "progressTime")).thenReturn(5, 6, 7);
+            when(sync.received(window, "maxProgressTime")).thenReturn(60);
+        }
+        if (scenario.equals("minor") || scenario.equals("externalMinor") || run.loadedOnce) {
+            when(sync.received(window, "errorID")).thenReturn(1);
+            when(sync.received(window, "machineActive")).thenReturn(run.loadedOnce);
+        }
+        if (scenario.equals("lampError")) {
+            run.priorRecipeReports.put(pos, "");
+            var checkResult = mock(gregtech.api.recipe.check.CheckRecipeResult.class);
+            when(checkResult.getDisplayString()).thenReturn("heat too low");
+            when(sync.received(window, "checkRecipeResult")).thenReturn(checkResult);
+        }
+        if (scenario.equals("allBroken")) when(sync.received(window, "errorID")).thenReturn(63);
+        if (!missing && !scenario.equals("lateZero"))
+            when(sync.received(window, "machine")).thenReturn(!scenario.equals("incomplete"));
+        var walk = mock(WalkAndOpenAction.class);
+        when(walk.tick(mc)).thenReturn(IExecutionStep.Status.DONE);
+        if (scenario.equals("noPath")) {
+            when(walk.tick(mc)).thenReturn(IExecutionStep.Status.FAILED);
+            when(walk.failedBeforeOpen()).thenReturn(true);
+            when(walk.getFailureReason()).thenReturn("NO_PATH");
+        }
+        when(walk.ownsMachineWindow(window)).thenReturn(true);
+        when(walk.readings()).thenReturn(sync);
+        try (var access = mockStatic(StorageAccessConfig.class);
+             var gt = mockStatic(GtMachineInspector.class);
+             var windows = mockStatic(HeadlessContainerHelper.class);
+             var ports = mockStatic(MultiblockWindow.class);
+             var walks = mockStatic(WalkAndOpenAction.class);
+             var loader = mockStatic(cpw.mods.fml.common.Loader.class)) {
+            access.when(StorageAccessConfig::get).thenReturn(rules);
+            gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, pos)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.controllerRecipeReady(mc.theWorld, pos, recipe)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.inspectFormedController(mc.theWorld, pos)).thenReturn(station);
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(window);
+            ports.when(() -> MultiblockWindow.capture(mc, pos, null, List.of(station))).thenReturn(port);
+            walks.when(() -> WalkAndOpenAction.controller(eq(pos), anyString(), any())).thenReturn(walk);
+            if (scenario.equals("lampError")) {
+                gt.when(() -> GtMachineInspector.isMachineActive(null)).thenReturn(true);
+                run.updateActivity(mc, 1);
+                run.updateActivity(mc, 2);
+                assertFalse(run.needsBlastCheck());
+                run.updateActivity(mc, run.waitLimit(true) + 2L);
+                assertTrue(run.needsBlastCheck());
+            }
+            var direct = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+            var check = new BlastFurnaceCheck(run, station, bus, run.loadedOnce);
+            var status = IExecutionStep.Status.RUNNING;
+            for (int i = 0; i < 140 && status == IExecutionStep.Status.RUNNING && (run.loadedOnce || run.priorRecipeReports.isEmpty()); i++) {
+                if (i == 35 && scenario.equals("lateZero")) when(sync.received(window, "errorID")).thenReturn(0);
+                status = external ? check.tick(mc) : direct.tick(mc);
+            }
+            if (advancing) {
+                assertEquals(IExecutionStep.Status.DONE, status);
+                assertFalse(run.isComplete());
+            } else if (scenario.equals("incomplete") || missing || scenario.equals("allBroken")
+                    || scenario.equals("noPath") || run.loadedOnce) {
+                assertEquals(IExecutionStep.Status.FAILED, status);
+                if (!run.loadedOnce) assertEquals(missing ? IExecutionStep.PreLoadFailure.UNREAD
+                        : scenario.equals("noPath") ? IExecutionStep.PreLoadFailure.NO_PATH : IExecutionStep.PreLoadFailure.MACHINE,
+                        external ? check.failureKind() : direct.preLoadFailure());
+                if (missing) verify(walk, times(2)).tick(mc);
+                if (scenario.equals("lampError")) assertTrue(check.failure().contains("heat too low"), check::failure);
+                if (scenario.equals("offAfterLoad")) assertTrue(check.failure().contains("开关")
+                        || check.failure().contains("Switch off"), check::failure);
+                if (scenario.equals("missing")) {
+                    when(sync.received(window, "errorID")).thenReturn(0);
+                    var retry = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+                    for (int i = 0; i < 30 && run.priorRecipeReports.isEmpty(); i++) retry.tick(mc);
+                    assertTrue(run.priorRecipeReports.containsKey(pos));
+                }
+            } else {
+                assertTrue(run.priorRecipeReports.containsKey(pos), direct::getFailureReason);
+                if (external) assertEquals(IExecutionStep.Status.DONE, status);
+            }
+            assertEquals(run.loadedOnce ? 0 : 2, run.remainingItemsToLoad.get(dust));
+            assertEquals(0, run.collectedOutput);
+            assertEquals(0, id);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"before", "picked", "during", "invalid"})
+    void busyDuringFluidCleanupFinishesOnlyThePendingDrain(String timing) {
+        var run = outputRun(ItemKey.fluid("water"), null);
+        run.outputBoxesChecked = true;
+        var station = run.assignedStation;
+        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var controller = mock(net.minecraft.tileentity.TileEntity.class);
+        when(mc.theWorld.getTileEntity(0, 64, 0)).thenReturn(controller);
+        var rules = mock(StorageAccessConfig.class);
+        when(rules.canOperateDirectly(station)).thenReturn(true);
+        var port = mock(MultiblockWindow.class);
+        when(port.valid(mc)).thenReturn(true);
+        when(port.container()).thenReturn(window);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.OUTPUT_HATCH);
+        var cell = new DirectFluidInputTest.Cell();
+        bag.setInventorySlotContents(9, new ItemStack(cell));
+        var backing = new FluidTank(32000);
+        var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(false);
+        backing.setFluid(DirectFluidInputTest.fluid(2000));
+        tank.setValue(backing.getFluid(), false, false);
+        var filled = new ItemStack(cell);
+        cell.fill(filled, backing.getFluid(), true);
+        try (var access = mockStatic(StorageAccessConfig.class);
+             var gt = mockStatic(GtMachineInspector.class);
+             var ports = mockStatic(MultiblockWindow.class);
+             var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var loader = mockStatic(cpw.mods.fml.common.Loader.class);
+             var walks = mockConstruction(WalkAndOpenAction.class, (walk, context) ->
+                     when(walk.tick(mc)).thenReturn(IExecutionStep.Status.DONE))) {
+            access.when(StorageAccessConfig::get).thenReturn(rules);
+            gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, station.pos)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.liveFluidHatch(mc.theWorld, station, bus, false)).thenReturn(true);
+            ports.when(() -> MultiblockWindow.capture(mc, bus, MultiblockTransfers.Port.OUTPUT_HATCH,
+                    List.of(station))).thenReturn(port);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            gui.when(() -> FluidGuiHelper.preferSafeContainer(eq(mc), any(), any(), any(), eq(tank),
+                    eq(true), anyInt(), eq(true))).thenReturn(new FluidGuiHelper.DrainFit(window.getSlot(9), filled, 1000, 1));
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenAnswer(call -> {
+                cell.fill(bag.getItemStack(), backing.getFluid(), true);
+                backing.setFluid(DirectFluidInputTest.fluid(1000));
+                tank.setValue(backing.getFluid(), false, false);
+                gt.when(() -> GtMachineInspector.isMachineActive(controller)).thenReturn(true);
+                return true;
+            });
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            if (timing.equals("before") || timing.equals("invalid"))
+                gt.when(() -> GtMachineInspector.isMachineActive(controller)).thenReturn(true);
+            if (timing.equals("invalid"))
+                gt.when(() -> GtMachineInspector.liveFluidHatch(mc.theWorld, station, bus, false)).thenReturn(false);
+            var status = IExecutionStep.Status.RUNNING;
+            for (int i = 0; i < 35 && status == IExecutionStep.Status.RUNNING; i++) {
+                status = action.tick(mc);
+                if (timing.equals("picked") && id == 1)
+                    gt.when(() -> GtMachineInspector.isMachineActive(controller)).thenReturn(true);
+                if (receipts.unsettled()) {
+                    receipts.confirmed(link, 7, id, true);
+                    assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+                    receipts.reset();
+                }
+            }
+            assertEquals(IExecutionStep.Status.FAILED, status, action::getFailureReason);
+            assertEquals(!timing.equals("invalid"), action.occupiedBeforeLoad(), action::getFailureReason);
+            assertFalse(action.hasPendingTransfer());
+            assertNull(bag.getItemStack());
+            assertEquals(timing.equals("during") ? 1 : 0, MachineTransfer.carried(bag, filled));
+            assertEquals(0, run.collectedOutput);
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(timing.equals("during") ? 1 : 0));
+        }
+    }
+
     private void refillDuringShift() {
         bag.setInventorySlotContents(9, new ItemStack(item, 7));
         slot.putStack(new ItemStack(item, 2));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void busyDuringBusCleanupSettlesOnlyTheFirstStackUnlessThePortChanged(boolean valid) throws Exception {
+        var run = outputRun(com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(new ItemStack(item)), null);
+        var station = run.assignedStation;
+        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var controller = mock(net.minecraft.tileentity.TileEntity.class);
+        when(mc.theWorld.getTileEntity(0, 64, 0)).thenReturn(controller);
+        when(mc.theWorld.getTileEntity(1, 64, 0)).thenReturn(tile);
+        var rules = mock(StorageAccessConfig.class);
+        when(rules.canOperateDirectly(station)).thenReturn(true);
+        when(rules.isPublicStationPermitted(station, null)).thenReturn(true);
+        for (int i = 0; i < 4; i++) window.getSlot(i).putStack(new ItemStack(item, 64));
+        ChestWindowSync.applied(window, 7, window.inventorySlots.size());
+        var port = mock(MultiblockWindow.class);
+        when(port.valid(mc)).thenReturn(true);
+        var target = ActiveMachineRun.class.getDeclaredField("orderTarget");
+        target.setAccessible(true);
+        target.set(run, run.stage.recipe.primaryOutput);
+        try (var access = mockStatic(StorageAccessConfig.class);
+             var gt = mockStatic(GtMachineInspector.class);
+             var ports = mockStatic(MultiblockWindow.class);
+             var windows = mockStatic(HeadlessContainerHelper.class);
+             var walks = mockConstruction(WalkAndOpenAction.class, (walk, context) ->
+                     when(walk.tick(mc)).thenReturn(IExecutionStep.Status.DONE))) {
+            access.when(StorageAccessConfig::get).thenReturn(rules);
+            gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, station.pos)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.confirmedStructure(eq(mc.theWorld), eq(station.pos), anyLong()))
+                    .thenReturn(true);
+            gt.when(() -> GtMachineInspector.liveItemBus(mc.theWorld, station, bus, false)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.inspectSlotLayout(tile))
+                    .thenReturn(new GtMachineInspector.SlotLayout(0, 0, 0, 4, -1, -1));
+            ports.when(() -> MultiblockWindow.capture(mc, bus, MultiblockTransfers.Port.OUTPUT_BUS,
+                    List.of(station))).thenReturn(port);
+            windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenReturn(window);
+            for (int i = 0; i < 15 && id == 0; i++)
+                assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc), action.getFailureReason());
+            assertEquals(1, id);
+            assertTrue(action.hasPendingTransfer());
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+            receipts.reset();
+            gt.when(() -> GtMachineInspector.isMachineActive(controller)).thenReturn(true);
+            run.updateActivity(mc, 12);
+            if (!valid) {
+                when(port.valid(mc)).thenReturn(false);
+                assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+                assertFalse(action.occupiedBeforeLoad());
+                return;
+            }
+            var status = IExecutionStep.Status.RUNNING;
+            for (int i = 0; i < 15 && status == IExecutionStep.Status.RUNNING; i++) status = action.tick(mc);
+            assertEquals(IExecutionStep.Status.FAILED, status);
+            assertTrue(action.occupiedBeforeLoad());
+            assertFalse(action.hasPendingTransfer());
+            assertFalse(action.getFailureReason().contains("@null"));
+            assertEquals(1, id);
+            assertEquals(64, MachineTransfer.carried(bag, new ItemStack(item)));
+            var previous = ActiveMachineRun.class.getDeclaredField("previousTargetGained");
+            previous.setAccessible(true);
+            assertEquals(64, previous.getInt(run));
+            for (int i = 1; i < 4; i++) assertEquals(64, window.getSlot(i).getStack().stackSize);
+            assertEquals(0, run.collectedOutput);
+            assertFalse(run.outputBoxesChecked);
+            assertFalse(run.loadedOnce);
+        }
     }
 
     @ParameterizedTest @ValueSource(strings = {"gold", "sodium", "quicklime"})
@@ -215,8 +506,108 @@ class MachineResyncTest {
         }
     }
 
-    @Test void inputBusSettlesTheActualTopOffAndDebitsTheOrderOnce() throws Exception {
-        var source = window.getSlot(9);
+    @ParameterizedTest
+    @ValueSource(strings = {"sorted", "late", "consumed", "shared", "unchanged", "movedSource", "moreOnBus", "limit"})
+    void busTopUpAfterSortingUsesOnlyTheUnspentQuota(String scenario) throws Exception {
+        var rubber = new ItemStack(item, 64);
+        var tin = new ItemStack(new Item(), 64, 1);
+        var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(rubber);
+        var wire = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(tin);
+        var station = WorldStation.gtMultiblock(new BlockPos3(0, 64, 0), "gt.recipe.alloysmelter",
+                "Steam alloy smelter", 1, 1, 0, false, List.of(), List.of(bus), List.of(), List.of(), List.of());
+        var recipe = new RecipeStep("cable", RecipeStep.Kind.GT_MACHINE, station.machineId, 1, -1, 20,
+                List.of(com.gtnhrts.production.recipe.IngredientSpec.consumed(wire, 1),
+                        com.gtnhrts.production.recipe.IngredientSpec.consumed(key, 2)), List.of(), false,
+                ItemKey.of("test:cable"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, station, 128, 128,
+                Map.of(key, 256, wire, 128), List.of()), 0);
+        run.outputBoxesChecked = true;
+        run.remainingItemsToLoad.put(wire, 0);
+        run.remainingItemsToLoad.put(key, 128);
+        run.loadedBusItems.put(bus, Map.of(key, 128, wire, 128));
+        window.getSlot(0).putStack(tin.copy());
+        window.getSlot(1).putStack(tin.copy());
+        window.getSlot(1).getStack().stackSize = 56;
+        window.getSlot(2).putStack(new ItemStack(item, 48));
+        window.getSlot(3).putStack(rubber.copy());
+        for (int i = 20; i <= 22; i++) window.getSlot(i).putStack(rubber.copy());
+        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var port = mock(MultiblockWindow.class);
+        when(port.port()).thenReturn(MultiblockTransfers.Port.INPUT_BUS);
+        when(port.container()).thenReturn(window);
+        when(port.tile()).thenReturn(tile);
+        when(port.valid(mc)).thenReturn(true);
+        when(port.ownerActive(mc)).thenReturn(true);
+        ChestWindowSync.applied(window, 7, window.inventorySlots.size());
+        for (var entry : Map.of("window", port, "activeHatchPos", bus, "phase", "IN_INPUT_BUS").entrySet()) {
+            var field = MultiblockProcessAction.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(action, field.getType().isEnum() ? java.util.Arrays.stream(field.getType().getEnumConstants())
+                    .filter(v -> v.toString().equals(entry.getValue())).findFirst().orElseThrow() : entry.getValue());
+        }
+        var rules = mock(StorageAccessConfig.class);
+        when(rules.canOperateDirectly(station)).thenReturn(true);
+        when(rules.otherBindingCount(station.pos, bus)).thenReturn(scenario.equals("shared") ? 1 : 0);
+        try (var access = mockStatic(StorageAccessConfig.class); var gt = mockStatic(GtMachineInspector.class)) {
+            access.when(StorageAccessConfig::get).thenReturn(rules);
+            gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, station.pos)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.inspectSlotLayout(tile))
+                    .thenReturn(new GtMachineInspector.SlotLayout(0, 4, 4, 0, -1, -1));
+            boolean retryNoOp = scenario.equals("unchanged");
+            int attempts = scenario.equals("limit") ? 4 : scenario.equals("sorted") || retryNoOp ? 2 : 1;
+            for (int i = 1; i <= attempts; i++) {
+                // No-op: the same slot is still the only gap. Sorting moves that gap to the other slot.
+                int dst = retryNoOp || i % 2 == 1 ? 2 : 3;
+                assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+                assertEquals(3 * i, id);
+                assertEquals(48, window.getSlot(20).getStack().stackSize);
+                assertEquals(64, window.getSlot(dst).getStack().stackSize);
+                for (short tx = (short) (id - 2); tx <= id; tx++) receipts.confirmed(link, 7, tx, true);
+                assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+                receipts.reset();
+                if ((scenario.equals("sorted") || retryNoOp) && i == 2) {
+                    action.tick(mc);
+                    break;
+                }
+                window.getSlot(scenario.equals("unchanged") ? dst : 5 - dst).getStack().stackSize = 48;
+                if (!scenario.equals("consumed")) {
+                    window.getSlot(20).getStack().stackSize = 64;
+                    if (scenario.equals("movedSource")) {
+                        window.getSlot(20).getStack().stackSize = 48;
+                        window.getSlot(23).putStack(new ItemStack(item, 16));
+                    }
+                    if (scenario.equals("moreOnBus")) window.getSlot(3).getStack().stackSize++;
+                    for (int wait = 1; wait < MultiblockTransfers.WAIT_TICKS; wait++) action.tick(mc);
+                    assertEquals(128, run.remainingItemsToLoad.get(key));
+                    assertEquals(3 * i, id);
+                    if (scenario.equals("late")) window.getSlot(20).getStack().stackSize = 48;
+                    if (List.of("shared", "movedSource", "moreOnBus").contains(scenario) || i == 4) {
+                        assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
+                        assertEquals(128, run.remainingItemsToLoad.get(key));
+                        assertEquals(3 * i, id);
+                        return;
+                    }
+                }
+                action.tick(mc);
+            }
+            assertEquals(112, run.remainingItemsToLoad.get(key));
+            assertEquals(176, MachineTransfer.carried(bag, rubber));
+            assertEquals(scenario.equals("sorted") || retryNoOp ? 128 : 112, run.loadedBusItems.get(bus).get(key));
+            assertEquals(120, run.loadedBusItems.get(bus).get(wire));
+            assertNull(bag.getItemStack());
+            assertEquals(3 * attempts, id);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void inputBusSettlesTheActualTopOffAndDebitsTheOrderOnce(boolean lostSlots) throws Exception {
+        var source = window.getSlot(lostSlots ? window.inventorySlots.size() - 1 : 9);
+        if (lostSlots) {
+            slot.slotNumber = window.inventorySlots.size();
+            window.inventorySlots.add(slot);
+        }
         source.putStack(new ItemStack(item, 64));
         slot.putStack(new ItemStack(item, 20));
         var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(source.getStack());
@@ -253,6 +644,26 @@ class MachineResyncTest {
         var advance = type.getDeclaredMethod("advanceBusClicks", Minecraft.class,
                 net.minecraft.inventory.Container.class, ContainerSlotAdapter.class);
         advance.setAccessible(true);
+        if (lostSlots) {
+            bag.setItemStack(source.getStack());
+            source.putStack(null);
+            window.inventorySlots.remove(slot.slotNumber);
+            window.inventorySlots.remove(source.slotNumber);
+            driver.setCooldown(1);
+            for (int t = 0; t < 8 && id == 0; t++) advance.invoke(action, mc, window, slots);
+            assertEquals(1, id);
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(CONFIRMED, receipts.poll(link, window, 7));
+            receipts.reset();
+            for (int t = 0; t < 8 && driver.inputDrift(); t++) advance.invoke(action, mc, window, slots);
+            assertFalse(driver.inputDrift());
+            assertNull(bag.getItemStack());
+            assertEquals(64, MachineTransfer.carried(bag, new ItemStack(item)));
+            assertEquals(20, slot.getStack().stackSize);
+            assertEquals(80, run.remainingItemsToLoad.get(key));
+            assertEquals(1, id);
+            return;
+        }
         advance.invoke(action, mc, window, slots);
         assertEquals(3, id);
         for (short tx = 1; tx <= id; tx++) receipts.confirmed(link, 7, tx, true);

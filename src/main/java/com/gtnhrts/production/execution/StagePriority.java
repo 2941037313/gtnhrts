@@ -38,7 +38,7 @@ record StagePriority(int bucketOrder, boolean essential, boolean canLoadNow, lon
      * the next periodic check, even if a long queue has kept us away from this machine. */
     static boolean retryingProbe(ActiveMachineRun run, long tick) {
         if (run.isComplete()) return false;
-        boolean retry = run.emptyCollectVisits > 0 || run.waitingForFirstOutput()
+        boolean retry = run.emptyCollectVisits > 0 || run.waitingForFirstOutput() && !run.hasRemainingInputsToLoad()
                 || run.lastFluidLoadStoppedByTankFull && run.hasRemainingInputsToLoad()
                         && run.remainingItemsToLoad.values().stream().noneMatch(amount -> amount > 0);
         return retry && tick < ActiveMachineRun.nextOutputCheck(run.lastVisitTick, -1,

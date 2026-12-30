@@ -45,15 +45,17 @@ class SmelteryPrefetchTest {
         assertEquals(Map.of(PLANK, 1, STICK, 2), fetch(job, wood, primary));
     }
 
-    @Test void aLaterUseOfTheSameIngotStillCountsBothOnAndOffTheInitialShoppingList() throws Exception {
+    @Test void unstartedDependencyCannotIncreaseEvenAnIngredientAlreadyOnTheList() throws Exception {
         var first = craft(2, Map.of(IRON, 1), Set.of());
         var later = craft(3, Map.of(IRON, 3, COPPER, 2), Set.of(2));
         var job = job(melt(0, IRON, "iron"), melt(1, COPPER, "copper"), first, later);
         load(job, 2);
 
+        assertEquals(Set.of(IRON), missing(job));
+        assertEquals(Map.of(IRON, 1), fetch(job, first, Map.of(IRON, 1)));
+        ((boolean[]) field("completedStages").get(job))[2] = true;
         assertEquals(Set.of(IRON, COPPER), missing(job));
-        // Iron is merged into an existing request. Copper is picked up only for the later, blocked step.
-        assertEquals(Map.of(IRON, 4, COPPER, 2), fetch(job, first, Map.of(IRON, 1)));
+        assertEquals(Map.of(IRON, 3, COPPER, 2), fetch(job, later, Map.of(IRON, 3)));
     }
 
     @Test void completedCraftsAndRunningMachinesDoNotReappearInTheSweep() throws Exception {
@@ -74,6 +76,57 @@ class SmelteryPrefetchTest {
         assertTrue(job.isStageRunning(1));
         assertEquals(Set.of(STICK), missing(job));
         assertEquals(Map.of(STICK, 2), fetch(job, next, Map.of(STICK, 2)));
+    }
+
+    private static PlannedStage machine(int index, int x, Map<ItemKey, Integer> inputs, Set<Integer> deps) {
+        var pos = new BlockPos3(x, 65, 4);
+        var station = WorldStation.gtMachine(pos, "gt.recipe.macerator", "mill", 1, 0, -1);
+        return stage(index, RecipeStep.Kind.GT_MACHINE, station.machineId, station, inputs, STICK, 1, deps);
+    }
+
+    @Test void sharedIngredientCanRideAlongOnceOnlyWithRoomForAnIndependentMachine() throws Exception {
+        var current = machine(0, 1, Map.of(IRON, 64), Set.of());
+        var next = machine(1, 2, Map.of(IRON, 64), Set.of());
+        var occupied = machine(2, 2, Map.of(COPPER, 64), Set.of());
+        var job = job(current, next, occupied);
+        var carried = Map.of(IRON, 16);
+        var stock = Map.of(IRON, 320, COPPER, 64);
+        var primary = Map.of(IRON, 48);
+        assertEquals(Map.of(IRON, 112), fetch(job, current, primary, carried, stock, 3));
+        assertEquals(primary, fetch(job, current, primary, carried, stock, 0));
+        assertEquals(primary, fetch(job, current, primary, carried, Map.of(IRON, 80), 3));
+        assertEquals(Map.of(IRON, 16), fetch(job, current, Map.of(IRON, 16), carried, stock, 3));
+    }
+
+    @Test void futureEightHundredThirtyTwoItemsStayInStorageUntilTheirPredecessorRuns() throws Exception {
+        var stages = new PlannedStage[14];
+        stages[0] = machine(0, 1, Map.of(IRON, 128), Set.of());
+        for (int i = 1; i < stages.length; i++)
+            stages[i] = machine(i, i+1, Map.of(COPPER, 64), Set.of(0));
+        var job = job(stages);
+        var primary = Map.of(IRON, 128);
+        var stock = Map.of(IRON, 128, COPPER, 832);
+        assertEquals(primary, fetch(job, stages[0], primary, Map.of(), stock, 3));
+        assertEquals(primary, fetch(job, stages[0], primary, Map.of(), stock, 36));
+    }
+
+    @Test void nearCompletionAllowsOnlyTheOtherIngredientAndNeverTheInFlightOutput() throws Exception {
+        var supplying = machine(0, 1, Map.of(IRON, 1), Set.of());
+        var current = machine(1, 2, Map.of(PLANK, 1), Set.of());
+        var next = machine(2, 3, Map.of(STICK, 1, COPPER, 1), Set.of(0));
+        var job = job(supplying, current, next);
+        var run = new ActiveMachineRun(supplying, 0);
+        @SuppressWarnings("unchecked")
+        var machines = (Map<Integer, ActiveMachineRun>) field("runningStages").get(job);
+        machines.put(0, run);
+        var primary = Map.of(PLANK, 1);
+        assertEquals(primary, fetch(job, current, primary));
+        run.remainingItemsToLoad.clear();
+        run.loadedOnce = true;
+        run.observeActivity(1, 0);
+        assertEquals(Map.of(PLANK, 1, COPPER, 1), fetch(job, current, primary));
+        run.outputBlockedByInventory = true;
+        assertEquals(primary, fetch(job, current, primary));
     }
 
     private static ProductionJob job(PlannedStage... steps) {
@@ -128,12 +181,18 @@ class SmelteryPrefetchTest {
 
     private static Map<ItemKey, Integer> fetch(ProductionJob job, PlannedStage stage,
                                                Map<ItemKey, Integer> primary) throws Exception {
+        return fetch(job, stage, primary, Map.of(), CHEST, 8);
+    }
+
+    private static Map<ItemKey, Integer> fetch(ProductionJob job, PlannedStage stage,
+                                               Map<ItemKey, Integer> primary, Map<ItemKey, Integer> inventory,
+                                               Map<ItemKey, Integer> stock, int slots) throws Exception {
         var batch = new LinkedHashMap<>(primary);
         var prefetch = ProductionJob.class.getDeclaredMethod("populatePiggybackPreFetch", Minecraft.class,
                 BlockPos3.class, Map.class, Map.class, int.class, Map.class, int.class);
         prefetch.setAccessible(true);
         try (var loader = mockStatic(Loader.class)) {
-            prefetch.invoke(job, null, new BlockPos3(5, 64, 1), Map.of(), CHEST, stage.stageIndex, batch, 8);
+            prefetch.invoke(job, null, new BlockPos3(5, 64, 1), inventory, stock, stage.stageIndex, batch, slots);
         }
         return batch;
     }

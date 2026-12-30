@@ -58,6 +58,10 @@ public final class DirectFetchAction implements IExecutionStep {
 
     // Each visit receives exactly the previous visit's remainder. This is measured in items or mB,
     // never in stacks, physical fluid carriers, cached stock, or the player's pre-existing inventory.
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        return visit != null && visit.tryAcceptBeforeWindowLoss(mc);
+    }
+
     int remaining() {
         return visit == null ? requested : visit.remainingUnits(target);
     }

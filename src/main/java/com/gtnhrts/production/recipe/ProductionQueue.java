@@ -90,6 +90,8 @@ public final class ProductionQueue {
         private int count;
         private String pinnedRecipeOverride;
         private boolean manualTree;
+        // A nested component tree edits the original saved tree, even before this component has a pattern.
+        private ItemKey editorRoot;
         private List<ToolReplacement> replacements = List.of();
         private final Map<String, String> routePins = new LinkedHashMap<>();
         private final java.util.Set<String> clearedRouteKeys = new java.util.LinkedHashSet<>();
@@ -132,6 +134,7 @@ public final class ProductionQueue {
         /** Independent part drafts remember the parent's overrides, including unexpanded branches. */
         public QueueEntry partDraft(ItemKey item, int amount, RecipeTreeNode root) {
             var child = new QueueEntry(item, null, amount);
+            child.editorRoot = editorRoot == null ? target : editorRoot;
             child.routePins.putAll(routePins);
             child.automatic.addAll(automatic);
             child.clearedRouteKeys.addAll(clearedRouteKeys);
@@ -217,6 +220,7 @@ public final class ProductionQueue {
             preview.kitSettings = kitSettings;
             preview.kitSnapshot = kitSnapshot;
             preview.manualTree = manualTree;
+            preview.editorRoot = editorRoot;
             preview.replacements = replacements;
             preview.routePins.putAll(routePins);
             preview.automatic.addAll(automatic);
@@ -315,10 +319,9 @@ public final class ProductionQueue {
             lastPlan = null;
         }
 
-        /** 玩家在树、NEI 或改用料页明确选方时才切换，旧订单加载和样板预选保持原意。 */
+        /** 树、NEI 和改用料共用入口。选方只指定缺口的做法，使用库存由独立开关决定。 */
         public void selectRecipe(ItemKey item, String pin) {
             setRoutePin(item, pin);
-            if (normalizePin(pin) != null) setUseStock(item, false);
         }
 
         /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
@@ -338,7 +341,10 @@ public final class ProductionQueue {
                 previous = routePins.put(key, pin);
                 clearedRouteKeys.remove(key);
             }
-            if (routePins.remove(STOCK_ONLY + key) != null || !java.util.Objects.equals(previous, pin)
+            // 选方可解除旧样板的“只用库存”，但不能撤销玩家明确选择的“全部制作”。
+            String rule = STOCK_ONLY + key;
+            boolean clearedStockOnly = !MAKE_NEW.equals(routePins.get(rule)) && routePins.remove(rule) != null;
+            if (clearedStockOnly || !java.util.Objects.equals(previous, pin)
                     || (pin == null && !hadCleared)) {
                 lastPlan = null;
             }
@@ -672,6 +678,42 @@ public final class ProductionQueue {
         return item != null && pin != null && savePatterns(Map.of(item, pin));
     }
 
+    public enum TreeSelection { TEMPORARY, SAVED, SAVE_FAILED, IGNORED }
+
+    public boolean updatesTreePattern(QueueEntry entry, ItemKey item) {
+        var local = manualPins();
+        return local.containsKey(entry.target.canonicalKey()) || local.containsKey(item.canonicalKey())
+                || entry.editorRoot != null && local.containsKey(entry.editorRoot.canonicalKey());
+    }
+
+    /** Only explicit edits in a tree reach here. Previews, automatic choices and quantity changes never write. */
+    public TreeSelection selectTreeRecipe(QueueEntry entry, ItemKey item, String pin) {
+        if (entry == null || item == null || normalizePin(pin) == null || executing.test(entry)
+                || entry.isToolUpgrade()) return TreeSelection.IGNORED;
+        if (!updatesTreePattern(entry, item)) {
+            entry.selectRecipe(item, pin);
+            return TreeSelection.TEMPORARY;
+        }
+        Map<ItemKey, String> batch = new LinkedHashMap<>();
+        batch.put(item, pin);
+        // A recipe selection explicitly releases this ingredient from the saved "stock only" list.
+        var local = manualPins();
+        var parents = entry.editorRoot == null ? List.of(entry.target) : List.of(entry.editorRoot, entry.target);
+        for (var parent : parents) {
+            if (parent.equals(item)) continue;
+            String old = local.get(parent.canonicalKey());
+            var only = new java.util.LinkedHashSet<>(PinnedRecipeSpec.stockOnlyInputs(old));
+            if (only.remove(item.canonicalKey())) batch.put(parent, PinnedRecipeSpec.withStockOnlyInputs(old, only));
+        }
+        if (!savePatterns(batch)) {
+            entry.selectRecipe(item, pin);
+            return TreeSelection.SAVE_FAILED;
+        }
+        entry.setRoutePin(item, null);
+        entry.setLastPlan(null);
+        return TreeSelection.SAVED;
+    }
+
     /** 显式保存当前节点和这条分支中本单手选的步骤，成功后才解除对应的临时选择。 */
     public int saveTreePatterns(QueueEntry entry, RecipeTreeNode node, ItemKey target, String selected) {
         return saveTreePatterns(entry, node, target, selected, Map.of());
@@ -731,11 +773,7 @@ public final class ProductionQueue {
         batch.put(target, PinnedRecipeSpec.withStockOnlyInputs(pattern, only));
         if (current && !collectManualInputs(entry, node, batch)) return 0;
         if (!savePatterns(batch, confirmedDeletes)) return 0;
-        for (ItemKey item : batch.keySet()) {
-            boolean fresh = MAKE_NEW.equals(entry.routePins.get(STOCK_ONLY + item.canonicalKey()));
-            entry.setRoutePin(item, null);
-            if (fresh) entry.setUseStock(item, false);
-        }
+        for (ItemKey item : batch.keySet()) entry.setRoutePin(item, null);
         for (ItemKey item : edited) {
             String key = STOCK_ONLY + item.canonicalKey();
             if (!MAKE_NEW.equals(entry.routePins.get(key))) entry.routePins.remove(key);
@@ -969,6 +1007,7 @@ public final class ProductionQueue {
     public int enqueueDraft(QueueEntry draft, boolean manualTree, boolean pinToTop) {
         if (draft == null || draft.target == null || draft.isToolUpgrade() || findByEntryId(draft.entryId) != null)
             return -1;
+        draft.editorRoot = null;
         draft.manualTree = manualTree;
         draft.setLastPlan(null);
         int index = pinToTop ? 0 : entries.size();
@@ -1002,7 +1041,9 @@ public final class ProductionQueue {
         if (node == null || root == null || node == root || node.item == null || node.item.equals(root.item))
             return null;
         int demand = childDemand(root, node.item);
-        return branch(parent, root, node.item, demand > 0 ? demand : node.requiredCount, node);
+        var draft = branch(parent, root, node.item, demand > 0 ? demand : node.requiredCount, node);
+        if (parent != null) draft.editorRoot = parent.editorRoot == null ? parent.target : parent.editorRoot;
+        return draft;
     }
 
     private static QueueEntry branch(QueueEntry parent, RecipeTreeNode root, ItemKey target, int count,
@@ -1062,7 +1103,7 @@ public final class ProductionQueue {
     /** 每棵手动树独占一单，入口带来的配方也可以通过节点菜单更换。 */
     public int addManualTreeEntry(ItemKey key, ItemStack iconStack, int count, String pin) {
         if (key == null || count <= 0) return -1;
-        // 入口和树中指定的做法都只属于本单，显式保存时才会写入样板库。
+        // 仅打开预览或加入队列不会改写样板。
         QueueEntry entry = new QueueEntry(key, iconStack, count, pin);
         entry.manualTree = true;
         // 第一层不需要查询库存或工作站。即使前一单仍在规划，玩家也能立即选根配方。
@@ -1298,7 +1339,7 @@ public final class ProductionQueue {
     private Map<String, String> manualPinsFor(QueueEntry entry) {
         if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty())
             return withStockRules(patterns(), entry.target, Map.of());
-        // 自动和手动树使用同一套样板。本单手选只覆盖当前订单。
+        // 未存样板的草稿及从入口带入的选择可临时覆盖已有做法。
         Map<String, String> manual = new LinkedHashMap<>(patterns());
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
@@ -1551,31 +1592,32 @@ public final class ProductionQueue {
      * Records an NEI {@code [S]} recipe resolution for {@code pending} (and {@code actualOutput} when the
      * selected card produces a concrete subtype or smeltery fluid variant of {@code pending}).
      */
-    public void pinRecipeResolution(ItemKey pending,
+    public TreeSelection pinRecipeResolution(ItemKey pending,
                                     ItemKey actualOutput,
                                     String pinForPending,
                                     String pinForActual) {
-        if (pending == null || normalizePin(pinForPending) == null) return;
+        if (pending == null || normalizePin(pinForPending) == null) return TreeSelection.IGNORED;
         if (pendingResolutionEntry != null) {
             QueueEntry entry = pendingResolutionEntry;
             int index = entries.indexOf(entry);
-            if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft)) return;
+            if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft))
+                return TreeSelection.IGNORED;
             // 只记录树里点击的目标。通配元数据和同名流体由 lookupPinnedValue 映射，避免撤销时残留第二条锁。
-            entry.selectRecipe(pending, pinForPending);
-            invalidateAfter(entry);
-            return;
+            var result = selectTreeRecipe(entry, pending, pinForPending);
+            if (result != TreeSelection.IGNORED) invalidateAfter(entry);
+            return result;
         }
         // 旧诊断入口直接提交目标配方，没有 beginRecipeResolution 上下文。
-        // 只有唯一的缺料单可接收它，不能改写全局设置或同名的其他订单。
+        // 只有唯一的缺料单可接收这次选择。
         if (pendingResolutionKey == null && entries.isEmpty() && lastDiagnosticEntry != null
                 && pending.equals(lastDiagnosticEntry.target)) {
-            lastDiagnosticEntry.setRoutePin(pending, pinForPending);
-            return;
+            return selectTreeRecipe(lastDiagnosticEntry, pending, pinForPending);
         }
         pinRecipe(pending, pinForPending);
         if (actualOutput != null && !actualOutput.equals(pending) && normalizePin(pinForActual) != null) {
             pinRecipe(actualOutput, pinForActual);
         }
+        return normalizePin(pinForPending).equals(patternFor(pending)) ? TreeSelection.SAVED : TreeSelection.SAVE_FAILED;
     }
 
     public void clearPinnedRecipes() { library.clearLocal(); }
@@ -1605,7 +1647,7 @@ public final class ProductionQueue {
         this.pendingResolutionGuiSeen = false;
     }
 
-    /** A recipe selected in NEI belongs to this detached tree only. */
+    /** Keep a reference to the detached tree while the player chooses a recipe in NEI. */
     public void beginDraftResolution(QueueEntry entry, ItemKey item, ItemStack stack) {
         if (entry == null || item == null || entries.contains(entry)) return;
         beginRecipeResolution(entry, item, stack);
@@ -1749,9 +1791,32 @@ public final class ProductionQueue {
         }
     }
 
+    public static Map<ItemKey, Integer> reservedForShortage(ProductionPlan plan) {
+        Map<ItemKey, Integer> reserve = new LinkedHashMap<>();
+        if (plan != null && plan.rootTree != null) {
+            // 缺工具或耐久不足时还没有投料。单独缺工具的诊断分支不能占走后单能用的原料。
+            if (!plan.success && plan.rootTree.children.stream().anyMatch(child -> child.catalyst && child.missing)
+                    && plan.rootTree.children.stream().noneMatch(child -> !child.catalyst && child.missing))
+                return reserve;
+            for (var child : plan.rootTree.children) keepStock(child, reserve);
+        }
+        return reserve;
+    }
+
+    private static void keepStock(RecipeTreeNode node, Map<ItemKey, Integer> reserve) {
+        int actual = node.fromStockCount;
+        if (actual > 0 && !node.catalyst && node.item != null)
+            reserve.merge(node.item, actual, (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
+        for (var child : node.children) keepStock(child, reserve);
+    }
+
     /** 队列预览和逐单规划共用一份余量。工具仍可复用，但不能把同几次耐久分给两个订单。 */
     public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
-        if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
+        if (plan == null || workingStock == null || workingStock.isEmpty()) return;
+        if (!plan.success) {
+            deductBaseResources(workingStock, reservedForShortage(plan));
+            return;
+        }
         deductBaseResources(workingStock, plan.baseResourcesUsed, plan.stages);
         reserveToolUses(workingStock, plan.stages);
     }

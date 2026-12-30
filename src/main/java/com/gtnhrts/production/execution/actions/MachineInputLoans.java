@@ -93,6 +93,22 @@ public final class MachineInputLoans {
         borrowed.forEach(item -> visit.accept(item.sample));
     }
 
+    void resume(Loan loan) { pending.add(loan); }
+
+    boolean rebind(TileEntity tile) {
+        var old = latest();
+        if (tile == null || tile.isInvalid()) return false;
+        if (old.tile == tile) return true;
+        var replacement = new Loan(old.run, old.pos, tile, old.number, old.index, old.key,
+                old.sample, old.baseline, old.liquid, old.capacity, old.returnCarrier);
+        if (!MachineCustody.rebind(old, replacement)) return false;
+        pending.set(pending.size() - 1, replacement);
+        return true;
+    }
+
+    public static void observeInventory(net.minecraft.client.Minecraft mc) { MachineCustody.observe(mc); }
+    public void releaseForNextOrder() { MachineCustody.release(this); }
+
     public boolean active() { return pending() || !retained.isEmpty() || !borrowed.isEmpty(); }
     public boolean pending() { return !pending.isEmpty(); }
     Loan latest() { return pending.get(pending.size() - 1); }
@@ -103,6 +119,7 @@ public final class MachineInputLoans {
 
     public void finish(boolean restored, String reason) {
         var loan = pending.remove(pending.size() - 1);
+        // 实际扣账只在双端回执中完成。失败的尾数本单保护到结束，下次接触原机再核对。
         if (restored) return;
         retained.add(loan.sample);
         String what = loan.liquid == null ? loan.key.displayName + " ×" + loan.sample.stackSize

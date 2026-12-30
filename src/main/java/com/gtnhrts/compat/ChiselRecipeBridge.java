@@ -122,8 +122,12 @@ public final class ChiselRecipeBridge {
 
     public static boolean isChiselItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        String cls = stack.getItem().getClass().getName();
-        return cls.endsWith("ItemChisel") || cls.contains(".chisel.");
+        for (Class<?> type = stack.getItem().getClass(); type != null; type = type.getSuperclass()) {
+            if ("team.chisel.item.chisel.ItemChisel".equals(type.getName())) return true;
+            for (Class<?> api : type.getInterfaces())
+                if ("com.cricketcraft.chisel.api.IChiselItem".equals(api.getName())) return true;
+        }
+        return false;
     }
 
     public static List<ItemKey> getChiselToolKeys() {

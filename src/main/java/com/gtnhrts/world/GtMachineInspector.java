@@ -884,12 +884,32 @@ public final class GtMachineInspector {
 
     private static WorldStation inspectMultiblock(World world, IGregTechTileEntity gte,
                                                   MTEMultiBlockBase multi, BlockPos3 controllerPos) {
+        return inspectMultiblock(world, gte, multi, controllerPos,
+                confirmedStructure(world, controllerPos, System.nanoTime() - 5_000_000_000L));
+    }
+
+    /** 当前窗口的成型回包优先于上一次界面留下的 errorID 时间戳。仍按实物重扫仓室和线圈。 */
+    public static WorldStation inspectFormedController(World world, BlockPos3 pos) {
+        if (!GT_LOADED || !world.blockExists(pos.x, pos.y, pos.z)) return null;
+        try {
+            var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (tile instanceof IGregTechTileEntity gt && !tile.isInvalid()
+                    && gt.getMetaTileEntity() instanceof MTEMultiBlockBase multi)
+                return inspectMultiblock(world, gt, multi, pos, true);
+        } catch (LinkageError | RuntimeException e) {
+            GtnhRtsMod.LOG.debug("Cannot rescan controller {}", pos, e);
+        }
+        return null;
+    }
+
+    private static WorldStation inspectMultiblock(World world, IGregTechTileEntity gte,
+            MTEMultiBlockBase multi, BlockPos3 controllerPos, Boolean serverFormed) {
         RecipeMap<?> primaryMap = multi.getRecipeMap();
         if (primaryMap == null || primaryMap.unlocalizedName == null || primaryMap.unlocalizedName.isEmpty()) {
             return null;
         }
         // 未收到界面同步时仍允许从实体端口发现候选机器，但不能据此宣称结构成型。
-        Boolean serverFormed = confirmedStructure(world, controllerPos, System.nanoTime() - 5_000_000_000L);
+
         if (world != null && !world.isRemote) serverFormed = multi.mMachine;
         if (!(multi instanceof MTEElectricBlastFurnace) && Boolean.FALSE.equals(serverFormed)) {
             return null;
@@ -987,7 +1007,7 @@ public final class GtMachineInspector {
 
         return WorldStation.gtMultiblock(
                 controllerPos, mapId, name, effectiveTier, gte.getMetaTileID(),
-                0, false, extraMaps,
+                0, false, power.withSupply(extraMaps),
                 new ArrayList<>(inBuses), new ArrayList<>(outBuses),
                 new ArrayList<>(inHatches), new ArrayList<>(outHatches));
     }
@@ -1558,9 +1578,7 @@ public final class GtMachineInspector {
         return false;
     }
 
-    /**
-     * 纯客户端模式：固定返回 false（仅存在于服务端的 {@code isAllowedToWork()} 不会同步到客户端 TileEntity）。
-     */
+    /** 方块事件中的开关缓存不能证明关闭原因，也不能授权对原本关闭的机器使用软锤。 */
     public static boolean isMultiblockWorkDisabled(World world, BlockPos3 controllerPos) {
         return false;
     }
@@ -1568,8 +1586,12 @@ public final class GtMachineInspector {
     /** 缺失同步或仓室身份不符时不得消耗维修材料。 */
     public static boolean doesMultiblockNeedMaintenance(World world, BlockPos3 controllerPos, BlockPos3 maintPos) {
         Integer errors = controllerErrors(world, controllerPos, System.nanoTime() - 5_000_000_000L);
-        if (errors == null || (errors & ControllerStatus.MAINTENANCE_ERRORS) == 0
-                || (errors & ControllerStatus.STRUCTURE_ERROR) != 0 || maintPos == null
+        return errors != null && (errors & ControllerStatus.MAINTENANCE_ERRORS) != 0
+                && (errors & ControllerStatus.STRUCTURE_ERROR) == 0 && permittedMaintenanceHatch(world, controllerPos, maintPos);
+    }
+
+    public static boolean permittedMaintenanceHatch(World world, BlockPos3 controllerPos, BlockPos3 maintPos) {
+        if (maintPos == null || !world.blockExists(maintPos.x, maintPos.y, maintPos.z)
                 || !StorageAccessConfig.get().isMachinePartPermitted(maintPos, controllerPos)) return false;
         return world.getTileEntity(maintPos.x, maintPos.y, maintPos.z) instanceof IGregTechTileEntity gt
                 && gt.getMetaTileEntity() instanceof MTEHatchMaintenance;
@@ -1693,6 +1715,25 @@ public final class GtMachineInspector {
             }
         } catch (Throwable ignored) {}
         return 0;
+    }
+
+    /** 仅用于出发前估算旧产物的占位。开窗验货前不能将这些物品计入库存。 */
+    public static List<ItemStack> visibleSingleblockOutputs(World world, BlockPos3 pos) {
+        if (!GT_LOADED || world == null || pos == null) return List.of();
+        try {
+            if (!(world.getTileEntity(pos.x, pos.y, pos.z) instanceof IGregTechTileEntity tile)
+                    || !(tile.getMetaTileEntity() instanceof MTEBasicMachine machine)) return List.of();
+            int start = machine.getOutputSlot();
+            int count = machine.mOutputItems == null ? 1 : machine.mOutputItems.length;
+            var outputs = new ArrayList<ItemStack>();
+            for (int i = 0; i < count; i++) {
+                ItemStack stack = tile.getStackInSlot(start + i);
+                if (stack != null && stack.stackSize > 0) outputs.add(stack.copy());
+            }
+            return outputs;
+        } catch (RuntimeException | LinkageError unavailable) {
+            return List.of();
+        }
     }
 
     private static int readIntField(Object target, String name, int fallback) {

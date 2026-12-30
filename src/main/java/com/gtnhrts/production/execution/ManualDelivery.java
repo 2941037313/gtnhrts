@@ -120,7 +120,7 @@ public final class ManualDelivery {
         var result = new LinkedHashMap<ItemKey, Counts>();
         for (var delivery : order.pendingDeliveries) {
             ItemKey item = delivery.item();
-            if (!item.isSmelteryFluid() && permitted(mc, pos, item))
+            if (!item.isSmelteryFluid() && (permitted(mc, pos, item) || order.liveOutput(mc, delivery, pos) != null))
                 result.put(item, new Counts(JobRecoveryManager.countTargetInInventory(mc, item),
                         count(storage, item)));
         }
@@ -154,6 +154,11 @@ public final class ManualDelivery {
     synchronized boolean observing() { return chest != null; }
 
     synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current) {
+        return tick(mc, current, null, null);
+    }
+
+    synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current, ProductionJob paused,
+                                       java.util.function.Supplier<RecoverySnapshot> checkpoint) {
         if (chest == null) return current;
         if (order != current || mc.getNetHandler() != connection || tile == null || tile.isInvalid()
                 || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
@@ -164,11 +169,27 @@ public final class ManualDelivery {
         }
         if (!pending.isEmpty()) return current;
         if (after != null) {
-            current = current.withDeliveries(current.pendingDeliveries.stream().map(delivery -> {
+            boolean received = false;
+            var deliveries = new java.util.ArrayList<JobRecoveryManager.Delivery>();
+            for (var delivery : current.pendingDeliveries) {
                 Counts start = before.get(delivery.item()), end = after.get(delivery.item());
-                if (start == null || end == null || !permitted(mc, pos, delivery.item())) return delivery;
-                return delivery.transferred(pos, start.bag, end.bag, start.chest, end.chest);
-            }).toList());
+                if (start == null || end == null) {
+                    deliveries.add(delivery);
+                    continue;
+                }
+                if (paused != null && end.bag > start.bag && paused.lineTransfersSettled()) {
+                    int gained = end.bag - start.bag;
+                    var run = order.manualPickup(mc, delivery, pos, start.chest, end.chest, gained);
+                    if (run != null) {
+                        paused.manualTransfer(run, pos, delivery.item(), gained, false);
+                        received = true;
+                    }
+                }
+                deliveries.add(permitted(mc, pos, delivery.item())
+                        ? delivery.transferred(pos, start.bag, end.bag, start.chest, end.chest) : delivery);
+            }
+            current = current.withDeliveries(deliveries);
+            if (received) current = checkpoint.get().preserveDeliveries(current);
             order = current;
             after = null;
         }

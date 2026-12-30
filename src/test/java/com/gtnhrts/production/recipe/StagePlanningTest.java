@@ -88,6 +88,22 @@ class StagePlanningTest {
     }
 
     @Test
+    void materialSummaryUsesNetShortfallsAndLeavesSpecificReasonsIntact() {
+        var first = RecipeTreeNode.missingLeaf(ORE, 4, 0, false, "").withAllocatedInputs(9, 5, 3);
+        var second = RecipeTreeNode.missingLeaf(ORE, 7, 0, false, "");
+        var pattern = RecipeTreeNode.missingLeaf(INGOT, 2, 0, false, PlanDiagnostics.missingPatternReason());
+        var pin = RecipeTreeNode.missingLeaf(TOOL, 1, 0, false, PlanDiagnostics.unavailablePinReason());
+        var root = RecipeTreeNode.kit(INGOT, 1, List.of(first, second, pattern, pattern, pin, pin));
+
+        var gaps = ProductionPlanner.collectLeafMissingRequirements(root);
+        assertEquals(11, gaps.get(0).missingCount);
+        assertEquals("共缺 11", gaps.get(0).reason);
+        assertEquals(first.statusNote, ProductionPlanner.collectLeafMissingRequirements(first).get(0).reason);
+        assertTrue(gaps.get(1).missingPattern());
+        assertTrue(gaps.get(2).unavailablePin());
+    }
+
+    @Test
     void cancellingAfterPreviewStopsTheSearchAndKeepsTheOriginalStock() {
         WorldStation furnace = WorldStation.vanillaFurnace(new BlockPos3(0, 4, 0));
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();

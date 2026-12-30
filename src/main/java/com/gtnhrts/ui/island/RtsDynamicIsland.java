@@ -53,7 +53,7 @@ public final class RtsDynamicIsland {
     private final TaskIslandPanel taskPanel = new TaskIslandPanel();
     private TaskHudDetails taskDetails = TaskHudDetails.EMPTY;
     private WeakReference<GuiScreen> drawnGui;
-    private double lastScreenW, lastScreenH;
+    private double lastScreenW, lastScreenH, lastDragBottom;
     private int sampledSession = -1;
     private final TaskPanelDrag drag = new TaskPanelDrag();
 
@@ -236,7 +236,11 @@ public final class RtsDynamicIsland {
             double sw = UiScaleFrame.width();
             long now = System.currentTimeMillis();
             String activeLang = RtsI18n.activeLanguageCode();
-            if (now - lastSampleMs >= 250L || !activeLang.equals(lastSampleLang)) {
+            var live = TaskManager.get().productionHud();
+            var shown = cachedSummary.production;
+            if (now - lastSampleMs >= 250L || !activeLang.equals(lastSampleLang)
+                    || live != null && (shown == null || !live.equals(shown.hud()))
+                    || live == null && shown != null && shown.hud().controller() != null) {
                 lastSampleLang = activeLang;
                 sampleTelemetry(mc, now);
                 lastSampleMs = now;
@@ -258,17 +262,22 @@ public final class RtsDynamicIsland {
             }
             float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0;
             boolean taskCard = surface == IslandLayout.Surface.TASK;
-            double targetW = taskCard ? (report.alert() ? 426 : 374)
+            double targetW = cachedSummary.production != null ? ProductionCard.WIDTH : taskCard ? (report.alert() ? 426 : 374)
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
-            double minHeight = taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
-            boolean showInventory = taskCard && style != STYLE_COMPACT
+            boolean production = cachedSummary.production != null;
+            boolean showInventory = taskCard && (production || style != STYLE_COMPACT
                     && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
-                    || TaskManager.get().hasActiveWorkspaceOperation());
-            if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + 17;
+                    || TaskManager.get().hasActiveWorkspaceOperation()));
+            double minHeight = production ? cachedSummary.production.textHeight(style == STYLE_COMPACT, Math.min(targetW, sw / 2 - 36))
+                    : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
+            if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + (production ? TaskInventory.KEYS : 17);
+            // A narrower card can sit beside the crosshair instead of losing half the screen.
+            if (production && sw >= 372) targetW = Math.min(targetW, sw / 2 - 36);
             var slot = IslandObstacles.place(mc, targetW, minHeight);
-            if (!taskCard) drag.reset();
-            else if (drag.manual()) slot = new IslandLayout.Slot(0, 0, slot.width(), UiScaleFrame.height());
+            double dragBottom = IslandLayout.bottom(UiScaleFrame.height(),
+                    LiquidGlassRenderer.getScaleFactor(mc) / UiScaleFrame.dpr());
+            if (drag.manual()) slot = new IslandLayout.Slot(0, 0, slot.width(), dragBottom);
             if (slot.availableHeight() < (taskCard ? 38 : collapsedHeightForStyle(style)) || slot.width() < 150) {
                 hasLiveBounds = false;
                 return;
@@ -286,7 +295,7 @@ public final class RtsDynamicIsland {
             double drawH;
             double drawR;
             if (taskCard) {
-                String chatKey = com.gtnhrts.client.RtsKeyHandler.keyLabel(mc.gameSettings.keyBindChat, "T");
+                String chatKey = production ? "" : com.gtnhrts.client.RtsKeyHandler.keyLabel(mc.gameSettings.keyBindChat, "T");
                 drawH = taskPanel.prepare(cachedSummary, taskDetails, slot, hasNotice ? inlineNotice : "", noticeTone,
                         showInventory, chatKey);
                 drawR = CARD_R;
@@ -312,15 +321,16 @@ public final class RtsDynamicIsland {
 
             double x = slot.x() + slot.width() - drawW;
             double y = slot.y();
-            if (taskCard && drag.manual()) {
+            if (drag.manual()) {
                 x = drag.x(sw - drawW);
-                y = drag.y(UiScaleFrame.height() - drawH);
-                taskPanel.moveTo(x, y);
+                y = drag.y(dragBottom - drawH);
+                if (taskCard) taskPanel.moveTo(x, y);
             }
             if (inGuiScreen && (drawnGui == null || drawnGui.get() != mc.currentScreen))
                 drawnGui = new WeakReference<>(mc.currentScreen);
             lastScreenW = sw;
             lastScreenH = UiScaleFrame.height();
+            lastDragBottom = dragBottom;
             lastX = x;
             lastY = y;
             lastW = drawW;
@@ -910,7 +920,8 @@ public final class RtsDynamicIsland {
         int vx = UiScaleFrame.fromMcGuiX(mcMouseX, mc.currentScreen.width);
         int vy = UiScaleFrame.fromMcGuiY(mcMouseY, mc.currentScreen.height);
         if (!RtsConfig.showHud || !hasLiveBounds || playerSurfaceTransition) return false;
-        if (drag.handle(taskPanel, vx, vy, button, down, lastX, lastY, lastScreenW - lastW, lastScreenH - lastH))
+        if (drag.handle(taskPanel, vx, vy, button, down, lastX, lastY, lastScreenW - lastW, lastDragBottom - lastH,
+                vx >= lastX && vx < lastX + lastW && vy >= lastY && vy < lastY + lastH))
             return true;
         if (button != 1 || !down) return false;
         if (taskPanel.contains(vx, vy)) return taskPanel.click(vx, vy, button);

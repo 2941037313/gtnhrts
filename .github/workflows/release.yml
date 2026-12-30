@@ -97,5 +97,6 @@ jobs:
           body_path: docs/releases/${{ github.ref_name }}.md
           files: |
             release-assets/*
-          draft: false
+          # CI 只保留候选构建，正式版由维护者上传并校验。
+          draft: true
           prerelease: false

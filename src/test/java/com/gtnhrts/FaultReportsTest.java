@@ -37,6 +37,14 @@ class FaultReportsTest {
                         + "cursor[0]=gt:mold@2x1 window[1]=gt:cell@0x4 customName=private");
     }
 
+    @Test void filteredReasonKeepsOnlyFixedCategoryAndSeparateOutcome() {
+        var text = new String(FaultReports.encode(tube("输出未确认 token=hidden-private\n最终暂停 重试次数=2"),
+                "Alex", "test", ""), StandardCharsets.UTF_8);
+        assertTrue(text.contains("物品转移未确认"));
+        assertTrue(text.contains("最终暂停 重试次数=2"));
+        assertFalse(text.contains("hidden-private"));
+    }
+
     @Test void reportContainsRealSlotFactsWithoutRawClientOrIdentityData() {
         var bytes = FaultReports.encode(tube("窗口已变化"), "Alex", "test",
                 "Alex CLICK_PENDING slot=7 window=12\norder=11223344-ffff-abcd-0000-123456789012\n"
@@ -69,6 +77,8 @@ class FaultReportsTest {
         instance.event("last-action");
         for (String kind : new String[]{"手动暂停", "手动停止", "其它"})
             instance.fault(new BlackBox.Fault(kind, "", "", kind, "", "", ""), "", "test");
+        instance.fault(new BlackBox.Fault("拆除", "", "", "已拦截防误拆周围方块", "", "", ""), "", "test");
+        instance.fault(new BlackBox.Fault("取物", "", "", "左键有秒破抽屉的风险", "", "", ""), "", "test");
         for (int i = 0; i < 50; i++) instance.fault(tube("sync"), "", "test");
         String first = sent.poll(3, TimeUnit.SECONDS);
         assertNotNull(first);

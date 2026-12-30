@@ -57,6 +57,10 @@ class RecipeAlternativesTest {
         assertEquals(1, bar.slot());
         assertEquals(iron, bar.options().get(0).item());
         assertTrue(bar.options().get(1).selected());
+        var filtered = bar.visible(item -> true);
+        assertEquals(1, filtered.options().size());
+        assertEquals(iron, filtered.options().get(0).item());
+        assertNotNull(filtered.pin(filtered.options().get(0)));
         var next = bar.pin(bar.options().get(0));
         assertNotNull(next);
         assertEquals(Set.of(steel.canonicalKey()), PinnedRecipeSpec.stockOnlyInputs(next));

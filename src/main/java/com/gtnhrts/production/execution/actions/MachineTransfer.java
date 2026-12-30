@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.production.execution.TankContainerFill.PourThenDrain;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
@@ -195,6 +196,12 @@ final class MachineTransfer {
             playerBefore = carried(player, sample);
         }
 
+        Slot currentSlot(Container open) {
+            if (machineSlot < 0 || machineSlot >= open.inventorySlots.size()) return null;
+            Slot slot = open.getSlot(machineSlot);
+            return slot != null && slot.slotNumber == machineSlot && slot.getSlotIndex() == index ? slot : null;
+        }
+
         boolean matches(ContainerSlotAdapter slots, Slot slot) {
             if (slot == null || slot.getSlotIndex() != index) return false;
             return switch (kind) {
@@ -285,7 +292,7 @@ final class MachineTransfer {
                     && playerBefore - after == witnessed && !ContainerSlotAdapter.isPlayerInventorySlot(slot)) {
                 int deposited = before + moved;
                 ClickReceipts.live().allowConsumedInput(open, machineSlot, () -> {
-                    if (open.getSlot(machineSlot) != slot || carried(inventory, sample) != after) return false;
+                    if (currentSlot(open) != slot || carried(inventory, sample) != after) return false;
                     ItemStack rest = slot.getStack();
                     return rest == null || ClickPrediction.sameKind(rest, sample)
                             && rest.stackSize > 0 && rest.stackSize < deposited;
@@ -381,6 +388,19 @@ final class MachineTransfer {
             return received(inventory, slot);
         }
 
+        boolean pendingOutputShift() {
+            return kind == Kind.OUTPUT && output != null && attempted && awaitingAck && consistent
+                    && output.received() == 0 && witnessed == requested && requested == machineBefore
+                    && output.matchesPickup(sample, witnessed);
+        }
+
+        // 只撤销丢失回执的整组 Shift 预测。已接受的点击、拆堆和来源减少均不能据零增量重发。
+        boolean rolledBackOutput(InventoryPlayer inventory, Slot slot) {
+            if (!pendingOutputShift() || inventory.getItemStack() != null || gain(inventory) != 0) return false;
+            int available = count(slot.getStack(), sample);
+            return available >= machineBefore && available <= Math.min(sample.getMaxStackSize(), slot.getSlotStackLimit());
+        }
+
         private int outputGain(InventoryPlayer inventory, Slot slot, int gain) {
             return attempted && consistent && inventory.getItemStack() == null
                     && (!slot.getHasStack() || ClickPrediction.sameKind(sample, slot.getStack()))
@@ -433,7 +453,8 @@ final class MachineTransfer {
         int sent, witnessed, wait, cooldown;
         Slot origin;
         boolean returnCursor(Minecraft mc, Container open, GuiClickDriver clicks) {
-            return clicks.ensureCursorEmpty(mc, open, false, sent == 0 || source.stackSize == 1 ? origin : null);
+            boolean unchanged = sent == 0 || returnUsage != null && consumed == tankBefore;
+            return clicks.ensureCursorEmpty(mc, open, false, unchanged || source.stackSize == 1 ? origin : null);
         }
 
         boolean returningCursor;
@@ -446,6 +467,13 @@ final class MachineTransfer {
         int resultBefore;
         final PourThenDrain refill;
         private boolean drainSent;
+        // 仅由已核实归属的高炉输入仓提供，其他机器和输出仓仍按原定量核对。
+        FluidDelivery returnUsage;
+        ItemStack returnedCarrier;
+        int consumed;
+        // 仅限已核准的高炉余氧。零仍表示等待，耗尽时没有背包实收。
+        static final int CONSUMED = -2;
+        private int emptyTicks;
         boolean keepSharedRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
@@ -486,7 +514,7 @@ final class MachineTransfer {
 
         int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
                          boolean privateInput, long remainingUnreservedInventoryMb) {
-            boolean keep = !watchMold && !finishCell && privateInput && tile != null && drainable;
+            boolean keep = !watchMold && !finishCell && privateInput && tile != null;
             var receipt = run.confirmFluidInput(port, input, amount, empty, keep,
                     keepSharedRemainder ? remainingUnreservedInventoryMb : -1L);
             int retained = finishCell && run.castingSwitch == null ? run.useLastCell() : receipt.retained();
@@ -527,7 +555,15 @@ final class MachineTransfer {
 
         /** 调用方每刻核对窗口和设备。两次点击共用操作前的背包快照，只结算净增。 */
         int advanceRefill(Minecraft mc, Container open, FluidSlotSyncHandler tank, GuiClickDriver clicks) {
-            if (reopen(open) != tank || !sameFluid(tank)) throw new ClickReceipts.Hold("续装液槽已变化 " + name);
+            return advanceRefill(mc, open, tank, clicks, () -> true);
+        }
+
+        int advanceRefill(Minecraft mc, Container open, FluidSlotSyncHandler tank, GuiClickDriver clicks,
+                          BooleanSupplier mayDrain) {
+            if (tank == null || reopen(open) != tank || !sameFluid(tank)) {
+                if (sent == 0) return -1;
+                throw new ClickReceipts.Hold("续装液槽已变化 " + name);
+            }
             var held = mc.thePlayer.inventory.getItemStack();
             int level = FluidGuiHelper.getFluidAmountInTank(tank, name);
             if (returningCursor) {
@@ -535,30 +571,33 @@ final class MachineTransfer {
                     clicks.tick(mc);
                     return 0;
                 }
-                if (received(mc, tank, false) == refill.gain() && witnessed == refill.gain()) return witnessed;
+                int net = received(mc, tank, false);
+                if (net == CONSUMED || net > 0 && net == witnessed) return net;
             } else if (sent == 0) {
-                if (level != tankBefore || tank.getFluidTank().getFluidAmount() != level
-                        || !ClickPrediction.same(source, held) || !before.equals(read(mc))
-                        || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, result)
-                        || !canStartRefill(tank, held)) throw new ClickReceipts.Hold("续装前液位、容器或防护已变化 " + name);
+                if (!readyForRefill(mc, tank)) return -1;
                 sent = 1;
                 if (!FluidGuiHelper.clickFluidSlot(tank, false)) throw new ClickReceipts.Hold("未能点击液槽存液");
                 wait = 0;
                 return 0;
             } else {
                 int middle = tankBefore + refill.poured();
-                int previous = drainSent ? middle : tankBefore;
                 int expected = drainSent ? tankBefore - refill.gain() : middle;
-                var prior = drainSent ? refill.intermediate() : source;
                 var next = drainSent ? result : refill.intermediate();
-                // 光标与液位分包同步。只允许原值和本拍精确目标值，第三种读数立即停下。
-                if (level != previous && level != expected
-                        || !ClickPrediction.same(held, prior) && !ClickPrediction.same(held, next))
-                    throw new ClickReceipts.Hold("续装液量不守恒，请核对液槽和容器 " + name);
-                if (level == expected && tank.getFluidTank().getFluidAmount() == expected
-                        && ClickPrediction.same(held, next)) {
-                    if (!drainSent) {
-                        if (read(mc).fluidMb() != before.fluidMb() - refill.poured()
+                // 光标与液位分包同步。高炉第二拍以实际容器净增与仓内整批耗用合计核对。
+                if (drainSent && returnUsage == null && received(mc, tank, true) > 0) {
+                    returningCursor = true;
+                    wait = 0;
+                    return 0;
+                }
+                // 第一拍已把原罐倒入。管道可同步抽走一部分，只允许安全地抽回，不能重发第一拍。
+                boolean atTarget = level == expected || (returnUsage != null
+                        ? drainSent ? level < expected : returnUsage.extraBatches(middle, level) >= 0
+                        : !drainSent && level != tankBefore && level > refill.poured()
+                            && (level < middle || refill.gain() == maxPerCell && level > middle));
+                if (atTarget && tank.getFluidTank().getFluidAmount() == level
+                        && (drainSent && returnUsage != null || ClickPrediction.same(held, next))) {
+                    if (!drainSent && level > 0) {
+                        if (!mayDrain.getAsBoolean() || read(mc).fluidMb() != before.fluidMb() - refill.poured()
                                 || !FluidGuiHelper.canDrainInto(tank, held)
                                 || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, result))
                             throw new ClickReceipts.Hold("存液后无法安全抽回，请核对液槽和背包 " + name);
@@ -567,7 +606,7 @@ final class MachineTransfer {
                         wait = 0;
                         return 0;
                     }
-                    if (received(mc, tank, true) == refill.gain()) {
+                    if (received(mc, tank, true) != 0) {
                         returningCursor = true;
                         wait = 0;
                         return 0;
@@ -576,6 +615,16 @@ final class MachineTransfer {
             }
             if (++wait >= 60) throw new ClickReceipts.Hold("续装未确认，请核对液槽和背包 " + name);
             return 0;
+        }
+
+        private boolean readyForRefill(Minecraft mc, FluidSlotSyncHandler tank) {
+            if (tank == null || !sameFluid(tank) || !sameCapacity(tank) || tank.getFluidTank() == null
+                    || tank.getFluidTank().getFluidAmount() != tankBefore
+                    || FluidGuiHelper.getFluidAmountInTank(tank, name) != tankBefore) return false;
+            var held = mc.thePlayer.inventory.getItemStack();
+            return ClickPrediction.same(source, held) && before.equals(read(mc))
+                    && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, result)
+                    && canStartRefill(tank, held);
         }
 
         private boolean canStartRefill(FluidSlotSyncHandler tank, ItemStack held) {
@@ -703,11 +752,45 @@ final class MachineTransfer {
             return new Containers(original, converted, convertedMb, all);
         }
 
+        /** 余氧和临时倒入的原罐存量可以一起开完末批。只冲销该口欠退量。 */
+        private boolean consumedOnly(Minecraft mc, FluidSlotSyncHandler tank, Containers now, boolean observeCursor) {
+            if (tankBefore <= 0 || tank.isPhantom() || FluidGuiHelper.getFluidAmountInTank(tank, name) != 0
+                    || tank.getFluidTank().getFluidAmount() != 0) {
+                emptyTicks = 0;
+                return false;
+            }
+            long loss = before.fluidMb - now.fluidMb;
+            if (loss < 0 || loss > (refill == null ? 0 : refill.poured())
+                    || returnUsage.extraBatches(tankBefore + (int) loss, 0) <= 0) return false;
+            var expected = loss == 0 ? source : loss == refill.poured() ? refill.intermediate()
+                    : carrierAfterPour((int) loss);
+            var actual = observeCursor ? mc.thePlayer.inventory.getItemStack() : origin.getStack();
+            if (expected == null || !ClickPrediction.same(expected, actual)
+                    || !observeCursor && !ClickPrediction.same(returnedCarrier, actual)
+                    || now.original != before.original - (loss == 0 ? 0 : 1)
+                    || now.converted != before.converted || now.convertedMb != before.convertedMb) return false;
+            // 抽液后空槽可能先于满罐到达。原光标没变时沿用开仓的空槽同步期。
+            if (observeCursor && (refill == null || drainSent && loss == refill.poured())
+                    && ++emptyTicks < 20) return false;
+            consumed = tankBefore;
+            returnedCarrier = actual.copy();
+            return true;
+        }
+
+        // 液面包不在本地转换容器。丢窗后只验净变化，先存后抽必须已发出第二拍。
+        int afterClose(Minecraft mc) {
+            if (mc.thePlayer.inventory.getItemStack() != null || returnUsage != null || strict && refill == null
+                    || refill != null && !drainSent || sent <= 0) return 0;
+            int amount = before.transferred(read(mc), input != null, sourceMb, sent, maxPerCell, batch);
+            return witnessed == 0 || witnessed == amount ? amount : 0;
+        }
+
         int received(Minecraft mc, FluidSlotSyncHandler tank, boolean observeCursor) {
             if (sent <= 0 || tank == null || !sameFluid(tank)) return 0;
             Containers now = read(mc);
             int mb = before.transferred(now, input != null, sourceMb, sent, maxPerCell, batch);
-            if (mb <= 0 || refill != null && (!drainSent || mb != refill.gain())) return 0;
+            if (mb == 0 && returnUsage != null && consumedOnly(mc, tank, now, observeCursor)) return CONSUMED;
+            if (mb <= 0 || refill != null && (!drainSent || returnUsage != null && mb > refill.gain())) return 0;
             int changed = before.original - now.original;
             if (observeCursor) {
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
@@ -720,8 +803,20 @@ final class MachineTransfer {
                 witnessed = mb;
             }
             int delta = FluidGuiHelper.getFluidAmountInTank(tank, name) - tankBefore;
-            return confirmedFluid(mb, input != null ? delta : -delta, witnessed == mb, strict,
-                    input == null || standingSupply) ? mb : 0;
+            if (returnUsage != null) {
+                int live = tankBefore + delta;
+                if (witnessed != mb || tank.getFluidTank().getFluidAmount() != live
+                        || returnUsage.extraBatches(tankBefore - mb, live) < 0) return 0;
+                consumed = tankBefore - mb - live;
+                if (observeCursor) {
+                    var cursor = mc.thePlayer.inventory.getItemStack();
+                    if (cursor != null && cursor.stackSize == 1 && ItemKeyAdapter.isBulkFluidCarrier(cursor)
+                            && converted(cursor, sourceMb + mb)) returnedCarrier = cursor.copy();
+                }
+                return mb;
+            }
+            return confirmedFluid(mb, input != null ? delta : -delta, witnessed == mb, strict && refill == null,
+                    input == null || standingSupply || !strict) ? mb : 0;
         }
 
         @Override public String toString() {

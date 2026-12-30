@@ -363,6 +363,41 @@ class CraftStationReceiptTest {
         assertEquals(slots.playerSlots, CraftStationAction.returnSlots(slots, first, used));
         chest.putStack(null);
         assertEquals(List.of(chest), CraftStationAction.returnSlots(slots, chest, used));
+        chest.putStack(output);
+        slots.storageSlots.add(new Slot(new InventoryBasic("other", false, 1), 0, 0, 0));
+        assertEquals(slots.playerSlots, CraftStationAction.returnSlots(slots, chest, used));
+        var spare = new Slot(inventory, 12, 0, 0);
+        slots.storageSlots.add(spare);
+        assertEquals(List.of(spare), CraftStationAction.returnSlots(slots, chest, used));
+    }
+
+    @Test void toolWearDescriptionUsesRealWearInsteadOfGregTechMetadata() {
+        var tool = worn(new HammerItem(), 54);
+        assertEquals(64000L - 400L * 54, CraftResultPickup.damage(tool));
+        var ordinary = new ItemStack(new Item() {{ setMaxDamage(100); }}, 1, 54);
+        assertEquals(54, CraftResultPickup.damage(ordinary));
+        var tags = new net.minecraft.nbt.NBTTagCompound();
+        var stats = new net.minecraft.nbt.NBTTagCompound();
+        stats.setLong("Damage", 3030099999L);
+        tags.setTag("GT.ToolStats", stats);
+        tool.setTagCompound(tags);
+        assertEquals(3030099999L, CraftResultPickup.damage(tool));
+    }
+
+    @Test void storageReturnUsesInventoryIndexAndLeavesOccupiedOrRejectedSlotsAlone() {
+        var hammer = worn(new HammerItem(), 54);
+        var spare = new Slot(inventory, 8, 0, 0);
+        var origin = new Slot(inventory, 11, 0, 0);
+        spare.slotNumber = 11;
+        origin.slotNumber = 3;
+        var dest = List.of(spare, origin);
+        assertSame(origin, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(3), 11));
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), -1));
+        origin.putStack(output);
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
+        spare.putStack(output);
+        assertNull(PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
     }
 
     @Test void finishWornToolBeforeFreshOneAndRejectInsufficientCharge() {

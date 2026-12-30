@@ -48,6 +48,13 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
             var owner = mc.theWorld.getTileEntity(p.x, p.y, p.z);
             var current = Part.read(owner);
             if (current == null) return null;
+            // 结构损坏时扫描器可能不再返回候选工作站，仍须能在原控制器读取 GT 的故障。
+            if (port == null && owner instanceof IGregTechTileEntity gt
+                    && gt.getMetaTileID() == member.metaTileId
+                    && current.machine() instanceof gregtech.api.metatileentity.implementations.MTEMultiBlockBase) {
+                parts.put(p, current);
+                continue;
+            }
             var fresh = GtMachineInspector.inspectTileEntity(mc.theWorld, owner, p);
             if (fresh == null || fresh.metaTileId != member.metaTileId || !member.machineId.equals(fresh.machineId)
                     || (port != null && !MultiblockTransfers.attached(fresh, pos, port))) return null;
@@ -99,6 +106,11 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
                     mc.theWorld.getTileEntity(p.x, p.y, p.z), member.metaTileId))) return true;
         }
         return false;
+    }
+
+    boolean ownedInput() {
+        return port == Port.INPUT_HATCH && MultiblockTransfers.idleInputOwners(members, pos,
+                com.gtnhrts.world.StorageAccessConfig.get().boundControllers(pos), member -> true);
     }
 
     boolean idleInput(Minecraft mc) {

@@ -1,9 +1,11 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.compat.FindItBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.execution.TaskManager.StockCheck;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.interaction.window.ChestWindowSync;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -190,6 +193,126 @@ class ChestIndexActionTest {
             assertTrue(check.isDone());
             verify(registry, never()).scanAroundPlayer();
         }
+    }
+
+    @Test void stageRecheckStopsBeforeWalkingWhenPlayerSuppliesTheEntireGap() {
+        var ore = ItemKey.of("test:rutile");
+        var registry = spy(StationRegistry.get());
+        doReturn(targets).when(registry).inspectionStations(eq(world), any());
+        doReturn(Map.of(ore, 64)).when(registry).collectAvailableStock(mc.thePlayer);
+        doReturn(16).when(registry).getStoredCountIn(b, ore);
+        try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS);
+             var find = mockStatic(FindItBridge.class);
+             var bag = mockStatic(com.gtnhrts.production.execution.JobRecoveryManager.class)) {
+            stores.when(StationRegistry::get).thenReturn(registry);
+            bag.when(() -> com.gtnhrts.production.execution.JobRecoveryManager.countTargetInInventory(mc, ore))
+                    .thenReturn(64, 192);
+            var check = ChestIndexAction.recheckStage(mc, Map.of(ore, 128), java.util.Set.of(b), java.util.Set.of());
+            assertNotNull(check);
+            assertEquals(IExecutionStep.Status.DONE, check.tick(mc));
+            walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), never());
+            verify(registry, never()).scanAroundPlayer();
+        }
+    }
+
+    @Test void automaticRecheckNeedsAConcreteLeadEvenForNearbyUnknownOrConflictingTanks() {
+        var salt = ItemKey.of("test:salt");
+        var chlorine = ItemKey.fluid("chlorine");
+        var registry = spy(StationRegistry.get());
+        doReturn(targets).when(registry).inspectionStations(eq(world), any());
+        doReturn(Map.of(salt, 11328)).when(registry).collectAvailableStock(mc.thePlayer);
+        doReturn(new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFLICT, "WINDOW", 1, true))
+                .when(registry).storageEvidence(any());
+        try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS); var find = mockStatic(FindItBridge.class)) {
+            stores.when(StationRegistry::get).thenReturn(registry);
+            assertNull(ChestIndexAction.recheckStage(mc, Map.of(salt, 61), java.util.Set.of(), java.util.Set.of()));
+            doReturn(11000).when(registry).getStoredCountIn(b, chlorine);
+            doReturn(true).when(registry).isStorageCacheOlderThan(b, 10000);
+            var need = Map.of(chlorine, 640000);
+            var check = ChestIndexAction.verifyIntermediate(mc, need, java.util.Set.of());
+            assertNotNull(check);
+            check.tick(mc);
+            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
+            walks.verify(() -> WalkAndOpenAction.storage(eq(a), any(), any()), never());
+            check.cancel(mc);
+            assertNull(ChestIndexAction.verifyIntermediate(mc, need, java.util.Set.of(b)));
+        }
+    }
+
+    @Test void aShortageReopensItsKnownSourceWithoutFindItAndStopsWhenTheBagHasEnough() {
+        ItemKey cable = new ItemKey("test:cable", 0);
+        var registry = spy(StationRegistry.get());
+        doReturn(targets).when(registry).inspectionStations(eq(world), any());
+        doReturn(new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFIRMED, "WINDOW", 1, true))
+                .when(registry).storageEvidence(any());
+        doReturn(1).when(registry).getStoredCountIn(b, cable);
+        doReturn(Map.of(cable, 1)).when(registry).collectAvailableStock(mc.thePlayer);
+        try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS);
+             var find = mockStatic(FindItBridge.class);
+             var wireless = mockStatic(UnifiedStorageBridge.class)) {
+            stores.when(StationRegistry::get).thenReturn(registry);
+            var check = ChestIndexAction.recheck(mc, Map.of(cable, 15), java.util.Set.of());
+            assertNotNull(check);
+            check.tick(mc);
+            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
+            assertFalse(check.isDone());
+            assertTrue(check.checkedSources().isEmpty());
+            check.cancel(mc);
+            var next = ChestIndexAction.recheck(mc, Map.of(cable, 15), java.util.Set.of());
+            doReturn(Map.of(cable, 16)).when(registry).collectAvailableStock(mc.thePlayer);
+            assertEquals(IExecutionStep.Status.DONE, next.tick(mc));
+            walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), times(1));
+        }
+    }
+
+    @Test void temporaryBoxIsCheckedBeforeUnknownStorageButItsOldReceiptIsNotStock() {
+        var ingot = ItemKey.of("test:ingot");
+        var plate = ItemKey.of("test:plate");
+        var registry = spy(StationRegistry.get());
+        doReturn(targets).when(registry).inspectionStations(eq(world), any());
+        doReturn(new StationRegistry.StorageEvidence(StationRegistry.Confidence.HISTORICAL, "WINDOW", 1, true))
+                .when(registry).storageEvidence(any());
+        doReturn(Map.of()).when(registry).collectAvailableStock(mc.thePlayer);
+        registry.rememberMove(b, plate, 64, false);
+        registry.rememberMove(b, plate, -64, false);
+        mc.thePlayer.posX = a.x - 10;
+        try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS);
+             var find = mockStatic(FindItBridge.class);
+             var wireless = mockStatic(UnifiedStorageBridge.class)) {
+            stores.when(StationRegistry::get).thenReturn(registry);
+            var used = Map.of(plate, 8);
+            doReturn(Map.of(b, Map.of(plate, 64))).when(registry).getStorageContentsSnapshot();
+            assertNull(ChestIndexAction.verifyRecorded(mc, used, Map.of(plate, 72), java.util.Set.of()));
+            assertNull(ChestIndexAction.verifyRecorded(mc, used, Map.of(plate, 64), java.util.Set.of(b)));
+            var verify = ChestIndexAction.verifyRecorded(mc, used, Map.of(plate, 64), java.util.Set.of());
+            assertNotNull(verify);
+            when(world.getTileEntity(b.x, b.y, b.z)).thenReturn(null);
+            tick(verify, 3);
+            assertTrue(verify.isDone());
+            assertEquals(java.util.Set.of(b), verify.unreadSources());
+            assertFalse(verify.unverified().isEmpty());
+            placeChest(b);
+            doReturn(Map.of()).when(registry).getStorageContentsSnapshot();
+            var check = ChestIndexAction.recheck(mc, Map.of(ingot, 8), java.util.Set.of(),
+                    java.util.Set.of(ingot, plate), java.util.Set.of());
+            assertEquals(IExecutionStep.Status.RUNNING, check.tick(mc));
+            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
+            assertTrue(registry.collectAvailableStock(mc.thePlayer).isEmpty());
+            check.cancel(mc);
+        }
+    }
+
+    @Test void shortageSearchContinuesUntilTheRequestedQuantityHasBeenFound() {
+        ItemKey cable = new ItemKey("test:cable", 0);
+        ItemKey wire = new ItemKey("test:wire", 0);
+        var hints = List.of(cable, wire);
+        var required = Map.of(cable, 16, wire, 8);
+        assertEquals(0, ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(
+                hints, 0, Map.of(cable, 1, wire, 8), required));
+        assertEquals(1, ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(
+                hints, 0, Map.of(cable, 16, wire, 7), required));
+        assertEquals(-1, ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(
+                hints, 0, Map.of(cable, 16, wire, 8), required));
     }
 
     @Test void skipIsOneShotAndAnImmediateSecondKeyCannotRemoveTheNextTarget() {

@@ -161,6 +161,11 @@ public final class ProductionLineRecipeBridge {
         return lines;
     }
 
+    public static boolean routedExtra(ProductionLine line, ItemKey primary, ItemKey extra) {
+        return line != null && line.mode != ProductionLine.Mode.PASSIVE && !primary.equals(extra)
+                && line.routesOutput(primary) && line.routesOutput(extra) && !line.findOutputPortsFor(extra).isEmpty();
+    }
+
     public static boolean canDeliver(ProductionLine line, ItemKey target) {
         for (ProductionLine.PortBinding port : line.findOutputPortsFor(target)) {
             if (StorageAccessConfig.get().isLinePortPermitted(line, port.pos)) return true;
@@ -223,7 +228,9 @@ public final class ProductionLineRecipeBridge {
                         if (i == matchIdx) continue;
                         RecipeStep.ItemAmount ex = r.outputs.get(i);
                         if (ex != null && ex.item != null && ex.count > 0) {
-                            extras.add(ex);
+                            // Draft validation has no live world. Runtime recipes also require a permitted port.
+                            if (routedExtra(line, primary.item, ex.item) && (store == null || canDeliver(line, ex.item)))
+                                extras.add(ex);
                         }
                     }
                     int estTicks = store != null

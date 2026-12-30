@@ -1,5 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.ItemMovements;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
+
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ClickReceipts;
@@ -22,6 +27,8 @@ final class CraftResultPickup {
     private final List<Slot> grid;
     private final ItemStack[] inputs;
     private final List<ToolReturn> tools = new ArrayList<>();
+    private final java.util.Map<Slot, ItemStack> toolsUsed = new java.util.LinkedHashMap<>();
+    boolean reclaimToStorage;
     private record ToolReturn(ItemStack tool, int count) {}
     private final List<ContainerReturn> containers = new ArrayList<>();
     private record ContainerReturn(ItemStack stack, int before, int perBatch) {}
@@ -59,6 +66,7 @@ final class CraftResultPickup {
         for (int i = 0; i < inputs.length; i++) {
             if (batch == null || batch.pattern()[i] == null) continue;
             ItemStack input = grid.get(i).getStack().copy();
+            if (batch.pattern()[i].nonConsumed) toolsUsed.put(grid.get(i), input);
             if (!batch.pattern()[i].nonConsumed) {
                 inputs[i] = input;
                 if (!ae && input.getItem().hasContainerItem(input))
@@ -123,6 +131,41 @@ final class CraftResultPickup {
         receipt.outstanding = 0;
         receipt.credited[players.indexOf(destination)] = combined.stackSize;
         return new ReclaimGroup(sources, destination, receipt);
+    }
+
+    static long damage(ItemStack stack) {
+        var tag = stack.getTagCompound();
+        if (tag != null && tag.hasKey("GT.ToolStats")) return tag.getCompoundTag("GT.ToolStats").getLong("Damage");
+        if (tag != null && tag.hasKey("InfiTool")) return tag.getCompoundTag("InfiTool").getInteger("Damage");
+        return stack.isItemStackDamageable() ? stack.getItemDamage() : -1;
+    }
+
+    void describeReceipt(BlockPos3 pos, boolean reclaim, java.util.Map<Slot, Slot> origins) {
+        toolsUsed.forEach((slot, beforeUse) -> {
+            var origin = origins.get(slot);
+            String place = ItemMovements.at(pos, slot.getSlotIndex());
+            var after = slot.getStack();
+            long start = damage(beforeUse);
+            long end = after != null && beforeUse.getItem() == after.getItem() ? damage(after) : -1;
+            String wear = start >= 0 && end >= 0 ? RtsI18n.zhEn("损耗值 ", "Wear ") + start + " → " + end : "";
+            ItemMovements.record(ItemMovements.Status.CONFIRMED, ItemMovements.Action.USE,
+                    ItemKeyAdapter.fromStack(beforeUse), 1, origin == null ? place : destination(origin, !players.contains(origin)),
+                    place, wear);
+        });
+        var result = ItemKeyAdapter.fromStack(output);
+        for (int i = 0; i < credited.length; i++) {
+            if (credited[i] <= 0) continue;
+            ItemMovements.move(reclaim ? ItemMovements.Action.RESTORE : ItemMovements.Action.RECEIVE, result, credited[i],
+                    ItemMovements.at(pos, reclaim && grid.size() == 1 ? grid.get(0).getSlotIndex() : -1),
+                    destination(players.get(i), reclaimToStorage));
+        }
+    }
+
+    private static String destination(Slot slot, boolean storage) {
+        if (!storage) return ItemMovements.bag(slot.getSlotIndex());
+        if (slot.inventory instanceof net.minecraft.tileentity.TileEntity tile)
+            return ItemMovements.at(new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord), slot.getSlotIndex());
+        return ItemMovements.slot(RtsI18n.zhEn("关联箱", "Attached chest"), slot.getSlotIndex());
     }
 
     private int toolCount(ItemStack tool) {

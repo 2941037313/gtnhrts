@@ -51,9 +51,15 @@ public final class ClickReceipts {
     }
     private long id;
     private Short rejectedAction;
+    private Click refused;
+
+    public synchronized boolean resyncedPickup(Object link, Object owner, int number, int slot, Confirmation batch) {
+        return link != null && batch != null && confirmation == batch && sent.size() == 1
+                && rejectedPickups(link, owner, number) && new Click(slot, 0, 0).equals(refused);
+    }
     private Click armed;
-    private boolean overlay;
-    private boolean lostAcceptedWindow;
+    private boolean overlay, specialClick;
+    private boolean lostWindow;
     private Outcome state = Outcome.NOT_SENT;
 
     public static ClickReceipts live() { return live; }
@@ -110,7 +116,10 @@ public final class ClickReceipts {
         if (armed == null || state != Outcome.PENDING || connection != link || number != window
                 || armed.slot != slot || armed.button != button || armed.mode != mode) return;
         if (sent.containsKey(action)) state = Outcome.UNKNOWN;
-        else sent.put(action, armed);
+        else {
+            specialClick |= overlay || mode != GuiClickDriver.MODE_PICKUP;
+            sent.put(action, armed);
+        }
         armed = null;
     }
 
@@ -150,6 +159,7 @@ public final class ClickReceipts {
         if (state != Outcome.PENDING || connection != link || window != number) return;
         if (sent.get(action) == null) return;
         // Keep the key until settlement, even when an identical reply arrives twice.
+        if (!ok) refused = sent.get(action);
         sent.put(action, null);
         if (ok) accepted++;
         else {
@@ -195,8 +205,8 @@ public final class ClickReceipts {
             if (connection != link || container != owner || window != number || armed != null) {
                 // Only a window transition observed here can authorize recovery. A failed
                 // send or unrelated Hold must not consume an earlier accepted click.
-                lostAcceptedWindow = connection == link && armed == null && !overlay
-                        && !sent.isEmpty() && accepted == sent.size() && rejectedAction == null;
+                lostWindow = connection == link && armed == null && !overlay
+                        && !sent.isEmpty() && rejectedAction == null;
                 state = Outcome.UNKNOWN;
             } else if (!sent.isEmpty() && accepted == sent.size()) {
                 if (lastLink.get() != link) {
@@ -244,7 +254,18 @@ public final class ClickReceipts {
      * 仅因随后容器窗口关闭/变化导致常规 {@link #poll} 返回 {@link Outcome#UNKNOWN} 时返回 {@code true}。
      */
     public synchronized boolean allAcceptedOnSameConnection(Object link) {
-        return lostAcceptedWindow && state == Outcome.UNKNOWN && link != null && connection == link;
+        return lostWindow && state == Outcome.UNKNOWN && link != null && connection == link && accepted == sent.size();
+    }
+
+    /** 原窗只发过这一笔 Shift，仍缺 S32。只能重开对账，不能据此核销。 */
+    public synchronized boolean lostShift(Object link, Object owner, int number, int slot) {
+        return lostWindow && state == Outcome.UNKNOWN && link != null && connection == link
+                && container == owner && window == number && sent.size() == 1
+                && sent.containsValue(new Click(slot, 0, GuiClickDriver.MODE_SHIFT_CLICK));
+    }
+
+    public synchronized boolean allAcceptedOnSameConnection(Object link, Confirmation batch) {
+        return batch != null && confirmation == batch && allAcceptedOnSameConnection(link);
     }
 
     /** A refusal is usable only after the original window AND its cursor were replaced by the server.
@@ -257,6 +278,10 @@ public final class ClickReceipts {
 
     public synchronized boolean owns(Object owner) {
         return owner != null && owner == container && state != Outcome.NOT_SENT;
+    }
+
+    public synchronized boolean rejectedPickups(Object link, Object owner, int number) {
+        return state == Outcome.REJECTED && !specialClick && canReturnCursor(link, owner, number);
     }
 
     public synchronized String detail() {
@@ -272,13 +297,14 @@ public final class ClickReceipts {
         overlay = false;
         connection = container = armed = null;
         rejectedAction = null;
+        refused = null;
         id = 0;
         window = -1;
         sent.clear();
         expected.clear();
         confirmation = null;
-        lostAcceptedWindow = false;
-        changed = windowApplied = cursorApplied = false;
+        lostWindow = false;
+        changed = windowApplied = cursorApplied = specialClick = false;
         age = accepted = 0;
         state = Outcome.NOT_SENT;
     }

@@ -32,6 +32,10 @@ public final class IslandLayout {
         return new Rect(x * scale, y * scale, (x + width) * scale, (y + height) * scale);
     }
 
+    static double bottom(double sh, double guiScale) {
+        return sh - Math.min(sh / 4, 48 * guiScale) - GAP;
+    }
+
     public static Slot place(double sw, double sh, double guiScale, double desiredWidth, double minHeight,
                              Rect map, Rect waila, Rect player) {
         return place(sw, sh, guiScale, desiredWidth, minHeight, map, waila, player, null);
@@ -41,7 +45,7 @@ public final class IslandLayout {
                       Rect map, Rect waila, Rect player, Rect achievement) {
         double width = Math.max(0, Math.min(desiredWidth, Math.min(sw - 2 * GAP, Math.max(210, sw / 2 - 36))));
         // Keep the hotbar and lower action/hotkey hints clear, even on a short window.
-        double bottom = sh - Math.min(sh / 4, 48 * guiScale) - GAP;
+        double bottom = bottom(sh, guiScale);
         Rect aim = new Rect(sw / 2 - 14, sh / 2 - 14, sw / 2 + 14, sh / 2 + 14);
         Rect[] occupied = {map, waila, player, achievement, aim};
         Slot best = new Slot(sw - GAP - width, GAP, width, 0);

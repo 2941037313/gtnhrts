@@ -84,6 +84,85 @@ class HeadlessPaperCraftTest {
         runTable(Scenario.RETURN_CURSOR);
     }
 
+    @Test void rejectedEmptyCursorFillReselectsTheMovedStackWithoutReplayingSixReceivedPlates() {
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        bag.mainInventory[9] = new ItemStack(material, 1, 3);
+        bag.mainInventory[10] = new ItemStack(material, 6, 1);
+        var window = new Table(mc.thePlayer) {
+            @Override public ItemStack slotClick(int index, int button, int mode, EntityPlayer player) {
+                if (index != 0) return super.slotClick(index, button, mode, player);
+                assertEquals(1, mode);
+                int count = getSlot(1).getStack().stackSize;
+                getSlot(1).putStack(null);
+                bag.mainInventory[9].stackSize += count;
+                if (count == 6) bag.mainInventory[10] = new ItemStack(material, 1, 1);
+                return getSlot(0).getStack();
+            }
+        };
+        mc.thePlayer.openContainer = window;
+        var gui = mock(GuiCrafting.class);
+        gui.inventorySlots = window;
+        mc.currentScreen = gui;
+        var link = mock(NetHandlerPlayClient.class);
+        when(mc.getNetHandler()).thenReturn(link);
+        var receipts = ClickReceipts.live();
+        mc.playerController = mock(PlayerControllerMP.class);
+        var clicks = new java.util.ArrayList<Integer>();
+        when(mc.playerController.windowClick(eq(7), anyInt(), anyInt(), anyInt(), same(mc.thePlayer))).thenAnswer(call -> {
+            int n = call.getArgument(1), button = call.getArgument(2), mode = call.getArgument(3);
+            clicks.add(n);
+            if (ClickReceipts.dispatching()) receipts.sent(link, 7, n, button, mode, (short) clicks.size());
+            return window.slotClick(n, button, mode, mc.thePlayer);
+        });
+        var plate = IngredientSpec.consumed(ItemKeyAdapter.fromStack(pulp), 1);
+        var recipe = new RecipeStep("plate", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(plate), List.of(plate), true, ItemKeyAdapter.fromStack(paper), 1, List.of());
+        var station = WorldStation.craftingStation(new BlockPos3(1, 64, 3), "Table");
+        var craft = new CraftStationAction(new ProductionPlan.PlannedStage(0, recipe, station, 32, 32,
+                Map.of(ItemKeyAdapter.fromStack(pulp), 32), List.of()), true, true);
+        boolean corrected = false;
+        try {
+            for (int tick = 0; tick < 80 && craft.confirmedOutput() < 7; tick++) {
+                window.getSlot(0).putStack(window.getSlot(1).getHasStack() ? new ItemStack(material, 1, 3) : null);
+                // 核实上批入包和发出下一组填格可以发生在同一刻。
+                if (!corrected && bag.mainInventory[9].stackSize == 7) ClickReceipts.enterDispatch();
+                int before = clicks.size();
+                craft.tick(mc);
+                if (!ClickReceipts.dispatching() || before == clicks.size()) continue;
+                ClickReceipts.leaveDispatch();
+                assertEquals(List.of(11, 1), clicks.subList(before, clicks.size()));
+                receipts.confirmed(link, 7, (short) (before + 1), false);
+                assertFalse(receipts.rejectedPickups(link, window, 7));
+                window.getSlot(1).putStack(null);
+                receipts.windowApplied(link, window, 7);
+                receipts.cursorApplied(link, window);
+                assertNull(bag.getItemStack());
+                assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+                assertTrue(receipts.rejectedPickups(link, window, 7));
+                assertFalse(craft.reselectRejectedFill(mc)); // 少一片
+                bag.mainInventory[11] = new ItemStack(material, 1, 1);
+                window.getSlot(7).putStack(bucket.copy());
+                assertFalse(craft.reselectRejectedFill(mc)); // 其他格有变
+                window.getSlot(7).putStack(null);
+                assertTrue(craft.reselectRejectedFill(mc));
+                assertEquals(6, craft.confirmedOutput());
+                receipts.reset();
+                corrected = true;
+            }
+            assertTrue(corrected);
+            assertEquals(7, craft.confirmedOutput());
+            assertEquals(8, bag.mainInventory[9].stackSize);
+            assertEquals(2, java.util.Collections.frequency(clicks, 0));
+            assertTrue(clicks.contains(12));
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+    }
+
     @Test void thirdFillHoldResumesOnlyAfterCursorReturnIsConfirmed() {
         runTable(Scenario.RETURN_AFTER_HOLD);
     }

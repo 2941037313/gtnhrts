@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.ItemMovements;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
@@ -101,10 +103,21 @@ public final class FluidDisposeAction implements IExecutionStep {
     private net.minecraft.tileentity.TileEntity feedHost;
     private ItemStack feedSample;
     private ItemStack fixedReturn;
-    private int feedCount;
+    private int feedCount, feedLimit = Integer.MAX_VALUE;
 
     /** GT 容器槽可退还注册的另一种空物品。世界右键仍只使用通用单元，避免放桶或放置储罐。 */
-    record TankFeed(ItemStack source, FluidStack fluid, ItemStack fixedReturn) {
+    record TankFeed(ItemStack source, FluidStack fluid, ItemStack fixedReturn, int amount) {
+        static TankFeed select(ItemStack stack, boolean gtTank, int remaining, int space, boolean surface) {
+            var feed = select(stack, gtTank, Integer.MAX_VALUE);
+            if (feed == null || space <= 0) return null;
+            int amount = feed.fluid.amount;
+            if (amount > space) {
+                if (!gtTank || !surface || feed.fixedReturn != null) return null;
+                amount = space;
+            }
+            return amount > remaining ? null : new TankFeed(stack, feed.fluid, feed.fixedReturn, amount);
+        }
+
         static TankFeed select(ItemStack stack, boolean gtTank, int remaining) {
             return select(stack, gtTank, remaining, FluidContainerRegistry::drainFluidContainer);
         }
@@ -114,12 +127,12 @@ public final class FluidDisposeAction implements IExecutionStep {
             if (stack == null || stack.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(stack)) return null;
             FluidStack fluid = gtTank ? ItemKeyAdapter.getContainedFluid(stack) : filledUniversalCell(stack);
             if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0 || fluid.amount > remaining) return null;
-            if (ItemKeyAdapter.isPartialFluidContainer(stack)) return new TankFeed(stack, fluid, null);
+            if (ItemKeyAdapter.isPartialFluidContainer(stack)) return new TankFeed(stack, fluid, null, fluid.amount);
             ItemStack one = stack.copy();
             one.stackSize = 1;
             ItemStack empty = drainRegistered.apply(one);
             if (empty == null || empty.stackSize != 1 || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return null;
-            return new TankFeed(stack, fluid, empty);
+            return new TankFeed(stack, fluid, empty, fluid.amount);
         }
     }
 
@@ -131,10 +144,28 @@ public final class FluidDisposeAction implements IExecutionStep {
         step.feedHost = host;
         step.feedSample = selected.source.copy();
         step.fixedReturn = selected.fixedReturn;
+        step.feedLimit = selected.amount;
         if (step.fixedReturn != null && !UnifiedStorageBridge.isGtDigitalTank(host))
             throw new ClickReceipts.Hold("进料罐类型已改变 @" + pos);
         step.feedCount = step.countMatchingCells(mc);
         return step;
+    }
+
+    void useOpenTank(Container open, Minecraft mc) {
+        tankWindow = open;
+        tankLink = mc.getNetHandler();
+    }
+
+    private boolean startedTankTransfer;
+
+    private boolean unusedFeed() {
+        return feedLine != null && tankWindow != null && storedMb == 0 && !startedTankTransfer
+                && (tankClick == null || !tankClick.hasSentFluidClick());
+    }
+
+    boolean lostUnusedWindow(Minecraft mc) {
+        return unusedFeed() && (tankWindow != HeadlessContainerHelper.getOpenServerContainer(mc)
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc) || !GtStorageTank.matchesWindow(tankWindow, feedHost));
     }
 
     boolean pendingLineClick() { return tankClick != null || insertedCell != null || verifyingClick || tankClicks.hasQueuedOps(); }
@@ -144,13 +175,61 @@ public final class FluidDisposeAction implements IExecutionStep {
                 : UnifiedStorageBridge.canReturnFluid(tile, contents);
     }
     private FluidStack contentsOf(ItemStack stack) {
-        return feedLine != null ? ItemKeyAdapter.getContainedFluid(stack) : filledUniversalCell(stack);
+        return feedSample != null ? ItemKeyAdapter.getContainedFluid(stack) : filledUniversalCell(stack);
     }
 
     private final int expectedCells;
 
     private int remainingMb = -1;
     private int pendingCellMb;
+    private int storedMb, tankReselections;
+    private boolean partialReturn;
+    private Object tankLink;
+
+    public int storedMb() { return storedMb; }
+
+    private void settleTankClick(int stored) {
+        int changed = tankClick.cellCount();
+        if (stored <= 0 || stored > (long) changed * pendingCellMb)
+            throw new ClickReceipts.Hold("储罐回存量超过容器实量 @" + trashStation.pos);
+        partialReturn = stored != (long) changed * pendingCellMb;
+        if (!partialReturn) emptiedCount += changed;
+        if (remainingMb >= 0) remainingMb = Math.max(0, remainingMb - stored);
+        recordStored(stored);
+        tankClick = null;
+        tankReselections = tankWait = 0;
+    }
+
+    private void recordStored(int amount) {
+        storedMb = (int) Math.min(Integer.MAX_VALUE, (long) storedMb + amount);
+        var key = ItemKey.fluid(fluidName);
+        if (feedLine != null) {
+            ItemMovements.machine(ItemMovements.Action.LOAD, key, amount, true, trashStation.pos, -1, -1);
+        } else {
+            ItemMovements.move(ItemMovements.Action.STORE, key, amount,
+                    ItemMovements.bag(-1), ItemMovements.at(trashStation.pos, -1));
+            if (returnToStorage) com.gtnhrts.world.StationRegistry.get().rememberMove(trashStation.pos, key, amount, false);
+        }
+    }
+
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        var receipts = ClickReceipts.live();
+        if (tankClick == null || tankLink != mc.getNetHandler() || tankLink == null
+                || HeadlessContainerHelper.getOpenServerContainer(mc) != null
+                || mc.thePlayer.inventory.getItemStack() != null || receipts.unsettled()
+                && (!receipts.owns(tankWindow) || !receipts.allAcceptedOnSameConnection(tankLink))) return false;
+        int stored = tankClick.afterClose(mc);
+        if (stored > 0) settleTankClick(stored);
+        else if (tankClick.hasSentFluidClick()) return false;
+        else {
+            tankClick = null;
+            tankReselections++;
+        }
+        tankClicks.clear();
+        tankWindow = null;
+        tankWalk = null;
+        return true;
+    }
 
     public FluidDisposeAction expectVolume(int amountMb) {
         remainingMb = amountMb;
@@ -159,7 +238,7 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     /** 尚未把容器交给储罐时，回存失败只需放弃本次整理。 */
     public boolean canSkipReturn() {
-        return returnToStorage && insertedCell == null && !verifyingClick;
+        return returnToStorage && insertedCell == null && !verifyingClick && tankClick == null;
     }
 
     public FluidDisposeAction(WorldStation trashStation, String fluidName, int expectedCells) {
@@ -175,6 +254,13 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     public static FluidDisposeAction returnToTank(WorldStation tank, String fluidName, int expectedCells) {
         return new FluidDisposeAction(tank, fluidName, true, expectedCells);
+    }
+
+    /** 仅把刚从高炉抽回的一只原罐存入 GT 储罐，不走废液或手持右击路径。 */
+    public static FluidDisposeAction returnOxygenTank(WorldStation tank, ItemStack carrier) {
+        var action = returnToTank(tank, "oxygen", 1);
+        action.feedSample = carrier.copy();
+        return action;
     }
 
     public boolean isStorageReturn() { return returnToStorage; }
@@ -205,10 +291,12 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (tankWalk != null) {
+        if (tankWalk != null || tankWindow != null) {
             tankClicks.clear();
-            tankWalk.cancel(mc);
-            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            if (tankWalk != null) tankWalk.cancel(mc);
+            if (tankWindow != null && tankWindow == HeadlessContainerHelper.getOpenServerContainer(mc)
+                    && !HeadlessContainerHelper.isPlayerOwnedWindow(mc))
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
         NavigationEngine.get().cancel();
     }
@@ -251,6 +339,7 @@ public final class FluidDisposeAction implements IExecutionStep {
             BlockPos3 p = trashStation.pos;
             var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
             if (tankWalk != null || UnifiedStorageBridge.isGtDigitalTank(tile)) return tickGtTank(mc, tile);
+            if (feedSample != null && feedLine == null) return Status.DONE;
         }
         if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -393,42 +482,49 @@ public final class FluidDisposeAction implements IExecutionStep {
     /** GT 独立罐使用容器槽。一次只投入一件，取回空单元并等库存同步后再计数。 */
     private Status tickGtTank(Minecraft mc, net.minecraft.tileentity.TileEntity tile) {
         if (!UnifiedStorageBridge.isGtDigitalTank(tile)) return tankFailed("废液罐已变更");
-        if (tankWalk == null) tankWalk = new WalkAndOpenAction(trashStation.pos, trashStation.displayName);
+        if (tankWindow != null && HeadlessContainerHelper.getOpenServerContainer(mc) == null && tankClick != null
+                && !tryAcceptBeforeWindowLoss(mc)) {
+            if (++tankWait < 100) return Status.RUNNING;
+            throw new ClickReceipts.Hold("回存关窗后未确认容器变化 @" + trashStation.pos);
+        }
+        if (tankWindow == null && (partialReturn || emptiedCount >= expectedCells || tankReselections > 3))
+            return Status.DONE;
         if (tankWindow == null) {
+            if (tankWalk == null) tankWalk = new WalkAndOpenAction(trashStation.pos, trashStation.displayName);
             Status status = tankWalk.tick(mc);
             if (status == Status.FAILED) return tankFailed(tankWalk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
             tankWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
+            tankLink = mc.getNetHandler();
         }
         if (tankWindow == null || tankWindow != HeadlessContainerHelper.getOpenServerContainer(mc)
                 || !GtStorageTank.matchesWindow(tankWindow, tile)) return tankFailed("废液罐窗口不匹配");
         if (tankClick != null) {
+            startedTankTransfer |= tankClicks.hasQueuedOps();
             int stored = tankClick.advance(mc, tankWindow, tile, tankClicks);
             if (stored == 0) return Status.RUNNING;
-            if (stored == GtTankClick.RETRY_SPLIT) {
+            if (stored < 0) {
                 tankClick = null;
-                return Status.RUNNING;
+                if (++tankReselections <= 3) return Status.RUNNING;
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                return Status.DONE;
             }
-            if (stored < 0 || stored != (long) tankClick.cellCount() * pendingCellMb)
-                return tankFailed("储罐容量已变化，请核对回存量");
-            emptiedCount += tankClick.cellCount();
-            debitReturned(tankClick.cellCount());
+            settleTankClick(stored);
             com.gtnhrts.world.StationRegistry.get().recordOpenStorageContainer(trashStation.pos, tankWindow);
-            tankClick = null;
-            tankWait = 0;
         }
         if (!tankClicks.isIdle() || !tankClicks.ensureCursorEmpty(mc, tankWindow)) {
+            startedTankTransfer = true;
             tankClicks.tick(mc);
             return Status.RUNNING;
         }
         if (++tankWait > 100) return tankFailed("废液罐未返回空单元，请检查容量、槽位和背包空间");
         ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(tankWindow, trashStation, tile);
-        if (slots.storageSlots.size() != 2) return Status.RUNNING;
-        Slot in = slots.storageSlots.get(0), out = slots.storageSlots.get(1);
-        if (in.getSlotIndex() != GtStorageTank.INPUT || out.getSlotIndex() != GtStorageTank.OUTPUT) {
-            return tankFailed("无法识别废液罐的容器槽");
-        }
         if (insertedCell != null) {
+            if (slots.storageSlots.size() != 2
+                    || slots.storageSlots.get(0).getSlotIndex() != GtStorageTank.INPUT
+                    || slots.storageSlots.get(1).getSlotIndex() != GtStorageTank.OUTPUT)
+                return tankFailed("无法识别废液罐的容器槽");
+            Slot out = slots.storageSlots.get(1);
             if (collectingEmpty) {
                 if (out.getHasStack() || countReturnedCells(slots) <= emptyBefore) return Status.RUNNING;
                 emptiedCount++;
@@ -451,23 +547,24 @@ public final class FluidDisposeAction implements IExecutionStep {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             return Status.DONE;
         }
-        if (in.getHasStack() || out.getHasStack()) return tankFailed("废液罐容器槽已被占用");
-        FluidStack current = UnifiedStorageBridge.readGtDigitalTank(tile);
-        if (current != null && current.amount > 0 && current.getFluid() != null
-                && !fluidName.equalsIgnoreCase(current.getFluid().getName())) return Status.RUNNING;
+        var reading = UnifiedStorageBridge.readTank(tile);
+        if (!reading.known()) return Status.RUNNING;
+        boolean acceptEmpty = feedLine != null || wasteSource != null || com.gtnhrts.RtsConfig.useEmptyFluidTanks;
+        FluidStack current = reading.contents();
         for (Slot src : slots.playerSlots) {
-            if (!isMatchingPartialCell(src.getStack())) continue;
-            if (!canFillTank(tile, ItemKeyAdapter.getContainedFluid(src.getStack()))) {
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                return Status.DONE;
-            }
-            pendingCellMb = contentsOf(src.getStack()).amount;
+            if (!src.canTakeStack(mc.thePlayer) || !isMatchingPartialCell(src.getStack())) continue;
+            var held = contentsOf(src.getStack());
+            if (held == null || (current == null ? !acceptEmpty : !current.isFluidEqual(held))) continue;
+            pendingCellMb = held.amount;
             tankClick = GtTankClick.put(mc, tankClicks, tankWindow, tile, slots, src,
-                    feedLine != null ? 1 : expectedCells - emptiedCount);
+                    feedLine != null ? 1 : expectedCells - emptiedCount, false, feedLimit);
             if (tankClick != null) return Status.RUNNING;
+            var in = GtTankClick.legacyInput(tankWindow, tile, slots, src.getStack(), feedLimit, acceptEmpty);
+            if (in == null || slots.storageSlots.size() != 2
+                    || slots.storageSlots.get(1).getSlotIndex() != GtStorageTank.OUTPUT) continue;
             insertedCell = src.getStack().copy();
             emptyBefore = countReturnedCells(slots);
-            tankClicks.enqueueMoveExact(tankWindow, src, in, 1);
+            tankClicks.enqueueMoveExact(tankWindow, src, in.slot(), 1);
             return Status.RUNNING;
         }
         HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -514,10 +611,13 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     private void debitReturned(int delta) {
         if (remainingMb >= 0) remainingMb = Math.max(0, remainingMb - pendingCellMb * delta);
+        if (pendingCellMb > 0 && delta > 0 && (returnToStorage || feedLine != null))
+            recordStored(Math.multiplyExact(pendingCellMb, delta));
     }
 
     // 导航和连续排液期间若同种单元数量发生意外变化，停止操作，避免动到后来放入的物品。
     private boolean canEmptyNextCell(Minecraft mc) {
+        if (partialReturn) return false;
         if (feedLine != null) return emptiedCount == 0 && countMatchingCells(mc) == feedCount;
         if (!returnToStorage && !StorageAccessConfig.get().permitsWaste(wasteSource, trashStation.pos, fluidName)) return false;
         if (emptiedCount >= expectedCells || countMatchingCells(mc) != expectedCells - emptiedCount) return false;
@@ -539,7 +639,7 @@ public final class FluidDisposeAction implements IExecutionStep {
     }
 
     private boolean isMatchingPartialCell(ItemStack st) {
-        if (feedLine != null) return st != null && st.isItemEqual(feedSample)
+        if (feedSample != null) return st != null && st.isItemEqual(feedSample)
                 && ItemStack.areItemStackTagsEqual(st, feedSample);
         FluidStack fs = filledUniversalCell(st);
         return fs != null && fluidName.equalsIgnoreCase(fs.getFluid().getName());

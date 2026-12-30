@@ -18,8 +18,11 @@ class QueuePanelTest {
                 assertEquals(i * preset, next);
             }
         }
+        for (int n : new int[]{1, 10, 63}) assertEquals(64, OrderSheet.presetCount(item, n, 64, true));
+        assertEquals(128, OrderSheet.presetCount(item, 65, 64, true));
         assertEquals(9999, OrderSheet.presetCount(item, 9990, 64, true));
         var water = ItemKey.fluid("water");
+        assertEquals(16000, OrderSheet.presetCount(water, 8192, 8000, true));
         assertEquals(24000, OrderSheet.presetCount(water, 16000, 8000, true));
         assertEquals(1000000, OrderSheet.presetCount(water, 999999, 64000, true));
     }

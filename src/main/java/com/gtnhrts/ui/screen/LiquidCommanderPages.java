@@ -1164,7 +1164,7 @@ final class LiquidCommanderPages {
             fBold.drawCentered(RtsI18n.zhEn("研究笔记自动连线", "Research Table Solver"), x + w / 2d, middle - 28, pal.ink);
             String state = !ts.available ? RtsI18n.zhEn("未安装神秘时代 4", "Thaumcraft 4 is missing")
                     : ts.busy ? RtsI18n.zhEn("正在连线…", "Connecting aspects…")
-                    : ts.lastStatus.isEmpty() ? RtsI18n.zhEn("请打开研究台并放入研究笔记。", "Open the research table and insert a note.")
+                    : ts.lastStatus.isEmpty() ? RtsI18n.zhEn("打开研究台，放入笔墨与笔记，点击上方「RTS · 自动解题」。", "Insert ink and notes at the table, then click RTS · Auto Solve.")
                     : ts.lastStatus;
             int lineY = middle - 4;
             for (String ln : fReg.wrap(state, w - 32, 2)) {
@@ -1173,10 +1173,12 @@ final class LiquidCommanderPages {
             }
             if (ts.available && !ts.busy) {
                 int button = Math.min(w - 24, 186);
+                String key = net.minecraft.client.settings.GameSettings.getKeyDisplayString(
+                        com.gtnhrts.client.RtsKeyHandler.getOpenRtsKeyCode());
                 ui.drawIconTextButton(x + (w - button) / 2, lineY + 9, button, 32, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("自动连接研究要素", "Connect aspects"), "primary", mx, my, () -> {
-                            lastTc4CacheMs = 0L;
-                            toast.accept(tc4.solveOpenResearchTable().message);
+                        RtsI18n.zhEn("返回游戏", "Back to game"), "primary", mx, my, () -> {
+                            com.gtnhrts.production.execution.TaskManager.sendChat(RtsI18n.zhEn("在研究台查看解题提示，按 ", "Research table hints — press ") + key);
+                            Minecraft.getMinecraft().displayGuiScreen(null);
                         }, null);
             }
             return;

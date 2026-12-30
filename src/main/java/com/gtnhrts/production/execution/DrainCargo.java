@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /** One allocation per physical stack, shared across concurrent drains. */
 final class DrainCargo {
@@ -23,6 +24,10 @@ final class DrainCargo {
 
     // One GUI transfer needs at most one split slot. Recheck subsequent waves after receipt.
     int allocate(Map<ItemKey, Integer> demand) {
+        return allocate(demand, slot -> true);
+    }
+
+    int allocate(Map<ItemKey, Integer> demand, IntPredicate eligible) {
         if (demand.isEmpty()) return -1;
         boolean covered = true;
         int extra = 0;
@@ -32,7 +37,7 @@ final class DrainCargo {
                 Stack best = null;
                 Fit fit = null;
                 for (var stack : stacks) {
-                    if (reserved.getOrDefault(stack.slot, 0) >= stack.available) continue;
+                    if (reserved.getOrDefault(stack.slot, 0) >= stack.available || !eligible.test(stack.slot)) continue;
                     Fit candidate = stack.probe.fill(entry.getKey(), need);
                     if (candidate == null || candidate.mb <= 0) continue;
                     if (fit == null || candidate.score > fit.score

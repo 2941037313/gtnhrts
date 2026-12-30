@@ -21,6 +21,7 @@ public final class RtsConfig {
     public static boolean returnBorrowedTools = true;
     public static String toolReturnList = "tools";
     public static boolean storeByproducts = true;
+    public static boolean sortAfterCrafting = false;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
@@ -46,15 +47,7 @@ public final class RtsConfig {
     public static int toolMinDurability = 5;
     public static boolean requirePatterns = true;
     public static boolean deleteStockOnlyPatterns = false;
-    /** 传统启发式规则调度器标识（默认）。 */
-    public static final String SCHEDULER_HEURISTIC = "HEURISTIC";
-    /** 纯 Java 统一约束状态空间规划器标识。 */
-    public static final String SCHEDULER_CONSTRAINT = "CONSTRAINT";
-    /** 本地 OR-Tools CP-SAT 桥接调度器标识。 */
-    public static final String SCHEDULER_ORTOOLS = "ORTOOLS";
-    /** 默认本机 OR-Tools 求解服务地址（仅限 127.0.0.1）。 */
-    public static final String DEFAULT_ORTOOLS_SERVER_URL = "http://127.0.0.1:25576/solve";
-    /** 当前启用的生产调度策略（HEURISTIC / CONSTRAINT / ORTOOLS，默认保持原版启发式）。 */
+    /** 默认流体容器，保留已选物品和元数据。 */
     public static volatile String preferredFluidContainer = "AUTO";
 
     public static String normalizeFluidContainer(String value) {
@@ -67,11 +60,8 @@ public final class RtsConfig {
         };
     }
 
-    public static String schedulingStrategy = SCHEDULER_HEURISTIC;
     /** 是否记录生产计划和执行过程，默认开启。 */
     public static boolean productionRecorderEnabled = true;
-    /** 本地 OR-Tools HTTP 求解服务地址。 */
-    public static String orToolsServerUrl = DEFAULT_ORTOOLS_SERVER_URL;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -228,33 +218,25 @@ public final class RtsConfig {
         cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
     }
 
-    public static String normalizeSchedulingStrategy(String raw) {
-        if (SCHEDULER_CONSTRAINT.equalsIgnoreCase(raw)) return SCHEDULER_CONSTRAINT;
-        if (SCHEDULER_ORTOOLS.equalsIgnoreCase(raw)) return SCHEDULER_ORTOOLS;
-        return SCHEDULER_HEURISTIC;
+    /** 旧策略和求解服务地址不再参与派工。只清理这两个旧键，保留同组其他设置。 */
+    private static void removeLegacySchedulerKeys(Configuration cfg) {
+        var execution = cfg.getCategory("execution");
+        if (execution.containsKey("schedulingStrategy")) execution.remove("schedulingStrategy");
+        if (execution.containsKey("orToolsServerUrl")) execution.remove("orToolsServerUrl");
     }
 
     public static void readSchedulingAndRecorderConfig(Configuration cfg) {
         preferredFluidContainer = normalizeFluidContainer(cfg.getString("preferredFluidContainer", "execution",
                 "AUTO", "AUTO, UFC, METAL, TANK or mod:item@meta. Falls back to a compatible container."));
-        schedulingStrategy = normalizeSchedulingStrategy(cfg.getString("schedulingStrategy", "execution",
-                SCHEDULER_HEURISTIC,
-                "Active production scheduling strategy: HEURISTIC (default), CONSTRAINT (pure-Java planner), or ORTOOLS (local solver)."));
+        removeLegacySchedulerKeys(cfg);
         productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", true,
                 "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Keeps the last 20 runs. Default true.");
-        String url = cfg.getString("orToolsServerUrl", "execution", DEFAULT_ORTOOLS_SERVER_URL,
-                "Localhost HTTP endpoint for the optional OR-Tools CP-SAT scheduling server.");
-        orToolsServerUrl = (url == null || url.trim().isEmpty()) ? DEFAULT_ORTOOLS_SERVER_URL : url.trim();
     }
 
     public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
         cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
-        cfg.get("execution", "schedulingStrategy", SCHEDULER_HEURISTIC)
-                .set(normalizeSchedulingStrategy(schedulingStrategy));
+        removeLegacySchedulerKeys(cfg);
         cfg.get("execution", "productionRecorderEnabled", true).set(productionRecorderEnabled);
-        cfg.get("execution", "orToolsServerUrl", DEFAULT_ORTOOLS_SERVER_URL)
-                .set(orToolsServerUrl != null && !orToolsServerUrl.trim().isEmpty()
-                        ? orToolsServerUrl.trim() : DEFAULT_ORTOOLS_SERVER_URL);
     }
 
     private static String knownTheme(String id) {
@@ -288,6 +270,8 @@ public final class RtsConfig {
                     "Return tools actually fetched for an order to the same container on completion.");
             toolReturnList = cfg.getString("toolReturnList", "execution", "tools",
                     "Comma-separated return list: tools = reusable inputs, mod:item, mod:item@meta or ore:tag.");
+            sortAfterCrafting = cfg.getBoolean("sortAfterCrafting", "execution", false,
+                    "Ask BogoSorter to sort the main inventory after the last crafting order.");
             storeByproducts = cfg.getBoolean("storeByproducts", "execution", true,
                     "Store confirmed solid machine byproducts after crafting, using deposit priorities.");
             machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
@@ -434,6 +418,7 @@ public final class RtsConfig {
             cfg.get("execution", "returnBorrowedTools", true).set(returnBorrowedTools);
             cfg.get("execution", "toolReturnList", "tools").set(toolReturnList);
             cfg.get("execution", "storeByproducts", true).set(storeByproducts);
+            cfg.get("execution", "sortAfterCrafting", false).set(sortAfterCrafting);
             cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
             cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
             cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);

@@ -1,0 +1,130 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.gtnhrts.production.execution.ItemMovements.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ItemMovementsTest {
+    private static final ItemKey TOOL = new ItemKey("mod:hammer", 9, "Steel hammer", Set.of());
+    private static final ItemKey PRODUCT = new ItemKey("mod:ingot", 0, "钛锭", Set.of());
+    private final Order order = new Order("a-640", PRODUCT);
+
+    @BeforeEach @AfterEach void reset() { clear(); }
+
+    @Test void checkpointRetainsConfirmedPortTotalsAfterJournalRotation(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var field = ProductionJob.class.getDeclaredField("movementOrder");
+        field.setAccessible(true);
+        var job = new ProductionJob(ProductionPlan.ok(PRODUCT, 640, List.of(), Map.of(), Map.of(), null));
+        field.set(job, order);
+        var pos = new BlockPos3(4, 60, 18);
+        var salt = ItemKey.of("test:salt");
+        enter(order);
+        order.stage = 7;
+        long revision = spentRevision();
+        machine(Action.LOAD, salt, 61, true, pos, 3, 11);
+        confirmedAt(Action.FREE_SPACE, pos.up(), PRODUCT, 64);
+        for (int i = 0; i <= LIMIT; i++) record(Status.UNKNOWN, Action.LOAD, salt, 0, "", "", "pending");
+        assertNull(lastConfirmed(rows(order.id, ""), salt));
+        assertTrue(spentSince(revision, salt));
+        assertFalse(spentSince(revision, TOOL));
+        var origin = new JobRecoveryManager.RecoverySnapshot(PRODUCT, 640, 0, true, List.of(), 1).bind(order.id);
+        var saved = origin.checkpointJob(null, true, job);
+        assertTrue(saved.transfers().same(origin.checkpointJob(null, true, job).transfers()));
+        var file = dir.resolve("progress").toFile();
+        JobRecoveryManager.writeSnapshot(file, saved);
+        clear();
+        var restored = JobRecoveryManager.readSnapshot(file);
+        assertEquals(61, restored.transfers().totals.get(new OrderTransfers.Key(7, Action.LOAD, pos, salt)));
+        assertEquals(64, restored.transfers().totals.get(new OrderTransfers.Key(7, Action.FREE_SPACE, pos.up(), PRODUCT)));
+        assertEquals(640, restored.computeRemaining(0), "storing existing stock does not manufacture products");
+        assertEquals(7, ProductionJob.offloadGoal(5, 7, false));
+        assertEquals(7, ProductionJob.offloadGoal(6, 7, false));
+    }
+
+    @Test void aConfirmedLoanAnnotatesOneReceiptAndKeepsPlannedAndUncertainCountsSeparate() {
+        var pos = new BlockPos3(4, 60, 18);
+        order.stage = 4;
+        var previous = enter(order);
+        record(Status.PLANNED, Action.FETCH, TOOL, 2, at(pos, -1), bag(-1), "");
+        move(Action.FETCH, TOOL, 1, at(pos, 11), bag(-1));
+        loan(TOOL, 1, pos, 11, 12);
+        record(Status.UNKNOWN, Action.RESTORE, TOOL, 0, bag(12), at(pos, 11), "No receipt");
+        order.cancel();
+        enter(previous);
+        move(Action.FREE_SPACE, PRODUCT, 64, bag(9), at(pos, -1));
+        var scoped = rows("a-640", "HAMMER");
+        assertEquals(3, scoped.size());
+        assertEquals(Status.UNKNOWN, scoped.get(0).status());
+        assertEquals(Action.BORROW, scoped.get(1).action());
+        assertEquals(1, scoped.get(1).amount());
+        assertEquals(4, scoped.get(1).stage());
+        assertEquals(at(pos, 11), scoped.get(1).from());
+        assertEquals(bag(12), scoped.get(1).to());
+        assertSame(scoped.get(1), lastConfirmed(scoped, TOOL));
+        assertNull(lastConfirmed(rows("another", ""), TOOL));
+        assertEquals(1, rows("a-640", "钛锭").size(), "product lookup must not include unrelated tools");
+        assertEquals(Status.PLANNED, scoped.get(2).status());
+        assertEquals(4, rows(null, "A-640").size());
+        assertEquals(3, rows(null, "mod:hammer").size());
+        assertEquals(Status.CANCELLED, rows("a-640", "钛锭").get(0).status());
+        assertEquals("", rows(null, "").get(0).order());
+        assertTrue(rows("another", "").isEmpty());
+    }
+
+    @Test void replanningOrWorldInterruptionCannotBeReportedAsACancellation() throws Exception {
+        var field = ProductionJob.class.getDeclaredField("movementOrder");
+        field.setAccessible(true);
+        var recipe = new RecipeStep("ingot", RecipeStep.Kind.CRAFTING_3X3, "", 0, -1, 1,
+                List.of(), List.of(), false, PRODUCT, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1, Map.of(), List.of());
+        var plan = ProductionPlan.ok(PRODUCT, 1, List.of(stage), Map.of(), Map.of(), null);
+        for (var outcome : List.of("REPLANNED", "INTERRUPTED", "CANCELED")) {
+            var job = new ProductionJob(plan);
+            assertEquals(ProductionJob.State.RUNNING, job.getState());
+            field.set(job, new Order(outcome, PRODUCT));
+            job.closeRecording(null, outcome);
+            job.closeRecording(null, "CANCELED");
+            assertEquals(outcome.equals("CANCELED") ? 1 : 0, rows(outcome, "").size());
+        }
+    }
+
+    @Test void previouslyLeftMachineOutputIsShownSeparatelyFromTheCurrentOrderReceipt() {
+        enter(order);
+        var pos = new BlockPos3(1, 64, 2);
+        machine(Action.PREVIOUS, PRODUCT, 64, false, pos, 2, -1);
+        machine(Action.RECEIVE, PRODUCT, 245, false, pos, 2, -1);
+        order.cancel();
+        var rows = rows(order.id, "");
+        assertEquals(245, rows.stream().filter(r -> r.action() == Action.RECEIVE).mapToInt(Entry::amount).sum());
+        assertEquals(64, rows.stream().filter(r -> r.action() == Action.PREVIOUS).mapToInt(Entry::amount).sum());
+        assertEquals(bag(-1), lastConfirmed(rows, PRODUCT).to());
+        assertEquals(at(pos, 2), lastConfirmed(rows, PRODUCT).from());
+    }
+
+    @Test void historyIsBoundedAndDoesNotCrossSessions() {
+        enter(order);
+        for (int i = 1; i <= LIMIT + 1; i++) move(Action.RECEIVE, PRODUCT, i, "A", "B");
+        var snapshot = rows(null, "");
+        assertEquals(LIMIT, snapshot.size());
+        assertEquals(LIMIT + 1, snapshot.get(0).amount());
+        assertEquals(2, snapshot.get(LIMIT - 1).amount());
+        long before = revision();
+        clear();
+        assertTrue(revision() > before);
+        assertTrue(rows(null, "").isEmpty());
+        move(Action.FETCH, TOOL, 1, "A", "B");
+        assertTrue(rows("a-640", "").isEmpty());
+    }
+}

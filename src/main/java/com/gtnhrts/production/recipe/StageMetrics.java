@@ -166,7 +166,7 @@ public final class StageMetrics {
         step = step.physical();
         return new MachineSlots(countDistinctFluidInputs(step), countDistinctFluidOutputs(step),
                 countDistinctItemInputs(step), countDistinctItemOutputs(step),
-                step.primaryOutput.isFluid() || step.drainsOutputTank());
+                step.primaryFluidInTank() || step.drainsOutputTank());
     }
 
     public static MachineSlots machineSlots(ProductionPlan.PlannedStage stage) {
@@ -225,7 +225,7 @@ public final class StageMetrics {
         if (step.actualFluidOutputSlots >= 0) {
             return step.actualFluidOutputSlots;
         }
-        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 1 : 0;
+        int c = step.primaryFluidInTank() || step.drainsOutputTank() ? 1 : 0;
         for (RecipeStep.ItemAmount ex : step.extraOutputs) {
             if (ex.item.isFluid()) c++;
         }
@@ -247,7 +247,7 @@ public final class StageMetrics {
     }
 
     static int countDistinctItemOutputs(RecipeStep step) {
-        int c = step.primaryOutput.isFluid() || step.drainsOutputTank() ? 0 : step.primarySlots();
+        int c = step.primaryFluidInTank() || step.drainsOutputTank() ? 0 : step.primarySlots();
         for (RecipeStep.ItemAmount ex : step.extraOutputs) {
             if (!ex.item.isFluid()) c++;
         }

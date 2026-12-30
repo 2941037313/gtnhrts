@@ -2,6 +2,8 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -30,6 +32,13 @@ final class MultiblockFluidClick {
     MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
                          FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
                          int unit, boolean wholeStack, int batchSize, boolean shared, boolean keepSharedRemainder) {
+        this(mc, clicks, window, tank, slot, fluid, filled, unit, wholeStack, batchSize, shared, keepSharedRemainder, null);
+    }
+
+    MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
+                         FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
+                         int unit, boolean wholeStack, int batchSize, boolean shared, boolean keepSharedRemainder,
+                         ActiveMachineRun reclaim) {
         this.window = window;
         this.tank = tank;
         this.batchSize = batchSize;
@@ -44,40 +53,76 @@ final class MultiblockFluidClick {
         ItemKey input = filled == null ? ItemKey.fluid(fluid.getFluid().getName()) : null;
         receipt = new MachineTransfer.Fluid(mc, window.container(), tank, stack, fluid, input, filled,
                 unit, units, wholeStack, batchSize <= 0 && shared && input == null, false);
-        if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH)
-            throw hold("输入仓无法确认控制器停机，禁止先存后抽");
+        if (reclaim != null && reclaim.splitOxygenReturn(window.pos(), name()) && window.ownedInput()
+                && reclaim.hatchReturns.at(window.pos()).getOrDefault(name(), 0) == receipt.tankBefore) {
+            receipt.returnUsage = FluidDelivery.forInput(reclaim.stage, name());
+        }
+        if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH
+                && (receipt.returnUsage == null
+                || !ItemStack.areItemStacksEqual(stack, reclaim.partialHatchCarriers.get(window.pos()))
+                    && !ItemStack.areItemStacksEqual(stack, reclaim.reclaimedOxygenTank)))
+            throw hold("输入仓无法确认原罐和本单余液");
         receipt.origin = slot;
         receipt.keepSharedRemainder = keepSharedRemainder;
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
     }
 
+    int afterClose(Minecraft mc) {
+        if (receipt.sent == 0) return -1;
+        int amount = receipt.afterClose(mc);
+        if (amount > 0 && !pouring()) receipt.confirmDrain(window.tile(), amount);
+        return amount;
+    }
+
     String name() { return receipt.name; }
     boolean pouring() { return receipt.input != null; }
+    int consumed() { return receipt.consumed; }
+    ItemStack returnedOxygenTank(ActiveMachineRun run) {
+        return receipt.sourceMb == 0 || ItemStack.areItemStacksEqual(receipt.source, run.reclaimedOxygenTank)
+                ? receipt.returnedCarrier : null;
+    }
     boolean keepSharedRemainder() { return receipt.keepSharedRemainder; }
-    int confirmInput(com.gtnhrts.production.execution.ActiveMachineRun run, int poured) {
+    int confirmInput(ActiveMachineRun run, int poured) {
         return confirmInput(run, poured, -1L);
     }
 
-    int confirmInput(com.gtnhrts.production.execution.ActiveMachineRun run, int poured,
+    int confirmInput(ActiveMachineRun run, int poured,
                      long remainingUnreservedInventoryMb) {
         var empty = poured == receipt.sourceMb && ItemKeyAdapter.isEmptyFluidContainer(receipt.result)
                 ? ItemKeyAdapter.fromStack(receipt.result) : null;
-        return receipt.confirmInput(run, window.pos(), window.tile(), poured, empty, !shared,
+        int credited = receipt.confirmInput(run, window.pos(), window.tile(), poured, empty, !shared,
                 remainingUnreservedInventoryMb);
+        if (ItemStack.areItemStacksEqual(receipt.source, run.reclaimedOxygenTank)) run.reclaimedOxygenTank = null;
+        if (poured > credited && poured < receipt.sourceMb && run.canTopUpSplitOxygen(name())) {
+            var partial = receipt.carrierAfterPour(poured);
+            if (partial != null) run.partialHatchCarriers.put(window.pos(), partial);
+        }
+        return credited;
     }
 
     private ClickReceipts.Hold hold(String why) {
         return new ClickReceipts.Hold(why + " @" + window.pos() + " " + receipt);
     }
 
-    /** 0 等待、-1 未发出流体点击且原容器已归位。已发送的点击绝不重发。 */
-    int advance(Minecraft mc, GuiClickDriver clicks, boolean clearingInput) {
-        if (receipt.slotIn(window.container()) != tank || !receipt.sameFluid(tank)
-                || receipt.sent != 0 && !receipt.sameCapacity(tank)) throw hold("流体槽位已变化");
+    /** 0 等待，-1 未发出流体点击，CONSUMED 表示欠退量已用尽且原罐已归位。 */
+    int advance(Minecraft mc, GuiClickDriver clicks, boolean stopBeforeDrain) {
+        boolean changed = receipt.slotIn(window.container()) != tank || !receipt.sameFluid(tank)
+                || !receipt.sameCapacity(tank) || receipt.returnUsage != null && !window.ownedInput();
+        if (receipt.sent != 0 && changed) throw hold("流体槽位已变化");
+        if (receipt.sent == 0 && !receipt.returningCursor && clicks.hasQueuedOps()
+                && mc.thePlayer.inventory.getItemStack() == null
+                && (stopBeforeDrain || changed || !receipt.origin.canTakeStack(mc.thePlayer)
+                || !ItemStack.areItemStacksEqual(receipt.origin.getStack(), receipt.source))) {
+            clicks.clear();
+            return -1;
+        }
         if (!clicks.isIdle()) {
             if (receipt.sent == 0 && !receipt.returningCursor && clicks.hasQueuedOps()
-                    && mc.thePlayer.inventory.getItemStack() != null)
-                throw hold("取容器前光标已变化");
+                    && mc.thePlayer.inventory.getItemStack() != null) {
+                clicks.clear();
+                receipt.returningCursor = true;
+                return 0;
+            }
             clicks.tick(mc);
             return 0;
         }
@@ -90,16 +135,23 @@ final class MultiblockFluidClick {
             }
             var cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor == null && ++waited < MultiblockTransfers.WAIT_TICKS) return 0;
-            if (!ItemStack.areItemStacksEqual(cursor, receipt.source) || !receipt.before.equals(receipt.read(mc)))
-                throw hold("流体容器或背包已变化");
-            if (!receipt.sameCapacity(tank) || receipt.refill != null && now != receipt.tankBefore
-                    || clearingInput && !pouring() && !window.idleInput(mc)) {
+            if (changed || !ItemStack.areItemStacksEqual(cursor, receipt.source) || !receipt.before.equals(receipt.read(mc))
+                    || receipt.refill != null && now != receipt.tankBefore
+                    || receipt.returnUsage != null && (now != receipt.tankBefore
+                        || now != tank.getFluidTank().getFluidAmount() || !window.ownedInput())
+                    || stopBeforeDrain) {
                 receipt.returningCursor = true;
                 return 0;
             }
         }
         if (receipt.refill != null) {
-            int net = receipt.advanceRefill(mc, window.container(), tank, clicks);
+            // 仅发送第二次点击前复核本仓，已抽回则只按净增和槽差核销。
+            int net = receipt.advanceRefill(mc, window.container(), tank, clicks,
+                    () -> window.port() == MultiblockTransfers.Port.OUTPUT_HATCH || window.ownedInput());
+            if (net < 0 && receipt.sent == 0) {
+                receipt.returningCursor = true;
+                return 0;
+            }
             if (net > 0) receipt.confirmDrain(window.tile(), net);
             return net;
         }
@@ -124,10 +176,12 @@ final class MultiblockFluidClick {
 
         active |= window.ownerActive(mc);
         if (++waited < 3) return 0;
-        receipt.standingSupply = pouring() && (shared || active);
+        receipt.standingSupply = pouring();
         int amount = receipt.received(mc, tank, !receipt.returningCursor);
         int movement = pouring() ? now - receipt.tankBefore : receipt.tankBefore - now;
-        if (MultiblockTransfers.matchedFluid(requested, amount, receipt.witnessed, movement, pouring(),
+        if (receipt.returnUsage != null ? amount == MachineTransfer.Fluid.CONSUMED || amount > 0 && amount <= requested
+                : pouring() && amount > 0 && amount == receipt.witnessed && amount <= requested
+                || MultiblockTransfers.matchedFluid(requested, amount, receipt.witnessed, movement, pouring(),
                 shared, active, batchSize)) {
             // 原窗口内确认光标与容器转换，归位后重核两侧，才允许更新订单。
             receipt.returningCursor = true;
@@ -135,7 +189,7 @@ final class MultiblockFluidClick {
                 clicks.tick(mc);
                 return 0;
             }
-            if (!pouring()) receipt.confirmDrain(window.tile(), amount);
+            if (!pouring() && amount > 0) receipt.confirmDrain(window.tile(), amount);
             return amount;
         }
         if (waited >= MultiblockTransfers.WAIT_TICKS) {

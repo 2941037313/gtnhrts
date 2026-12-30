@@ -81,6 +81,20 @@ class RecipeButtonOrderTest {
         }
     }
 
+    @Test void rightClickReadsTheVisibleRecipeNotTheButtonFromAnEarlierTab() {
+        var stale = Mockito.mock(codechicken.nei.recipe.IRecipeHandler.class);
+        var current = Mockito.mock(codechicken.nei.recipe.IRecipeHandler.class);
+        var star = RtsRecipeButton.star(codechicken.nei.recipe.RecipeHandlerRef.of(stale, 0), 17, 10);
+        Mockito.when(current.getHandlerId()).thenReturn("gt.recipe.assembler");
+        var visible = codechicken.nei.recipe.RecipeHandlerRef.of(current, 2);
+        try (var client = Mockito.mockStatic(Minecraft.class); var bridge = Mockito.mockStatic(NeiBridge.class)) {
+            client.when(Minecraft::getMinecraft).thenReturn(Mockito.mock(Minecraft.class));
+            assertTrue(star.rightClick(17, 10, visible));
+            Mockito.verify(current, Mockito.atLeastOnce()).getResultStack(2);
+            Mockito.verify(stale, Mockito.never()).getResultStack(0);
+        }
+    }
+
     @Test void starOpensPinnedTreeAndPlusReturnsToOriginalScreenOnlyAfterSuccess() {
         var mc = Mockito.mock(Minecraft.class);
         var screen = Mockito.mock(LiquidCommanderScreen.class);

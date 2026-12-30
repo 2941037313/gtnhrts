@@ -450,6 +450,7 @@ final class WorkAreaPage {
             stockLowerBound = false;
             return;
         }
+        com.gtnhrts.world.WorkshopObservations.get().checkStorage(pos);
         var details = registry.storageDetails(pos, RtsUiApi.world().getPlayerFeet());
         stockStatus = Status.of(details);
         stockLowerBound = details.lowerBound();
@@ -1610,7 +1611,9 @@ final class WorkAreaPage {
         };
         k.title(b.top(26).before(116), title);
         k.button(b.top(26).right(112), zhEn("检查此处", "Check here"), Icon.SCAN_STORAGE, Style.OUTLINE,
-                zhEn("仅检查当前选中的容器", "Check only this container"), inThisWorld(() -> {
+                zhEn("仅检查当前选中的容器", "Check only this container")
+                        + (stockStatus == Status.RESTRICTED ? "" : "\n" + com.gtnhrts.client.ObservationText.storage(pos)
+                        + com.gtnhrts.client.ObservationText.tank(pos)), inThisWorld(() -> {
                     if (!claimsReady()) return;
                     nextStock = 0;
                     toast.accept(RtsUiApi.crafting().startStorageIndex(pos).message);

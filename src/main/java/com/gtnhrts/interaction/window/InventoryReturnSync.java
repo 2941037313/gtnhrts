@@ -17,6 +17,27 @@ import java.util.BitSet;
  */
 public final class InventoryReturnSync {
     private static boolean sawSync;
+    private static long revision, slotRevision;
+    private static final long[] playerSlots = new long[36];
+
+    public static synchronized boolean changedSince(Container bag, int index, long since) {
+        return lastUpdated.get() == bag && index >= 0 && index < playerSlots.length && playerSlots[index] > since;
+    }
+
+    public static synchronized long slotRevision(Container bag) {
+        return revision(bag) == 0 ? 0 : slotRevision;
+    }
+
+    private static WeakReference<Container> lastUpdated = new WeakReference<>(null);
+
+    public static synchronized long revision(Container bag) {
+        return bag != null && lastUpdated.get() == bag ? revision : 0;
+    }
+
+    private static void received(Container bag) {
+        if (lastUpdated.get() != bag) lastUpdated = new WeakReference<>(bag);
+        revision++;
+    }
     // 点击和关窗都在客户端 tick 上执行。关窗后发布的 pending 还会被网络回调访问。
     private static WeakReference<Container> external = new WeakReference<>(null);
     private static ItemStack[] before;
@@ -79,6 +100,13 @@ public final class InventoryReturnSync {
     }
 
     public static synchronized void slotApplied(Container bag, int slot) {
+        // S2F 只能说明这一格有变化。首次 S30 前，其他格可能全是客户端初始值。
+        if (slot >= 0 && bag != null && lastUpdated.get() == bag && bag.inventorySlots != null
+                && slot < bag.inventorySlots.size() && bag.inventorySlots.get(slot) != null
+                && bag.inventorySlots.get(slot).inventory instanceof InventoryPlayer) {
+            int index = bag.inventorySlots.get(slot).getSlotIndex();
+            if (index >= 0 && index < playerSlots.length) playerSlots[index] = ++slotRevision;
+        }
         if (slot >= 0 && inventory.get() == bag) {
             sawSync = true;
             pending.clear(slot);
@@ -86,6 +114,9 @@ public final class InventoryReturnSync {
     }
 
     public static synchronized void windowApplied(Container bag) {
+        received(bag);
+        slotRevision = 0;
+        java.util.Arrays.fill(playerSlots, 0);
         if (inventory.get() == bag) pending.clear();
     }
 
@@ -123,6 +154,7 @@ public final class InventoryReturnSync {
     }
 
     static synchronized void resetForTest() {
+        lastUpdated.clear();
         external.clear();
         before = null;
         changedIndices.clear();

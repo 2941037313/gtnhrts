@@ -17,6 +17,7 @@ import static com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect;
 /** One surface for the goal, current step, guidance, notifications and controls. */
 final class TaskIslandPanel {
     private TaskReport report;
+    private boolean production, keys;
     private List<List<TaskPanelText.Line>> pages = List.of();
     private int page, maxLines;
     private double lastWidth;
@@ -29,14 +30,17 @@ final class TaskIslandPanel {
     private String noticeTone = "info";
     private double left, top, width, height, panelHeight;
     private final TaskInventory inventory = new TaskInventory();
+    private final ProductionFlow flow = new ProductionFlow();
     private String chatKey = "T";
     private static final int PAGE_WIDTH = 84;
 
     void reset() {
         visible = false;
         inventory.reset();
+        flow.reset();
         minimized = false;
         report = null;
+        production = false;
         details = TaskHudDetails.EMPTY;
         pages = List.of();
         page = 0;
@@ -56,7 +60,7 @@ final class TaskIslandPanel {
 
     double prepare(MuoniumIslandBridge.RtsSummarySnapshot summary, TaskHudDetails currentDetails,
                    IslandLayout.Slot slot, String message, String tone) {
-        return prepare(summary, currentDetails, slot, message, tone, false, "T");
+        return prepare(summary, currentDetails, slot, message, tone, summary.production != null, "T");
     }
 
     double prepare(MuoniumIslandBridge.RtsSummarySnapshot summary, TaskHudDetails currentDetails,
@@ -64,6 +68,31 @@ final class TaskIslandPanel {
         this.chatKey = chatKey;
         TaskReport current = summary.report;
         double w = slot.width(), available = slot.availableHeight();
+        if (summary.production != null) {
+            if (!production) reset();
+            production = true;
+            report = current;
+            left = slot.x();
+            top = slot.y();
+            width = w;
+            visible = true;
+            var card = summary.production;
+            compact = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_COMPACT
+                    || available < card.textHeight(false, w) + (showInventory ? TaskInventory.MIN_HEIGHT : 0);
+            int preferred = card.textHeight(compact, w);
+            int minimum = card.hud().work() == null ? 38 : ProductionCard.MIN_PROCESS;
+            keys = showInventory && available >= minimum + TaskInventory.SMALL_HEIGHT + TaskInventory.KEYS;
+            double room = available - (keys ? TaskInventory.KEYS : 0);
+            if (showInventory && available >= minimum + TaskInventory.SMALL_HEIGHT)
+                room -= TaskInventory.SMALL_HEIGHT;
+            panelHeight = Math.min(room, preferred);
+            height = panelHeight;
+            if (showInventory) height += inventory.fitProduction(w, available - panelHeight - (keys ? TaskInventory.KEYS : 0));
+            if (height > panelHeight && keys) height += TaskInventory.KEYS;
+            if (height == panelHeight) inventory.reset();
+            return height;
+        }
+        if (production) reset();
         var font = RtsTrueTypeFont.regular(11.5f);
         boolean prefer = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_COMPACT;
         if (preferCompact != prefer || report == null || !current.task().equals(report.task()) || current.state() != report.state()) {
@@ -174,6 +203,22 @@ final class TaskIslandPanel {
         int accent = report.stopped() ? pal.trmDanger() : report.alert() ? pal.trmWarn() : pal.trmOk();
         boolean alert = report.alert() || report.stopped() || inspection;
         boolean glass = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_LIQUID_GLASS;
+        if (summary.production != null) {
+            CommanderSkin.island(pal, x, y, w, height, 0, accent, report.stopped(), glass);
+            summary.production.draw(pal, x, y, w, h, flow, System.currentTimeMillis());
+            if (height > h) {
+                inventory.draw(pal, x, y + h, w);
+                if (keys) {
+                    var font = RtsTrueTypeFont.regular(10);
+                    String key = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+                    boolean paused = report.state() == TaskReport.State.PAUSED || report.state() == TaskReport.State.HELD;
+                    String text = "[" + key + "] " + (paused ? zhEn("继续", "Resume") : zhEn("暂停", "Pause"))
+                            + "    [Shift+" + key + "] " + zhEn("终止", "Stop");
+                    font.drawCentered(font.trim(text, (float) w - 8), x + w / 2, y + height - TaskInventory.KEYS, pal.muted);
+                }
+            }
+            return;
+        }
         CommanderSkin.island(pal, x, y, w, height, folded ? 0 : inspection ? 24 : HEADER,
                 inspection ? pal.trmWarn() : accent, alert, glass);
         if (inspection) {
@@ -275,6 +320,7 @@ final class TaskIslandPanel {
     }
 
     boolean click(int x, int y, int button) {
+        if (production) return false;
         if (!contains(x, y)) return false;
         if (!compact && (minimized || button == 1 || (x >= left + width - 34 && y < top + 32))) {
             minimized = !minimized;

@@ -32,6 +32,23 @@ class StockOnlyPatternTest {
                 List.of(inputs), List.of(), false, output, 1, List.of());
     }
 
+    @Test void capacityUsesWholeBatchesSharedIngotsAndOnlyFreeStock() {
+        var press = new RecipeStep("three", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(consumed(INGOT, 2)), List.of(), false, PLATE, 3, List.of());
+        var finish = craft("part", PART, consumed(PLATE, 2), consumed(INGOT, 1));
+        IRecipeSource source = key -> key.equals(PART) ? List.of(finish) : key.equals(PLATE) ? List.of(press) : List.of();
+        var pins = Map.of(PART.canonicalKey(), encodeIndexedChoice(finish), PLATE.canonicalKey(), encodeIndexedChoice(press));
+        var free = new java.util.LinkedHashMap<>(Map.of(INGOT, 15, PLATE, 1, PART, 64));
+        ProductionQueue.deductBaseResources(free, Map.of(INGOT, 4));
+        var failed = ProductionPlanner.plan(PART, 8, true, free, List.of(), source, pins);
+        assertTrue(failed.materialShortage(), failed.availabilitySummary());
+        assertEquals(5, ProductionPlanner.smallerOrder(failed, List.of(), source, pins, null, null, Map.of(), () -> false));
+        assertEquals(7, failed.missing.stream().filter(g -> g.item.equals(INGOT)).mapToInt(g -> g.missingCount).sum());
+        assertFalse(failed.awaitingStock("unverified").materialShortage());
+        assertEquals(8, failed.targetCount);
+        assertEquals(11, free.get(INGOT));
+    }
+
     @Test void splitOrderDoesNotChargeEarlierByproductsOrReservedToolsTwice() {
         var root = new RecipeTreeNode(PART, 1, 0, 1, ASSEMBLE, null, 1, false, false, "",
                 List.of(RecipeTreeNode.allocated(PLATE, 4, 3, false),
@@ -58,7 +75,7 @@ class StockOnlyPatternTest {
     }
 
     @Test
-    void selectingBlueAlloyMakesBothIngotsButRecheckingKeepsTheRecipeForShortfalls() {
+    void onlyTurningOffStockForcesNewIngotsAndRepeatedSelectionsKeepTheToggle() {
         var wire = ItemKey.of("test:wire");
         var alloy = ItemKey.of("test:blue_alloy");
         var silver = ItemKey.of("test:silver_dust");
@@ -71,6 +88,15 @@ class StockOnlyPatternTest {
         var pin = encodeIndexedChoice(mix);
         var stock = Map.of(alloy, 64, silver, 2320, blue, 256);
         assertTrue(ProductionQueue.useStock(queue.getEffectivePinnedRecipes(row), alloy));
+        row.selectRecipe(alloy, pin);
+        var existing = queue.getEffectivePinnedRecipes(row);
+        assertTrue(ProductionQueue.useStock(existing, alloy));
+        assertEquals(pin, ProductionQueue.lookupPinnedValue(existing, alloy));
+        assertEquals(Map.of(alloy, 2),
+                ProductionPlanner.plan(wire, 1, true, stock, List.of(), source, existing).baseResourcesUsed);
+        row.setUseStock(alloy, false);
+        row.selectRecipe(alloy, "other");
+        assertFalse(ProductionQueue.useStock(queue.getEffectivePinnedRecipes(row), alloy));
         row.selectRecipe(alloy, pin);
         var pins = queue.getEffectivePinnedRecipes(row);
         assertFalse(ProductionQueue.useStock(pins, alloy));
@@ -103,7 +129,37 @@ class StockOnlyPatternTest {
         assertTrue(partial.success, partial.summary);
         assertEquals(Map.of(alloy, 1, silver, 1, blue, 4), partial.baseResourcesUsed);
         row.selectRecipe(alloy, pin);
-        assertFalse(ProductionQueue.useStock(queue.getEffectivePinnedRecipes(row), alloy));
+        assertTrue(ProductionQueue.useStock(queue.getEffectivePinnedRecipes(row), alloy));
+    }
+
+    @Test
+    void titaniumOrderUsesStockAcrossNeiEditsReplanningAndReload() {
+        var queue = load();
+        var file = folder.resolve("titanium.json").toFile();
+        queue.useQueueWorld(file);
+        queue.addNewEntryWithPinnedRecipe(OTHER, null, 640, encodeIndexedChoice(USE));
+        var row = queue.getSelectedEntry();
+        var available = Map.of(PLATE, 128, INGOT, 640);
+        // First selection must preserve the untouched default, then exercise both explicit toggles.
+        for (int edit = 0; edit < 3; edit++) {
+            boolean useStock = edit != 1;
+            if (edit != 0) row.setUseStock(PLATE, useStock);
+            queue.beginRecipeResolution(row, PLATE, null);
+            queue.pinRecipeResolution(PLATE, PLATE, PRESS, null);
+            queue.clearPendingResolution();
+            var pins = queue.getEffectivePinnedRecipes(row);
+            assertEquals(useStock, ProductionQueue.useStock(pins, PLATE));
+            assertEquals(PRESS, ProductionQueue.lookupPinnedValue(pins, PLATE));
+            var result = ProductionPlanner.plan(OTHER, 640, true, available, List.of(), SOURCE, pins);
+            assertTrue(result.success, result.summary);
+            assertEquals(useStock ? Map.of(PLATE, 128, INGOT, 512) : Map.of(INGOT, 640), result.baseResourcesUsed);
+        }
+        queue.flushQueue();
+        var restored = load();
+        restored.useQueueWorld(file);
+        var pins = restored.getEffectivePinnedRecipes(restored.getSelectedEntry());
+        assertTrue(ProductionQueue.useStock(pins, PLATE));
+        assertEquals(PRESS, ProductionQueue.lookupPinnedValue(pins, PLATE));
     }
 
     @Test

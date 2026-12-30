@@ -46,25 +46,14 @@ final class QueueWorkPlan {
                 plan = ProductionPlan.fail(order.target, order.count, new LinkedHashMap<>(remaining),
                         List.of(), null, RtsI18n.zhEn("无法规划该配方", "Could not plan this recipe"));
             }
-            if (plan.success) ProductionQueue.reservePlan(remaining, plan);
-            else ProductionQueue.deductBaseResources(remaining, reservedForShortage(plan));
+            ProductionQueue.reservePlan(remaining, plan);
             work.add(new Work(order, plan, plan));
         }
         return List.copyOf(work);
     }
 
     static Map<ItemKey, Integer> reservedForShortage(ProductionPlan plan) {
-        Map<ItemKey, Integer> reserve = new LinkedHashMap<>();
-        if (plan != null && plan.rootTree != null) {
-            for (var child : plan.rootTree.children) keepStock(child, reserve);
-        }
-        return reserve;
-    }
-
-    private static void keepStock(RecipeTreeNode node, Map<ItemKey, Integer> reserve) {
-        int actual = node.fromStockCount;
-        if (actual > 0 && !node.catalyst && node.item != null) reserve.merge(node.item, actual, StageSupplies::add);
-        for (var child : node.children) keepStock(child, reserve);
+        return ProductionQueue.reservedForShortage(plan);
     }
 
     /** 只对尚未投料的计划做变换。后单的消费者仍须等到实收后，按扣除前单预留的实际库存派发。 */

@@ -525,8 +525,9 @@ public final class CraftingUiApi {
         ItemKey target = draft.target;
         int count = draft.isToolUpgrade() ? 1
                 : Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), requested));
-        return previewOrder(target, count, new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft)),
-                StationRegistry.get().previewStock(Minecraft.getMinecraft().thePlayer));
+        var stock = new LinkedHashMap<>(StationRegistry.get().previewStock(Minecraft.getMinecraft().thePlayer));
+        TaskManager.get().reserveForPreview(stock, draft.entryId);
+        return previewOrder(target, count, new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(draft)), stock);
     }
 
     private java.util.concurrent.CompletableFuture<ProductionPlan> previewOrder(
@@ -565,7 +566,7 @@ public final class CraftingUiApi {
                                                                              ProductionPlan failed) {
         var future = new java.util.concurrent.CompletableFuture<Integer>();
         var mc = Minecraft.getMinecraft();
-        if (row == null || failed == null || failed.success || failed.targetCount < 2 || row.isToolUpgrade()
+        if (row == null || failed == null || !failed.materialShortage() || failed.targetCount < 2 || row.isToolUpgrade()
                 || failed.targetCount != row.getCount() || !failed.target.equals(row.target)
                 || mc == null || mc.theWorld == null || mc.thePlayer == null)
             return java.util.concurrent.CompletableFuture.completedFuture(0);
@@ -578,9 +579,8 @@ public final class CraftingUiApi {
                 || generation != ClientWarmupManager.currentSessionGeneration();
         boolean submitted = ClientWarmupManager.runWorldAsync("smaller-order:" + (++recipeChoiceSerial), () -> {
             try {
-                int available = ProductionPlanner.smallerOrder(failed.targetCount, quantity ->
-                        ProductionPlanner.planWithPreview(failed.target, quantity, true, failed.initialStockSnapshot,
-                                stations, InGameRecipeSource.get(), pins, cell, feet, null, cancelled).success, cancelled);
+                int available = ProductionPlanner.smallerOrder(failed, stations, InGameRecipeSource.get(),
+                        pins, cell, feet, Map.of(), cancelled);
                 if (cancelled.getAsBoolean()) future.cancel(false);
                 else future.complete(available);
             } catch (RuntimeException | LinkageError error) {

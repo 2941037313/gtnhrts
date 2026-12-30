@@ -13,6 +13,10 @@ public interface IExecutionStep {
         FAILED
     }
 
+    /** 仅在尚未动料、没有在途交互且允许撤销派发时返回。 */
+    enum PreLoadFailure { NO_PATH, MACHINE, UNREAD }
+    default PreLoadFailure preLoadFailure() { return null; }
+
     /** 直接从机器排液的步骤。取用仓库或生产线端口库存不能作为回收依据。 */
     interface FluidCollector extends IExecutionStep {
         com.gtnhrts.production.execution.ActiveMachineRun getRun();

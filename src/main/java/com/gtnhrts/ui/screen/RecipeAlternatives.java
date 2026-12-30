@@ -100,6 +100,13 @@ record RecipeAlternatives(RecipeStep indexed, String prior, int slot, List<Optio
         return items.size() < 2 ? null : new RecipeAlternatives(indexed, pin, slot, List.copyOf(items));
     }
 
+    // 旧订单可能正指向已隐藏的材料，仍保留切回正常材料的入口。
+    RecipeAlternatives visible(java.util.function.Predicate<ItemKey> hidden) {
+        var choices = options.stream().filter(o -> o.stock > 0 || !hidden.test(o.item)).toList();
+        if (choices.isEmpty() || choices.size() == 1 && choices.get(0).selected) return null;
+        return choices.size() == options.size() ? this : new RecipeAlternatives(indexed, prior, slot, choices);
+    }
+
     String pin(Option option) {
         return options.contains(option) ? PinnedRecipeSpec.switchInput(indexed, prior, slot, option.item) : null;
     }

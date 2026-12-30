@@ -4,6 +4,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.mining.automation.LavaSafetyPlugger;
+import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler.Input;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -87,7 +88,9 @@ public final class PathExecutor {
 
     public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace, boolean allowFlight,
                         IWorldView worldView, boolean exactDestination) {
-        this.exactDestination = exactDestination;
+        // 途中也可能经过能点到控制器、却无法继续走向下一口的格子。
+        this.exactDestination = exactDestination
+                || path.goal instanceof Goals.VisibleStand stand && stand.walkExit() != null;
         this.worldView = worldView;
         this.allowFlight = allowFlight;
         this.path = path;

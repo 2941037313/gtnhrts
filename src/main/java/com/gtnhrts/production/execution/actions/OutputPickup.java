@@ -30,6 +30,10 @@ final class OutputPickup {
         return output;
     }
 
+    static boolean waitForStack(int available, int remaining, int stack, int waited) {
+        return waited < 40 && available > 0 && available < Math.min(remaining, stack);
+    }
+
     static int amount(Slot source, Slot destination, int quota) {
         var stack = source.getStack();
         if (stack == null || quota <= 0 || destination == null || !destination.isItemValid(stack)) return 0;

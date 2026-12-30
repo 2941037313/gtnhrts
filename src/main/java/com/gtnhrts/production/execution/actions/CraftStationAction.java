@@ -174,6 +174,8 @@ public final class CraftStationAction implements IExecutionStep {
     private int fillWait;
     private final Map<Slot, ItemStack> expectedFill = new IdentityHashMap<>();
     private final Map<Slot, ItemStack> beforeBurst = new IdentityHashMap<>();
+    private FillStart fillStart;
+    private int rejectedFills;
     private final Map<Slot, Slot> toolOrigins = new IdentityHashMap<>();
     private java.util.function.Predicate<Slot> personalTool = slot -> true;
 
@@ -329,6 +331,55 @@ public final class CraftStationAction implements IExecutionStep {
                 && (!aeGrid() || terminal.matches(mc, window, station.pos));
     }
 
+    /** beforeBurst 随客户端预测更新。拒单时另用排队前的格子和背包总量核对，允许同种材料换堆。 */
+    private static final class FillStart {
+        private final List<Slot> players;
+        private final Slot result;
+        private final Map<Slot, ItemStack> grid = new IdentityHashMap<>();
+        private final Map<ItemStack, Long> materials = new IdentityHashMap<>();
+
+        FillStart(ContainerSlotAdapter slots) {
+            players = List.copyOf(slots.playerSlots);
+            result = slots.craftResultSlot;
+            grid.put(result, ItemStack.copyItemStack(result.getStack()));
+            for (var slot : slots.craftGridSlots) grid.put(slot, ItemStack.copyItemStack(slot.getStack()));
+        }
+
+        void remember(ItemStack sample) {
+            materials.put(sample, count(sample));
+        }
+
+        private long count(ItemStack sample) {
+            long total = 0;
+            for (var slot : players) total += MachineTransfer.count(slot.getStack(), sample);
+            return total;
+        }
+
+        boolean unchanged(ContainerSlotAdapter slots) {
+            return players.equals(slots.playerSlots) && result == slots.craftResultSlot && grid.size() == slots.craftGridSlots.size() + 1
+                    && grid.keySet().containsAll(slots.craftGridSlots) && fillMatches(grid)
+                    && materials.entrySet().stream().allMatch(e -> count(e.getKey()) == e.getValue());
+        }
+    }
+
+    public boolean reselectRejectedFill(Minecraft mc) {
+        if (phase != Phase.FILL_GRID || pickup != null || neiPending || fillStart == null
+                || rejectedFills >= 3 || mc.thePlayer.inventory.getItemStack() != null || !sameCraftWindow(mc)
+                || !ClickReceipts.live().rejectedPickups(mc.getNetHandler(), window, windowId)
+                || !fillStart.unchanged(inspectActive(mc, window))) return false;
+        rejectedFills++;
+        clicker.clear();
+        clearFill();
+        return true;
+    }
+
+    private void clearFill() {
+        fillStart = null;
+        beforeBurst.clear();
+        expectedFill.clear();
+        fillWait = 0;
+    }
+
     @Override
     public CursorReturn recoverCursor(Minecraft mc) {
         if (!sameCraftWindow(mc)) return null;
@@ -361,10 +412,8 @@ public final class CraftStationAction implements IExecutionStep {
         clicker.clear();
         return CursorReturn.backpack(mc, window, () -> sameCraftWindow(mc), () -> {
             // Re-read the actual grid. Never replay the old queue or reset batchesCompleted.
-            beforeBurst.clear();
-            expectedFill.clear();
+            clearFill();
             neiPending = false;
-            fillWait = 0;
             if (phase == Phase.TAKE_RESULT) phase = Phase.FILL_GRID;
             resumeAfterCursorReturn();
         });
@@ -857,9 +906,7 @@ public final class CraftStationAction implements IExecutionStep {
                 }
                 if (!expectedFill.isEmpty()) {
                     if (mc.thePlayer.inventory.getItemStack() != null || !fillMatches(expectedFill)) return waitForFill();
-                    beforeBurst.clear();
-                    expectedFill.clear();
-                    fillWait = 0;
+                    clearFill();
                 }
                 if (mc.thePlayer.inventory.getItemStack() != null)
                     throw new ClickReceipts.Hold("填格时光标物品变化，请核对背包和合成格");
@@ -942,7 +989,7 @@ public final class CraftStationAction implements IExecutionStep {
                         }
                         fillAttempts += fill.moves().size();
                         for (var move : fill.moves().entrySet()) {
-                            expectFill(move.getKey(), move.getValue(), fill.batches());
+                            expectFill(slots, move.getKey(), move.getValue(), fill.batches());
                             clicker.enqueueMultiSlotDistribute(open, move.getKey(), move.getValue(), fill.batches());
                         }
                         return Status.RUNNING;
@@ -1064,7 +1111,7 @@ public final class CraftStationAction implements IExecutionStep {
                             }
                             fillAttempts += subset.size();
                             usedPlayerSlots.add(playerSrc.slotNumber);
-                            expectFill(playerSrc, subset, amtPerSlot);
+                            expectFill(slots, playerSrc, subset, amtPerSlot);
                             movedThisTick += clicker.enqueueMultiSlotDistribute(open, playerSrc, subset, amtPerSlot);
                             continue;
                         }
@@ -1075,7 +1122,8 @@ public final class CraftStationAction implements IExecutionStep {
                     GtnhRtsMod.LOG.info("[CraftStation] Placing {}x into grid[{}] (slot {}) from player slot {} ({}x {})",
                             wantInSlot, targetGridIndex, gridSlot.slotNumber, playerSrc.slotNumber,
                             srcStack.stackSize, srcStack.getDisplayName());
-                    expectFill(playerSrc, List.of(gridSlot), wantInSlot);
+                    // 工具和特殊物品的来源、归还规则不同，不参与普通填格重选。
+                    expectFill(null, playerSrc, List.of(gridSlot), wantInSlot);
                     if (spec.nonConsumed) toolOrigins.put(gridSlot, playerSrc);
                     clicker.enqueueMoveExact(open, playerSrc, gridSlot, wantInSlot);
                     scheduledGridSlots.add(targetGridIndex);
@@ -1226,9 +1274,13 @@ public final class CraftStationAction implements IExecutionStep {
         windowId = open.windowId;
     }
 
-    private void expectFill(Slot source, List<Slot> targets, int amount) {
+    private void expectFill(ContainerSlotAdapter slots, Slot source, List<Slot> targets, int amount) {
         ItemStack stack = source.getStack().copy();
         beforeBurst.put(source, stack.copy());
+        if (slots != null && station != null && !portable() && !aeGrid() && slots.playerSlots.contains(source)) {
+            if (expectedFill.isEmpty()) fillStart = new FillStart(slots);
+            if (fillStart != null) fillStart.remember(beforeBurst.get(source));
+        } else fillStart = null;
         for (Slot target : targets) {
             if (target.getHasStack() || !target.isItemValid(stack)
                     || amount > Math.min(stack.getMaxStackSize(), target.getSlotStackLimit()))
@@ -1273,6 +1325,7 @@ public final class CraftStationAction implements IExecutionStep {
                 ? CraftResultPickup.group(slots.playerSlots, slots.craftGridSlots, source) : null;
         if (group == null) {
             pickup = CraftResultPickup.reclaim(destinations, source);
+            pickup.reclaimToStorage = destinations.size() == 1 && slots.storageSlots.contains(destinations.get(0));
             if (origin == null) pickup.reserveToolSlots(toolOrigins.values());
             clicker.enqueueLeftClick(window, source.slotNumber);
         } else {
@@ -1329,11 +1382,13 @@ public final class CraftStationAction implements IExecutionStep {
             if (pickup.recordReplenishment(received, terminal)) refreshAfterCraft = true;
             pendingTerminalResult = false;
         }
+        pickup.describeReceipt(station == null ? null : station.pos, reclaim, toolOrigins);
         pickup = null;
         shiftConfirmation = null;
         pickupTicks = 0;
         if (reclaim) return Status.RUNNING;
         batchesCompleted += received;
+        rejectedFills = 0;
         missingToolTicks = cleanupGridRetries = 0;
         GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
                 (long) received * stage.recipe.primaryOutputCount, stage.recipe.primaryOutput.displayName,
@@ -1457,6 +1512,13 @@ public final class CraftStationAction implements IExecutionStep {
     static List<Slot> returnSlots(ContainerSlotAdapter slots, Slot origin, ItemStack tool) {
         if (origin != null && (slots.playerSlots.contains(origin) || slots.storageSlots.contains(origin))
                 && CraftResultPickup.space(origin, origin.getStack(), tool) >= tool.stackSize) return List.of(origin);
+        if (origin != null && origin.inventory != null && slots.storageSlots.contains(origin)) {
+            for (Slot candidate : slots.storageSlots) {
+                if (candidate.inventory == origin.inventory && ContainerSlotAdapter.isOrdinaryStorageSlot(candidate)
+                        && CraftResultPickup.space(candidate, candidate.getStack(), tool) >= tool.stackSize)
+                    return List.of(candidate);
+            }
+        }
         return slots.playerSlots;
     }
 

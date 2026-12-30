@@ -30,15 +30,25 @@ final class MachinePorts {
     record Demand(int steam, long electric) {}
 
     static Demand demand(WorldStation station, MultiblockBatch batch, int batches, int tier) {
+        return demand(station, batch, batches, tier, null);
+    }
+
+    // 只对暂停或受阻订单核实停机。其他工序可能正在投料，尚无运行信号也要预留功率。
+    static Demand demand(WorldStation station, MultiblockBatch batch, int batches, int tier, World heldWorld) {
         var members = batch != null ? batch.members : List.of(station);
         int count = Math.min(Math.max(1, batches), members.size());
         int tierEu = tier > 0 ? 8 << (2 * Math.min(tier, 6)) : 0;
         int steam = 0;
         long eu = 0;
-        for (int i = 0; i < count; i++) {
-            WorldStation machine = members.get(i);
+        for (WorldStation machine : members) {
+            if (heldWorld != null) {
+                var p = machine.getTelemetryPos();
+                if (heldWorld.blockExists(p.x, p.y, p.z) && Boolean.FALSE.equals(GtMachineInspector.observedActivity(
+                        heldWorld.getTileEntity(p.x, p.y, p.z), machine.metaTileId))) continue;
+            }
             steam += GtMachineInspector.estimateSteamDemandLt(machine);
             eu += GtMachineInspector.estimateElectricDemandEuT(machine, tierEu);
+            if (--count == 0) break;
         }
         return new Demand(steam, eu);
     }

@@ -67,6 +67,48 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void pauseAcceptsThePlayersRemainingHotIngotsWithoutFetchingOldFluidShortage() {
+        var fluid = ItemKey.fluid("titaniumtetrachloride");
+        var powder = ItemKey.of("test:magnesium_chloride");
+        var recipe = new RecipeStep("hot_titanium", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
+                List.of(IngredientSpec.consumed(DUST, 2), IngredientSpec.consumed(fluid, 1000)), null, false,
+                INGOT, 1, List.of(new RecipeStep.ItemAmount(powder, 6)));
+        var stage = new PlannedStage(0, recipe, withHatch(0, FEED), 64, 64,
+                Map.of(DUST, 128, fluid, 64000), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.remainingItemsToLoad.put(DUST, 0);
+        run.remainingFluidsToLoad.put(fluid, 10000);
+        run.missingCarriedInput = fluid;
+        run.collectedOutput = 30;
+        run.receivedByproducts.put(powder, 180);
+        var bag = new java.util.HashMap<>(Map.of(INGOT, 30, powder, 180));
+        var received = new java.util.HashMap<ItemKey, Integer>();
+        var pause = new PausedReceipts();
+        PausedReceipts.Receipt record = (r, key, n) -> received.merge(key, n, Integer::sum);
+        pause.begin(List.of(run), bag::get);
+        assertFalse(pause.observe(bag::get, record));
+        // Eight taken from a visible bus have already been accounted for.
+        run.collectedOutput += 8;
+        bag.put(INGOT, 38);
+        assertFalse(pause.observe(bag::get, record));
+        bag.put(INGOT, 58);
+        assertTrue(pause.observe(bag::get, record));
+        assertEquals(6000, run.remainingFluidsToLoad.get(fluid));
+        bag.put(INGOT, 64);
+        assertTrue(pause.observe(bag::get, record));
+        assertFalse(run.hasRemainingInputsToLoad());
+        assertFalse(run.canReleaseStation(), "byproduct pickup still outstanding");
+        bag.put(powder, 384);
+        assertTrue(pause.observe(bag::get, record));
+        assertEquals(64, run.collectedOutput);
+        assertEquals(384, run.receivedByproducts.get(powder));
+        assertEquals(Map.of(INGOT, 26, powder, 204), received);
+        assertFalse(pause.observe(bag::get, record));
+        assertTrue(run.canReleaseStation());
+        assertNull(run.missingCarriedInput);
+        assertEquals(0, run.getPouredInputFluidMb(fluid.getFluidName()));
+    }
+
     @Test void sharedFeedAndFinalReceiptDoNotRequireTwoMoreTripsAroundTheFurnaces() {
         var run = pair(12, furnace(2, OTHER));
         assertFalse(run.parallel.feedAlreadyVerified(0, run.stage));

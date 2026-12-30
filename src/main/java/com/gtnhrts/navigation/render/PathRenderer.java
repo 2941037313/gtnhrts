@@ -37,7 +37,7 @@ public final class PathRenderer {
         int step = engine.getCurrentPathIndex();
         boolean drawRoute = ribbon != null && step < path.length() - 1;
         TaskManager tasks = TaskManager.get();
-        BlockPos3 target = RtsConfig.renderPath ? tasks.getHighlightedTarget() : tasks.inspectionHighlight(false);
+        BlockPos3 target = tasks.renderTarget(RtsConfig.renderPath, mc);
         if (!drawRoute && target == null) return;
 
         double partial = event.partialTicks;

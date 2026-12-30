@@ -33,7 +33,7 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
     }
 
     static TaskHudDetails capture(Minecraft mc, RtsSummarySnapshot summary, ProjectionStatusSnapshot builds) {
-        if (summary.report == null) return EMPTY;
+        if (summary.production != null || summary.report == null) return EMPTY;
         if (summary.modeId == RtsSummarySnapshot.MODE_PUZZLE) {
             return new TaskHudDetails("[" + RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_PRODUCE_HOVER, "K")
                     + zhEn("] 停止   [", "] Stop   [") + RtsKeyHandler.keyLabel(RtsKeyHandler.KEY_PUZZLE_HINTS, "L")

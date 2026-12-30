@@ -6,11 +6,15 @@ import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.DrainResupply;
+import com.gtnhrts.production.execution.ItemMovements;
+import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.JobRecoveryManager.FluidBalance;
+import com.gtnhrts.production.execution.JobRecoveryManager.RecoverySnapshot;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.MachineCleanupHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
 import com.gtnhrts.production.execution.SurplusDeposit;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
@@ -24,6 +28,7 @@ import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.EnderIoMachine;
 import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.WorkshopObservations;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -64,9 +69,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private final Map<BlockPos3, List<WorldStation>> participants = new HashMap<>();
     private MultiblockWindow boundPort;
     private boolean sharedWithOtherOrder;
-    private int emptyTicks;
     private MachineTransfer.Fluid recoveryDrain;
     private final List<FluidBalance> balances = new ArrayList<>();
+    private Map<ItemKey, Integer> otherOrders = Map.of();
+    private int otherOxygenMb;
     private final Map<BlockPos3, FluidBalance> lineReturns = new HashMap<>();
     private FluidBalance returningFluid;
     private boolean balanceChanged;
@@ -79,7 +85,32 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         return recovery;
     }
 
+    public static MachineRecoveryHarvestAction collectLine(com.gtnhrts.production.execution.ActiveMachineRun run, ItemKey item) {
+        var recovery = collectLine(run);
+        recovery.pickup.selectRecoveryItem(item);
+        return recovery;
+    }
+
     public boolean collectingLine() { return pickup != null; }
+
+    private com.gtnhrts.interaction.click.CursorReturn returningCursor;
+    private int cursorRetries;
+
+    public boolean recoverLineCursor(Minecraft mc) {
+        if (pickup == null || returningCursor != null || cursorRetries >= 3
+                || HeadlessContainerHelper.shouldYieldContainerActions(mc)) return false;
+        returningCursor = pickup.recoverCursor(mc);
+        if (returningCursor == null) return false;
+        cursorRetries++;
+        return true;
+    }
+
+    /** Only a unique, currently visited controller. Never a delivery chest or a previous port. */
+    public WorldStation visitingMachine() {
+        if (phase != Phase.WALK_AND_OPEN && phase != Phase.CLEAN_OPEN_GUI || currentPos == null
+                || participants.getOrDefault(currentPos, List.of()).size() > 1) return null;
+        return owners.get(currentPos);
+    }
 
     public MachineRecoveryHarvestAction withBalances(List<FluidBalance> values) {
         balances.addAll(values);
@@ -109,8 +140,28 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private FluidBalance inputBalance(String name) {
-        for (var balance : balances) if (balance.matches(currentPos, owners.get(currentPos), name)) return balance;
+        for (var balance : balances) {
+            if (balance.blast() != null && balance.poured() == 0) continue;
+            if (balance.matches(currentPos, owners.get(currentPos), name)) return balance;
+        }
         return null;
+    }
+
+    private FluidBalance finishedOxygenReturn() {
+        if (!harvestOutputsOnlyIfWorking || sharedWithOtherOrder || boundPort == null
+                || boundPort.port() != MultiblockTransfers.Port.INPUT_HATCH || !owners.get(currentPos).isBlastFurnace())
+            return null;
+        var balance = inputBalance("oxygen");
+        return balance != null && balance.oxygenPerBatch() > 0 && boundPort.ownedInput() ? balance : null;
+    }
+
+    private FluidBalance reconcileOxygen(FluidBalance balance, int live) {
+        var updated = balance.afterConsumption(live);
+        if (updated != balance) {
+            balances.set(balances.indexOf(balance), updated);
+            balanceChanged = true;
+        }
+        return updated;
     }
 
     private boolean resident(ItemStack stack) {
@@ -120,10 +171,75 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
     private final boolean harvestOutputsOnlyIfWorking;
     private final ItemKey orderTarget;
+    private RecoverySnapshot order;
+    private ItemKey material;
+    private int needed;
+    private WorldStation sourceMachine;
+    private Map<ItemKey, Integer> materialReservations = Map.of();
+    private long awaitTicks;
+    private boolean remainingOutput;
+
+    /** 一次只找一种，取到足够的整叠或整容器后交给上层按实物重算，不向本单交货。 */
+    public static MachineRecoveryHarvestAction findMaterials(BlockPos3 pos, ItemKey item, int amount,
+                                                              Map<ItemKey, Integer> reserved) {
+        if (item == null || amount <= 0) throw new IllegalArgumentException("No material requested");
+        var action = new MachineRecoveryHarvestAction(List.of(), true);
+        action.material = item;
+        action.needed = amount;
+        action.sourceMachine = StationRegistry.get().getRecoveryStation(pos);
+        action.expandTargets(List.of(pos));
+        action.materialReservations = reserved;
+        action.reserveForOtherOrders(reserved);
+        return action;
+    }
+
+    public boolean findingMaterials() { return material != null; }
+
+    public MachineRecoveryHarvestAction awaitBatch(long ticks) {
+        awaitTicks = Math.min(ticks, Math.max(100, com.gtnhrts.RtsConfig.machineWaitTimeoutTicks));
+        return this;
+    }
+
+    public static long batchTicks(WorldStation station, ItemKey item) {
+        var live = WorkshopObservations.get().sample(station);
+        if (live == null || live.current().expected().stream().noneMatch(entry -> item.equals(entry.key()))
+                || live.current().outputs().stream().anyMatch(entry -> item.equals(entry.key()))) return 0;
+        return Math.max(0, live.remainingTicks(System.currentTimeMillis()));
+    }
+
+    public boolean unsettledMove() {
+        return returningCursor != null || pickup != null && pickup.hasPendingTransfer()
+                || pickupSource != null || recoveryDrain != null || pendingDrainTank != null
+                || restock != null && restock.hasPendingTransfer() || deposit != null && deposit.hasPendingTransfer();
+    }
+
+    private int units(ItemStack stack) {
+        if (!material.isFluid()) return ItemKeyAdapter.stackMatches(stack, material) ? 1 : 0;
+        if (!ItemKeyAdapter.canSupplyMachineFluid(stack)) return 0;
+        var fluid = ItemKeyAdapter.getContainedFluid(stack);
+        return fluid != null && material.equals(ItemKeyAdapter.fromFluid(fluid)) ? fluid.amount : 0;
+    }
+
+    private boolean wanted(ItemStack stack) {
+        if (findingMaterials()) return needed > 0 && units(stack) > 0;
+        if (order == null || order.transfers().accepts(currentPos, ItemKeyAdapter.fromStack(stack))) return true;
+        var fluid = ItemKeyAdapter.getContainedFluid(stack);
+        return fluid != null && order.transfers().accepts(currentPos, ItemKeyAdapter.fromFluid(fluid));
+    }
+
+    private int portPriority(BlockPos3 pos) {
+        if (sourceMachine.outputBuses.contains(pos) || sourceMachine.outputHatches.contains(pos)) {
+            var live = WorkshopObservations.get().contents(pos);
+            if (live != null && live.entries().stream().anyMatch(e -> material.equals(e.key()))) return 0;
+            return sourceMachine.outputHatches.contains(pos) == material.isFluid() ? 1 : 2;
+        }
+        return 3;
+    }
     private final Set<BlockPos3> triedStorages = new HashSet<>();
     private StorageDepositAction deposit;
     private StorageFetchAction restock;
     private final DrainResupply drainSupply = new DrainResupply();
+    private Map<ItemKey, Integer> drainReserved = Map.of();
     private int freeBeforeOffload;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkAction;
@@ -132,7 +248,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private int targetIdx;
     private BlockPos3 currentPos;
     private WorldStation currentStation;
-    private int drainAttempts;
+    private int drainAttempts, drainReselections;
     private int fluidDelay;
     private FluidSlotSyncHandler pendingDrainTank;
     private boolean drainWholeStack;
@@ -140,6 +256,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private int itemsExtracted;
     private int receivedTarget;
     private boolean pickingTarget;
+    private boolean pickingBlast;
+    private ItemKey pickupFluid;
     private boolean pickingOutput;
     private final Map<ItemKey, Integer> recoveredOutputs = new HashMap<>();
 
@@ -165,6 +283,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean reopening;
     private Slot pickupSource;
     private ItemStack pickupStack;
+    private ClickReceipts.Confirmation pickupConfirmation;
     private int pickupBefore, pickupWait;
     private static final int MAX_WINDOW_REOPENS = 3;
     private int windowReopenAttempts;
@@ -197,17 +316,51 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         return gained >= sourceBefore && gained <= limit ? gained : 0;
     }
 
-    private void creditPickup(int moved) {
+    private void creditPickup(int moved, boolean afterClose) {
         itemsExtracted += moved;
-        if (pickingTarget) receivedTarget += moved;
+        if (findingMaterials()) {
+            needed = (int) Math.max(0, needed - (long) moved * units(pickupStack));
+            if (needed == 0 && pickingOutput && !afterClose && pickupSource.getHasStack())
+                remainingOutput = units(pickupSource.getStack()) > 0;
+        }
         if (pickingOutput) {
             afterOutput = true;
             var item = ItemKeyAdapter.fromStack(pickupStack);
-            if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
-            pickingOutput = false;
+            boolean previous = findingMaterials() || sharedWithOtherOrder && !pickingBlast && !pickingTarget;
+            ItemMovements.machine(previous ? ItemMovements.Action.PREVIOUS : ItemMovements.Action.RECEIVE,
+                    item, moved, false, currentPos, pickupSource.getSlotIndex(), -1);
+            // 已取走的副产物不能留到下一次凭相同数量再次认领。
+            if (sharedWithOtherOrder) settleBlastOutput(null, moved);
+            if (!previous) creditOrderOutput(item, moved);
+        } else {
+            ItemMovements.machine(ItemMovements.Action.RESTORE, ItemKeyAdapter.fromStack(pickupStack),
+                    moved, false, currentPos, pickupSource.getSlotIndex(), -1);
         }
-        waitWorkingTicks = 0;
-        pickingTarget = false;
+        if (!findingMaterials()) waitWorkingTicks = 0;
+        com.gtnhrts.FailureLog.event((afterClose ? "RECOVERY_CONFIRMED_AFTER_CLOSE " : "RECOVERY_CONFIRMED ")
+                + currentPos + " slot=" + pickupSource.slotNumber + " gained=" + moved);
+        clearPickup();
+    }
+
+    private void creditOrderOutput(ItemKey item, int moved) {
+        int units = pickupFluid == null ? 0 : order.receiveCells(currentPos, recoveryTile, pickupStack,
+                MachineProcessAction.computeTargetUnitsContainedInInputStack(pickupStack, pickupFluid, moved));
+        if (units > 0 && !pickupFluid.equals(orderTarget)) {
+            // 本单新制的中间料只按升数入账，同一批不能再作为单元物品使用。
+            recoveredOutputs.merge(pickupFluid, units, Math::addExact);
+        } else {
+            receivedTarget += pickingTarget ? moved : units;
+            if (item != null) recoveredOutputs.merge(item, moved, Math::addExact);
+        }
+    }
+
+    private void clearPickup() {
+        pickupSource = null;
+        pickupStack = null;
+        pickupFluid = null;
+        pickupConfirmation = null;
+        pickupWait = 0;
+        pickingBlast = pickingTarget = pickingOutput = pickingPrivateInput = false;
     }
 
     private int pickupLimit() {
@@ -218,29 +371,41 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     /** 在服务端已确认点击但随后发生窗口关闭时，通过背包精确增量核验已取物品并静默重开当前机器继续回收。 */
     public boolean tryReconcileWindowLoss(Minecraft mc, boolean allAccepted) {
         if (!allAccepted || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        if (restock != null) return restock.tryAcceptBeforeWindowLoss(mc);
+        if (deposit != null) return deposit.tryAcceptBeforeWindowLoss(mc);
+        if (pickup != null) return pickup.tryAcceptBeforeWindowLoss(mc);
+        if (recoveryDrain != null) return settleClosedDrain(mc);
         if (phase != Phase.CLEAN_OPEN_GUI || currentPos == null || mc.theWorld == null
-                || !sameTarget(mc) || windowReopenAttempts >= MAX_WINDOW_REOPENS) {
-            return false;
-        }
-        boolean cursorEmpty = mc.thePlayer.inventory.getItemStack() == null;
-        if (!cursorEmpty) return false;
-        if (pickupSource != null && pickupStack != null) {
-            int gained = reconcileAcceptedPickupAfterWindowLoss(
-                    pickupStack.stackSize, pickupLimit(), pickupBefore, countExact(mc), true, true);
-            if (gained <= 0) return false;
-            creditPickup(gained);
-            com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED_AFTER_CLOSE " + currentPos + " slot="
-                    + pickupSource.slotNumber + " gained=" + gained);
-            pickupSource = null;
-            pickupStack = null;
-            pickupWait = 0;
-            clicker.clear();
+                || !sameTarget(mc) || pickupSource == null || pickupStack == null || clicker.hasQueuedOps()) return false;
+        int gained = reconcileAcceptedPickupAfterWindowLoss(pickupStack.stackSize, pickupLimit(),
+                pickupBefore, countExact(mc), allAccepted, mc.thePlayer.inventory.getItemStack() == null);
+        if (gained <= 0) return false;
+        creditPickup(gained, true);
+        clicker.clear();
+        // 先交付已核实的数量。用完这三次后，下一刻只能按原有无待收物品的规则复查。
+        if (findingMaterials() && needed == 0) {
+            phase = Phase.NEXT_TARGET;
+        } else if (windowReopenAttempts < MAX_WINDOW_REOPENS) {
             windowReopenAttempts++;
             reopening = true;
             openCurrentMachine(mc);
-            return true;
         }
-        return false;
+        return true;
+    }
+
+    private boolean settleClosedDrain(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() != null || !sameTarget(mc)
+                || recoveryConnection != mc.getNetHandler() || HeadlessContainerHelper.getOpenServerContainer(mc) != null
+                || boundPort != null && !boundPort.sameParts(mc)) return false;
+        if (ClickReceipts.live().unsettled() && !ClickReceipts.live().owns(recoveryWindow)) return false;
+        if (recoveryDrain.sent == 0) retryDrain();
+        else {
+            int amount = recoveryDrain.afterClose(mc);
+            if (amount <= 0) return false;
+            finishDrain(amount);
+        }
+        clicker.clear();
+        return true;
     }
 
     private int countExact(Minecraft mc) {
@@ -254,6 +419,20 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private boolean sameItem(ItemStack stack) {
         return stack != null && pickupStack.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(pickupStack, stack);
     }
+    private final java.util.Set<BlockPos3> skippedMachines = new java.util.LinkedHashSet<>();
+
+    public java.util.Set<BlockPos3> skippedMachines() {
+        return java.util.Set.copyOf(skippedMachines);
+    }
+
+    private void skipUnavailable(BlockPos3 port) {
+        remainingOutput = true;
+        var owner = owners.get(port);
+        if (owner == null) skippedMachines.add(port);
+        else for (var machine : participants.getOrDefault(port, List.of(owner))) skippedMachines.add(machine.pos);
+        com.gtnhrts.FailureLog.event("跳过已保护、已变更或未登记的回收点 @" + port);
+    }
+
     private String failureReason = "";
 
     public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean harvestOutputsOnlyIfWorking) {
@@ -262,6 +441,20 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, ItemKey orderTarget) {
         this(machinePositions, true, orderTarget);
+    }
+
+    public MachineRecoveryHarvestAction(RecoverySnapshot order) {
+        this(List.of(), order.target);
+        this.order = order;
+        withBalances(order.fluidBalances);
+        expandTargets(order.inFlightMachines);
+    }
+
+    public void reserveForOtherOrders(Map<ItemKey, Integer> items) {
+        if (items.isEmpty()) return;
+        otherOxygenMb = items.getOrDefault(ItemKey.fluid("oxygen"), 0);
+        otherOrders = FluidContainerReservationPolicy.computeLocalChestSolidReservations(
+                StationRegistry.get().getStorageContentsSnapshot(), null, items);
     }
 
     private MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean recovery, ItemKey orderTarget) {
@@ -314,8 +507,20 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         }
     }
 
+    private boolean relevantPort(BlockPos3 pos, WorldStation owner) {
+        if (findingMaterials()) {
+            var seen = WorkshopObservations.get().contents(pos);
+            if (seen != null && seen.entries().stream().anyMatch(row -> material.matches(row.key()))) return true;
+            // Outputs may still be travelling. An unrelated input bus is never an alternate exit.
+            return material.isFluid() ? owner.outputHatches.contains(pos) : owner.outputBuses.contains(pos);
+        }
+        return order == null || order.transfers().includes(owner.pos, pos)
+                || balances.stream().anyMatch(b -> b.pending() && b.port().equals(pos));
+    }
+
     private void addUniquePos(BlockPos3 p, WorldStation owner) {
         if (p != null && owner != null && owner.type == StationType.GT_MULTIBLOCK) {
+            if (!relevantPort(p, owner)) return;
             var members = participants.computeIfAbsent(p, ignored -> new ArrayList<>());
             if (members.stream().noneMatch(w -> w.pos.equals(owner.pos))) members.add(owner);
         }
@@ -375,11 +580,64 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     static boolean otherOwner(BlockPos3 pos, List<WorldStation> members, List<WorldStation> discovered) {
+        return unrecordedOwner(pos, members, discovered) != null;
+    }
+
+    private static BlockPos3 unrecordedOwner(BlockPos3 pos, List<WorldStation> members, List<WorldStation> discovered) {
         for (var station : discovered) {
             if (station.type != StationType.GT_MULTIBLOCK || members.stream().anyMatch(m -> m.pos.equals(station.pos)))
                 continue;
             for (var port : MultiblockTransfers.Port.values())
-                if (MultiblockTransfers.attached(station, pos, port)) return true;
+                if (MultiblockTransfers.attached(station, pos, port)) return station.pos;
+        }
+        return null;
+    }
+
+    // 先从本组独用的出口确认产液，再核对共用总线。每一笔实收都随原投液记录保存。
+    private void settleBlastOutput(String fluid, int moved) {
+        for (int i = 0; i < balances.size(); i++) {
+            var balance = balances.get(i);
+            var extra = balance.blast();
+            if (extra == null) continue;
+            if (fluid == null ? !extra.bus().equals(currentPos) || !extra.item().equals(ItemKeyAdapter.fromStack(pickupStack))
+                    : !extra.drain().equals(currentPos) || !extra.fluid().equalsIgnoreCase(fluid)) continue;
+            balances.set(i, balance.withBlastOutput(fluid == null ? extra.collected(moved) : extra.received(moved)));
+            balanceChanged = true;
+        }
+    }
+
+    private boolean verifiedBlastOutput(Minecraft mc, ItemStack stack) {
+        if (stack == null || boundPort.port() != MultiblockTransfers.Port.OUTPUT_BUS) return false;
+        for (int i = 0; i < balances.size(); i++) {
+            var balance = balances.get(i);
+            var extra = balance.blast();
+            if (extra == null || !extra.bus().equals(currentPos) || extra.count() != stack.stackSize
+                    || !extra.item().equals(ItemKeyAdapter.fromStack(stack))) continue;
+            var members = participants.get(currentPos);
+            if (members.size() < 2 || members.stream().noneMatch(m -> balance.matches(balance.port(), m, balance.fluid()))
+                    || members.stream().anyMatch(m -> !m.isBlastFurnace() || !m.inputHatches.contains(balance.port())
+                    || !m.outputHatches.contains(extra.drain()))) continue;
+            var discovered = StationRegistry.get().getAllDiscoveredSortedByDistance(currentPos);
+            if (otherOwner(extra.drain(), members, discovered) || otherOwner(balance.port(), members, discovered))
+                return false;
+            for (var station : discovered) {
+                if (station.type != StationType.GT_MULTIBLOCK) continue;
+                if (station.inputBuses.contains(currentPos) || station.inputHatches.contains(currentPos)
+                        || station.outputHatches.contains(currentPos)) return false;
+                if (!station.outputBuses.contains(currentPos)) continue;
+                var p = station.pos;
+                if (!station.isBlastFurnace() || StationRegistry.get().getRecoveryStation(p) == null
+                        || !mc.theWorld.blockExists(p.x, p.y, p.z)) return false;
+                var active = GtMachineInspector.observedActivity(mc.theWorld.getTileEntity(p.x, p.y, p.z), station.metaTileId);
+                if (Boolean.TRUE.equals(active) && members.stream().noneMatch(m -> m.pos.equals(p))) {
+                    // 见过组外控制器开工，即使随后停机，也不能再靠数量相同来认领。
+                    balances.set(i, balance.withBlastOutput(null));
+                    balanceChanged = true;
+                }
+                if (!Boolean.FALSE.equals(active)) return false;
+            }
+            // 分次收液时也要先核对外组开工，不能把已失效的凭据带到下次回收。
+            if (extra.remainingMb() == 0) return true;
         }
         return false;
     }
@@ -390,13 +648,29 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
-        if (pickup != null) return pickup.tick(mc);
-        if (phase != Phase.NEXT_TARGET && currentPos != null && !canVisit(currentPos)) {
-            return blocked("在途机器已受保护，停止回收", "Protected machine", currentPos);
+        if (returningCursor != null) {
+            if (!HeadlessContainerHelper.shouldYieldContainerActions(mc) && returningCursor.tick(mc)) returningCursor = null;
+            return Status.RUNNING;
         }
+        if (pickup != null) return pickup.tick(mc);
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
+        }
+        if (phase != Phase.NEXT_TARGET && phase != Phase.DONE && currentPos != null && !canVisit(currentPos)) {
+            if (unsettledMove() || !clicker.isIdle() || mc.thePlayer.inventory.getItemStack() != null)
+                return blocked("机器权限已变化，仍有未确认的回收", "Access changed during pickup", currentPos);
+            skipUnavailable(currentPos);
+            if (restock != null) restock.cancel(mc);
+            if (deposit != null) deposit.cancel(mc);
+            if (walkAction != null) walkAction.cancel(mc);
+            restock = null;
+            deposit = null;
+            if (recoveryWindow != null && HeadlessContainerHelper.getOpenServerContainer(mc) == recoveryWindow
+                    && !HeadlessContainerHelper.isPlayerOwnedWindow(mc))
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+            phase = Phase.NEXT_TARGET;
+            return Status.RUNNING;
         }
 
         switch (phase) {
@@ -405,25 +679,38 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     orderedTargets = true;
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     List<BlockPos3> sorted = orderTargetsNearestNeighbor(targets, feet);
+                    if (findingMaterials() && sourceMachine != null) {
+                        sorted.removeIf(p -> !material.isFluid() && (sourceMachine.inputHatches.contains(p)
+                                || sourceMachine.outputHatches.contains(p)));
+                        sorted.sort(java.util.Comparator.comparingInt(this::portPriority));
+                    } else if (harvestOutputsOnlyIfWorking && owners.values().stream().anyMatch(s -> s != null && s.isBlastFurnace())) {
+                        var all = StationRegistry.get().getAllDiscoveredSortedByDistance(feet);
+                        sorted.sort(java.util.Comparator.comparing(p -> participants.containsKey(p)
+                                && owners.get(p).isBlastFurnace() && otherOwner(p, participants.get(p), all)));
+                    }
                     targets.clear();
                     targets.addAll(sorted);
                 }
-                while (targetIdx < targets.size()) {
+                if (awaitTicks > 0 && sourceMachine != null) {
+                    WorkshopObservations.get().watch(sourceMachine);
+                    // 后续炉次不得重置本次等待上限。
+                    awaitTicks = Math.min(awaitTicks, batchTicks(sourceMachine, material));
+                    if (awaitTicks-- > 0) return Status.RUNNING;
+                }
+                while (targetIdx < targets.size() && (!findingMaterials() || needed > 0)) {
                     BlockPos3 cand = targets.get(targetIdx++);
                     if (!canVisit(cand)) {
-                        if (harvestOutputsOnlyIfWorking) return blocked("在途机器未登记或已受保护，请核对产物", "Unknown or protected machine", cand);
+                        skipUnavailable(cand);
                         continue;
                     }
                     TileEntity te = mc.theWorld.getTileEntity(cand.x, cand.y, cand.z);
-                    if (te == null && harvestOutputsOnlyIfWorking) {
-                        return blocked("无法确认在途机器", "Cannot verify machine", cand);
-                    }
-                    if (te != null) {
+                    // 远处区块可能尚未加载。续单先走到已登记的机器，开窗后再核实方块与仓室。
+                    if (te != null || harvestOutputsOnlyIfWorking) {
                         currentPos = cand;
                         reopens = 0;
                         reopening = false;
                         openCurrentMachine(mc);
-                        drainAttempts = 0;
+                        drainAttempts = drainReselections = 0;
                         drainSupply.resetAttempts();
                         waitWorkingTicks = 0;
                         windowReopenAttempts = 0;
@@ -432,6 +719,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                 }
+                if (findingMaterials() && sourceMachine != null && !remainingOutput
+                        && targets.subList(targetIdx, targets.size()).stream().noneMatch(p ->
+                            sourceMachine.outputBuses.contains(p) || sourceMachine.outputHatches.contains(p))
+                        && batchTicks(sourceMachine, material) == 0)
+                    StationRegistry.get().inspectedOutput(sourceMachine.pos, material);
                 if (harvestOutputsOnlyIfWorking) for (var balance : balances) {
                     if (balance.pending()) return blocked("本单余液未核实，请检查输入槽与仓室",
                             "Unverified return. Check the input tank", balance.port());
@@ -457,11 +749,11 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     recoveryConnection = mc.getNetHandler();
                     recoveryWindowId = recoveryWindow == null ? -1 : recoveryWindow.windowId;
                     recoveryTile = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
+                    currentStation = StationRegistry.get().getStationAt(currentPos);
                     openTicks = settledTicks = 0;
                     afterOutput = false;
                     boundPort = null;
                     sharedWithOtherOrder = false;
-                    emptyTicks = 0;
                     List<WorldStation> members = participants.get(currentPos);
                     if (members != null) {
                         var port = role(members, currentPos);
@@ -480,14 +772,31 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case CLEAN_OPEN_GUI: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
+                    // 关屏动画可能让回收晚于 poll/reset 执行。拒绝后的重同步不等于服务端接受。
+                    if (recoveryDrain != null && !ClickReceipts.live().unsettled()) {
+                        if (settleClosedDrain(mc) || ++recoveryDrain.wait < MultiblockTransfers.WAIT_TICKS)
+                            return Status.RUNNING;
+                    }
+                    if (pickupConfirmation != null && tryReconcileWindowLoss(mc, pickupConfirmation.accepted()))
+                        return Status.RUNNING;
                     // A background GUI may disappear when the commander closes. Keep already credited
                     // pickups and inspect only the original block. Never replay an in-flight click or drain.
                     boolean pending = pickupSource != null || pendingDrainTank != null || recoveryDrain != null
                             || clicker.hasQueuedOps() || ClickReceipts.live().unsettled() || !failureReason.isEmpty();
+                    boolean blastInput = boundPort != null && !sharedWithOtherOrder && owners.get(currentPos).isBlastFurnace()
+                            && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
+                            || boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH);
                     if (harvestOutputsOnlyIfWorking && recoveryTile != null && !recoveryTile.isInvalid()
                             && canReinspect(reopens, pending, mc.thePlayer.inventory.getItemStack() == null,
                             recoveryConnection, mc.getNetHandler(), recoveryTile,
-                            mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z))) {
+                            mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z))
+                            && (!blastInput || boundPort.sameParts(mc))) {
+                        // 普通输入要等停机。已完工且有独立计量的氧气可重开原口核对。
+                        if (blastInput && boundPort.ownerActive(mc) && finishedOxygenReturn() == null) {
+                            if (!findingMaterials()) return waitForMachine();
+                            phase = Phase.NEXT_TARGET;
+                            return Status.RUNNING;
+                        }
                         reopens++;
                         reopening = true;
                         clicker.clear();
@@ -504,6 +813,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 if (++openTicks < 5 || HeadlessContainerHelper.isAsyncSlotSyncPending(open, openTicks))
                     return Status.RUNNING;
                 if (advancePendingDrain(mc, open)) {
+                    return Status.RUNNING;
+                }
+                if (pickupSource != null && clicker.hasQueuedOps()) {
+                    if (sharedWithOtherOrder && (!ItemStack.areItemStacksEqual(pickupStack, pickupSource.getStack())
+                            || pickingBlast && !verifiedBlastOutput(mc, pickupStack))) {
+                        clicker.clear();
+                        clearPickup();
+                        return Status.RUNNING;
+                    }
+                    tickPickup(mc);
                     return Status.RUNNING;
                 }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
@@ -527,36 +846,39 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         if (++pickupWait < 40) return Status.RUNNING;
                         return blocked("收货槽与背包增量不符，请核对", "Unconfirmed recovery transfer", currentPos);
                     }
-                    creditPickup(moved);
-                    com.gtnhrts.FailureLog.event("RECOVERY_CONFIRMED " + currentPos + " slot="
-                            + pickupSource.slotNumber + " gained=" + moved);
-                    pickupSource = null;
-                    pickupStack = null;
+                    creditPickup(moved, false);
                 }
+                if (findingMaterials() && needed == 0) {
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
+                if (findingMaterials()) WorkshopObservations.get().watch(sourceMachine);
                 TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
                 boolean working = boundPort == null ? isStationWorking(mc, currentPos, currentStation, te)
                         : boundPort.ownerActive(mc);
+                if (!working && harvestOutputsOnlyIfWorking && boundPort == null && currentStation != null) {
+                    var reading = WorkshopObservations.get().sample(currentStation);
+                    working = reading != null && !reading.conflict() && reading.progressing(System.currentTimeMillis());
+                }
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
 
-                // 恢复订单时不拿走其他控制器可能使用的物料。手动清空后允许重新核对并跳过。
-                if (sharedWithOtherOrder) {
-                    emptyTicks = nextEmptyTicks(emptyTicks, working, portEmpty(open, slots, boundPort.port()));
-                    if (emptyTicks >= 12) {
-                        phase = Phase.CLOSING;
-                        return Status.RUNNING;
-                    }
-                    if (++waitWorkingTicks >= 100)
-                        return blocked("共用仓室有物料、仍在加工或未同步，请核对后继续",
-                                "Check shared port contents, activity and sync before resuming", currentPos);
+                // 共用的输出总线和输出仓仍要收空。共用输入留在原位，不能把另一台机器的供料一同抽走。
+                if (sharedWithOtherOrder && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
+                        || boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH)) {
+                    if (!findingMaterials() && working) return waitForMachine();
+                    if (!findingMaterials() && openTicks < 12) return Status.RUNNING;
+                    phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
 
                 if (harvestOutputsOnlyIfWorking && !knownLayout(open, slots)) {
                     if (openTicks < 40) return Status.RUNNING;
-                    return blocked("未能核对机器槽位，请检查输出", "Cannot verify machine slots", currentPos);
+                    if (reinspect(mc)) return Status.RUNNING;
+                    return blocked("重新打开后仍未能核对机器槽位", "Cannot verify machine slots after reopening", currentPos);
                 }
 
-                boolean returnOnly = lineReturns.containsKey(currentPos);
+                var oxygen = finishedOxygenReturn();
+                boolean returnOnly = lineReturns.containsKey(currentPos) || oxygen != null;
                 if (!returnOnly) {
                     for (Slot outSlot : slots.machineOutputSlots) {
                         if (takeOrMakeRoom(mc, open, slots, outSlot)) return Status.RUNNING;
@@ -564,18 +886,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     if (takeOrMakeRoom(mc, open, slots, slots.fluidContainerOutSlot)) return Status.RUNNING;
                 }
 
-                // 改总量后仍须收完已投批次。每次实际收货重置等待，不因长配方超过五秒中断订单。
-                if (harvestOutputsOnlyIfWorking && working) {
-                    settledTicks = 0;
-                    int limit = orderTarget == null ? 100 : Math.max(100, com.gtnhrts.RtsConfig.machineWaitTimeoutTicks);
-                    if (++waitWorkingTicks >= limit) return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
-                    return Status.RUNNING;
-                }
-
                 // 3. 当机器处于空闲状态或全量清理模式时，取出所有非编程电路的残留输入物品（含工作台合成格残留）
                 if (!returnOnly && (!harvestOutputsOnlyIfWorking || !working)) {
                     Slot residualIn = slots.machineInputSlots.stream().filter(slot ->
-                            slot != slots.circuitSlot && slot.getHasStack() && !resident(slot.getStack())
+                            slot != slots.circuitSlot && slot.getHasStack() && wanted(slot.getStack()) && !resident(slot.getStack())
                                     && MachineCleanupHelper.findAnyNonCircuitItemSlot(List.of(slot), slots.circuitSlot) != null)
                             .findFirst().orElse(null);
                     // 清掉堵机产物后机器可能立即吃料，先让工作状态同步。每刻仍先查输出和 working。
@@ -596,29 +910,60 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         boolean output = boundPort != null
                                 ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
                                 : !fh.canFillSlot();
+                        if (findingMaterials() && (fh.isPhantom() || !material.equals(ItemKeyAdapter.fromFluid(cur))
+                                || sharedWithOtherOrder || !output && working || !fh.canDrainSlot())) continue;
+                        if (output && order != null && !order.transfers().accepts(currentPos, ItemKeyAdapter.fromFluid(cur))) continue;
                         var balance = output ? null : inputBalance(cur.getFluid().getName());
                         if (returnOnly && (balance == null || !balance.pending())) continue;
-                        if (!output && harvestOutputsOnlyIfWorking) {
-                            if (balance == null || balance.initial() > 0) continue;
+                        if (!output && harvestOutputsOnlyIfWorking && !findingMaterials()) {
+                            if (working && oxygen == null || balance == null || balance.initial() > 0) continue;
+                            if (balance == oxygen && fh.getFluidTank() != null && !fh.isPhantom()
+                                    && fh.getFluidTank().getFluidAmount() == cur.amount) {
+                                balance = reconcileOxygen(balance, cur.amount);
+                                oxygen = balance;
+                            }
                             if (!balance.canReclaim(cur.amount)) {
                                 if (openTicks < 40) return Status.RUNNING;
+                                if (reinspect(mc)) return Status.RUNNING;
                                 return blocked("输入槽余液与上次记录不符，请核对", "Unexpected input fluid", currentPos);
                             }
                         }
                         if (!output && owners.get(currentPos) != null && owners.get(currentPos).setup.supplies().stream()
                                 .anyMatch(item -> item.isFluid() && item.getFluidName().equalsIgnoreCase(cur.getFluid().getName()))) continue;
-                        if (mustWaitForFluid(harvestOutputsOnlyIfWorking, output, fh.canDrainSlot(), drainAttempts))
+                        if (drainReselections > 3) return blocked("液槽或容器暂不可用", "Tank or container unavailable", currentPos);
+                        if (mustWaitForFluid(harvestOutputsOnlyIfWorking, output || findingMaterials(), fh.canDrainSlot(), drainAttempts))
                             return blocked("输出液未收完，请核对液位与容器", "Uncollected fluid output", currentPos);
-                        if (fh.canDrainSlot() && (output || balance != null || drainAttempts < 4)) {
-                            FluidGuiHelper.DrainFit fit = FluidGuiHelper.preferSafeContainer(mc,
-                                    slots, cur, Map.of(), harvestOutputsOnlyIfWorking ? fh : null, balance != null, Integer.MAX_VALUE);
+                        if (fh.canDrainSlot() && (findingMaterials() || output || balance != null || drainAttempts < 4)) {
+                            boolean split = oxygen != null && balance == oxygen && balance.due() == cur.amount
+                                    && !fh.isPhantom() && balance.shared() == null && balance.lineId().isEmpty();
+                            var tanks = split ? balance.tanks() : null;
+                            Map<ItemKey, Integer> reserved = tanks == null ? otherOrders : tanks.reserved();
+                            if (tanks != null && !otherOrders.isEmpty()) {
+                                // 停单后其他订单可能已取料。同一份预留不能和快照重复扣减。
+                                var live = new java.util.LinkedHashMap<>(reserved);
+                                otherOrders.forEach((key, n) -> live.merge(key, n, Math::max));
+                                reserved = live;
+                            }
+                            int demand = findingMaterials() ? needed : cur.amount;
+                            var fit = findingMaterials()
+                                    ? FluidGuiHelper.materialContainer(mc, slots, cur, reserved, fh, DrainResupply.materialLimit(demand))
+                                    : FluidGuiHelper.preferSafeContainer(mc, slots, cur, reserved,
+                                            harvestOutputsOnlyIfWorking ? fh : null, balance != null, Integer.MAX_VALUE);
+                            if (tanks != null && (fit == null || (long) fit.unitMb() * fit.room() < cur.amount)) {
+                                int keep = Math.max(tanks.keep(), otherOxygenMb);
+                                var original = MultiblockProcessAction.refillOriginalTank(mc, slots, fh, reserved,
+                                        cur.amount, keep, tanks::matches);
+                                if (original != null) fit = original;
+                            }
                             if (fit == null && harvestOutputsOnlyIfWorking && ProductionInventory.freeSlots(mc) == 0
                                     && needsRoomForFilledCell(slots, cur)) {
                                 return startOffload(mc);
                             }
-                            if (fit == null && harvestOutputsOnlyIfWorking && (output || balance != null)) {
+                            if (fit == null && harvestOutputsOnlyIfWorking && (findingMaterials() || output || balance != null)) {
                                 if (ProductionInventory.freeSlots(mc) == 0) return startOffload(mc);
-                                drainSupply.request(currentPos, cur, false, 0);
+                                drainReserved = findingMaterials() ? materialReservations : reserved;
+                                if (findingMaterials()) drainSupply.requestMaterial(currentPos, cur, demand);
+                                else drainSupply.request(currentPos, cur, false, 0);
                                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                                 phase = Phase.RESTOCK;
                                 return Status.RUNNING;
@@ -630,14 +975,15 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                 }
                                 settledTicks = 0;
                                 drainAttempts++;
-                                drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), cur.amount,
+                                drainWholeStack = MachineProcessAction.DrainBatch.plan(cur.amount, fit.unitMb(), demand,
                                         fit.source().getStack().stackSize, fit.room(), true).wholeStack();
                                 var stack = fit.source().getStack();
                                 drainWholeStack = MultiblockTransfers.mayBatchDrain(drainWholeStack, stack.stackSize,
-                                        fit.room(), fit.unitMb(), cur.amount, cur.amount);
+                                        fit.room(), fit.unitMb(), cur.amount, demand);
                                 recoveryDrain = new MachineTransfer.Fluid(mc, open, fh, stack, cur, null, fit.filled(),
                                         fit.unitMb(), drainWholeStack ? stack.stackSize : 1, drainWholeStack,
-                                        !output || !harvestOutputsOnlyIfWorking || sharedWithOtherOrder, false);
+                                        !findingMaterials() && (!output || !harvestOutputsOnlyIfWorking || sharedWithOtherOrder), false);
+                                if (split) recoveryDrain.returnUsage = new FluidDelivery(balance.oxygenPerBatch(), true);
                                 recoveryDrain.origin = fit.source();
                                 clicker.enqueueLeftClick(open, fit.source().slotNumber);
                                 pendingDrainTank = fh;
@@ -649,8 +995,24 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                 }
 
+                // 找料已处理完可安全取出的目标，等首次同步的尾包即可。旁物、共用余液和运行灯不参与结账。
+                if (findingMaterials()) {
+                    if (openTicks >= 12) phase = Phase.CLOSING;
+                    return Status.RUNNING;
+                }
+
                 // 首次开窗、停机或取走一组后都等待尾包，避免把客户端占位空槽当作已收齐。
-                if (harvestOutputsOnlyIfWorking && ++settledTicks < 12) return Status.RUNNING;
+                // 投料还在加工时先给两个出口腾位置，观察到停机后才回收输入。
+                if (harvestOutputsOnlyIfWorking && working && oxygen == null) {
+                    settledTicks = 0;
+                    return waitForMachine();
+                }
+                if (harvestOutputsOnlyIfWorking) {
+                    settledTicks = nextEmptyTicks(settledTicks, false,
+                            !sharedWithOtherOrder || portEmpty(open, slots, boundPort.port()));
+                    if (settledTicks < 12) return Status.RUNNING;
+                }
+                if (oxygen != null && MachineProcessAction.emptyMoldTank(open)) reconcileOxygen(oxygen, 0);
                 if (harvestOutputsOnlyIfWorking && boundPort == null && !balances.isEmpty()
                         && MachineProcessAction.emptyMoldTank(open)) {
                     for (int i = 0; i < balances.size(); i++) {
@@ -689,6 +1051,23 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case DONE:
                 return Status.DONE;
         }
+        return Status.RUNNING;
+    }
+
+    private boolean reinspect(Minecraft mc) {
+        if (reopens >= 1 || !sameTarget(mc) || mc.thePlayer.inventory.getItemStack() != null
+                || ClickReceipts.live().unsettled() || !clicker.isIdle()) return false;
+        reopens++;
+        reopening = true;
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        openCurrentMachine(mc);
+        return true;
+    }
+
+    private Status waitForMachine() {
+        int limit = orderTarget == null ? 100 : Math.max(100, com.gtnhrts.RtsConfig.machineWaitTimeoutTicks);
+        if (++waitWorkingTicks >= limit)
+            return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
         return Status.RUNNING;
     }
 
@@ -735,8 +1114,16 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         phase = Phase.WALK_AND_OPEN;
     }
 
+    private void tickPickup(Minecraft mc) {
+        // 冷却时 Shift 仍在队列里。只绑定实际派发这一笔时的背包基数和原窗口回执。
+        pickupBefore = countExact(mc);
+        long before = clicker.dispatchCount();
+        clicker.tick(mc);
+        if (clicker.dispatchCount() != before) pickupConfirmation = ClickReceipts.live().confirmation(recoveryWindow);
+    }
+
     private boolean takeOrMakeRoom(Minecraft mc, Container open, ContainerSlotAdapter slots, Slot source) {
-        if (source == null || !source.getHasStack()) return false;
+        if (source == null || !source.getHasStack() || !wanted(source.getStack())) return false;
         if (!source.canTakeStack(mc.thePlayer)) {
             failureReason = RtsI18n.zhEn("回收槽位不允许取出", "Blocked recovery slot") + " @" + currentPos;
             return true;
@@ -750,18 +1137,19 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         if (MachineCleanupHelper.canPlayerReceive(slots, source.getStack())) {
             settledTicks = 0;
             pickingOutput = slots.machineOutputSlots.contains(source) || slots.fluidContainerOutSlot == source;
+            pickingBlast = sharedWithOtherOrder && pickingOutput && verifiedBlastOutput(mc, source.getStack());
             pickingPrivateInput = !pickingOutput && !sharedWithOtherOrder && slots.machineInputSlots.contains(source);
             afterOutput = false;
-            pickingTarget = pickingOutput && orderTarget != null && !orderTarget.isFluid() && !orderTarget.isSmelteryFluid()
-                    && ItemKeyAdapter.stackMatches(source.getStack(), orderTarget);
+            pickingTarget = pickingOutput && orderTarget != null && !orderTarget.isSmelteryFluid()
+                    && !orderTarget.isFluid() && ItemKeyAdapter.stackMatches(source.getStack(), orderTarget);
+            pickupFluid = order != null && !sharedWithOtherOrder && source != slots.fluidContainerOutSlot
+                    && slots.machineOutputSlots.contains(source) ? order.cellFluid(currentPos, recoveryTile) : null;
             pickupSource = source;
             pickupStack = source.getStack().copy();
-            pickupBefore = countExact(mc);
-            pickupWait = 0;
             if (pickingOutput && !sharedWithOtherOrder) OutputPickup.shiftPrivate(clicker, open, source);
             else if (pickingPrivateInput) OutputPickup.shiftPrivateInput(clicker, open, source);
             else clicker.enqueueShiftClick(open, source.slotNumber);
-            clicker.tick(mc);
+            tickPickup(mc);
             return true;
         }
         if (!harvestOutputsOnlyIfWorking) return false;
@@ -811,7 +1199,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             restock = null;
         }
         if (!HeadlessContainerHelper.readyForResupply(mc)) return Status.RUNNING;
-        if (!drainSupply.stalled() && drainSupply.hasCompatible(mc, Map.of())) {
+        if (!drainSupply.stalled() && drainSupply.hasCompatible(mc, drainReserved)) {
             drainSupply.returning();
             openCurrentMachine(mc);
             return Status.RUNNING;
@@ -820,7 +1208,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             drainSupply.returning();
             return startOffload(mc);
         }
-        restock = drainSupply.fetch(mc, Map.of());
+        restock = drainSupply.fetch(mc, drainReserved);
         if (restock != null) return Status.RUNNING;
         failureReason = drainSupply.message();
         return Status.FAILED;
@@ -849,7 +1237,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             return Status.RUNNING;
         }
         if (next == OffloadDecision.TRY_STORAGE) {
-            deposit = SurplusDeposit.forRecovery(mc, orderTarget, currentPos, triedStorages);
+            deposit = SurplusDeposit.forRecovery(mc, findingMaterials() ? material : orderTarget,
+                    currentPos, triedStorages, materialReservations.keySet());
         }
         if (deposit == null) {
             if (free > 0) return blocked("机器界面无法接收物品，请重新打开后继续",
@@ -869,21 +1258,26 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     private boolean advancePendingDrain(Minecraft mc, Container open) {
         if (pendingDrainTank == null) return false;
-        if (recoveryDrain.reopen(open) != pendingDrainTank || !recoveryDrain.sameFluid(pendingDrainTank))
-            throw new ClickReceipts.Hold("回收液槽已改变 @" + currentPos);
+        boolean changed = recoveryDrain.reopen(open) != pendingDrainTank || !recoveryDrain.sameFluid(pendingDrainTank)
+                || recoveryDrain.returnUsage != null && !boundPort.ownedInput();
+        if (changed && recoveryDrain.sent != 0) throw new ClickReceipts.Hold("回收液槽已改变 @" + currentPos);
         if (!clicker.isIdle()) {
+            if (recoveryDrain.sent == 0 && !recoveryDrain.returningCursor && clicker.hasQueuedOps()
+                    && (changed || !recoveryDrain.origin.canTakeStack(mc.thePlayer)
+                    || !ItemStack.areItemStacksEqual(recoveryDrain.source, recoveryDrain.origin.getStack()))) {
+                clicker.clear();
+                retryDrain();
+                return true;
+            }
             clicker.tick(mc);
             return true;
         }
         if (fluidDelay-- > 0) return true;
         if (recoveryDrain.sent == 0) {
+            if (changed) recoveryDrain.returningCursor = true;
             if (recoveryDrain.returningCursor) {
                 if (!recoveryDrain.returnCursor(mc, open, clicker)) clicker.tick(mc);
-                else {
-                    recoveryDrain = null;
-                    pendingDrainTank = null;
-                    drainAttempts--;
-                }
+                else retryDrain();
                 return true;
             }
             ItemStack cursor = mc.thePlayer.inventory.getItemStack();
@@ -891,22 +1285,33 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             int now = FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, recoveryDrain.name);
             if (!ItemStack.areItemStacksEqual(cursor, recoveryDrain.source)
                     || !recoveryDrain.before.equals(recoveryDrain.read(mc))
-                    || recoveryDrain.strict && now != recoveryDrain.tankBefore)
-                throw new ClickReceipts.Hold("排液前容器或液位已变化 @" + currentPos);
-            if (!FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)
+                    || (recoveryDrain.strict || recoveryDrain.returnUsage != null) && now != recoveryDrain.tankBefore
+                    || recoveryDrain.refill == null && !FluidGuiHelper.canDrainInto(pendingDrainTank, cursor)
                     || now != recoveryDrain.tankBefore && now < (long) recoveryDrain.maxPerCell * recoveryDrain.limit) {
                 // No fluid packet was sent. Return the unchanged cell and read the new level.
                 recoveryDrain.returningCursor = true;
                 return true;
             }
-            recoveryDrain.sent = recoveryDrain.limit;
-            recoveryDrain.wait = 0;
-            FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);
-            fluidDelay = 3;
-            return true;
+            if (recoveryDrain.refill == null) {
+                recoveryDrain.sent = recoveryDrain.limit;
+                recoveryDrain.wait = 0;
+                FluidGuiHelper.clickFluidSlot(pendingDrainTank, drainWholeStack);
+                fluidDelay = 3;
+                return true;
+            }
+        }
+        if (recoveryDrain.refill != null) {
+            int net = recoveryDrain.advanceRefill(mc, open, pendingDrainTank, clicker, boundPort::ownedInput);
+            if (net < 0 && recoveryDrain.sent == 0) {
+                recoveryDrain.returningCursor = true;
+                return true;
+            }
+            if (net == 0) return true;
+            return finishDrain(net == MachineTransfer.Fluid.CONSUMED ? 0 : net);
         }
         int confirmed = recoveryDrain.received(mc, pendingDrainTank, !recoveryDrain.returningCursor);
-        if (confirmed <= 0 || confirmed != recoveryDrain.witnessed) {
+        if (confirmed == MachineTransfer.Fluid.CONSUMED) confirmed = 0;
+        else if (confirmed <= 0 || confirmed != recoveryDrain.witnessed) {
             if (++recoveryDrain.wait < MultiblockTransfers.WAIT_TICKS) return true;
             throw new ClickReceipts.Hold("回收排液未能核对液位与容器，已停止 @" + currentPos);
         }
@@ -915,21 +1320,48 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             clicker.tick(mc);
             return true;
         }
+        return finishDrain(confirmed);
+    }
+
+    private void retryDrain() {
+        recoveryDrain = null;
+        pendingDrainTank = null;
+        returningFluid = null;
+        drainAttempts--;
+        drainReselections++;
+    }
+
+    private boolean finishDrain(int confirmed) {
+        drainReselections = 0;
+        if (findingMaterials()) {
+            needed = Math.max(0, needed - confirmed);
+            remainingOutput = needed == 0 && FluidGuiHelper.getFluidAmountInTank(pendingDrainTank, recoveryDrain.name) > 0;
+        }
         if (boundPort != null ? boundPort.port() == MultiblockTransfers.Port.OUTPUT_HATCH
                 : !pendingDrainTank.canFillSlot()) {
-            recoveredOutputs.merge(ItemKey.fluid(recoveryDrain.name), confirmed, Math::addExact);
-            if (orderTarget != null && orderTarget.isFluid()
-                    && orderTarget.getFluidName().equalsIgnoreCase(recoveryDrain.name)) receivedTarget += confirmed;
+            var fluid = ItemKey.fluid(recoveryDrain.name);
+            boolean inCells = order != null && fluid.equals(order.cellFluid(currentPos, recoveryTile));
+            boolean previous = findingMaterials() || sharedWithOtherOrder && !fluid.equals(orderTarget);
+            ItemMovements.machine(previous ? ItemMovements.Action.PREVIOUS : ItemMovements.Action.RECEIVE,
+                    fluid, confirmed, false, currentPos, -1, -1);
+            if (!previous && (!inCells || fluid.equals(orderTarget))) recoveredOutputs.merge(fluid, confirmed, Math::addExact);
+            if (!inCells && fluid.equals(orderTarget)) receivedTarget += confirmed;
+            settleBlastOutput(recoveryDrain.name, confirmed);
+        } else {
+            ItemMovements.machine(ItemMovements.Action.RESTORE, ItemKey.fluid(recoveryDrain.name), confirmed,
+                    false, currentPos, -1, -1);
         }
         com.gtnhrts.FailureLog.event("回收排液已核对 @" + currentPos + " " + recoveryDrain.name + " " + confirmed + " mB");
         if (returningFluid != null) {
-            returningFluid.settle(balances, confirmed);
+            returningFluid.settle(balances, confirmed + recoveryDrain.consumed);
+            returningFluid.carryOxygenTank(balances, recoveryDrain.source, recoveryDrain.returnedCarrier);
             balanceChanged = true;
             returningFluid = null;
         }
         pendingDrainTank = null;
         recoveryDrain = null;
         drainSupply.resetAttempts();
+        if (findingMaterials() && needed == 0) phase = Phase.CLOSING;
         return true;
     }
 
@@ -992,7 +1424,9 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         else if (deposit != null) deposit.cancel(mc);
         else if (walkAction != null) walkAction.cancel(mc);
         clicker.clear();
+        clearPickup();
         pendingDrainTank = null;
+        phase = Phase.DONE;
         HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 }

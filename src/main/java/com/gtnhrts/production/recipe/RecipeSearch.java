@@ -350,16 +350,12 @@ final class RecipeSearch {
         int bootstrap = prependFluidCellStages(target, autoFluidCellKey, initialStock, availableStations);
         int prependedCellStages = Math.max(0, bootstrap);
 
-        List<ProductionPlan.PlannedStage> withDependencies = StageDependencies.resolve(
+        var resolved = StageDependencies.resolve(
                 stages, initialStock, prependedCellStages,
                 initialSmelteryFluidStocks, strictPerSmelteryFluidStock);
-        boolean[] keepUnmerged = new boolean[stages.size()];
-        for (int i = 0; i < stages.size(); i++) {
-            keepUnmerged[i] = stages.get(i).keepUnmerged || stages.get(i).recipe.hasChancedInputs();
-        }
         int[] bootstrapIndex = new int[]{prependedCellStages > 0 ? (prependedCellStages - 1) : -1};
         List<ProductionPlan.PlannedStage> scheduled = StageMerger.merge(
-                withDependencies, prependedCellStages, keepUnmerged, bootstrapIndex);
+                resolved.stages(), prependedCellStages, resolved.keepUnmerged(), bootstrapIndex);
         scheduled = ParallelScheduler.split(scheduled, availableStations, bootstrapIndex, stock);
         return ProductionPlan.ok(target, count, scheduled, baseUsed, initialCopy, solvedTree, bootstrapIndex[0],
                 (bootstrap < 0 ? RtsI18n.zhEn(" · 未能自动补做周转单元，请备好空容器。",
@@ -1710,7 +1706,7 @@ final class RecipeSearch {
                 : batches * recipe.primaryOutputCount;
         creditProducedStock(recipe.primaryOutput, producedTotal, opt.station);
         for (RecipeStep.ItemAmount actualExtra : resolveActualExtraOutputs(recipe, batches, consumedForStage)) {
-            if (actualExtra.count > 0) {
+            if (actualExtra.count > 0 && collectableExtra(recipe, opt.station, actualExtra.item)) {
                 creditProducedStock(actualExtra.item, actualExtra.count, opt.station);
             }
         }
@@ -1780,6 +1776,14 @@ final class RecipeSearch {
         String lower = key.registryId.toLowerCase(Locale.ROOT);
         return lower.contains("freshwater")
                 || (key.isFilledWaterBucket() && !isEmptyBucketKey(key));
+    }
+
+    private static boolean collectableExtra(RecipeStep recipe, WorldStation station, ItemKey item) {
+        if (station == null || !recipe.isMachineRecipe() || recipe.isProductionLineRecipe()) return true;
+        var proxy = com.gtnhrts.production.lines.ProductionLineStore.get().findSingleMachineProxy(station.pos);
+        return proxy == null || !proxy.routesOutput(recipe.primaryOutput)
+                || com.gtnhrts.production.lines.ProductionLineRecipeBridge.routedExtra(proxy, recipe.primaryOutput, item)
+                && com.gtnhrts.production.lines.ProductionLineRecipeBridge.canDeliver(proxy, item);
     }
 
     /**
@@ -2919,6 +2923,7 @@ final class RecipeSearch {
                 inventory.credit(recipe.primaryOutput, produced - needed, selected.station);
                 for (RecipeStep.ItemAmount actualExtra : resolveActualExtraOutputs(recipe, batches, used)) {
                     // 循环使用过的返还桶（含提前兑现的现成满桶返还）不能再作为额外库存分给后续分支。
+                    if (!collectableExtra(recipe, selected.station, actualExtra.item)) continue;
                     int reused = ownRecycle.consumedOf(actualExtra.item);
                     long remaining = (long) actualExtra.count - reused;
                     if (remaining > 0) {
@@ -2944,16 +2949,18 @@ final class RecipeSearch {
 
     private RecipeTreeNode shortage(ItemKey target, int needed, int have, boolean catalyst) {
         if (ProductionQueue.stockOnly(pinnedRecipes, target)) {
-            return RecipeTreeNode.missingLeaf(target, needed, have, catalyst,
-                    RtsI18n.zhEn("只用库存，缺少 ", "Stock only, short by ") + Math.max(0, needed - have)
-                            + (target.isFluid() ? " L" : ""));
+            return RecipeTreeNode.materialShortage(target, needed, have, catalyst, RecipeTreeNode.Shortage.STOCK_ONLY);
+        }
+        if (catalyst && GtCraftTools.role(target) != null) {
+            return RecipeTreeNode.missingLeaf(target, needed, have, true,
+                    RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst"));
         }
         if (pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY) && lookupPinned(target) == null) {
             return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, PlanDiagnostics.missingPatternReason());
         }
-        String reason = catalyst ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
-                : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", needed, have);
-        return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, reason);
+        if (catalyst) return RecipeTreeNode.missingLeaf(target, needed, have, true,
+                RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst"));
+        return RecipeTreeNode.materialShortage(target, needed, have, false, RecipeTreeNode.Shortage.MATERIAL);
     }
 
     private RecipeTreeNode diagnosticTool(IngredientSpec spec, Set<ItemKey> visiting, Set<ItemKey> siblings,

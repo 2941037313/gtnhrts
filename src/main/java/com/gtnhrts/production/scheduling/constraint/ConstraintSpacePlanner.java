@@ -4,8 +4,6 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.scheduling.DecisionTrace;
 import com.gtnhrts.production.scheduling.DispatchIntent;
-import com.gtnhrts.production.scheduling.HeuristicJobScheduler;
-import com.gtnhrts.production.scheduling.IJobScheduler;
 import com.gtnhrts.production.scheduling.SchedulingSnapshot;
 import com.gtnhrts.production.scheduling.SupplyBatchPlanner;
 import com.gtnhrts.world.BlockPos3;
@@ -17,45 +15,27 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
- * 纯 Java 统一约束状态空间规划器（{@link IJobScheduler} 实现，零外部库依赖、零 Minecraft 依赖）。
- *
- * <p>核心理念：不再把“机器排班”“64 槽预掏空”“同箱取料拼单”“闲时提前备下游料”拆成彼此割裂的手工特判，
- * 而是统一表达为：
- * <pre>
- *   SchedulingSnapshot ──► PlanningState ──► 生成候选 PlannedAction
- *                                                │
- *                                                ▼ (全部经由 List&lt;SchedulingConstraint&gt; 硬约束过滤)
- *                                         有限深度 Beam Search 推演
- *                                                │
- *                                                ▼
- *                                   取出最优路径首步 ──► DispatchIntent
- * </pre>
- *
- * <p>对于尚未建模进极简约束的 GTNH 特殊边缘场景（如流体单元自举、匠魂炉多波次补投、粘性多箱取物锁定），
- * 自动委托给兜底 {@link IJobScheduler}（默认 {@link HeuristicJobScheduler}），保证稳定性和零回归。
+ * 对已筛选的候选做短程推演。只建议第一步，找不到可行路线或预算耗尽时不提供建议。
+ * 依赖实收、设备占用和本趟缺口以执行层快照为准，模拟库存不回写订单。
  */
-public final class ConstraintSpacePlanner implements IJobScheduler {
+public final class ConstraintSpacePlanner {
     public static final int DEFAULT_BEAM_WIDTH = 4;
     public static final int DEFAULT_MAX_DEPTH = 4;
 
     private final List<SchedulingConstraint> constraints;
-    private final IJobScheduler fallback;
     private final int beamWidth;
     private final int maxDepth;
 
     public ConstraintSpacePlanner() {
-        this(StandardConstraints.defaults(), new HeuristicJobScheduler(), DEFAULT_BEAM_WIDTH, DEFAULT_MAX_DEPTH);
+        this(StandardConstraints.defaults(), DEFAULT_BEAM_WIDTH, DEFAULT_MAX_DEPTH);
     }
 
     public ConstraintSpacePlanner(List<SchedulingConstraint> constraints,
-                                  IJobScheduler fallback,
                                   int beamWidth,
                                   int maxDepth) {
         this.constraints = List.copyOf(Objects.requireNonNull(constraints, "constraints"));
-        this.fallback = Objects.requireNonNull(fallback, "fallback");
         this.beamWidth = Math.max(1, beamWidth);
         this.maxDepth = Math.max(1, maxDepth);
     }
@@ -74,41 +54,14 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
         return true;
     }
 
-    @Override
-    public DispatchIntent decide(SchedulingSnapshot snapshot) {
-        if (shouldDelegateToFallback(snapshot)) {
-            return fallback.decide(snapshot);
-        }
-
-        DecisionTrace.Builder trace = DecisionTrace.builder();
+    public DispatchIntent propose(SchedulingSnapshot snapshot, long maxNanos) {
+        if (maxNanos <= 0 || !withinBudget(snapshot.plan().stages.size(), snapshot.pendingStages().size(),
+                snapshot.storageSnapshots().size())) return null;
+        long started = System.nanoTime();
         PlanningState initial = PlanningState.fromSnapshot(snapshot);
-        int totalStages = snapshot.plan().stages.size();
-
-        // 若所有工序已完成，直接返回空等
-        if (initial.completedStages.size() >= totalStages) {
-            return new DispatchIntent.WaitIdle(
-                    snapshot.jobTick() + 20L, null, "ALL_STAGES_COMPLETE", trace.build("ALL_STAGES_COMPLETE"));
-        }
-
-        // 最高优先级硬约束响应：若存在必须立即释放输出或 64 槽预掏空的机器，直接发工单，无需展开搜索树
-        for (SchedulingSnapshot.RunningMachineView r : snapshot.runningMachines()) {
-            if (r.readyForVisit() && r.prioritizeOutputRelease()) {
-                boolean preEmpty = r.willSaturateOutputSlot() && !r.complete();
-                PlannedAction.CollectMachine urgent = new PlannedAction.CollectMachine(
-                        r.stageIndex(), r.station(), preEmpty, false, true);
-                if (isActionLegal(initial, urgent, snapshot)) {
-                    String rule = urgent.ruleTag();
-                    trace.select(urgent.stageIndex(), rule);
-                    return urgent.toDispatchIntent(null, trace.build(rule));
-                }
-            }
-        }
-
-        // 状态空间 Beam Search：在满足全部硬约束的前提下向前推演 maxDepth 步
-        SearchNode best = searchBestPath(initial, snapshot);
-        if (best == null) {
-            return fallback.decide(snapshot);
-        }
+        SearchNode best = searchBestPath(initial, snapshot, started, maxNanos);
+        if (best == null || System.nanoTime() - started >= maxNanos) return null;
+        DecisionTrace.Builder trace = DecisionTrace.builder();
 
         if (best.firstImmediateAction != null) {
             PlannedAction chosen = best.firstImmediateAction;
@@ -135,8 +88,14 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             double score
     ) {}
 
-    private SearchNode searchBestPath(PlanningState initial, SchedulingSnapshot snapshot) {
+    /** 限制一次派工的搜索量。未展开完的分支不作为更改原决定的依据。 */
+    public static boolean withinBudget(int stages, int ready, int storages) {
+        return stages <= 80 && ready <= 16 && storages <= 24;
+    }
+
+    private SearchNode searchBestPath(PlanningState initial, SchedulingSnapshot snapshot, long started, long maxNanos) {
         int totalStages = snapshot.plan().stages.size();
+        int remaining = 160;
         List<SearchNode> beam = new ArrayList<>();
         beam.add(new SearchNode(initial, null, false, 0, evaluate(initial, snapshot, false)));
         SearchNode bestOverall = null;
@@ -144,6 +103,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
         for (int depth = 0; depth < maxDepth; depth++) {
             List<SearchNode> nextBeam = new ArrayList<>();
             for (SearchNode node : beam) {
+                if (System.nanoTime() - started >= maxNanos) return null;
                 if (node.state.completedStages.size() >= totalStages) {
                     if (bestOverall == null || node.score > bestOverall.score) {
                         bestOverall = node;
@@ -154,6 +114,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 // 1. 尝试在当前时刻执行所有满足全部硬约束的合法动作
                 List<PlannedAction> legalNow = generateLegalActions(node.state, snapshot);
                 for (PlannedAction action : legalNow) {
+                    if (--remaining < 0 || System.nanoTime() - started >= maxNanos) return null;
                     PlanningState nextState = node.state.apply(action, snapshot);
                     PlannedAction firstAction = node.depth == 0 ? action : node.firstImmediateAction;
                     boolean waited = node.waitedFirst;
@@ -183,6 +144,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                         }
                     } else {
                         for (PlannedAction afterAction : legalAfterWait) {
+                            if (--remaining < 0 || System.nanoTime() - started >= maxNanos) return null;
                             // 收货动作在机器运行空档内可边走边等，直接从 node.state 推演避免把等待期与步行时间串行叠加
                             PlanningState base = (afterAction instanceof PlannedAction.CollectMachine)
                                     ? node.state : waitedState;
@@ -221,13 +183,16 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
         }
 
-        // 2. 前置已完成的工序：启动机器 / 执行合成，并汇总所有就绪工序缺失的固体原料用于统一多箱取货规划
-        Map<ItemKey, Integer> readyMissingAgg = new LinkedHashMap<>();
-        Map<ItemKey, Integer> keyToReadyStage = new LinkedHashMap<>();
+        // 2. 逐工序计算缺口。同箱搭载留给执行时的背包与收货容量核对。
         for (ProductionPlan.PlannedStage stage : snapshot.plan().stages) {
             int idx = stage.stageIndex;
             if (state.completedStages.contains(idx) || state.runningMachines.containsKey(idx)) continue;
 
+            // 真正要执行的首步必须出现在本刻就绪清单中，不得补回被功耗、工具、占机等筛掉的工序。
+            var view = state.currentTick == snapshot.jobTick() ? snapshot.pending(idx) : null;
+            if (state.currentTick == snapshot.jobTick() && snapshot.completedStageIndices() != null
+                    && (view == null || !view.dependenciesComplete() || !view.inputsPhysicallyAvailable()
+                    || view.blockedByPowerOrTool() || stage.station != null && view.freeStation() == null)) continue;
             WorldStation station = resolveStation(snapshot, stage);
             if (stage.recipe.isCraftingRecipe()) {
                 boolean reuseOpen = state.openCraftingPos != null
@@ -245,63 +210,18 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
 
             if (!state.chestStocks.isEmpty() && areDepsComplete(state, stage)) {
-                Map<ItemKey, Integer> deficits = computeMissingSolidAndToolDeficits(state.bagStock, stage);
-                for (Map.Entry<ItemKey, Integer> e : deficits.entrySet()) {
-                    readyMissingAgg.merge(e.getKey(), e.getValue(), Integer::sum);
-                    keyToReadyStage.putIfAbsent(e.getKey(), idx);
+                // 执行层已扣除了在途、预留及本趟装不下的数量。只有未来的模拟动作才按模拟背包重算。
+                var deficits = view != null ? view.missingDeficits()
+                        : computeMissingSolidAndToolDeficits(state.bagStock, stage);
+                if (deficits.isEmpty()) continue;
+                for (BlockPos3 pos : state.chestStocks.keySet()) {
+                    var fetch = buildFetchForChest(state, snapshot, pos, deficits, idx);
+                    if (fetch != null && isActionLegal(state, fetch, snapshot)) candidates.add(fetch);
                 }
             }
         }
 
-        // 2b. 多箱取货候选生成：对每只命中就绪工序缺口的箱子生成同箱拼单取货动作，由搜索统一决定多箱访问顺序
-        if (!readyMissingAgg.isEmpty() && !state.chestStocks.isEmpty()) {
-            for (BlockPos3 chestPos : state.chestStocks.keySet()) {
-                Map<ItemKey, Integer> stock = state.chestStocks.get(chestPos);
-                if (stock == null || stock.isEmpty()) continue;
-                int primaryStage = -1;
-                Map<ItemKey, Integer> matchedDeficits = new LinkedHashMap<>();
-                for (Map.Entry<ItemKey, Integer> e : readyMissingAgg.entrySet()) {
-                    if (PlanningState.countMatching(stock, e.getKey()) > 0) {
-                        matchedDeficits.put(e.getKey(), e.getValue());
-                        if (primaryStage < 0) primaryStage = keyToReadyStage.getOrDefault(e.getKey(), -1);
-                    }
-                }
-                if (matchedDeficits.isEmpty()) continue;
-                PlannedAction.FetchFromChest fetch = buildFetchForChest(
-                        state, snapshot, chestPos, matchedDeficits, primaryStage, false);
-                if (fetch != null && isActionLegal(state, fetch, snapshot)) {
-                    candidates.add(fetch);
-                }
-            }
-        }
-
-        // 3. 机器全忙空档期：若存在下游工序所需的静态非在途原料躺在箱子里，生成提前备料候选（同样受全部约束校验！）
-        if (snapshot.allowPrepareAhead() && !state.runningMachines.isEmpty() && !state.chestStocks.isEmpty()) {
-            Set<ItemKey> inFlightOutputs = snapshot.inFlightOrFutureStageOutputs(state.completedStages);
-            Map<ItemKey, Integer> downstreamStatic = new LinkedHashMap<>();
-            int primaryDownstream = -1;
-            for (ProductionPlan.PlannedStage stage : snapshot.plan().stages) {
-                int idx = stage.stageIndex;
-                if (state.completedStages.contains(idx) || state.runningMachines.containsKey(idx)) continue;
-                if (areDepsComplete(state, stage)) continue;
-                Map<ItemKey, Integer> missing = computeMissingSolidAndToolDeficits(state.bagStock, stage);
-                for (Map.Entry<ItemKey, Integer> e : missing.entrySet()) {
-                    if (!matchesAny(e.getKey(), inFlightOutputs)) {
-                        downstreamStatic.merge(e.getKey(), e.getValue(), Integer::sum);
-                        if (primaryDownstream < 0) primaryDownstream = idx;
-                    }
-                }
-            }
-            if (!downstreamStatic.isEmpty() && primaryDownstream >= 0) {
-                PlannedAction.FetchFromChest prepareFetch = buildBestChestFetch(
-                        state, snapshot, downstreamStatic, primaryDownstream, true);
-                if (prepareFetch != null && isActionLegal(state, prepareFetch, snapshot)) {
-                    candidates.add(prepareFetch);
-                }
-            }
-        }
-
-        // 4. 主动卸货腾槽候选：当背包空槽吃紧且快照存在已核验的安全可写箱与可卸非订单杂物时，
+        // 3. 主动卸货腾槽候选：当背包空槽吃紧且快照存在已核验的安全可写箱与可卸非订单杂物时，
         // 将 DepositToChest 纳入状态空间，使 Beam Search 可连贯规划出 “先卸货腾槽 -> 再取货/收货/合成” 多步链路
         if (snapshot.depositChestPos() != null && state.depositableBagSlots > 0 && state.freeBagSlots <= 8) {
             int targetFree = Math.min(12, state.freeBagSlots + state.depositableBagSlots);
@@ -355,7 +275,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                     if (remainingAfterWave > 0) {
                         int perBatchOut = Math.max(1, stage.recipe.primaryOutputCount);
                         int remBatches = (remainingAfterWave + perBatchOut - 1) / perBatchOut;
-                        long perBatchTicks = Math.max(1L, WorldStation.estimateDurationTicksOn(running.station(), stage.recipe, 1));
+                        long perBatchTicks = PlanningState.perBatch(snapshot, stage, running.station());
                         remFinish += remBatches * perBatchTicks + PlanningState.INTERACTION_OVERHEAD_TICKS;
                     }
                 }
@@ -385,7 +305,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             }
             long dur;
             if (stage.runsIndependently()) {
-                long machTicks = Math.max(1L, WorldStation.estimateDurationTicksOn(ws, stage.recipe, stage.batches));
+                long machTicks = PlanningState.duration(snapshot, stage, ws);
                 dur = machTicks + 2L * PlanningState.INTERACTION_OVERHEAD_TICKS;
             } else {
                 boolean openReuse = stage.recipe.isCraftingRecipe() && ws != null && ws.pos != null
@@ -477,54 +397,16 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 - waitPenalty;
     }
 
-    /**
-     * 挑选最佳箱子并顺手拼单同箱内其他未完成工序的静态原料（拼单量严格受背包槽位约束约束）。
-     */
-    private static PlannedAction.FetchFromChest buildBestChestFetch(PlanningState state,
-                                                                    SchedulingSnapshot snapshot,
-                                                                    Map<ItemKey, Integer> primaryDeficits,
-                                                                    int primaryStageIdx,
-                                                                    boolean prepareAhead) {
-        BlockPos3 bestChest = null;
-        int bestMatches = 0;
-        double bestDist = Double.MAX_VALUE;
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : state.chestStocks.entrySet()) {
-            BlockPos3 pos = entry.getKey();
-            Map<ItemKey, Integer> stock = entry.getValue();
-            if (pos == null || stock == null || stock.isEmpty()) continue;
-            int matches = 0;
-            for (ItemKey k : primaryDeficits.keySet()) {
-                if (PlanningState.countMatching(stock, k) > 0) matches++;
-            }
-            if (matches <= 0) continue;
-            double dist = state.playerPos == null ? 0.0D : Math.sqrt(pos.distSq(state.playerPos));
-            if (matches > bestMatches || (matches == bestMatches && dist < bestDist - 1.0E-6D)) {
-                bestMatches = matches;
-                bestDist = dist;
-                bestChest = pos;
-            }
-        }
-        if (bestChest == null) return null;
-        return buildFetchForChest(state, snapshot, bestChest, primaryDeficits, primaryStageIdx, prepareAhead);
-    }
-
-    /** 针对指定箱子构建取货清单（严格受背包槽位约束，自动拼单同箱内其余未完成工序的静态非在途原料）。 */
-    private static PlannedAction.FetchFromChest buildFetchForChest(PlanningState state,
-                                                                   SchedulingSnapshot snapshot,
-                                                                   BlockPos3 chestPos,
-                                                                   Map<ItemKey, Integer> primaryDeficits,
-                                                                   int primaryStageIdx,
-                                                                   boolean prepareAhead) {
+    private static PlannedAction.FetchFromChest buildFetchForChest(PlanningState state, SchedulingSnapshot snapshot,
+            BlockPos3 chestPos, Map<ItemKey, Integer> primaryDeficits, int primaryStageIdx) {
         Map<ItemKey, Integer> stock = state.chestStocks.get(chestPos);
         if (stock == null || stock.isEmpty()) return null;
-        int minSpare = prepareAhead
-                ? StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS
-                : StandardConstraints.REGULAR_FETCH_MIN_SPARE_SLOTS;
-        int slotBudget = state.freeBagSlots - minSpare;
+        int slotBudget = state.freeBagSlots - StandardConstraints.REGULAR_FETCH_MIN_SPARE_SLOTS;
         if (slotBudget < 0) return null;
 
         Map<ItemKey, Integer> take = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> req : primaryDeficits.entrySet()) {
+            if (req.getKey().isFluid() || req.getKey().isSmelteryFluid()) continue;
             int avail = PlanningState.countMatching(stock, req.getKey());
             if (avail <= 0) continue;
             int want = Math.min(req.getValue(), avail);
@@ -538,44 +420,7 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
                 take.putAll(probe);
             }
         }
-        if (take.isEmpty()) return null;
-
-        // 同箱跨工序顺手拼单：在剩余空槽预算内，自动打包同箱内其余工序所需的静态非在途原料
-        if (!prepareAhead && state.freeBagSlots > StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS
-                && primaryDeficits.entrySet().stream().allMatch(e -> take.getOrDefault(e.getKey(), 0) >= e.getValue())) {
-            Set<ItemKey> inFlight = snapshot.inFlightOrFutureStageOutputs(state.completedStages);
-            for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
-                if (s.stageIndex == primaryStageIdx
-                        || state.completedStages.contains(s.stageIndex)
-                        || state.runningMachines.containsKey(s.stageIndex)) continue;
-                Map<ItemKey, Integer> extraMissing = computeMissingSolidAndToolDeficits(state.bagStock, s);
-                for (Map.Entry<ItemKey, Integer> req : extraMissing.entrySet()) {
-                    ItemKey key = req.getKey();
-                    if (matchesAny(key, inFlight)) continue;
-                    int avail = PlanningState.countMatching(stock, key);
-                    int alreadyTaking = take.getOrDefault(key, 0);
-                    int extraAvail = avail - alreadyTaking;
-                    if (extraAvail <= 0) continue;
-                    int addQty = Math.min(req.getValue(), extraAvail);
-                    Map<ItemKey, Integer> probe = new LinkedHashMap<>(take);
-                    probe.merge(key, addQty, Integer::sum);
-                    if (PlanningState.estimateAddedSlots(snapshot, state.bagStock, probe)
-                            <= state.freeBagSlots - StandardConstraints.PREPARE_AHEAD_MIN_SPARE_SLOTS) {
-                        take.putAll(probe);
-                    }
-                }
-            }
-        }
-
-        return new PlannedAction.FetchFromChest(chestPos, take, primaryStageIdx, prepareAhead);
-    }
-
-    private static boolean shouldDelegateToFallback(SchedulingSnapshot snapshot) {
-        if (snapshot == null || snapshot.plan() == null) return true;
-        if (snapshot.cellBootstrapPending()) return true;
-        if (snapshot.stickyFetchStageIndex() >= 0) return true;
-        if (snapshot.readySmelteryTopUpStageIndex() >= 0) return true;
-        return false;
+        return take.isEmpty() ? null : new PlannedAction.FetchFromChest(chestPos, take, primaryStageIdx, false);
     }
 
     private static boolean isOpenCraftingGridCandidate(SchedulingSnapshot snapshot, int stageIndex) {
@@ -589,9 +434,6 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
 
     private static BlockPos3 resolveNextTargetHint(PlannedAction chosen, SchedulingSnapshot snapshot) {
         if (chosen instanceof PlannedAction.FetchFromChest fetch) {
-            if (fetch.prepareAhead()) {
-                return SupplyBatchPlanner.findSoonestFinishingMachinePos(snapshot.runningMachines());
-            }
             if (fetch.primaryStageIndex() >= 0 && fetch.primaryStageIndex() < snapshot.plan().stages.size()) {
                 WorldStation ws = resolveStation(snapshot, snapshot.plan().stages.get(fetch.primaryStageIndex()));
                 return ws != null ? ws.pos : null;
@@ -631,12 +473,5 @@ public final class ConstraintSpacePlanner implements IJobScheduler {
             if (PlanningState.countMatching(bag, tool) < 1) missing.putIfAbsent(tool, 1);
         }
         return missing;
-    }
-
-    private static boolean matchesAny(ItemKey candidate, Set<ItemKey> set) {
-        for (ItemKey k : set) {
-            if (k != null && (candidate.matches(k) || k.matches(candidate))) return true;
-        }
-        return false;
     }
 }

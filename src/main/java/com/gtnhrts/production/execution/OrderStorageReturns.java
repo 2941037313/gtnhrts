@@ -168,6 +168,7 @@ final class OrderStorageReturns {
         Counts before;
         boolean carrier, metered;
         final Source borrowedFrom;
+        int sourceSlot = -1;
         final boolean reusable;
         final Set<BlockPos3> refused = new HashSet<>();
         int remaining;
@@ -197,7 +198,8 @@ final class OrderStorageReturns {
     private Map<ItemKey, Integer> priorExtras;
     private ActiveMachineRun collecting;
     private Receipt pending;
-    private int requested, beforePut;
+    private int requested, beforePut, returningSlot;
+    private String lastSkipped;
     private BlockPos3 destination;
     private int skipped;
 
@@ -239,7 +241,7 @@ final class OrderStorageReturns {
     boolean trackOutput(ProductionPlan plan, ItemKey output) {
         if (output == null || output.isFluid() || output.isSmelteryFluid() || plan.isProduct(output)) return false;
         if (craftedTools.contains(output)) return false;
-        if (!StorageReturnPolicy.applies("tools", output, false) && !reusable(plan, output)) return true;
+        if (!StorageReturnPolicy.toolForStorage(output) && !reusable(plan, output)) return true;
         craftedTools.add(output);
         return false;
     }
@@ -308,8 +310,25 @@ final class OrderStorageReturns {
                 boolean loan = StorageReturnPolicy.applies(RtsConfig.toolReturnList, key, reusable);
                 var now = inventory(mc);
                 if (loan && RtsConfig.returnBorrowedTools) {
-                    credit(key, count, now, source.onReceipt(mc), reusable);
-                } else if (!reusable && !StorageReturnPolicy.applies("tools", key, false) && RtsConfig.storeByproducts) {
+                    var receipt = credit(key, count, now, source.onReceipt(mc), reusable);
+                    if (receipt != null) {
+                        receipt.sourceSlot = fetch.sourceSlotIndex();
+                        var after = now.get(receipt.kind);
+                        int slot = -1;
+                        for (int i = 0; i < after.slots.length; i++)
+                            if (after.slots[i] - receipt.before.slots[i] == count) { slot = i; break; }
+                        ItemMovements.loan(receipt.kind.key, count, source.pos, receipt.sourceSlot, slot);
+                    } else {
+                        ItemMovements.record(ItemMovements.Status.UNKNOWN, ItemMovements.Action.BORROW, key, 0,
+                                ItemMovements.at(source.pos, fetch.sourceSlotIndex()), ItemMovements.bag(-1),
+                                zhEn("借件与自带物品无法区分，保留在背包", "Could not distinguish loan from personal items"));
+                    }
+                } else if (loan || reusable || StorageReturnPolicy.applies("tools", key, false)) {
+                    ItemMovements.record(ItemMovements.Status.SKIPPED, ItemMovements.Action.RESTORE, key, 0,
+                            ItemMovements.bag(-1), ItemMovements.at(source.pos, fetch.sourceSlotIndex()),
+                            !RtsConfig.returnBorrowedTools ? zhEn("已关闭借件归还", "Loan returns disabled")
+                                    : zhEn("不在借件归还名单内", "Outside the tool return list"));
+                } else if (RtsConfig.storeByproducts) {
                     credit(key, count, now, null, false);
                 }
                 before = now;
@@ -445,6 +464,18 @@ final class OrderStorageReturns {
         return new DepositCandidate(pos, slots, matching > 0 ? 1 : 0);
     }
 
+    private static ItemMovements.Action returnAction(Receipt item) {
+        return item.borrowedFrom == null ? ItemMovements.Action.STORE : ItemMovements.Action.RESTORE;
+    }
+
+    private void skipped(Receipt item, String reason) {
+        skipped++;
+        lastSkipped = item.kind.key.displayName + " · " + reason;
+        ItemMovements.record(ItemMovements.Status.SKIPPED, returnAction(item), item.kind.key, 0,
+                ItemMovements.bag(-1), item.borrowedFrom == null ? "" : ItemMovements.at(item.borrowedFrom.pos, item.sourceSlot),
+                reason);
+    }
+
     PutItemAction next(Minecraft mc, ProductionPlan plan, Map<ItemKey,Integer> otherDemand) {
         pending = null;
         if (receipts.isEmpty()) return null;
@@ -459,12 +490,27 @@ final class OrderStorageReturns {
                 keep = Math.max(keep, StorageCapacity.countMatching(otherDemand,item.kind.key));
             if (item.remaining <= 0 || !currentWorld() || counts == null || counts.total <= keep
                     || !item.carrier && plan.isProduct(item.kind.key) || !item.enabled()) {
-                if (item.carrier && item.remaining > 0) skipped++;
+                if (item.carrier && item.remaining > 0)
+                    skipped(item, zhEn("未能核实借用容器", "Could not verify the borrowed container"));
+                else if (item.remaining > 0 && currentWorld()) {
+                    String reason = !item.enabled()
+                            ? zhEn("已关闭归还或不在归还名单内", "Returns disabled or outside the return list")
+                            : plan.isProduct(item.kind.key)
+                            ? zhEn("订单成品留在背包", "Keeping the order product")
+                            : counts == null || counts.total <= item.before.total
+                            ? zhEn("背包中已无可核实的本单余量", "No verified surplus left in the inventory")
+                            : counts.total <= own.total
+                            ? zhEn("保留自带物品", "Keeping personal items")
+                            : zhEn("为其他订单保留", "Reserved for another order");
+                    ItemMovements.record(ItemMovements.Status.SKIPPED, returnAction(item), item.kind.key, 0,
+                            ItemMovements.bag(-1), item.borrowedFrom == null ? ""
+                                    : ItemMovements.at(item.borrowedFrom.pos, item.sourceSlot), reason);
+                }
                 receipts.remove(receipts.size() - 1);
                 continue;
             }
             if (!item.before.originalToolsIntact(counts, item.remaining)) {
-                skipped++;
+                skipped(item, zhEn("同款自带工具有变化，无法确认借件", "Personal tools changed, cannot identify the loan"));
                 receipts.remove(receipts.size() - 1);
                 continue;
             }
@@ -482,13 +528,17 @@ final class OrderStorageReturns {
                 pending = item;
                 destination = selected;
                 requested = amount;
+                returningSlot = slot;
                 beforePut = counts.total;
                 // Reserve before dispatch. An interrupted click is never dispatched a second time by a replan.
                 item.remaining -= amount;
                 return PutItemAction.orderReturn(selected, item.kind.key, stack, slot, amount,
-                        () -> currentWorld() && item.enabled() && source.valid(mc, item.borrowedFrom != null));
+                        () -> currentWorld() && item.enabled() && source.valid(mc, item.borrowedFrom != null))
+                        .preferOriginalSlot(item.sourceSlot);
             }
-            skipped++;
+            skipped(item, item.borrowedFrom != null
+                    ? zhEn("无法核实原容器、不可写或物品受保护", "Source not verified, read-only, or item protected")
+                    : zhEn("无合适的可写仓位或物品受保护", "No writable space or item protected"));
             receipts.remove(receipts.size() - 1);
         }
         return null;
@@ -502,21 +552,39 @@ final class OrderStorageReturns {
         if (item == null) return;
         var count = inventory(mc).get(item.kind);
         int decrease = beforePut - (count == null ? 0 : count.total);
-        if (success) {
-            if (decrease != requested) throw new ClickReceipts.Hold("归仓回执与背包不符，请核对原容器");
-            com.gtnhrts.FailureLog.event("订单归仓 " + item.kind.key.displayName + " ×" + requested + " @" + destination);
+        int stored = success ? requested : action.confirmedReturnCount();
+        if (stored > 0) {
+            if (stored > requested || decrease != stored)
+                throw new ClickReceipts.Hold("归仓回执与背包不符，请核对原容器");
+            StationRegistry.get().rememberMove(destination, item.kind.key, stored, false);
+            ItemMovements.confirmedAt(returnAction(item), destination, item.kind.key, stored);
+            ItemMovements.move(returnAction(item),
+                    item.kind.key, stored, ItemMovements.bag(returningSlot), ItemMovements.at(destination, action.returnedSlot()));
+            com.gtnhrts.FailureLog.event("订单归仓 " + item.kind.key.displayName + " ×" + stored + " @" + destination);
+            if (stored < requested) {
+                item.remaining += requested - stored;
+                if (item.borrowedFrom == null) item.refused.add(destination);
+            }
         } else if (!action.attemptedReturn() && item.borrowedFrom == null && decrease == 0) {
             item.refused.add(destination);
             item.remaining += requested;
         } else {
-            skipped++;
+            if (action.attemptedReturn()) {
+                skipped++;
+                lastSkipped = item.kind.key.displayName + " · " + zhEn("未确认存入", "Return not confirmed");
+                ItemMovements.record(ItemMovements.Status.UNKNOWN, returnAction(item), item.kind.key, 0,
+                        ItemMovements.bag(returningSlot), ItemMovements.at(destination, action.returnedSlot()),
+                        action.getFailureReason());
+            } else skipped(item, zhEn("原容器不可用或没有可用格", "Source unavailable or full"));
             item.remaining = 0;
         }
     }
 
     void reportSkipped() {
         if (skipped > 0) TaskManager.sendChat(zhEn("部分工具或余料未确认归仓，请检查背包和原容器。涉及 ",
-                "Some returns were not confirmed. Check your inventory and containers. Entries: ") + skipped);
+                "Some returns were not confirmed. Check your inventory and containers. Entries: ") + skipped
+                + (lastSkipped == null ? "" : " · " + lastSkipped));
+        lastSkipped = null;
         skipped = 0;
     }
 }

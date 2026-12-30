@@ -29,6 +29,8 @@ public final class SupplyBatchPlanner {
     public static final int MIN_SPARE_SLOTS_AFTER_PREPARE_AHEAD = 6;
     /** 单次闲时备料单品固体上限。 */
     public static final int MAX_PREPARE_AHEAD_SOLID_QTY = 256;
+    /** Cover the next machine check at most. ETA affects preparation only, never a receipt. */
+    public static final long PREPARE_WINDOW_TICKS = 300L;
 
     private SupplyBatchPlanner() {}
 
@@ -48,91 +50,60 @@ public final class SupplyBatchPlanner {
         }
 
         Set<ItemKey> futureOutputs = snapshot.inFlightOrFutureStageOutputs(completedStageIndices);
-        Map<ItemKey, Integer> wantedStatic = new LinkedHashMap<>();
-        int primaryDownstreamStage = -1;
-
-        // 优先为“前置工序正在机器里跑”的紧邻下游备料，其次再看更远层级的工序
-        List<SchedulingSnapshot.PendingStageView> ordered = snapshot.pendingStages().stream()
-                .filter(p -> !p.dependenciesComplete())
-                .sorted(Comparator.comparing((SchedulingSnapshot.PendingStageView p) -> !p.dependenciesRunningOrComplete())
-                        .thenComparingInt(SchedulingSnapshot.PendingStageView::dependencyLayer)
+        var ordered = snapshot.pendingStages().stream()
+                .filter(p -> !p.dependenciesComplete() && p.dependenciesRunningOrComplete() && !p.blockedByPowerOrTool())
+                .sorted(Comparator.comparingInt(SchedulingSnapshot.PendingStageView::dependencyLayer)
                         .thenComparingInt(SchedulingSnapshot.PendingStageView::stageIndex))
                 .toList();
-
-        for (SchedulingSnapshot.PendingStageView view : ordered) {
-            for (Map.Entry<ItemKey, Integer> e : view.missingDeficits().entrySet()) {
-                ItemKey key = e.getKey();
-                int deficit = e.getValue() == null ? 0 : e.getValue();
-                if (key == null || deficit <= 0 || key.isFluid() || key.isSmelteryFluid()) continue;
-                if (isProducedByFutureStage(key, futureOutputs)) continue;
-                wantedStatic.merge(key, Math.min(MAX_PREPARE_AHEAD_SOLID_QTY, deficit),
-                        (a, b) -> (int) Math.min(MAX_PREPARE_AHEAD_SOLID_QTY, (long) a + b));
-                if (primaryDownstreamStage < 0) {
-                    primaryDownstreamStage = view.stageIndex();
+        for (var view : ordered) {
+            if (!nearDelivery(snapshot, view.stage(), completedStageIndices)) continue;
+            var wanted = new LinkedHashMap<ItemKey, Integer>();
+            int slots = 0;
+            for (var entry : view.missingDeficits().entrySet()) {
+                var key = entry.getKey();
+                int count = entry.getValue();
+                if (count <= 0 || key.isFluid() || key.isSmelteryFluid() || isProducedByFutureStage(key, futureOutputs))
+                    continue;
+                if (count > MAX_PREPARE_AHEAD_SOLID_QTY) {
+                    slots = Integer.MAX_VALUE;
+                    break;
+                }
+                slots += snapshot.spaceFor(key, isToolInPlan(snapshot.plan(), key) ? 1 : 64).slots(count);
+                wanted.put(key, count);
+            }
+            if (wanted.isEmpty() || slots > freeSlots - MIN_SPARE_SLOTS_AFTER_PREPARE_AHEAD) continue;
+            BlockPos3 best = null;
+            double shortest = Double.MAX_VALUE;
+            for (var storage : snapshot.storageSnapshots().entrySet()) {
+                var pos = storage.getKey();
+                if (pos == null || wanted.entrySet().stream().anyMatch(e ->
+                        countMatching(storage.getValue(), e.getKey()) < e.getValue())) continue;
+                double cost = distance(snapshot.playerFeet(), pos);
+                if (cost < shortest) {
+                    best = pos;
+                    shortest = cost;
                 }
             }
+            if (best == null) continue;
+            var trace = traceBuilder != null ? traceBuilder : DecisionTrace.builder();
+            trace.select(view.stageIndex(), "PREPARE_AHEAD");
+            return new DispatchIntent.FetchSupplies(best, wanted, view.stageIndex(), true,
+                    findSoonestFinishingMachinePos(snapshot.runningMachines()), trace.build("PREPARE_AHEAD"));
         }
-        if (wantedStatic.isEmpty()) {
-            return null;
-        }
+        return null;
+    }
 
-        // 挑选命中下游静态缺口种类最多、距离最近的仓库
-        BlockPos3 bestChest = null;
-        int bestMatches = 0;
-        double bestDist = Double.MAX_VALUE;
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : snapshot.storageSnapshots().entrySet()) {
-            BlockPos3 pos = entry.getKey();
-            Map<ItemKey, Integer> stock = entry.getValue();
-            if (pos == null || stock == null || stock.isEmpty()) continue;
-            int matches = 0;
-            for (ItemKey wantKey : wantedStatic.keySet()) {
-                if (countMatching(stock, wantKey) > 0) matches++;
-            }
-            if (matches <= 0) continue;
-            double dist = distance(snapshot.playerFeet(), pos);
-            if (matches > bestMatches || (matches == bestMatches && dist < bestDist - 1.0E-6D)) {
-                bestMatches = matches;
-                bestDist = dist;
-                bestChest = pos;
-            }
+    private static boolean nearDelivery(SchedulingSnapshot snapshot, ProductionPlan.PlannedStage stage,
+                                        Set<Integer> completed) {
+        boolean waiting = false;
+        for (int dep : stage.dependsOn) {
+            if (completed.contains(dep)) continue;
+            var producer = snapshot.runningMachines().stream().filter(r -> r.stageIndex() == dep).findFirst().orElse(null);
+            if (producer == null || !producer.workingInWorld() || producer.readyForVisit() || producer.needsTopUp()
+                    || producer.estimatedFinishTick() - snapshot.jobTick() > PREPARE_WINDOW_TICKS) return false;
+            waiting = true;
         }
-        if (bestChest == null) {
-            return null;
-        }
-
-        int slotBudget = freeSlots - MIN_SPARE_SLOTS_AFTER_PREPARE_AHEAD;
-        if (slotBudget <= 0) return null;
-
-        Map<ItemKey, Integer> chestStock = snapshot.storageSnapshots().get(bestChest);
-        Map<ItemKey, Integer> takeList = new LinkedHashMap<>();
-        int usedSlots = 0;
-        for (Map.Entry<ItemKey, Integer> want : wantedStatic.entrySet()) {
-            ItemKey key = want.getKey();
-            int avail = countMatching(chestStock, key);
-            if (avail <= 0) continue;
-            int take = Math.min(want.getValue(), avail);
-            var space = snapshot.spaceFor(key, isToolInPlan(snapshot.plan(), key) ? 1 : 64);
-            take = space.fit(take, slotBudget - usedSlots);
-            int slotsNeeded = space.slots(take);
-            if (take > 0) {
-                takeList.put(key, take);
-                usedSlots += slotsNeeded;
-            }
-        }
-        if (takeList.isEmpty()) {
-            return null;
-        }
-
-        BlockPos3 standbyHint = findSoonestFinishingMachinePos(snapshot.runningMachines());
-        DecisionTrace.Builder tb = traceBuilder != null ? traceBuilder : DecisionTrace.builder();
-        tb.select(primaryDownstreamStage, "PREPARE_AHEAD");
-        return new DispatchIntent.FetchSupplies(
-                bestChest,
-                takeList,
-                primaryDownstreamStage,
-                true,
-                standbyHint,
-                tb.build("PREPARE_AHEAD"));
+        return waiting;
     }
 
     public static BlockPos3 findSoonestFinishingMachinePos(List<SchedulingSnapshot.RunningMachineView> running) {

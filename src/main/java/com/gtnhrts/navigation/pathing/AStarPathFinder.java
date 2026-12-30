@@ -20,6 +20,8 @@ public final class AStarPathFinder {
     private static final double[] BREAK_COEFFICIENTS = {1.5, 2.0, 3.0, 5.0, 10.0, 25.0, 60.0};
     private static final double MIN_IMPROVEMENT = 0.01;
     private static final int MIN_DIST_PATH = 5;
+    /** 已找到能交互的站位后，只在附近多看一小段，找不到更好的就用原路。 */
+    private static final int EXIT_SEARCH_NODES = 128;
 
     private final int startX;
     private final int startY;
@@ -120,7 +122,9 @@ public final class AStarPathFinder {
         if (line != null) {
             PathResult direct = flight == null ? null
                     : DirectPath.fly(world, flight, start, goal, line, () -> cancelRequested, startTime);
-            if (direct == null && walkArea == null) direct = DirectPath.walk(world,flight,start,goal,line,startTime);
+            // 平直路线会在第一个可见格停下，需要比较出口时交给下方同一次 A* 搜索。
+            if (direct == null && walkArea == null && (walkExit() == null || line.partial()))
+                direct = DirectPath.walk(world,flight,start,goal,line,startTime);
             if (cancelRequested) return Optional.empty();
             if (direct != null && !crossesBlockedStep(direct, blockedStepCosts)) return Optional.of(direct);
         }
@@ -136,6 +140,12 @@ public final class AStarPathFinder {
         Goal guide = line != null && line.partial() && (flight == null || !flight.mustLand)
                 ? Goals.xz(line.end().x,line.end().z) : goal;
         return search(startTime, primaryDeadline, failureDeadline, blockedStepCosts, requireComplete, flight, guide);
+    }
+
+    private Goals.WalkExit walkExit() {
+        if (flight != null || !(goal instanceof Goals.VisibleStand stand) || stand.positions().size() < 2) return null;
+        var exit = stand.walkExit();
+        return exit == null || exit.supported().isEmpty() ? null : exit;
     }
 
     private Optional<PathResult> search(long startTime, long primaryDeadline, long failureDeadline,
@@ -162,8 +172,11 @@ public final class AStarPathFinder {
         boolean failing = true;
         int numNodes = 0;
         boolean touchedUnloadedChunk = false;
+        Goals.WalkExit exit = walkExit();
+        PathNode firstStand = null, withExit = null;
+        int exitDeadline = Integer.MAX_VALUE;
 
-        while (!openSet.isEmpty() && !cancelRequested) {
+        while (!openSet.isEmpty() && !cancelRequested && numNodes < exitDeadline) {
             if ((numNodes & 63) == 0) {
                 long now = System.currentTimeMillis();
                 if (now >= failureDeadline || (!requireComplete && !failing && now >= primaryDeadline)) {
@@ -174,10 +187,18 @@ public final class AStarPathFinder {
             PathNode current = openSet.removeLowest();
             numNodes++;
 
+            boolean checkExit = false;
             if ((!current.airborne || !flight.mustLand) && goal.canStopAt(world, current.x, current.y, current.z)) {
-                return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
+                if (exit == null)
+                    return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
+                if (firstStand == null) {
+                    firstStand = current;
+                    exitDeadline = numNodes + EXIT_SEARCH_NODES;
+                }
+                checkExit = exit.supported().contains(new BlockPos3(current.x, current.y, current.z))
+                        && world.isSafeGround(current.x, current.y, current.z);
             }
-            if (guide != goal && guide.isInGoal(current.x, current.y, current.z)
+            if (firstStand == null && guide != goal && guide.isInGoal(current.x, current.y, current.z)
                     && !world.isDoorway(current.x,current.y,current.z)) {
                 return Optional.of(buildPath(current, false, numNodes, System.currentTimeMillis() - startTime));
             }
@@ -225,6 +246,12 @@ public final class AStarPathFinder {
                     if (!Double.isFinite(penalty)) continue;
                     actionCost += penalty;
                 }
+                // 复用本次扩展已验证的步子，保留限行、门、落差和受阻路段限制。高处优先能下楼的位置。
+                if (checkExit && (move.dx != 0 || move.dz != 0) && world.isSafeGround(res.x, res.y, res.z)) {
+                    if (current.y <= exit.next().y || res.y < current.y)
+                        return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
+                    if (withExit == null) withExit = current;
+                }
                 PathNode neighbor = nodes.get(res.x, res.y, res.z, hash, current.airborne || launches);
                 if (relax(openSet, current, neighbor, move, actionCost)) {
                     for (int i = 0; i < coeffs.length; i++) {
@@ -241,6 +268,9 @@ public final class AStarPathFinder {
             }
         }
 
+        if (!cancelRequested && firstStand != null)
+            return Optional.of(buildPath(withExit != null ? withExit : firstStand, true, numNodes,
+                    System.currentTimeMillis() - startTime));
         if (cancelRequested || requireComplete) {
             return Optional.empty();
         }

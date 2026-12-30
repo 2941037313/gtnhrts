@@ -47,19 +47,31 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
 
     OrderIntermediates checkpoint(ProductionPlan plan, IntPredicate done, List<ActiveMachineRun> runs,
                                   ToIntFunction<ItemKey> inBag, ItemKey partial, int count) {
+        return checkpoint(plan, done, runs, inBag, partial, count, Map.of());
+    }
+
+    OrderIntermediates checkpoint(ProductionPlan plan, IntPredicate done, List<ActiveMachineRun> runs,
+                                  ToIntFunction<ItemKey> inBag, ItemKey partial, int count, Map<ItemKey, Integer> extras) {
         if (items.isEmpty()) return this;
-        var produced = new LinkedHashMap<ItemKey, Integer>();
-        if (partial != null && items.containsKey(partial)) produced.put(partial, count);
+        var produced = new LinkedHashMap<>(extras);
+        if (partial != null && items.containsKey(partial)) produced.merge(partial, count, OrderIntermediates::add);
         for (var stage : plan.stages) {
             if (items.containsKey(stage.recipe.primaryOutput) && done.test(stage.stageIndex))
                 produced.merge(stage.recipe.primaryOutput, stage.expectedOutputCount, OrderIntermediates::add);
         }
         for (var run : runs) {
-            if (run != null && !run.checkingOldOutputs && !done.test(run.stage.stageIndex) && run.collectedOutput > 0
-                    && items.containsKey(run.stage.recipe.primaryOutput))
-                produced.merge(run.stage.recipe.primaryOutput, run.collectedOutput, OrderIntermediates::add);
+            if (run == null || run.checkingOldOutputs || done.test(run.stage.stageIndex)) continue;
+            var recipe = run.stage.recipe;
+            if (run.collectedOutput > 0 && items.containsKey(recipe.primaryOutput))
+                produced.merge(recipe.primaryOutput, run.collectedOutput, OrderIntermediates::add);
+            for (var extra : recipe.extraOutputs) {
+                if (extra.item.equals(recipe.primaryOutput) || !items.containsKey(extra.item)) continue;
+                var actual = run.collectsExtra(extra.item) ? run.lineExtras : run.receivedByproducts;
+                produced.merge(extra.item, actual.getOrDefault(extra.item, 0), OrderIntermediates::add);
+            }
         }
-        var balances = received(produced, inBag);
+        // 卸载可以发生在两次存档之间。没有背包可查时只带走已实收的工作台批次。
+        var balances = inBag == null ? unverifiedBag(partial, count) : received(produced, inBag);
         if (plan.rootTree == null || !plan.rootTree.isKitRoot()) return balances;
         // A finished part may already be deposited in storage. A production receipt survives that
         // transfer. A part also consumed by another stage must still pass the physical balance check.
@@ -71,6 +83,24 @@ record OrderIntermediates(Map<ItemKey, Balance> items) {
             next.put(item, new Balance(old.opening, 0, Math.min(delivered, required)));
         });
         return new OrderIntermediates(next);
+    }
+
+    private OrderIntermediates unverifiedBag(ItemKey partial, int count) {
+        var next = new LinkedHashMap<ItemKey, Balance>();
+        items.forEach((item, old) -> next.put(item, new Balance(old.opening,
+                item.equals(partial) ? add(old.collected, count) : 0)));
+        return new OrderIntermediates(next);
+    }
+
+    OrderIntermediates preserveCollected(OrderIntermediates previous) {
+        if (items.isEmpty()) return this;
+        var next = new LinkedHashMap<>(items);
+        next.replaceAll((item, balance) -> {
+            var old = previous.items.get(item);
+            return old != null && old.opening == balance.opening && old.collected > balance.collected
+                    ? new Balance(balance.opening, old.collected, balance.delivered) : balance;
+        });
+        return items.equals(next) ? this : new OrderIntermediates(next);
     }
 
     OrderIntermediates received(Map<ItemKey, Integer> produced, ToIntFunction<ItemKey> inBag) {

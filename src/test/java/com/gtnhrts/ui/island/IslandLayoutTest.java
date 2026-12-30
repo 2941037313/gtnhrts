@@ -20,6 +20,18 @@ class IslandLayoutTest {
                 IslandLayout.place(1280, 720, 2, 348, 132, map, null, null, notice));
     }
 
+    @Test void collapsedPillCapturesDragEvenWhenTheTaskPanelIsHidden() {
+        var panel = org.mockito.Mockito.mock(TaskIslandPanel.class);
+        var drag = new TaskPanelDrag();
+        assertTrue(drag.handle(panel, 50, 60, 0, true, 30, 40, 300, 200, true));
+        assertTrue(drag.handle(panel, 100, 90, -1, false, 30, 40, 300, 200, false));
+        assertEquals(80, drag.x(300));
+        assertEquals(70, drag.y(200));
+        drag.reset();
+        assertFalse(drag.handle(panel, 100, 90, 0, false, 30, 40, 300, 200, false));
+        org.mockito.Mockito.verifyNoInteractions(panel);
+    }
+
     @Test
     void dragThresholdAndRelativePositionStayInsideTheScreen() {
         var panel = org.mockito.Mockito.mock(TaskIslandPanel.class);

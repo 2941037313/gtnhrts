@@ -32,6 +32,28 @@ class RecipePatternsTest {
         return queue;
     }
 
+    @Test void changingASavedTreeUpdatesTheDefaultAndItsChildrenWithoutReSaving() {
+        var q = open();
+        var box = ItemKey.of("minecraft:chest");
+        String table = choice("workbench", box), assembler = choice("assembler", box);
+        assertTrue(q.savePattern(box, table));
+        var row = new ProductionQueue.QueueEntry(box, null, 1, table);
+        assertEquals(ProductionQueue.TreeSelection.SAVED, q.selectTreeRecipe(row, box, assembler));
+        assertFalse(row.hasRoutePin(box));
+        assertEquals(assembler, q.getEffectivePinnedRecipes(row.previewWithCount(64)).get(box.canonicalKey()));
+        var part = new RecipeTreeNode(GEAR, 2, 0, 2, null, null, 0, false, false, "", List.of());
+        var root = new RecipeTreeNode(box, 1, 0, 1, null, null, 0, false, false, "", List.of(part));
+        var branch = ProductionQueue.childDraft(row, root, part).previewWithCount(2);
+        assertEquals(ProductionQueue.TreeSelection.SAVED, q.selectTreeRecipe(branch, GEAR, LOCAL));
+        var pressing = choice("press", PLATE);
+        assertEquals(ProductionQueue.TreeSelection.SAVED, q.selectTreeRecipe(row, PLATE, pressing));
+        q.beginDraftResolution(row, GEAR, null);
+        assertEquals(ProductionQueue.TreeSelection.SAVED, q.pinRecipeResolution(GEAR, GEAR, OLD, OLD));
+        assertEquals(Map.of(box.canonicalKey(), assembler, KEY, OLD, PLATE.canonicalKey(), pressing),
+                open().manualPins());
+        assertEquals(OLD, q.getEffectivePinnedRecipes(row).get(KEY));
+    }
+
     @Test void reloadKeepsCurrentPatternsWhenTheFileIsUnreadableAndRecoversAfterRepair() throws Exception {
         var queue = open();
         assertTrue(queue.saveEditedPattern(GEAR, LOCAL, null));
@@ -45,6 +67,10 @@ class RecipePatternsTest {
         assertThrows(IllegalStateException.class, () -> queue.reloadPatterns(false));
         assertEquals(OLD, queue.patternFor(GEAR));
         assertFalse(queue.saveEditedPattern(GEAR, NEI, null));
+        var row = new ProductionQueue.QueueEntry(GEAR, null, 1);
+        assertEquals(ProductionQueue.TreeSelection.SAVE_FAILED, queue.selectTreeRecipe(row, GEAR, NEI));
+        assertEquals(NEI, queue.getEffectivePinnedRecipes(row).get(KEY));
+        assertEquals(OLD, queue.patternFor(GEAR));
         assertEquals("{broken", Files.readString(file));
         Files.writeString(file, original);
         assertEquals(LOCAL, queue.reloadPatterns(false).get("+" + KEY));
@@ -70,6 +96,34 @@ class RecipePatternsTest {
         assertEquals(3, reloaded.patternChoices().size());
         assertTrue(reloaded.patternChoices().stream().anyMatch(p -> p.pin().equals(plate) && p.paused()));
         assertTrue(reloaded.patternChoices().stream().anyMatch(p -> p.pin().equals(alternate) && !p.paused()));
+    }
+
+    @Test void previewAndUnsavedTreesNeverPromoteAnAutomaticChoiceToALocalPattern() {
+        var q = open();
+        assertTrue(q.replaceNeiFavorites(Map.of(KEY, NEI)));
+        var row = new ProductionQueue.QueueEntry(GEAR, null, 1, OLD);
+        assertEquals(ProductionQueue.TreeSelection.TEMPORARY, q.selectTreeRecipe(row, GEAR, LOCAL));
+        assertEquals(LOCAL, q.getEffectivePinnedRecipes(row).get(KEY));
+        assertTrue(open().manualPins().isEmpty());
+        assertTrue(q.savePattern(GEAR, OLD));
+        row.previewWithCount(32);
+        assertEquals(OLD, open().patternFor(GEAR));
+        q.protectExecutingEntries(e -> e == row);
+        assertEquals(ProductionQueue.TreeSelection.IGNORED, q.selectTreeRecipe(row, GEAR, NEI));
+        assertEquals(OLD, open().patternFor(GEAR));
+    }
+
+    @Test void pickingASubrecipeReleasesOnlyThatSavedStockRestriction() {
+        var q = open();
+        String other = ItemKey.of("test:screw").canonicalKey();
+        var only = java.util.Set.of(PLATE.canonicalKey(), other);
+        assertTrue(q.savePattern(GEAR, PinnedRecipeSpec.withStockOnlyInputs(LOCAL, only)));
+        var row = new ProductionQueue.QueueEntry(GEAR, null, 1);
+        String roll = choice("roll", PLATE);
+        assertEquals(ProductionQueue.TreeSelection.SAVED, q.selectTreeRecipe(row, PLATE, roll));
+        var reloaded = open();
+        assertEquals(java.util.Set.of(other), PinnedRecipeSpec.stockOnlyInputs(reloaded.patternFor(GEAR)));
+        assertEquals(roll, reloaded.getEffectivePinnedRecipes(row).get(PLATE.canonicalKey()));
     }
 
     @Test void gridEditsOnlyTheChosenPatternAndPromotesTheMostRecentSave() {

@@ -426,35 +426,30 @@ public final class UnifiedStorageBridge {
     /** 显式指定的进料罐允许首次注入空罐，仍核对容量、同种液体和虚空模式。 */
     public static boolean canReturnFluid(TileEntity tile, FluidStack contents, boolean acceptEmpty) {
         if (contents == null || contents.getFluid() == null || contents.amount <= 0) return false;
-        if (tile == null || tile.isInvalid()) return false;
+        var reading = readTank(tile);
+        if (!reading.known()) return false;
+        var current = reading.contents();
+        if (current == null ? !acceptEmpty : !current.isFluidEqual(contents)) return false;
+        int capacity = safeTankCapacity(tile);
+        return current == null ? capacity >= contents.amount
+                : StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
+    }
+
+    /** 0 表示不能核实物理容量或已开启销毁，不代表储罐已满。 */
+    public static int safeTankCapacity(TileEntity tile) {
+        if (tile == null || tile.isInvalid()) return 0;
         try {
-            if (isGtDigitalTank(tile)) {
-                var reading = readTank(tile);
-                if (!reading.known()) return false;
-                FluidStack current = reading.contents();
-                if (current == null ? !acceptEmpty : !current.isFluidEqual(contents)) return false;
-                Object machine = mGetMetaTe.invoke(tile);
-                Class<?> type = machine.getClass();
-                if (GtStorageTank.isDigital(type)
-                        && ((boolean) type.getMethod("isVoidFluidFull").invoke(machine)
-                        || (boolean) type.getMethod("isVoidFluidPart").invoke(machine))) return false;
-                int capacity = (int) type.getMethod("getCapacity").invoke(machine);
-                return current == null ? capacity >= contents.amount
-                        : StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
-            }
-            if (!isStandaloneFluidTank(tile)) return false;
+            if (isGtDigitalTank(tile)) return GtStorageTank.storageCapacity(tile);
+            if (!isStandaloneFluidTank(tile)) return 0;
             if (StandaloneFluidTankPolicy.isEnderIoTankClass(tile.getClass().getName())) {
                 Object mode = tile.getClass().getMethod("getVoidMode").invoke(tile);
-                if (!(mode instanceof Enum<?> value) || !"NEVER".equals(value.name())) return false;
+                if (!(mode instanceof Enum<?> value) || !"NEVER".equals(value.name())) return 0;
             }
             Field field = findFieldInHierarchy(tile.getClass(), "tank");
-            if (field == null || !(field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank)) return false;
-            FluidStack current = tank.getFluid();
-            if (current == null) return acceptEmpty && tank.getCapacity() >= contents.amount;
-            return current.isFluidEqual(contents)
-                    && StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, tank.getCapacity(), contents.amount);
+            return field != null && field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank
+                    ? Math.max(0, tank.getCapacity()) : 0;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
-            return false;
+            return 0;
         }
     }
 

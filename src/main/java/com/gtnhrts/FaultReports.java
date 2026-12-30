@@ -91,6 +91,13 @@ final class FaultReports {
 
     synchronized void fault(BlackBox.Fault fault, String player, String gtVersion, Supplier<Archive> source) {
         if (!enabled || !TYPES.contains(fault.type())) return;
+        // Keep safety notices in the local history. Never suppress a transfer under review or an exception.
+        if (fault.trace().isBlank() && (fault.type().equals("取物") || fault.type().equals("拆除")
+                || fault.type().equals("区域拆除") || fault.type().equals("挖矿"))
+                && fault.reason() != null && (fault.reason().contains("已拦截防误拆周围方块")
+                || fault.reason().contains("blocked to protect adjacent blocks")
+                || fault.reason().contains("左键有秒破抽屉的风险")
+                || fault.reason().contains("Left-click could break the drawer instantly"))) return;
         long now = clock.getAsLong();
         while (!recent.isEmpty() && now - recent.peekFirst() >= 60_000) recent.removeFirst();
         if (recent.size() >= 6) return;
@@ -147,6 +154,21 @@ final class FaultReports {
         return head(out.toString(), limit);
     }
 
+    // An excluded line is never copied, even in part. Only emit fixed diagnostic categories.
+    static String category(String reason) {
+        if (reason == null) return "";
+        if (reason.contains("光标")) return "光标归位未确认";
+        if (reason.contains("电路")) return "机器电路未同步";
+        if (reason.contains("回执") || reason.contains("未确认")) return "物品转移未确认";
+        if (reason.contains("控制器") || reason.contains("空访")) return "机器停滞，已复核控制器";
+        if (reason.contains("输出") || reason.contains("收货")) return "机器输出未收齐";
+        if (reason.contains("余液") || reason.contains("供液")) return "机器供液或余液待核对";
+        if (reason.contains("寻路") || reason.contains("无法到达")) return "目标不可达";
+        if (reason.contains("空位") || reason.contains("腾位")) return "背包空间不足";
+        if (reason.contains("缺料") || reason.contains("原料")) return "取料未完成";
+        return "";
+    }
+
     static byte[] encode(BlackBox.Fault f, String player, String gtVersion, String events) {
         return encode(f, player, gtVersion, events, null);
     }
@@ -158,6 +180,10 @@ final class FaultReports {
         data.put("gregtech", head(gtVersion, 64));
         data.put("type", f.type());
         String reason = clean(f.reason(), player, 768);
+        if (f.reason() != null && EXCLUDED.matcher(f.reason()).find()) {
+            String category = category(f.reason());
+            if (!category.isEmpty()) reason = head(category + "\n" + reason, 768);
+        }
         data.put("reason", reason.isBlank() ? f.type() : reason);
         data.put("location", clean(f.location(), player, 256));
         data.put("context", clean(f.context(), player, 1024));

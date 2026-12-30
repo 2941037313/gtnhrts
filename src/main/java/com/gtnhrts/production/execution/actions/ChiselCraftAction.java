@@ -111,6 +111,12 @@ public final class ChiselCraftAction implements IExecutionStep {
 
         switch (phase) {
             case PREPARE_HAND: {
+                if (HeadlessContainerHelper.shouldYieldContainerActions(mc)) return Status.RUNNING;
+                if (openRetries > 0 && isChiselContainerOpen(mc)) {
+                    ticksInPhase = 0;
+                    phase = Phase.PUT_INPUT;
+                    return Status.RUNNING;
+                }
                 if (swapWaitTicks > 0) {
                     swapWaitTicks--;
                     return Status.RUNNING;
@@ -150,17 +156,19 @@ public final class ChiselCraftAction implements IExecutionStep {
                 ticksInPhase++;
                 if (isChiselContainerOpen(mc)) {
                     ticksInPhase = 0;
+                    openRetries = 0;
                     phase = Phase.PUT_INPUT;
                     return Status.RUNNING;
                 }
-                if (ticksInPhase > 35) {
+                if (ticksInPhase > 35 + openRetries * 15) {
                     if (++openRetries <= 2) {
                         ticksInPhase = 0;
                         phase = Phase.PREPARE_HAND;
                         return Status.RUNNING;
                     }
                     HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-                    failureReason = "ContainerChisel GUI did not open";
+                    failureReason = RtsI18n.zhEn("已尝试打开凿子三次，仍未收到雕刻窗口，尚未放入材料",
+                            "No carving window after three attempts. No input was placed.");
                     return Status.FAILED;
                 }
                 return Status.RUNNING;

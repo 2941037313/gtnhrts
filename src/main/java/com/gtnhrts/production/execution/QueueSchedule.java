@@ -42,7 +42,9 @@ final class QueueSchedule {
         }
     }
     // 忙时点继续，该单可参与派工，但到真正接手恢复前仍占有原机。
-    void requestResume(String id) { userPausedEntries.remove(id); }
+    void requestResume(String id) {
+        if (userPausedEntries.remove(id)) singleOrder = null;
+    }
     void resume(String id) {
         requestResume(id);
         if (heldMachines.remove(id) != null) singleOrder = null;
@@ -102,11 +104,10 @@ final class QueueSchedule {
     }
 
     record Context(Map<ItemKey, Integer> earlier, Map<ItemKey, Integer> others,
-                   List<ActiveMachineRun> machines, Set<ItemKey> incoming, int running) {}
+                   List<ActiveMachineRun> machines, Set<ActiveMachineRun> held, Set<ItemKey> incoming, int running) {}
 
     Context singleOrder() {
-        if (singleOrder == null) singleOrder = new Context(Map.of(), Map.of(),
-                heldMachines.values().stream().flatMap(List::stream).toList(), Set.of(), 0);
+        if (singleOrder == null) singleOrder = context(List.copyOf(heldMachines.keySet()), null);
         return singleOrder;
     }
 
@@ -115,6 +116,7 @@ final class QueueSchedule {
         var earlier = new LinkedHashMap<ItemKey, Integer>();
         var others = new LinkedHashMap<ItemKey, Integer>();
         var machines = new ArrayList<ActiveMachineRun>();
+        var held = new java.util.HashSet<ActiveMachineRun>();
         var incoming = new java.util.HashSet<ItemKey>();
         int running = 0;
         boolean prior = true;
@@ -124,7 +126,9 @@ final class QueueSchedule {
                 continue;
             }
             Map<ItemKey, Integer> reserve;
-            machines.addAll(heldMachines.getOrDefault(id, List.of()));
+            var pausedMachines = heldMachines.getOrDefault(id, List.of());
+            machines.addAll(pausedMachines);
+            if (paused(id)) held.addAll(pausedMachines);
             var worker = parked.get(id);
             if (worker != null) {
                 reserve = worker.job.outstanding();
@@ -136,11 +140,12 @@ final class QueueSchedule {
                 if (hold == null) continue;
                 reserve = hold.stock;
                 machines.addAll(hold.machines);
+                held.addAll(hold.machines);
             }
             if (prior) reserve.forEach((key, n) -> earlier.merge(key, n, StageSupplies::add));
             reserve.forEach((key, n) -> others.merge(key, n, StageSupplies::add));
         }
-        return new Context(earlier, others, machines, incoming, running);
+        return new Context(earlier, others, machines, held, incoming, running);
     }
 
     void reserveEarlier(Map<ItemKey, Integer> stock, List<String> ids, String selected) {

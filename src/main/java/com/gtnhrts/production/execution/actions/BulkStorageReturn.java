@@ -24,7 +24,15 @@ final class BulkStorageReturn {
     final ItemKey key;
     private final BlockPos3 pos;
     private final TileEntity tile;
-    private final int slot, keep, before, pickup, hand;
+    private final int slot, keep, before, hand;
+    private int pickup;
+
+    /** 抽屉实际给得少时，只拆出确实多拿的部分。 */
+    boolean needsReturn(int received) {
+        if (received <= keep) return false;
+        pickup = received;
+        return true;
+    }
     private final ItemStack sample;
     private int target = -1, ticks;
     private boolean sent;
@@ -95,19 +103,25 @@ final class BulkStorageReturn {
         if (gain != pickup) throw new ClickReceipts.Hold("整组取料期间出现额外拾取，请核对 " + key.displayName);
         int extra = gain - keep;
         var bag = inventory.mainInventory;
-        if (target < 0) {
+        // 退回点击尚未发出，按实物重选快捷栏。优先用正好够退的一格，避免无谓拆分。
+        if (target < 0 || TaskManager.isReservedProductionHotbarSlot(target)
+                || bag[target] != null && !ClickPrediction.sameKind(bag[target], sample)) {
+            int empty = -1, partial = -1;
+            target = -1;
             for (int i = 0; i < 9; i++) {
                 if (TaskManager.isReservedProductionHotbarSlot(i)) continue;
-                if (bag[i] == null) target = i;
-                else if (ClickPrediction.sameKind(bag[i], sample) && bag[i].stackSize >= extra) {
-                    target = i;
-                    break;
+                if (bag[i] == null) empty = i;
+                else if (ClickPrediction.sameKind(bag[i], sample)) {
+                    if (bag[i].stackSize == extra) {
+                        target = i;
+                        break;
+                    }
+                    partial = i;
                 }
             }
+            if (target < 0) target = empty >= 0 ? empty : partial;
+            if (target < 0) throw new ClickReceipts.Hold("退回 " + key.displayName + " ×" + extra + " 需要一个可用快捷栏");
         }
-        if (target < 0 || TaskManager.isReservedProductionHotbarSlot(target)
-                || bag[target] != null && !ClickPrediction.sameKind(bag[target], sample))
-            throw new ClickReceipts.Hold("退料快捷栏发生变化，请核对 " + key.displayName);
         int n = bag[target] == null ? 0 : bag[target].stackSize;
         if (n != extra) {
             int other = -1;

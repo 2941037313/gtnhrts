@@ -8,6 +8,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VeinLayerCursorTest {
+    @Test void unreachableOreStaysSkippedDuringGravelCheckAndNextLayerStillOpens() {
+        var a = new BlockPos3(1, 41, 0);
+        var b = a.offset(1, 0, 0);
+        var below = b.offset(0, -1, 0);
+        var route = new VeinLayerCursor(Set.of(a, b, below), a);
+        route.skip();
+        assertEquals(b, route.current());
+        route.advance(true);
+        assertEquals(b, route.current());
+        route.advance(false);
+        assertEquals(below, route.current());
+        route.skip();
+        assertNull(route.current());
+        assertNull(route.blocked());
+    }
+
     @Test
     void oneRouteRunsAcrossFormerTileEdgesAndStartsTheNextLayerAtTheNearEnd() {
         BlockPos3 feet = new BlockPos3(2, 42, 0);

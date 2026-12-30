@@ -51,6 +51,18 @@ final class OrderTiming {
         };
     }
 
+    static String productMachine(ProductionPlan plan) {
+        var root = plan.rootTree;
+        if (root != null && root.isKitRoot()) return "";
+        for (int i = plan.stages.size() - 1; i >= 0; i--) {
+            var stage = plan.stages.get(i);
+            if (root != null && root.recipe != null
+                    ? root.recipe.physical().sameIndexedRecipe(stage.recipe.physical())
+                    : stage.recipe.primaryOutput.matches(plan.target)) return machine(stage);
+        }
+        return root != null && root.recipe != null ? RtsI18n.machineName(root.recipe.machineId) : "";
+    }
+
     static String machine(ProductionPlan.PlannedStage stage) {
         return stage.station != null && stage.station.displayName != null && !stage.station.displayName.isBlank()
                 ? stage.station.displayName : RtsI18n.machineName(stage.recipe.machineId);

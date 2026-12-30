@@ -1,9 +1,11 @@
 package com.gtnhrts.production.execution;
 
-import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -13,19 +15,12 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 玩家操作时调度器会让出窗口。在同一个实际输出总线上核对取走的成品，全程只读。 */
 final class ManualBusPickup {
-    private Container window;
-    private ActiveMachineRun run;
-    private List<Slot> outputs;
-    private BlockPos3 busPos;
-    private net.minecraft.tileentity.TileEntity busTile;
-    private Transfer transfer;
-
-    record Pickup(ActiveMachineRun run, int count) {}
-
     /** 总线和背包槽位可能分两个包到达。两边都确认后才移动基线，单边变化只等几刻。 */
     static final class Transfer {
         private int busBefore, playerBefore, unmatchedTicks;
@@ -67,7 +62,8 @@ final class ManualBusPickup {
     }
 
     static WorldStation owner(ActiveMachineRun run, BlockPos3 bus) {
-        if (run.boundLine != null || !run.isMultiblock() || !run.loadedOnce || run.isComplete()
+        if (run.boundLine != null || !run.isMultiblock() || run.isComplete()
+                || (!run.loadedOnce && run.uncollectedFedOutput() == 0)
                 || run.stage.recipe.primaryOutput.isFluid()) return null;
         if (run.assignedStation.outputBuses.contains(bus)) return run.assignedStation;
         if (run.parallel != null) {
@@ -76,68 +72,141 @@ final class ManualBusPickup {
         return null;
     }
 
-    Pickup observe(Minecraft mc, Collection<ActiveMachineRun> running) {
-        Container open = HeadlessContainerHelper.isPlayerOwnedWindow(mc) ? mc.thePlayer.openContainer : null;
-        if (open != window) {
-            // Shift 取出后同一刻关窗，最后一次读原窗口，不能从随后打开的仓库补记。
-            Pickup finished = run != null && open == null && running.contains(run) ? sample(mc) : null;
-            window = open;
-            run = null;
-            outputs = null;
-            busPos = null;
-            busTile = null;
-            transfer = null;
-            if (open == null) return finished;
+    private final Map<ItemKey, Transfer> moves = new LinkedHashMap<>();
+    void forget(ItemKey key) { moves.remove(key); }
+
+    // A visible stack explicitly identified as pre-existing or above this feed's yield
+    // must not silently reappear in the cross-window bag delta.
+    private record OutsideFeed(ItemKey item, int visible, int bag, boolean prior) {}
+    private OutsideFeed outside;
+    private Container open;
+    private net.minecraft.tileentity.TileEntity host;
+    private ActiveMachineRun active;
+
+    /** Bind only to the player's own GT window. A slot move inside either inventory changes neither total. */
+    boolean observe(Minecraft mc, Collection<ActiveMachineRun> running, ProductionJob job) {
+        Container current = HeadlessContainerHelper.isPlayerOwnedWindow(mc) ? mc.thePlayer.openContainer : null;
+        if (current != open) {
+            boolean last = open != null && current == null && sample(mc, running, job);
+            moves.clear();
+            outside = null;
+            open = current;
+            host = null;
+            active = null;
+            if (open == null) return last;
         }
-        if (open == null || running.isEmpty()) return null;
-        if (run != null) return running.contains(run) ? sample(mc) : null;
+        return open != null && sample(mc, running, job);
+    }
+
+    private boolean sample(Minecraft mc, Collection<ActiveMachineRun> running, ProductionJob job) {
         if (!(open instanceof ModularContainer mui) || !(mui.getGuiData() instanceof PosGuiData data)
                 || data instanceof gregtech.api.modularui2.CoverGuiData || mc.thePlayer.inventory.getItemStack() != null)
-            return null;
+            return false;
         var tile = data.getTileEntity();
-        if (tile == null || tile.isInvalid() || tile != mc.theWorld.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord))
-            return null;
-        BlockPos3 pos = new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord);
-        ActiveMachineRun candidate = null;
-        for (var current : running) {
-            WorldStation station = owner(current, pos);
-            if (station == null || !GtMachineInspector.liveItemBus(mc.theWorld, station, pos, false)) continue;
-            if (candidate != null) return null;
-            candidate = current;
+        if (tile == null || tile.isInvalid() || tile != mc.theWorld.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord)
+                || host != null && host != tile) return false;
+        var pos = new BlockPos3(tile.xCoord, tile.yCoord, tile.zCoord);
+        var access = com.gtnhrts.world.StorageAccessConfig.get();
+        for (var run : running) {
+            if (run.boundLine != null || run.checkingOldOutputs || run.isComplete()
+                    || run.interruptedTransfer != null || run.outputDrainReceipt != null
+                    || run.otherRunPorts.contains(pos) || run.assignedStation == null) continue;
+            for (var station : MachinePorts.controllers(run)) {
+                boolean single = station.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK && pos.equals(station.pos)
+                        && tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt
+                        && gt.getMetaTileID() == station.metaTileId;
+                boolean feed = station.inputBuses.contains(pos) || station.inputHatches.contains(pos);
+                boolean tank = station.inputHatches.contains(pos) || station.outputHatches.contains(pos);
+                if (!single && !feed && !station.outputBuses.contains(pos) && !tank) continue;
+                if (!access.canOperateDirectly(station) || !single && (access.portAccess(station, pos)
+                        != com.gtnhrts.world.StorageAccessConfig.Access.ALLOWED || !(tank
+                        ? GtMachineInspector.liveFluidHatch(mc.theWorld, station, pos, feed)
+                        : GtMachineInspector.liveItemBus(mc.theWorld, station, pos, feed)))
+                        || run.activeExternalController(mc.theWorld) != null || active != null && active != run) {
+                    moves.clear();
+                    return false;
+                }
+                host = tile;
+                active = run;
+                var slots = ContainerSlotAdapter.inspect(open, single ? station : null, tile);
+                boolean changed = false;
+                int available = run.uncollectedFedOutput();
+                if (single || feed) {
+                    for (var needs : List.of(run.remainingItemsToLoad, run.remainingFluidsToLoad)) {
+                        for (var e : needs.entrySet()) {
+                            var key = e.getKey();
+                            if (e.getValue() <= 0 || !single && tank != key.isFluid()
+                                    || key.matches(run.stage.recipe.primaryOutput)) continue;
+                            changed |= read(mc, job, pos, key, true, single, slots.machineInputSlots, e.getValue());
+                        }
+                    }
+                }
+                var product = run.stage.recipe.primaryOutput;
+                if (single || !feed && tank == product.isFluid()) {
+                    changed |= read(mc, job, pos, product, false, single, slots.machineOutputSlots, available);
+                }
+                return changed;
+            }
         }
-        if (candidate == null || candidate.activeExternalController(mc.theWorld) != null) return null;
-        outputs = ContainerSlotAdapter.inspect(open, null, tile).machineOutputSlots;
-        if (outputs.isEmpty()) return null;
-        busPos = pos;
-        busTile = tile;
-        run = candidate;
-        transfer = new Transfer(inBus(), JobRecoveryManager.countTargetInInventory(mc, run.stage.recipe.primaryOutput));
-        return null;
+        moves.clear();
+        return false;
     }
 
-    private int inBus() {
-        int count = 0;
-        for (Slot slot : outputs) {
-            var stack = slot.getStack();
-            if (stack != null && ItemKeyAdapter.stackMatches(stack, run.stage.recipe.primaryOutput)) count += stack.stackSize;
+    private boolean read(Minecraft mc, ProductionJob job, BlockPos3 pos, ItemKey key, boolean input,
+                         boolean single, List<Slot> slots, int limit) {
+        int total = 0;
+        boolean empty = true;
+        if (key.isFluid()) {
+            for (var tank : FluidGuiHelper.findFluidHandlers(open)) {
+                if (input ? !tank.canFillSlot() : !tank.canDrainSlot() || single && tank.canFillSlot()) continue;
+                total = StageSupplies.add(total, FluidGuiHelper.getFluidAmountInTank(tank, key.getFluidName()));
+            }
+        } else {
+            if (slots.isEmpty()) return false;
+            for (var slot : slots) {
+                if (!slot.getHasStack()) continue;
+                empty = false;
+                if (ItemKeyAdapter.stackMatches(slot.getStack(), key))
+                    total = StageSupplies.add(total, slot.getStack().stackSize);
+            }
         }
-        return count;
-    }
-
-    private Pickup sample(Minecraft mc) {
-        if (run == null || transfer == null) return null;
-        WorldStation station = owner(run, busPos);
-        if (station == null || mc.theWorld == null || busTile.isInvalid()
-                || busTile != mc.theWorld.getTileEntity(busPos.x, busPos.y, busPos.z)
-                || run.activeExternalController(mc.theWorld) != null
-                || !GtMachineInspector.liveItemBus(mc.theWorld, station, busPos, false)) {
-            transfer = null;
-            return null;
+        int bag = JobRecoveryManager.countTargetInInventory(mc, key);
+        if (!input) {
+            if (outside != null && outside.item.equals(key)) {
+                int moved = Math.min(outside.visible - total, bag - outside.bag);
+                if (moved > 0) job.excludePriorPickup(active, key, moved, bag, outside.prior);
+                outside = null;
+            }
+            // Preserve stock seen before the first feed across a window close. Never attribute
+            // a withdrawal crossing that floor, or a stack larger than the fed quota, to this run.
+            int floor = active.manualOutputFloor.getOrDefault(pos, 0);
+            boolean prior = limit == 0 || total <= floor;
+            if (total > 0 && (prior || total - floor > limit)) outside = new OutsideFeed(key, total, bag, prior);
+            if (limit == 0 || total < floor || total - floor > limit) {
+                active.manualOutputFloor.put(pos, limit == 0 ? total : Math.min(floor, total));
+                moves.remove(key);
+                return false;
+            }
+            total -= floor;
+            limit = Math.min(limit, active.stage.expectedOutputCount - active.collectedOutput);
         }
-        if (mc.thePlayer.inventory.getItemStack() != null) return null;
-        int bus = inBus();
-        int player = JobRecoveryManager.countTargetInInventory(mc, run.stage.recipe.primaryOutput);
-        int credited = transfer.sampleForRun(run, busPos, bus, player);
-        return credited > 0 ? new Pickup(run, credited) : null;
+        int from = input ? bag : total, to = input ? total : bag;
+        var move = moves.get(key);
+        if (move == null) {
+            moves.put(key, new Transfer(from, to));
+            return false;
+        }
+        int n = !input && !single && !key.isFluid() ? move.sampleForRun(active, pos, total, bag)
+                : move.sample(from, to, input ? Integer.MAX_VALUE : limit);
+        if (n <= 0) return false;
+        if (input) {
+            if (!active.manualInput(pos, key, n, total)) return false;
+        } else {
+            active.collectedOutput += n;
+            active.reconcilePlayerOutput();
+            if (!single && !key.isFluid() && empty) active.confirmCollectedBuses(java.util.Set.of(pos));
+        }
+        job.manualTransfer(active, pos, key, n, input);
+        return true;
     }
 }

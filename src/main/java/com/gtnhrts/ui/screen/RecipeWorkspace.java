@@ -453,8 +453,11 @@ final class RecipeWorkspace {
         k.icon(layout.back, Icon.CHEVRON_LEFT, host.backHint(), back);
         k.icon(layout.icons.cell(0, 4, 2), Icon.EDIT, zhEn("编辑样板", "Edit pattern"),
                 savePattern == null ? null : guarded(v, () -> host.editTreePattern(v)));
-        k.icon(layout.icons.cell(1, 4, 2), Icon.SAVE, zhEn("保存样板 · 根节点和改过的节点",
-                "Save pattern · Root and modified nodes"), guarded(v, savePattern));
+        String saveHint = ProductionQueue.get().updatesTreePattern(v.order, v.order.target)
+                ? zhEn("手选做法会自动更新样板 · 点击保存整棵树的改动",
+                        "Recipe selections update patterns automatically. Click to save tree edits.")
+                : zhEn("保存样板 · 根节点和改过的节点", "Save pattern · Root and modified nodes");
+        k.icon(layout.icons.cell(1, 4, 2), Icon.SAVE, saveHint, guarded(v, savePattern));
         CommanderBars.queueAdd(k, layout.icons.cell(2, 4, 2), v.order.isToolUpgrade()
                 ? zhEn("工具升级不能重复下单", "Tool upgrades cannot be duplicated")
                 : OrderSheet.queueHint(), v.order.isToolUpgrade() ? null : () -> enqueue(v));

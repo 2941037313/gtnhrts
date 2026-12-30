@@ -135,6 +135,27 @@ class FluidCellBootstrapTest {
                 (key, fluid) -> fluid.equals(water) ? 16000 : 0));
     }
 
+    @Test void electrolyzerCellsSupplyTheNextStageWithoutASecondSetOfCarriers() {
+        var hydrogen = ItemKey.fluid("hydrogen");
+        var recipe = new RecipeStep("gt_cellfl:gt.recipe.electrolyzer:208:fluid:hydrogen@0",
+                RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer", 2, -1, 20,
+                List.of(consumed(STANDARD, 4)), List.of(), false, hydrogen, 4000,
+                List.of(new RecipeStep.ItemAmount(PART, 1)));
+        var make = new RecipeSearch.RawStage(recipe, null, 8, 32000,
+                Map.of(STANDARD, 32), Map.of(), List.of(), Set.of());
+        var use = new RecipeSearch.RawStage(assemble(consumed(hydrogen, 32000)), null, 1, 1,
+                Map.of(hydrogen, 32000), Map.of(), List.of(), Set.of());
+        var slots = StageMetrics.machineSlots(recipe);
+        assertEquals(2, slots.itemOut());
+        assertEquals(0, slots.fluidOut());
+        assertFalse(slots.fluidPrimary());
+        assertTrue(recipe.producesFluid());
+        assertTrue(FluidCellBootstrap.quantities(List.of(make), List.of(), Map.of(), Map.of(), UFC).isEmpty());
+        assertTrue(FluidCellBootstrap.quantities(List.of(make, use), List.of(), Map.of(), Map.of(), UFC).isEmpty());
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(List.of(make, use, use), Map.of()));
+        assertFalse(FluidCellBootstrap.hasPortableCapacity(List.of(make, use, output(hydrogen, 1000)), Map.of()));
+    }
+
     @Test void intermediateLiquidDoesNotNeedSpaceTwice() {
         var make = output(SOLDER, 2000);
         var consume = new RecipeSearch.RawStage(assemble(consumed(SOLDER, 2000)), null, 1, 1,

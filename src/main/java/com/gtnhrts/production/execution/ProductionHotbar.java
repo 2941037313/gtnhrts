@@ -168,7 +168,7 @@ final class ProductionHotbar {
             }
         }
         // Wait for the last hotbar swap. Consecutive orders share one final main-inventory sort.
-        if (sortAfterRestore) {
+        if (sortAfterRestore && com.gtnhrts.RtsConfig.sortAfterCrafting) {
             if (ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(owner)) return;
             BogoSorterBridge.sortMainInventory(owner);
         }

@@ -11,6 +11,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTimingTest {
+    @Test void queueShowsHopperMachineEvenIfBoxIsAssembledFirst() {
+        var box = ItemKey.of("minecraft:chest");
+        var hopper = ItemKey.of("minecraft:hopper");
+        var first = new RecipeStep("box", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler", 1, -1,
+                16, List.of(), List.of(), false, box, 1, List.of());
+        var last = new RecipeStep("hopper", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1,
+                1, List.of(), List.of(), false, hopper, 1, List.of());
+        var stages = List.of(new ProductionPlan.PlannedStage(0, first, null, 1, 1, Map.of(), List.of()),
+                new ProductionPlan.PlannedStage(1, last, null, 1, 1, Map.of(box, 1), List.of()));
+        var plan = ProductionPlan.ok(hopper, 1, stages, Map.of(), Map.of(), null);
+        assertEquals(OrderTiming.machine(stages.get(1)), OrderTiming.productMachine(plan));
+        assertNotEquals(OrderTiming.machine(stages.get(0)), OrderTiming.productMachine(plan));
+    }
+
     @Test void groupByLiveStateWithoutLosingTheOriginalStepNumbers() {
         var part = new ItemKey("demo:oxygen", 0, "Oxygen", Set.of());
         var recipe = new RecipeStep("air", RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer", 1, -1,

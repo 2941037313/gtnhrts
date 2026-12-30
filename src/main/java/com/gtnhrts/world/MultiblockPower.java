@@ -14,6 +14,8 @@ final class MultiblockPower {
 
     void add(BlockPos3 pos, long voltage, long amps) {
         if (pos == null || voltage <= 0 || amps <= 0 || !positions.add(pos)) return;
+        if (positions.size() == 1) hatchVoltage = voltage;
+        else if (hatchVoltage != voltage) hatchVoltage = -1;
         voltageSum += Math.min(Integer.MAX_VALUE, voltage);
         workingAmps += Math.min(Integer.MAX_VALUE, amps);
     }
@@ -37,6 +39,23 @@ final class MultiblockPower {
     }
 
     long voltageSum() { return voltageSum; }
+
+    /** Only uniform hatches have a meaningful common voltage. */
+    private long hatchVoltage;
+
+    java.util.List<String> withSupply(java.util.List<String> tags) {
+        String label = supplyLabel();
+        if (label.isEmpty()) return tags;
+        var result = new java.util.ArrayList<>(tags);
+        result.add("gt:supply=" + label);
+        return result;
+    }
+
+    String supplyLabel() {
+        if (positions.isEmpty() || hatchVoltage <= 0) return "";
+        long amps = positions.size() == 1 ? 1 : workingAmps;
+        return amps + "A " + com.gtnhrts.production.recipe.StationDiagnostics.tierName(RecipeStep.euToTier(hatchVoltage));
+    }
 
     int processingTier() {
         if (positions.isEmpty()) return 1;

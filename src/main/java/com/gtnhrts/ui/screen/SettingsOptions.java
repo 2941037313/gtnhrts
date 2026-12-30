@@ -59,6 +59,8 @@ final class SettingsOptions {
                         }));
                 r.toggle(STORE_BYPRODUCTS, true, () -> RtsConfig.storeByproducts,
                         v -> { RtsConfig.storeByproducts = v; RtsConfig.save(); });
+                r.toggle(SORT_AFTER_CRAFTING, false, () -> RtsConfig.sortAfterCrafting,
+                        v -> { RtsConfig.sortAfterCrafting = v; RtsConfig.save(); });
                 r.heading(zhEn("建造仓储", "Build storage"));
                 BuilderPreferences.storage(r);
             }
@@ -255,22 +257,7 @@ final class SettingsOptions {
                     com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
                 });
         containers(r);
-        r.heading(zhEn("调度与记录", "Scheduling and recording"));
-        String strategyMode = RtsConfig.normalizeSchedulingStrategy(RtsConfig.schedulingStrategy);
-        int strategyIdx = RtsConfig.SCHEDULER_CONSTRAINT.equals(strategyMode) ? 1
-                : (RtsConfig.SCHEDULER_ORTOOLS.equals(strategyMode) ? 2 : 0);
-        r.choice(SCHEDULING_STRATEGY,
-                new String[]{zhEn("启发式", "Heuristic"), zhEn("约束规划", "Constraint"), "OR-Tools"},
-                strategyIdx,
-                0,
-                i -> {
-                    RtsConfig.schedulingStrategy = switch (i) {
-                        case 1 -> RtsConfig.SCHEDULER_CONSTRAINT;
-                        case 2 -> RtsConfig.SCHEDULER_ORTOOLS;
-                        default -> RtsConfig.SCHEDULER_HEURISTIC;
-                    };
-                    RtsConfig.save();
-                });
+        r.heading(zhEn("生产记录", "Production logs"));
         r.toggle(PRODUCTION_RECORDER, true,
                 () -> RtsConfig.productionRecorderEnabled,
                 v -> {

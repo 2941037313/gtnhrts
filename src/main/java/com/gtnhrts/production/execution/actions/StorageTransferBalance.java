@@ -29,6 +29,8 @@ final class StorageTransferBalance {
     private final List<Slot> fromSlots, toSlots;
     private ClickReceipts.Confirmation lastClick;
     private long witnessed;
+    private Object connection;
+    private boolean dispatched;
     private boolean consistent = true;
     private boolean acknowledgements = true;
     private boolean allAccepted = true;
@@ -37,7 +39,7 @@ final class StorageTransferBalance {
     private Split split;
     private long heldAfter;
     private boolean returnedRemainder;
-    private int depositReads;
+    private int depositReads, dispatches;
     private boolean pausedSplit;
 
     StorageTransferBalance(Container window, Object host, ItemStack sample, int requested,
@@ -58,6 +60,15 @@ final class StorageTransferBalance {
 
     /** 来源槽可能已清空或被其他物品占用，账单只使用点击前的样本。 */
     ItemStack sample() { return item.copy(); }
+
+    /** 用同一个窗口的实测余量覆盖隔离记录，关窗后不再读取失效的槽位。 */
+    void publishStorage(BlockPos3 pos, Container current) {
+        var mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || mc.thePlayer.openContainer != current
+                || !matches(current, mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), false)
+                || mc.thePlayer.inventory.getItemStack() != null || ClickReceipts.live().unsettled()) return;
+        com.gtnhrts.world.StationRegistry.get().recordInspectedInventory(pos, current);
+    }
 
     ItemKey itemKey() {
         return ItemKeyAdapter.fromStack(item);
@@ -109,6 +120,38 @@ final class StorageTransferBalance {
             if (!matchesStack(split.target.getStack(), split.targetBefore + gain)) return -1;
         } else if (!matchesStack(split.source.getStack(), item.stackSize - debit)) return -1;
         return (int) gain;
+    }
+
+    // A negative S32 can still leave a full stack on the server cursor. S30 + S2F
+    // identify its origin. Re-evaluate the old-stock floor without guessing pipe traffic.
+    int resyncedQuota(Container open, Object hostNow, Object link, ItemStack held, int floor, int quota) {
+        if (split == null || depositing || pausedSplit || !consistent || !acknowledgements || dispatches != 1
+                || link != connection || !matches(open, hostNow, false) || hostNow == null || held == null
+                || !ClickReceipts.live().resyncedPickup(link, open, id, split.source.slotNumber, lastClick)
+                || open.getSlot(split.source.slotNumber) != split.source || open.getSlot(split.target.slotNumber) != split.target
+                || !matchesStack(held, heldAfter) || heldAfter != witnessed || heldAfter > held.getMaxStackSize()
+                || heldAfter <= 0 || heldAfter > item.stackSize || count(toSlots) != destination
+                || !matchesStack(split.target.getStack(), split.targetBefore) || floor < 0 || quota <= 0) return -1;
+        var live = split.source.getStack();
+        long left = count(fromSlots);
+        if (live != null && MachineTransfer.count(live, item) <= 0
+                || left - MachineTransfer.count(live, item) != source - item.stackSize
+                || left + heldAfter < source || left + heldAfter < floor) return -1;
+        return (int) Math.min(Math.min(heldAfter, quota), left + heldAfter - floor);
+    }
+
+    CursorReturn recoverOutput(Minecraft mc, Container open, Object hostNow, GuiClickDriver clicks, int keep, int floor,
+                               boolean writable, BooleanSupplier permitted, IntConsumer settle) {
+        var held = mc.thePlayer.inventory.getItemStack();
+        if (keep < 0 || !permitted.getAsBoolean() || split.target.inventory != mc.thePlayer.inventory
+                || held.stackSize > keep && !writable) return null;
+        var slot = split.source;
+        clicks.clear();
+        IntSupplier actual = () -> (int) (count(toSlots) - destination);
+        return new CursorReturn(mc, open, keep, writable ? slot : null, permitted, () -> settle.accept(actual.getAsInt()))
+                .originalCapacity(item.stackSize).verifyBalance(() -> matches(open, opening == null ? hostNow : opening.liveTile(), false)
+                        && open.getSlot(slot.slotNumber) == slot && actual.getAsInt() == keep && count(fromSlots) >= floor
+                        && (slot.getStack() == null || MachineTransfer.count(slot.getStack(), item) > 0));
     }
 
     CursorReturn recoverCursor(Minecraft mc, Container open, Object liveHost, GuiClickDriver clicks,
@@ -192,15 +235,18 @@ final class StorageTransferBalance {
     /** Count the cursor on the player side throughout a split. Only the change inside
      * each actual click counts. Intervening pipe traffic never contributes to the sum. */
     void dispatch(Minecraft mc, GuiClickDriver clicks, boolean deposit) {
-        if (toSlots == null || !clicks.hasQueuedOps()) {
+        if (!clicks.hasQueuedOps()) {
             clicks.tick(mc);
             return;
         }
         var inventory = mc.thePlayer.inventory;
         long held = MachineTransfer.count(inventory.getItemStack(), item);
         long beforeFrom = count(fromSlots) + (deposit ? held : 0);
-        long beforeTo = count(toSlots) + (deposit ? 0 : held);
+        long beforeTo = toSlots == null ? 0 : count(toSlots) + (deposit ? 0 : held);
         if (!clicks.tick(mc)) return;
+        if (!dispatched) connection = mc.getNetHandler();
+        dispatched = true;
+        dispatches++;
         if (lastClick != null && (!lastClick.settled() || depositing != deposit)) acknowledgements = false;
         if (lastClick != null && !lastClick.accepted()) allAccepted = false;
         depositing = deposit;
@@ -208,11 +254,36 @@ final class StorageTransferBalance {
         held = MachineTransfer.count(inventory.getItemStack(), item);
         heldAfter = held;
         long loss = beforeFrom - count(fromSlots) - (deposit ? held : 0);
-        long gain = count(toSlots) + (deposit ? 0 : held) - beforeTo;
+        long gain = toSlots == null ? loss : count(toSlots) + (deposit ? 0 : held) - beforeTo;
         if (lastClick == null) acknowledgements = false;
         if (loss != gain) consistent = false;
         returnedRemainder = loss < 0 && inventory.getItemStack() == null;
         witnessed += loss;
+    }
+
+    /** 只读仍属于玩家的格子。丢窗时不再要求原箱库存静止，也不把预测当成回执。 */
+    int afterClose(Minecraft mc, boolean deposit) {
+        var bag = mc.thePlayer.inventory;
+        if (bag.getItemStack() != null) return -1;
+        if (!dispatched) return ClickReceipts.live().unsettled() ? -1 : 0;
+        if (connection == null || connection != mc.getNetHandler() || deposit != depositing
+                || !acknowledgements || !allAccepted || lastClick == null || heldAfter != 0) return -1;
+        var receipts = ClickReceipts.live();
+        if (receipts.unsettled() ? !receipts.allAcceptedOnSameConnection(connection, lastClick)
+                : !lastClick.accepted()) return -1;
+        var player = deposit ? fromSlots : toSlots;
+        if (player == null || player.isEmpty() || player.stream().anyMatch(s -> s.inventory != bag)) return -1;
+        long change = deposit ? source - count(player) : count(player) - destination;
+        if (change < 0 || change > requested) return -1;
+        // ME 终端没有可读的目标格，实际接受量可以小于客户端整组移走的预测。
+        if (toSlots != null && change != witnessed && (consistent || change != requested)) return -1;
+        return (int) change;
+    }
+
+    boolean depositUnmoved(Container open) {
+        return open == window && open.windowId == id && !ClickReceipts.live().unsettled()
+                && (!dispatched || depositing && settled() && witnessed == 0)
+                && source == count(fromSlots) && (toSlots == null || destination == count(toSlots));
     }
 
     boolean settled() {
@@ -221,6 +292,27 @@ final class StorageTransferBalance {
 
     boolean verified() {
         return consistent && settled() && witnessed > 0 && witnessed <= requested;
+    }
+
+    /** 箱内可能已分拣或被漏斗抽走。每组都须被接受，且点击本身确实移出了整笔。 */
+    boolean acceptedDeposit(Container open, Object liveHost) {
+        return depositing && allAccepted && verified() && lastClick.accepted() && heldAfter == 0
+                && witnessed == requested && matches(open, liveHost, false);
+    }
+
+    /** 最后一批点击的 S32 已齐，丢窗使 poll 无法发布常规确认。 */
+    int confirmedBeforeWindowLoss(Object link, int gain) {
+        return !depositing && acknowledgements && allAccepted && heldAfter == 0 && gain == requested
+                && ClickReceipts.live().allAcceptedOnSameConnection(link, lastClick) ? gain : 0;
+    }
+
+    /** 产线拆堆需连同归还余量的最后一击一起确认。只核销这次点击实移且原背包恰好收到的数量。 */
+    int acceptedSplit(Object link, net.minecraft.entity.player.InventoryPlayer bag) {
+        if (split == null || split.target.inventory != bag || pausedSplit || depositing || !consistent
+                || !acknowledgements || !allAccepted || lastClick == null || heldAfter != 0
+                || witnessed != requested || count(toSlots) - destination != requested) return 0;
+        return ClickReceipts.live().unsettled() ? confirmedBeforeWindowLoss(link, requested)
+                : lastClick.accepted() ? requested : 0;
     }
 
     /** 外接箱可能在点击内补货或刷新大堆叠计数。源端失配时只认整笔 S32 接受且背包恰好实收的请求。 */
@@ -257,7 +349,7 @@ final class StorageTransferBalance {
             if (debit == witnessed) return (int) witnessed;
             // The bag may pick up more of the same item while the server applies the
             // deposit. Require the full acknowledged gain at the destination as well.
-            if (debit >= 0 && debit < witnessed && credit == witnessed && ++depositReads >= 3)
+            if (item.getMaxStackSize() > 1 && debit >= 0 && debit < witnessed && credit == witnessed && ++depositReads >= 3)
                 return (int) witnessed;
             return -1;
         }

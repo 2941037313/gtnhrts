@@ -186,6 +186,26 @@ public final class NavigationEngine {
         setGoalAndPath(goal, allowBreak, allowPlace, allowTakeoff, allowTakeoff && RtsConfig.movementStrategy.canTakeOff());
     }
 
+    private boolean approach;
+    private BlockPos3 blockedStart;
+    private long blockedAt;
+    private String blockedGoal;
+    private int blockedAttempts;
+
+    /** The calling action owns the final failure and can still choose another face or target. */
+    public void approach(Goal goal, boolean allowBreak, boolean allowPlace) {
+        approach(goal, allowBreak, allowPlace, RtsConfig.movementStrategy.canTakeOff());
+    }
+
+    public void approach(Goal goal, boolean allowBreak, boolean allowPlace, boolean land) {
+        setGoalAndPath(goal, allowBreak, allowPlace, true, land);
+        ownApproach(goal);
+    }
+
+    public void ownApproach(Goal goal) {
+        if (ownsGoal(goal)) approach = true;
+    }
+
     /** 手动要求落地不授予起飞权限，要求悬停也不会在目标正下方强制落地。 */
     public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace, boolean allowTakeoff,
                                boolean requestLanding) {
@@ -219,6 +239,7 @@ public final class NavigationEngine {
 
         cancel();
         this.activeGoal = goal;
+        approach = false;
         routeStart = feet;
         routeDestination = String.valueOf(goal).replaceAll("Goal(?:PlaceBlock|GetToBlock|AdjacentBlock|Block|Near|XZ|Composite)", "");
         routeStarted = clientTick;
@@ -626,7 +647,9 @@ public final class NavigationEngine {
         activeGoal = null;
         lastEndpoint = feet;
         state = State.ARRIVED;
-        FailureLog.event("抵达 " + feet + (continuedSegments > 0 ? " 途中续接=" + continuedSegments : ""));
+        FailureLog.event("抵达 " + feet + (continuedSegments > 0 ? " 途中续接=" + continuedSegments : "")
+                + (blockedAttempts > 0 && clientTick - blockedAt <= 200 ? " 更换路线成功，受阻次数=" + blockedAttempts : ""));
+        blockedAttempts = 0;
         settleTicks = takeoffTicks = 0;
         input.finishPath(mc);
     }
@@ -764,7 +787,14 @@ public final class NavigationEngine {
 
     private void failSearch(String reason, Throwable cause) {
         discardContinuation();
-        FailureLog.record(Minecraft.getMinecraft(), "寻路", "from=" + routeStart + " to=" + activeGoal
+        if (approach && cause == null) {
+            if (clientTick - blockedAt > 200 || !java.util.Objects.equals(blockedStart, routeStart)
+                    || !java.util.Objects.equals(blockedGoal, routeDestination)) blockedAttempts = 0;
+            blockedStart = routeStart;
+            blockedAt = clientTick;
+            blockedGoal = routeDestination;
+            if (++blockedAttempts == 1) FailureLog.event("寻路受阻，交回任务另选站位 " + routeDestination + " " + reason);
+        } else FailureLog.record(Minecraft.getMinecraft(), "寻路", "from=" + routeStart + " to=" + activeGoal
                 + " lastSearchFrom=" + searchStart + " attempts=" + searches + " elapsedTicks=" + (clientTick - routeStarted)
                 + " state=" + state + " break=" + allowBreakForGoal + " place=" + allowPlaceForGoal
                 + " flight=" + flightRoute, reason, cause);

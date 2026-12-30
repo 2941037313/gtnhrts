@@ -358,6 +358,13 @@ public final class ItemKeyAdapter {
         return readContainedFluid(stack, ItemKeyAdapter::registeredFluid);
     }
 
+    /** gt_cellfl 的流体键不含容器种类和装量。用原配方的物品输出格识别实物。 */
+    public static ItemStack primaryCell(RecipeStep recipe) {
+        if (!recipe.primaryFluidInCells() || !(recipe.productSource() instanceof gregtech.api.util.GTRecipe gt)
+                || gt.mOutputs == null || recipe.primaryOutputSlotIndex >= gt.mOutputs.length) return null;
+        return gt.mOutputs[recipe.primaryOutputSlotIndex];
+    }
+
     static FluidStack readContainedFluid(ItemStack stack, java.util.function.Function<ItemStack, FluidStack> registered) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();

@@ -205,6 +205,12 @@ public final class NeiBridge {
     }
 
     /** 当 NEI 底部搜索框正处于输入焦点时返回 true（此时 RTS 快捷键与 WASD 应让位给打字输入）。 */
+    public static boolean hiddenIngredient(ItemKey key) {
+        if (!initialized || key == null || key.isFluid()) return false;
+        var stack = ItemKeyAdapter.toStack(key);
+        return stack != null && NeiImpl.hiddenIngredient(stack);
+    }
+
     public static boolean isSearchFieldFocused() {
         if (!initialized || !Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -445,6 +451,10 @@ public final class NeiBridge {
     }
 
     private static final class NeiImpl implements IContainerInputHandler {
+        static boolean hiddenIngredient(ItemStack stack) {
+            return codechicken.nei.api.ItemInfo.isHidden(stack);
+        }
+
         private static final NeiImpl INSTANCE = new NeiImpl();
 
         private static boolean drawProxyInstalled;

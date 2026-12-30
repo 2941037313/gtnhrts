@@ -67,6 +67,7 @@ public final class ProductionRecorder {
     private String state;
     private Map<Integer, Stack> lastSlots;
     private final Map<Integer, Integer> activeMachines = new HashMap<>();
+    private final Map<Integer, String> observationReasons = new HashMap<>();
     private final Map<String, Object> lastReservations = new HashMap<>();
     private List<Object> choices;
     private List<Object> lastWait;
@@ -220,6 +221,7 @@ public final class ProductionRecorder {
     void completed(int index) {
         completed++;
         activeMachines.remove(index);
+        observationReasons.remove(index);
         send(File.ACTIONS, "STAGE_COMPLETED", fields("index", index));
     }
 
@@ -231,6 +233,24 @@ public final class ProductionRecorder {
         Integer previous = activeMachines.put(run.stage.stageIndex, active);
         if (previous == null || previous != active)
             send(File.MACHINES, "OBSERVED", fields("active", active, "machine", machine(run)));
+        var sample = run.reading();
+        int index = run.stage.stageIndex;
+        if (sample == null) {
+            if (observationReasons.remove(index) != null)
+                send(File.MACHINES, "OBSERVATION_EXPIRED", fields("index", index));
+            return;
+        }
+        var reading = sample.current();
+        long ticks = run.observedRemaining(System.currentTimeMillis());
+        String reason = sample.conflict() ? "CONFLICT" : reading.interrupted() ? "INTERRUPTED"
+                : sample.stalled() ? "STALLED" : ticks >= 0 ? "MEASURED" : "VERIFY_OUTPUT";
+        String source = reading.source().name();
+        String state = source + "/" + reason;
+        if (!state.equals(observationReasons.put(index, state))) {
+            send(File.MACHINES, "PROGRESS", fields("index", index, "source", source, "reason", reason,
+                    "observedMs", reading.observedMs(), "progress", reading.work().progress(),
+                    "total", reading.work().total(), "estimatedTicks", ticks, "received", run.collectedOutput));
+        }
     }
 
     public void transfer(String kind, BlockPos3 at, ItemKey key, int count) {

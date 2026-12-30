@@ -61,6 +61,20 @@ final class CraftPlanning {
         return result;
     }
 
+    static CompletableFuture<Integer> capacity(long serial, ProductionPlan failed, List<WorldStation> stations,
+            Map<String, String> pins, ItemKey cell, BlockPos3 feet, Map<ItemKey, Integer> recovered) {
+        var result = new CompletableFuture<Integer>();
+        if (!ClientWarmupManager.runWorldAsync("capacity:" + serial, () -> {
+            try {
+                result.complete(ProductionPlanner.smallerOrder(failed, stations, InGameRecipeSource.get(), pins,
+                        cell, feet, recovered, result::isCancelled));
+            } catch (RuntimeException | LinkageError unavailable) {
+                result.completeExceptionally(unavailable);
+            }
+        })) result.cancel(false);
+        return result;
+    }
+
     static boolean staleQueue(List<QueueWorkPlan.Work> plans, Map<ItemKey, Integer> before,
                               Map<ItemKey, Integer> after, ItemKey cell) {
         if (ItemKey.sameObservedStock(before, after)) return false;

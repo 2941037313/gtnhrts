@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob.StationSelectionPolicy;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.IExecutionStep.PreLoadFailure;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -36,6 +37,7 @@ final class MachineDispatch {
     private final Map<WorldStation, Set<BlockPos3>> destinations = new java.util.IdentityHashMap<>();
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
+    private final java.util.function.Supplier<JobReservations> reservations;
     private List<ActiveMachineRun> peers = List.of();
 
     void queueMachines(List<ActiveMachineRun> peers) {
@@ -50,9 +52,15 @@ final class MachineDispatch {
     }
 
     MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
+        this(plan, completedStages, runningStages, () -> new JobReservations(plan, completedStages, runningStages));
+    }
+
+    MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages,
+                    java.util.function.Supplier<JobReservations> reservations) {
         this.plan = plan;
         this.completedStages = completedStages;
         this.runningStages = runningStages;
+        this.reservations = reservations;
     }
 
     void recordOutputFluid(BlockPos3 position, String fluid) {
@@ -137,25 +145,55 @@ final class MachineDispatch {
 
     private record Deferred(long until, String reason) {}
     private final Map<BlockPos3, Deferred> retryAfter = new HashMap<>();
-    // 一道工序内走不通的控制器不再轮流重试。手动恢复后允许重新检查已疏通的路线。
-    private final Map<Integer, Set<BlockPos3>> unreachable = new HashMap<>();
+    private record Attempt(int stage, BlockPos3 pos) {}
+    private record Failure(PreLoadFailure kind, String reason) {}
+    private final Map<Attempt, Failure> failures = new HashMap<>();
+    private final Set<Attempt> rechecks = new HashSet<>();
 
     void resetRoutes() {
-        unreachable.clear();
+        failures.clear();
+        rechecks.clear();
     }
 
     boolean routeFailed(ProductionPlan.PlannedStage stage, BlockPos3 pos) {
-        Set<BlockPos3> failed = unreachable.get(stage.stageIndex);
-        return failed != null && failed.contains(pos);
+        var failure = failures.get(new Attempt(stage.stageIndex, pos));
+        return failure != null && failure.kind == PreLoadFailure.NO_PATH;
+    }
+
+    boolean excluded(ProductionPlan.PlannedStage stage, BlockPos3 pos) {
+        return failures.containsKey(new Attempt(stage.stageIndex, pos));
+    }
+
+    String stationProblem(ProductionPlan.PlannedStage stage) {
+        for (var entry : failures.entrySet())
+            if (entry.getKey().stage == stage.stageIndex && entry.getValue().kind != PreLoadFailure.NO_PATH)
+                return entry.getValue().reason;
+        return "";
     }
 
     boolean excludeUnreachable(ActiveMachineRun run, BlockPos3 feet, List<WorldStation> stations,
                                StorageAccessConfig access) {
+        return excludeUnreachable(run, run.assignedStation, feet, stations, access);
+    }
+
+    boolean excludeUnreachable(ActiveMachineRun run, WorldStation failed, BlockPos3 feet,
+                               List<WorldStation> stations, StorageAccessConfig access) {
+        return retryBeforeLoad(run, failed, PreLoadFailure.NO_PATH, "", tick, feet, stations, access);
+    }
+
+    boolean retryBeforeLoad(ActiveMachineRun run, WorldStation failed, PreLoadFailure kind, String reason,
+                            long now, BlockPos3 feet, List<WorldStation> stations, StorageAccessConfig access) {
         var stage = run.stage;
-        unreachable.computeIfAbsent(stage.stageIndex, ignored -> new HashSet<>()).add(run.assignedStation.pos);
+        var key = new Attempt(stage.stageIndex, failed.pos);
+        // 在原窗口重读之后再给同一工序一次调度回访。并联只记录实际出问题的控制器。
+        if (kind == PreLoadFailure.UNREAD && rechecks.add(key)) {
+            defer(failed.pos, now, reason);
+            return true;
+        }
+        failures.put(key, new Failure(kind, reason));
         // 备选机暂时忙碌也可以等待，但不允许靠失效的旧计划绕过工作区和插槽限制。
         for (WorldStation station : stations) {
-            if (!routeFailed(stage,station.pos) && access.isPublicStationPermitted(station,feet)
+            if (!excluded(stage,station.pos) && access.isPublicStationPermitted(station,feet)
                     && StationSelectionPolicy.canPeerStationExecuteStage(station,stage)) return true;
         }
         return false;
@@ -167,8 +205,21 @@ final class MachineDispatch {
     private WorldStation blockedCandidate;
     private boolean blockedByPort;
 
+    String waitingForReading() {
+        if (blockedCandidate == null || blockedStage == null) return null;
+        var deferred = retryAfter.get(blockedCandidate.pos);
+        return deferred != null && rechecks.contains(new Attempt(blockedStage.stageIndex, blockedCandidate.pos))
+                ? deferred.reason : null;
+    }
+
     TaskReport waitReport(String target, int stages, long remaining, boolean timedOut) {
         if (blockedStage == null || blockedCandidate == null) return null;
+        var reading = waitingForReading();
+        if (reading != null)
+            return new TaskReport(timedOut ? TaskReport.State.HELD : TaskReport.State.WAITING, target,
+                    TaskReport.stage(blockedStage, stages, blockedCandidate), reading,
+                    timedOut ? RtsI18n.zhEn("请核对原机界面", "Check the original GUI")
+                            : RtsI18n.zhEn("稍后回访原机", "Rechecking the original machine shortly"), "");
         var deferred = retryAfter.get(blockedCandidate.pos);
         String reason = deferred != null ? deferred.reason()
                 : blockedByPort ? RtsI18n.zhEn("共用的输入或输出端口仍被占用", "A shared input or output port is occupied")
@@ -251,15 +302,24 @@ final class MachineDispatch {
         var mc = Minecraft.getMinecraft();
         var feet = com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         var access = StorageAccessConfig.get();
-        for (var peer : StationRegistry.get().getStations()) {
-            if (peer.type != run.assignedStation.type || peer.pos.equals(run.assignedStation.pos)
-                    || isOccupied(peer.pos) || retryAfter.containsKey(peer.pos) || routeFailed(run.stage, peer.pos)
+        var stations = StationRegistry.get().getStations();
+        var ports = occupiedMultiblockPorts(stations, mc.theWorld);
+        for (var peer : stations) {
+            if (peer.pos.equals(run.assignedStation.pos) || portConflict(peer, ports, mc.theWorld, run.stage.recipe)
+                    || isOccupied(peer.pos) || retryAfter.containsKey(peer.pos) || excluded(run.stage, peer.pos)
                     || !access.isPublicStationPermitted(peer, feet)
                     || !StationSelectionPolicy.canPeerStationExecuteStage(peer, run.stage)) continue;
             var pos = peer.getTelemetryPos();
             if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != null && !running(peer, mc.theWorld)) return true;
         }
         return false;
+    }
+
+    private boolean mayTakeOver(WorldStation station) {
+        return !retryAfter.containsKey(station.pos)
+                && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.VANILLA_FURNACE
+                    || station.type == StationType.ENDER_IO)
+                && ProductionLineStore.get().findSingleMachineProxy(station.pos) == null;
     }
 
     private boolean externallyBusy(WorldStation station, World world) {
@@ -325,8 +385,10 @@ final class MachineDispatch {
         // A single-block plan can actually be dispatched to a compatible multiblock and vice versa.
         Set<BlockPos3> busyPorts = occupiedMultiblockPorts(allStations, liveWorld);
         Set<BlockPos3> waitingPorts = new HashSet<>();
+        // 第一轮只用空闲机确定淘汰线。忙机即使更快也不能淘汰可用的低级机。
+        Set<BlockPos3> fallback = new HashSet<>();
         for (WorldStation stAll : allStations) {
-            if (routeFailed(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
+            if (excluded(s, stAll.pos) || !access.isPublicStationPermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             if (isOccupied(stAll.pos)) {
                 // 其他订单仍在用这台机器时保留等待语义，不把它报成工作站消失。
@@ -336,6 +398,7 @@ final class MachineDispatch {
             }
             if (portConflict(stAll, busyPorts, liveWorld, s.recipe)) waitingPorts.add(stAll.pos);
             if (waitingPorts.contains(stAll.pos) || externallyBusy(stAll, liveWorld)) {
+                if (!waitingPorts.contains(stAll.pos) && mayTakeOver(stAll)) fallback.add(stAll.pos);
                 ProductionRecorder.observe(r -> r.choice(s.stageIndex,
                         waitingPorts.contains(stAll.pos) ? "PORT_CONFLICT" : "EXTERNAL_BUSY", ProductionSnapshot.pos(stAll.pos)));
                 if (busyCandidate == null || stAll.pos.equals(s.station.pos)) busyCandidate = stAll;
@@ -357,15 +420,17 @@ final class MachineDispatch {
         WorldStation best = null;
         double bestScore = Double.MAX_VALUE;
         for (WorldStation cand : allStations) {
-            if (routeFailed(s, cand.pos) || isOccupied(cand.pos) || !access.isPublicStationPermitted(cand, feet)) continue;
+            if (excluded(s, cand.pos) || isOccupied(cand.pos) || !access.isPublicStationPermitted(cand, feet)) continue;
             // 运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
             // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
             if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {
                 continue;
             }
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
-            if (cand.getMachineSpeedRank() < minAllowedRank || waitingPorts.contains(cand.pos)
-                    || externallyBusy(cand, liveWorld)) continue;
+            if (waitingPorts.contains(cand.pos)) continue;
+            if (fallback.contains(cand.pos)) {
+                if (topRankTotalCount > 0) continue;
+            } else if (cand.getMachineSpeedRank() < minAllowedRank || externallyBusy(cand, liveWorld)) continue;
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
             double tankAffinity = 0.0;
@@ -428,10 +493,17 @@ final class MachineDispatch {
     }
 
     MultiblockBatch planGroup(ProductionPlan.PlannedStage stage, WorldStation assigned, BlockPos3 feet) {
-        if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK || stage.recipe.primaryOutput.isFluid()
+        if (assigned == null || assigned.type != StationType.GT_MULTIBLOCK
                 || stage.recipe.isTreeFarm() || !stage.recipe.supplied().isEmpty() || stage.batches < 1
                 || ProductionLineStore.get().findSingleMachineProxy(assigned.pos) != null) return null;
         boolean canSplit = MultiblockBatch.canSplitInputs(stage);
+        // 产液高炉的共用进料可能被任一控制器先取走。只合并同一整套进料，不能沿共用出口扩到另一侧。
+        if (stage.recipe.primaryOutput.isFluid()) {
+            if (!stage.recipe.primaryFluidInTank() || !"gt.recipe.blastfurnace".equals(stage.recipe.machineId)
+                    || !assigned.isBlastFurnace() || !canSplit || !ActiveMachineRun.hasSolidBatchLimit(stage)
+                    || stage.recipe.outputChance < 10000 || stage.recipe.inventoryOnlyContainer() != null) return null;
+            canSplit = false;
+        }
         World world = Minecraft.getMinecraft().theWorld;
         var stations = StationRegistry.get().getStationsOfType(StationType.GT_MULTIBLOCK);
         var busy = occupiedMultiblockPorts(stations, world);
@@ -443,7 +515,7 @@ final class MachineDispatch {
                 if (!member.sharesMaterialPortWith(other) || group.stream().anyMatch(s -> s.pos.equals(other.pos))) continue;
                 if (!canSplit && !MultiblockBatch.sameFeeds(assigned, other)) continue;
                 if (ProductionLineStore.get().findSingleMachineProxy(other.pos) != null
-                        || routeFailed(stage, other.pos) || !isStationRuntimePermitted(other, feet)
+                        || excluded(stage, other.pos) || !isStationRuntimePermitted(other, feet)
                         || !StationSelectionPolicy.canPeerStationExecuteStage(other, stage)
                         || externallyBusy(other, world) || isOccupied(other.pos) || portConflict(other, busy, world, stage.recipe)
                         || !GtMachineInspector.bindingLive(world, other.pos)) continue;
@@ -454,7 +526,12 @@ final class MachineDispatch {
         // machines before fetching, retaining all peers that share the same feeds.
         while (group.size() > 1) {
             MultiblockBatch batch = new MultiblockBatch(stage, group);
-            if (!batch.needsSingleFeed(stage)) return batch;
+            if (!batch.needsSingleFeed(stage)) {
+                if (!batch.independentBlastFeeds || batch.allocateBlastFeeds(stage, Minecraft.getMinecraft(), reservations.get()))
+                    return batch;
+                group.removeIf(s -> !MultiblockBatch.sameFeeds(assigned, s));
+                continue;
+            }
             int index = group.size() - 1;
             while (index > 0 && MultiblockBatch.sameFeeds(assigned, group.get(index))) index--;
             if (index <= 0) break;

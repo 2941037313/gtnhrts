@@ -93,6 +93,9 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         String machine = matched != null && matched.displayName != null && !matched.displayName.isBlank()
                 ? matched.displayName : TreeProcess.of(step).name();
         if (matched == null && step.minTier > 0) machine += " T" + step.minTier;
+        var tool = step.isCraftingRecipe() && bill != null ? bill.tool() : null;
+        if (tool != null) machine += tool.spec().nonConsumed
+                ? zhEn(" · 可复用工具", " · Reusable tool") : zhEn(" · 一次性工具", " · Single-use tool");
         int count = stage == null ? step.primaryOutputCount : stage.expectedOutputCount;
         if (bill != null) count = RecipeStock.multiply(count, bill.batches());
         Cell output = Cell.item(step.primaryOutput, count, false, RecipeLabels.name(step.primaryOutput));
@@ -148,11 +151,19 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         else RtsIcons.draw(RecipeTreeCanvas.processIcon(kind), x + side / 2d, y + side / 2d,
                 Math.max(14, art - 3), missing ? p.muted : p.ink);
         if (!inputs.isEmpty()) {
-            var preview = bill == null ? null : bill.preview();
+            var tool = recipe.isCraftingRecipe() && bill != null ? bill.tool() : null;
+            var preview = tool != null ? tool : bill == null ? null : bill.preview();
             var first = inputs.get(0);
             if (preview != null) {
                 for (var cell : inputs) if (cell.material == preview) { first = cell; break; }
                 drawQuantity(preview, x, y + side, side);
+            }
+            if (tool != null) {
+                boolean reuse = tool.spec().nonConsumed;
+                int tag = Math.min(side - Math.max(14, side * 2 / 5) - 1, 20);
+                CommanderSkin.tile(p, x, y + side - 13, tag, 13, false, false);
+                drawCaption(reuse ? zhEn("复用", "Re") : zhEn("消耗", "1x"), x, y + side - 13,
+                        tag, 13, reuse ? p.accent : p.trmWarn());
             }
             int badge = Math.max(14, side * 2 / 5);
             if (first.key == null) SlotBadge.draw(first.badge, x, y, side - 1);

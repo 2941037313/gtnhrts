@@ -40,7 +40,7 @@ final class FluidContainers {
 
     static int waveDemand(ProductionPlan.PlannedStage stage, int collected) {
         long units = 0;
-        if (stage.recipe.primaryOutput.isFluid()) units += (Math.max(0L, (long) stage.expectedOutputCount - collected) + 999) / 1000;
+        if (stage.recipe.primaryFluidInTank()) units += (Math.max(0L, (long) stage.expectedOutputCount - collected) + 999) / 1000;
         for (var extra : stage.recipe.extraOutputs) {
             if (extra.item.isFluid() && extra.count > 0) units += ((long) extra.count * stage.batches + 999) / 1000;
         }
@@ -50,9 +50,9 @@ final class FluidContainers {
     }
 
     static int drainCellTarget(ProductionPlan.PlannedStage stage, int collectedOutput, boolean collecting) {
-        if (!stage.recipe.producesFluid()) return 2;
+        if (!stage.recipe.hasTankOutput()) return stage.recipe.primaryFluidInCells() ? 0 : 2;
         long remainingMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
-                stage.recipe.primaryOutput.isFluid(), stage.expectedOutputCount, collectedOutput, stage.batches,
+                stage.recipe.primaryFluidInTank(), stage.expectedOutputCount, collectedOutput, stage.batches,
                 computeStageByproductFluidPerBatchMb(stage.recipe));
         int cells = (int) ((remainingMb + 999L) / 1000L);
         return Math.max(2, Math.min(32, cells + (collecting ? 1 : 0)));
@@ -61,14 +61,14 @@ final class FluidContainers {
     /** 只有排液才预先准备空容器。供液若来自世界储罐，选定储罐后再按实际灌装量取用空容器。 */
     static void addStartContainers(Minecraft mc, ProductionPlan.PlannedStage stage, boolean consumesUncoveredFluid,
                                    Map<ItemKey, Integer> deficits, JobReservations reservations) {
-        if (!stage.recipe.producesFluid() && (!consumesUncoveredFluid || stage.recipe.isMachineRecipe())) return;
+        if (!stage.recipe.hasTankOutput() && (!consumesUncoveredFluid || stage.recipe.isMachineRecipe())) return;
         if (planLargeDrain(mc, stage, 0, deficits, reservations)) return;
         int wantCells = drainCellTarget(stage, 0, false) - returningCells(mc, stage.consumedInputs);
         boolean allowStandardCells = !consumesUncoveredFluid
-                && stage.recipe.producesFluid()
+                && stage.recipe.hasTankOutput()
                 && (isStageOutputFluidThousandMultiple(stage.recipe)
                 || ("railcraft:coke_oven".equals(stage.recipe.machineId)
-                    && stage.recipe.primaryOutput.isFluid() && stage.expectedOutputCount >= 1000));
+                    && stage.recipe.primaryFluidInTank() && stage.expectedOutputCount >= 1000));
         boolean allowBuckets = allowStandardCells && canAnyBucketAcceptStageOutputFluids(stage.recipe);
         addEmptyFluidContainerDeficits(mc, deficits, wantCells,
                 allowStandardCells && acceptsStandardCell(stage.recipe), allowBuckets, reservations.reservedSolidItems());
@@ -76,7 +76,7 @@ final class FluidContainers {
 
     static Map<ItemKey, Integer> drainDemand(ProductionPlan.PlannedStage stage, int collected) {
         var demand = new LinkedHashMap<ItemKey, Integer>();
-        if (stage.recipe.primaryOutput.isFluid() && collected < stage.expectedOutputCount)
+        if (stage.recipe.primaryFluidInTank() && collected < stage.expectedOutputCount)
             demand.put(stage.recipe.primaryOutput, stage.expectedOutputCount - collected);
         for (var extra : stage.recipe.extraOutputs) {
             if (extra.item.isFluid() && extra.count > 0)
@@ -109,7 +109,7 @@ final class FluidContainers {
 
     static int collectSpace(Minecraft mc, ActiveMachineRun run, JobReservations reservations) {
         var stage = run.stage;
-        if (!stage.recipe.primaryOutput.isFluid() || run.hasRemainingInputsToLoad() || run.usesExternalOutput()
+        if (!stage.recipe.primaryFluidInTank() || run.hasRemainingInputsToLoad() || run.usesExternalOutput()
                 || run.hasFluidReturns() || !run.catalystsLoaded.isEmpty()
                 || stage.recipe.extraOutputs.stream().anyMatch(o -> !o.item.isFluid())) return -1;
         return cargo(mc, reservations.playerReservationsForStage(stage)).allocate(drainDemand(stage, run.collectedOutput));
@@ -120,7 +120,7 @@ final class FluidContainers {
     /** Deduct each physical carrier once, even when several outputs use the same model. */
     static boolean planLargeDrain(Minecraft mc, ProductionPlan.PlannedStage stage, int collected,
                                   Map<ItemKey, Integer> deficits, JobReservations reservations) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || !stage.recipe.producesFluid()
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || !stage.recipe.hasTankOutput()
                 || "railcraft:coke_oven".equals(stage.recipe.machineId)) return false;
         var demand = drainDemand(stage, collected);
         if (demand.isEmpty()) return false;
@@ -286,7 +286,7 @@ final class FluidContainers {
     private static final ItemKey EMPTY_CELL = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
 
     static boolean acceptsStandardCell(RecipeStep recipe) {
-        if (!recipe.primaryOutput.isFluid()) return true;
+        if (!recipe.primaryFluidInTank()) return true;
         FluidStack fluid = FluidRegistry.getFluidStack(recipe.primaryOutput.getFluidName(), 1000);
         return FluidGuiHelper.canContainerAcceptFluid(ItemKeyAdapter.toStack(EMPTY_CELL), fluid);
     }
@@ -558,7 +558,7 @@ final class FluidContainers {
     /** 判断配方产出的主流体与全部副产物流体单批产量是否均为 {@code 1000 mB} 的整数倍（决定能否使用标准空单元或空桶排液）。 */
     static boolean isStageOutputFluidThousandMultiple(RecipeStep recipe) {
         if (recipe == null) return false;
-        if (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) {
+        if (recipe.primaryFluidInTank()) {
             if (recipe.primaryOutputCount <= 0 || (recipe.primaryOutputCount % 1000 != 0)) {
                 return false;
             }
@@ -572,7 +572,7 @@ final class FluidContainers {
                 }
             }
         }
-        return recipe.producesFluid();
+        return recipe.hasTankOutput();
     }
 
     /** 统计所有可读仓储站点中当前已记录的指定物品 {@code wanted} 库存总数。 */
@@ -675,7 +675,7 @@ final class FluidContainers {
         if (ironProbe == null && clayProbe == null) {
             return false;
         }
-        if (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) {
+        if (recipe.primaryFluidInTank()) {
             if (canEitherBucketFillFluidName(ironProbe, clayProbe, recipe.primaryOutput.getFluidName())) {
                 return true;
             }

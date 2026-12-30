@@ -101,11 +101,30 @@ public final class ProductionPlan {
         return !success && rootTree != null && (rootTree.recipe != null || rootTree.isKitRoot());
     }
 
+    /** 现场未能读全时只给该次开工返回待核实的树，不能把这个状态写进共用的配方缓存。 */
+    public ProductionPlan awaitingStock(String reason) {
+        if (!materialShortage()) return this;
+        return fail(target, targetCount, initialStockSnapshot, List.of(), rootTree.unverifiedRoute(), reason);
+    }
+
+    public boolean materialShortage() {
+        return hasFailedRoute() && !rootTree.hasUnverifiedBranch && !missing.isEmpty()
+                && missing.stream().allMatch(gap -> gap.item != null && gap.missingCount > 0
+                && !gap.stationMissing && !gap.missingPattern() && !gap.unavailablePin());
+    }
+
     public String availabilitySummary() {
         for (var gap : missing) if (gap.missingPattern())
             return gap.item.displayName + " · " + gap.reason;
         var tool = GtCraftTools.missingTool(rootTree);
         if (tool != null) {
+            if (tool.isLeaf() && initialStockSnapshot.entrySet().stream().anyMatch(entry ->
+                    entry.getValue() > 0 && ("gregtech:gt.Item_Toolbox".equalsIgnoreCase(entry.getKey().registryId)
+                    || "IC2:itemToolbox".equalsIgnoreCase(entry.getKey().registryId)))) {
+                String title = GtCraftTools.role(tool.item).title();
+                return com.gtnhrts.client.RtsI18n.zhEn("缺少可用的" + title + "，如果在工具箱里，请取出放入背包",
+                        "No usable " + title + ". If it is in a toolbox, move it to your inventory.");
+            }
             String need = PlanDiagnostics.collectLeafMissingRequirements(tool).stream()
                     .filter(m -> !m.item.equals(tool.item)).limit(4)
                     .map(m -> m.item.displayName + " ×" + m.missingCount)

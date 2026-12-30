@@ -65,6 +65,7 @@ final class OrderBoard {
     private TaskReport report;
     private QueueEntrySnapshot active;
     private boolean issuesOnly, showHistory;
+    private MovementPanel movements;
     private final VirtualGrid.Position shortcutScroll = new VirtualGrid.Position();
     private static final java.time.format.DateTimeFormatter HISTORY_TIME =
             java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm");
@@ -108,11 +109,22 @@ final class OrderBoard {
     }
 
     Object layoutKey() {
+        if (movements != null) return movements.key();
         var queue = ProductionQueue.get();
         return List.of(model, issuesOnly, showHistory, queue.history().rows(), queue.manualPinsRevision());
     }
 
+    private void showMovements(LiquidWidgets ui, String order) {
+        movements = new MovementPanel(host);
+        movements.open(ui, order);
+    }
+
     boolean back() {
+        if (movements != null) {
+            movements = null;
+            host.refreshView();
+            return true;
+        }
         if (!showHistory) return false;
         showHistory = false;
         host.refreshView();
@@ -222,8 +234,11 @@ final class OrderBoard {
         }
         if (state == State.QUEUED) {
             var plan = timedPlan(item);
-            if (plan != null) description += " · " + OrderTiming.estimate(time(item, plan), false)
-                    + " · " + OrderTiming.machine(plan.stages.get(0));
+            if (plan != null) {
+                description += " · " + OrderTiming.estimate(time(item, plan), false);
+                String machine = OrderTiming.productMachine(plan);
+                if (!machine.isBlank()) description += " · " + machine;
+            }
         }
         text(description, start + 16, half - 1, w - start - 20, h - half, 11, ink);
         String reason = tasks.heldReason(item.entryId);
@@ -351,6 +366,8 @@ final class OrderBoard {
         }
         var row = queue.getEntries().get(index);
         var options = new ArrayList<LiquidWidgets.MenuOption>();
+        options.add(LiquidWidgets.MenuOption.action(MovementPanel.title(), Icon.ROUTE, false,
+                () -> showMovements(ui, item.entryId)));
         boolean isLocked = tasks.isQuantityLocked(row);
         var delivery = tasks.pendingDelivery(row.entryId);
         if (delivery != null) options.add(LiquidWidgets.MenuOption.action(zhEn("已手动收货，按当前库存继续",
@@ -411,6 +428,7 @@ final class OrderBoard {
     }
 
     void clearIssueFilter() {
+        movements = null;
         showHistory = false;
         filter(false);
     }
@@ -501,6 +519,10 @@ final class OrderBoard {
     }
 
     void overview(CommanderWidgets k, boolean recoverable, String summary, Runnable more) {
+        if (movements != null) {
+            movements.build(k, this::back);
+            return;
+        }
         var layout = HomeLayout.fit(k.body, recoverable);
         if (recoverable) {
             var banner = layout.recovery();
@@ -685,6 +707,8 @@ final class OrderBoard {
 
     private void historyMenu(CommanderWidgets k, ProductionHistory.Row row) {
         var options = new ArrayList<LiquidWidgets.MenuOption>();
+        options.add(LiquidWidgets.MenuOption.action(MovementPanel.title(), Icon.ROUTE, false,
+                () -> showMovements(k.ui, row.entryId())));
         if (!showHistory) options.add(LiquidWidgets.MenuOption.action(
                 zhEn("再下一单", "Reorder"), Icon.QUEUE_ADD, false, () -> {
                     k.ui.closePopup();
@@ -753,7 +777,8 @@ final class OrderBoard {
             int unit = 28;
             k.icon(bar.right(unit), Icon.MORE, zhEn("其他队列操作", "More queue actions"), () -> {
                 var options = List.of(
-                        LiquidWidgets.MenuOption.action(zhEn("刷新设备并重算", "Refresh and replan"), Icon.REFRESH, false, host::replanQueue),
+                        LiquidWidgets.MenuOption.action(MovementPanel.title(), Icon.ROUTE, false, () -> showMovements(k.ui, null)),
+                    LiquidWidgets.MenuOption.action(zhEn("刷新设备并重算", "Refresh and replan"), Icon.REFRESH, false, host::replanQueue),
                         LiquidWidgets.MenuOption.action(zhEn("存回多余物品", "Store spare items"), Icon.STORAGE, false,
                                 () -> host.depositFromHome(host.pointerX(), host.pointerY())),
                         new LiquidWidgets.MenuOption(zhEn("清空队列", "Clear queue"), "", Icon.TRASH, false, true, true, host::clearOrders));

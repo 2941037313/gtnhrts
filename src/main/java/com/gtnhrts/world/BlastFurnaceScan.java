@@ -187,7 +187,7 @@ public final class BlastFurnaceScan {
                 heat == 0 ? "" : coil, heat == 0 ? -1 : coilTier, heat, power.voltageSum(),
                 measured > 0 && issue == Issue.NONE, ports);
         return WorldStation.gtMultiblock(pos, map, name, power.voltageSum() > 0 ? power.processingTier() : 0, id,
-                report.blocked() ? 0 : power.blastFurnaceHeat(measured, heat), false, tags,
+                report.blocked() ? 0 : power.blastFurnaceHeat(measured, heat), false, power.withSupply(tags),
                 positions(Kind.ITEM_IN), positions(Kind.ITEM_OUT), positions(Kind.FLUID_IN), positions(Kind.FLUID_OUT))
                 .withBlastReport(report);
     }

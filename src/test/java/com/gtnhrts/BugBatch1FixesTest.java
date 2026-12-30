@@ -2,7 +2,9 @@ package com.gtnhrts;
 
 import com.gtnhrts.building.projection.MultiblockStructureExtractor;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.ChestIndexAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.world.StationRegistry.Confidence;
 import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -178,11 +180,15 @@ public class BugBatch1FixesTest {
     }
 
     @Test
-    void autoIndexPolicyNeverWandersChestsOnPlanFailure() {
-        assertFalse(TaskManager.AutoIndexPolicy.shouldWalkChestsOnPlanFailure(false, true, false));
-        assertFalse(TaskManager.AutoIndexPolicy.shouldWalkChestsOnPlanFailure(false, false, false));
-        assertFalse(TaskManager.AutoIndexPolicy.shouldWalkChestsOnPlanFailure(false, true, true));
-        assertTrue(TaskManager.AutoIndexPolicy.shouldWalkChestsOnPlanFailure(true, true, false));
+    void aShortageCanCheckNearbyUnknownStockWithoutVisitingEveryDistantChest() {
+        var feet = new BlockPos3(8, 64, 7);
+        var near = feet.offset(3, 0, 0);
+        var far = feet.offset(24, 0, 0);
+        assertTrue(ChestIndexAction.inspectUncertainSource(Confidence.UNKNOWN, feet, near));
+        assertTrue(ChestIndexAction.inspectUncertainSource(Confidence.HISTORICAL, feet, near));
+        assertFalse(ChestIndexAction.inspectUncertainSource(Confidence.CONFIRMED, feet, near));
+        assertFalse(ChestIndexAction.inspectUncertainSource(Confidence.UNKNOWN, feet, far));
+        assertTrue(ChestIndexAction.inspectUncertainSource(Confidence.CONFLICT, feet, far));
     }
 
     @Test

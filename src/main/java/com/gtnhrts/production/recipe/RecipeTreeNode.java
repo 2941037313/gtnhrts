@@ -32,17 +32,22 @@ public final class RecipeTreeNode {
     public final String statusNote;
     public final List<RecipeTreeNode> children;
 
+    // 只有按数量生成的缺料说明需要在跨分支汇总时重写。样板、指定做法等说明保留原文。
+    enum Shortage { MATERIAL, STOCK_ONLY }
+    private final Shortage shortage;
+
     public RecipeTreeNode(ItemKey item, int requiredCount, int fromStockCount, int craftedCount,
                           RecipeStep recipe, WorldStation station, int batches,
                           boolean catalyst, boolean missing, String statusNote,
                           List<RecipeTreeNode> children) {
         this(item, requiredCount, fromStockCount, craftedCount, recipe, station, batches, catalyst, missing,
-                statusNote, children, false, 0);
+                statusNote, children, false, 0, null);
     }
 
     private RecipeTreeNode(ItemKey item, int requiredCount, int fromStockCount, int craftedCount,
                            RecipeStep recipe, WorldStation station, int batches, boolean catalyst, boolean missing,
-                           String statusNote, List<RecipeTreeNode> children, boolean unverified, int fromEarlierStages) {
+                           String statusNote, List<RecipeTreeNode> children, boolean unverified, int fromEarlierStages,
+                           Shortage shortage) {
         this.item = item;
         this.requiredCount = requiredCount;
         this.fromStockCount = fromStockCount;
@@ -54,6 +59,7 @@ public final class RecipeTreeNode {
         this.catalyst = catalyst;
         this.missing = missing;
         this.statusNote = statusNote == null ? "" : statusNote;
+        this.shortage = shortage;
         this.children = children == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(children));
@@ -137,7 +143,7 @@ public final class RecipeTreeNode {
         }
         String note = sample.recipe == null ? sample.statusNote : productionNote(sample.recipe, sample.station, runs, made.size() > 1);
         return new RecipeTreeNode(sample.item, required, stock, produced, sample.recipe, sample.station, runs,
-                false, false, note, refill ? sample.children : waveInputs(made), false, earlier);
+                false, false, note, refill ? sample.children : waveInputs(made), false, earlier, null);
     }
 
     private static int sum(int a, int b) {
@@ -157,15 +163,35 @@ public final class RecipeTreeNode {
                 reason, Collections.emptyList());
     }
 
+    static RecipeTreeNode materialShortage(ItemKey item, int required, int had, boolean catalyst, Shortage shortage) {
+        String note = shortage == Shortage.STOCK_ONLY
+                ? RtsI18n.zhEn("只用库存，缺少 ", "Stock only, short by ") + Math.max(0, required - had) + unit(item)
+                : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", required, had);
+        return new RecipeTreeNode(item, required, had, 0, null, null, 0, catalyst, true,
+                note, List.of(), false, 0, shortage);
+    }
+
+    private static String unit(ItemKey item) {
+        return item.isFluid() ? " L" : item.isSmelteryFluid() ? " mB" : "";
+    }
+
+    String combinedShortageNote(int total) {
+        if (shortage == null && !statusNote.isEmpty()) return statusNote;
+        String prefix = shortage == Shortage.STOCK_ONLY
+                ? RtsI18n.zhEn("只用库存，共缺 ", "Stock only, total shortfall ")
+                : RtsI18n.zhEn("共缺 ", "Total shortfall ");
+        return prefix + total + unit(item);
+    }
+
     static RecipeTreeNode unverifiedLeaf(ItemKey item, int count, int have, boolean catalyst) {
         return new RecipeTreeNode(item, count, have, 0, null, null, 0, catalyst, true,
                 com.gtnhrts.client.RtsI18n.zhEn("这个分支尚未核实，可单独查看做法",
-                        "Branch not fully checked. Review its method separately."), Collections.emptyList(), true, 0);
+                        "Branch not fully checked. Review its method separately."), Collections.emptyList(), true, 0, null);
     }
 
     RecipeTreeNode unverifiedRoute() {
         return new RecipeTreeNode(item, requiredCount, fromStockCount, craftedCount, recipe, station, batches,
-                catalyst, true, statusNote, children, true, fromEarlierStages);
+                catalyst, true, statusNote, children, true, fromEarlierStages, shortage);
     }
 
     static RecipeTreeNode wornTool(ItemKey item, int uses) {
@@ -176,7 +202,7 @@ public final class RecipeTreeNode {
 
     RecipeTreeNode asTool() {
         return new RecipeTreeNode(item, requiredCount, fromStockCount, craftedCount, recipe, station, batches,
-                true, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages);
+                true, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages, shortage);
     }
 
     static RecipeTreeNode allocated(ItemKey item, int required, int earlier, boolean tool) {
@@ -185,18 +211,21 @@ public final class RecipeTreeNode {
                 ? com.gtnhrts.client.RtsI18n.zhEn("复用已预留的工具或模具", "Reuse reserved tool or mold")
                 : com.gtnhrts.client.RtsI18n.zhEn("使用前序批次的余料或副产物", "Use surplus or byproducts from earlier batches");
         return new RecipeTreeNode(item, required, required - earlier, 0, null, null, 0, tool, false,
-                note, Collections.emptyList(), false, earlier);
+                note, Collections.emptyList(), false, earlier, null);
     }
 
     RecipeTreeNode withAllocatedInputs(int required, int allocated, int earlier) {
         String note = statusNote;
+        Shortage kind = shortage;
         if (missing && recipe == null && !hasUnverifiedBranch && !PlanDiagnostics.unavailablePinReason().equals(note)) {
-            note = com.gtnhrts.client.RtsI18n.zhEnf("需要 %d，已有 %d，前序提供 %d，还缺 %d",
+            if (kind == null) kind = Shortage.MATERIAL;
+            note = RtsI18n.zhEnf("需要 %d，已有 %d，前序提供 %d，还缺 %d",
                     "Need %d, in stock %d, from earlier batches %d, short %d",
-                    required, allocated - earlier, earlier, required - allocated);
+                    required, allocated - earlier, earlier, required - allocated) + unit(item);
+            if (kind == Shortage.STOCK_ONLY) note = RtsI18n.zhEn("只用库存，", "Stock only. ") + note;
         }
         return new RecipeTreeNode(item, required, allocated - earlier, craftedCount, recipe, station, batches,
-                catalyst, missing, note, children, hasUnverifiedBranch, earlier);
+                catalyst, missing, note, children, hasUnverifiedBranch, earlier, kind);
     }
 
     /** 只标注尚需补充的末端材料，现货、复用工具和未核实分支保留各自的状态。 */
@@ -216,7 +245,7 @@ public final class RecipeTreeNode {
     RecipeTreeNode withDelivered(int count) {
         if (count == 0) return this;
         return new RecipeTreeNode(item, requiredCount + count, fromStockCount + count, craftedCount, recipe,
-                station, batches, catalyst, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages);
+                station, batches, catalyst, missing, statusNote, children, hasUnverifiedBranch, fromEarlierStages, shortage);
     }
 
     private static final String KIT = "gtnhrts:multiblock_kit";

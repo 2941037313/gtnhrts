@@ -143,7 +143,13 @@ public final class GuiClickDriver {
         public void progressed() { attempts = 0; }
     }
 
+    private static boolean liveSlot(Container window, Slot slot) {
+        return slot.slotNumber >= 0 && slot.slotNumber < window.inventorySlots.size()
+                && window.inventorySlots.get(slot.slotNumber) == slot;
+    }
+
     public void cancelInputForRetry() {
+        if (inputDrift) return; // 后续 tick 可能已经排入归位点击。
         queue.clear();
         verifyCursor = false;
         expectedCursor = null;
@@ -158,7 +164,7 @@ public final class GuiClickDriver {
         if (held == null) return true;
         Slot destination = source != null && source.inventory == mc.thePlayer.inventory
                 && source.getSlotIndex() >= 0 && source.getSlotIndex() < 36
-                && window.getSlot(source.slotNumber) == source && room(source, held) >= held.stackSize
+                && liveSlot(window, source) && room(source, held) >= held.stackSize
                 ? source : cursorDestination(window, held, held.stackSize);
         if (destination == null || ++cursorAttempts > 3)
             throw new ClickReceipts.Hold("投料光标无法安全归位，请腾出背包空间并核对持物");
@@ -440,8 +446,8 @@ public final class GuiClickDriver {
         }
         var inventory = mc.thePlayer.inventory;
         var held = inventory.getItemStack();
-        if (op.owner.getSlot(move.source.slotNumber) != move.source
-                || op.owner.getSlot(move.target.slotNumber) != move.target) {
+        if (!liveSlot(op.owner, move.source) || !liveSlot(op.owner, move.target)) {
+            if (move.retryable() && !move.input.withdrawal) { cancelInputForRetry(); return; }
             clear();
             throw new ClickReceipts.Hold("取放物品的槽位已改变，请核对窗口");
         }
@@ -842,9 +848,9 @@ public final class GuiClickDriver {
             return true;
         }
         if (hasQueuedOps()) return false;
-        Slot destination = origin != null && !origin.getHasStack()
+        Slot destination = origin != null && liveSlot(container, origin) && !origin.getHasStack()
                 && origin.inventory == mc.thePlayer.inventory && origin.getSlotIndex() >= 0 && origin.getSlotIndex() < 36
-                && container.inventorySlots.contains(origin) && room(origin, held) >= held.stackSize
+                && room(origin, held) >= held.stackSize
                 ? origin : cursorDestination(container, held, requireWholeStack ? held.stackSize : 1);
         if (destination == null || ++cursorAttempts > 36) {
             if (ClickReceipts.dispatching()) {
@@ -884,7 +890,7 @@ public final class GuiClickDriver {
         boolean preferEmpty = held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem
                 && held.hasTagCompound() && held.getTagCompound().hasNoTags();
         for (Object obj : container.inventorySlots) {
-            if (!(obj instanceof Slot s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36
+            if (!(obj instanceof Slot s) || !liveSlot(container, s) || s.getSlotIndex() < 9 || s.getSlotIndex() >= 36
                     || !ContainerSlotAdapter.isPlayerInventorySlot(s)
                     || ContainerSlotAdapter.isExcludedEquipmentSlot(s)) continue;
             int room = room(s, held);

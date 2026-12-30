@@ -81,6 +81,10 @@ public final class StandardConstraints {
             if (action instanceof PlannedAction.CollectMachine collect) {
                 PlanningState.ActiveMachine run = state.runningMachines.get(collect.stageIndex());
                 if (run == null) return false;
+                if (state.currentTick == snapshot.jobTick()) {
+                    for (var view : snapshot.runningMachines())
+                        if (view.stageIndex() == collect.stageIndex()) return view.readyForVisit();
+                }
                 return run.isDueAt(state.currentTick);
             }
             return true;
@@ -101,13 +105,14 @@ public final class StandardConstraints {
                 ProductionPlan.PlannedStage stage = snapshot.plan().stages.get(idx);
                 // 若在起始快照已标记可直接开机/合成（例如流式首波，或运行期未展开每箱明细的快速快照），按快照可用性放行
                 boolean rootTick = state.currentTick == snapshot.jobTick();
-                SchedulingSnapshot.PendingStageView view = rootTick ? findPendingView(snapshot, idx) : null;
+                SchedulingSnapshot.PendingStageView view = rootTick ? snapshot.pending(idx) : null;
                 if (rootTick) {
                     if (view != null) {
                         if (!view.dependenciesComplete() || view.blockedByPowerOrTool() || !view.inputsPhysicallyAvailable()) {
                             return false;
                         }
                         if (view.canLoadNow()) return true;
+                        if (!view.missingDeficits().isEmpty()) return false;
                         if (state.chestStocks.isEmpty()) return true;
                     } else if (snapshot.completedStageIndices() != null
                             || (state.chestStocks.isEmpty() && !snapshot.pendingStages().isEmpty())) {
@@ -140,7 +145,16 @@ public final class StandardConstraints {
                 return true;
             }
             if (action instanceof PlannedAction.FetchFromChest fetch) {
-                if (fetch.itemsToTake().isEmpty()) return false;
+                if (fetch.itemsToTake().isEmpty() || snapshot.pauseNewDispatches()) return false;
+                if (state.currentTick == snapshot.jobTick() && snapshot.completedStageIndices() != null) {
+                    var view = snapshot.pending(fetch.primaryStageIndex());
+                    if (view == null || view.blockedByPowerOrTool()) return false;
+                    if (!fetch.prepareAhead() && (!view.dependenciesComplete() || !view.inputsPhysicallyAvailable()
+                            || view.canLoadNow())) return false;
+                    for (var entry : fetch.itemsToTake().entrySet()) {
+                        if (entry.getValue() > view.missingDeficits().getOrDefault(entry.getKey(), 0)) return false;
+                    }
+                }
                 Map<ItemKey, Integer> chest = state.chestStocks.get(fetch.chestPos());
                 if (chest == null || chest.isEmpty()) return false;
                 Set<ItemKey> inFlightOutputs = fetch.prepareAhead()
@@ -181,10 +195,13 @@ public final class StandardConstraints {
                         && deposit.expectedFreedSlots() > 0
                         && state.freeBagSlots < deposit.targetFreeSlots();
             }
-            if (action instanceof PlannedAction.CollectMachine) {
-                if (state.freeBagSlots == 0 && state.depositableBagSlots > 0 && snapshot.depositChestPos() != null) {
-                    return false;
-                }
+            if (action instanceof PlannedAction.CollectMachine collect
+                    && state.depositableBagSlots > 0 && snapshot.depositChestPos() != null) {
+                var run = state.runningMachines.get(collect.stageIndex());
+                if (run == null) return false;
+                var cargo = PlanningState.collectionCargo(snapshot.plan().stages.get(collect.stageIndex()), run,
+                        collect.preEmpty() && run.willSaturateOutputSlot() && !run.complete());
+                return PlanningState.estimateAddedSlots(snapshot, state.bagStock, cargo) <= state.freeBagSlots;
             }
             return true;
         }
@@ -241,13 +258,6 @@ public final class StandardConstraints {
                 BAG_SLOT_BUDGET,
                 CONTAINER_SAFETY
         );
-    }
-
-    private static SchedulingSnapshot.PendingStageView findPendingView(SchedulingSnapshot snapshot, int stageIndex) {
-        for (SchedulingSnapshot.PendingStageView v : snapshot.pendingStages()) {
-            if (v.stageIndex() == stageIndex) return v;
-        }
-        return null;
     }
 
     private static boolean existsInAnyChest(Map<com.gtnhrts.world.BlockPos3, Map<ItemKey, Integer>> chests, ItemKey key) {

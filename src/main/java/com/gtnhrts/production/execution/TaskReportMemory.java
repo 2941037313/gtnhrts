@@ -4,29 +4,33 @@ import java.util.function.Predicate;
 
 /** Keep a stopped order visible across notice expiry. Non-queue errors have a finite lifetime. */
 final class TaskReportMemory {
-    private String entry;
-    private TaskReport report;
+    record Order(String entry, TaskReport report, String machine, String guidance) {}
+    private Order order;
     private TaskReport temporary;
     private long expires;
 
+    Order orderFor(TaskReport current) {
+        return order != null && current == order.report ? order : null;
+    }
+
     void remember(TaskReport report, String entry, long now) {
+        remember(report, entry, now, "", report.advice());
+    }
+
+    void remember(TaskReport report, String entry, long now, String machine, String guidance) {
         if (entry == null) {
             temporary = report;
             expires = now + 30_000L;
         } else {
             temporary = null;
-            this.entry = entry;
-            this.report = report;
+            order = new Order(entry, report, machine, guidance.isBlank() ? ProductionHud.guidance(null, report) : guidance);
         }
     }
 
     TaskReport read(long now, Predicate<String> exists) {
         if (now >= expires) temporary = null;
-        if (report != null && !exists.test(entry)) {
-            report = null;
-            entry = null;
-        }
-        return temporary != null ? temporary : report;
+        if (order != null && !exists.test(order.entry)) order = null;
+        return temporary != null ? temporary : order == null ? null : order.report;
     }
 
     void clearTemporary() {
@@ -35,7 +39,6 @@ final class TaskReportMemory {
 
     void clear() {
         temporary = null;
-        entry = null;
-        report = null;
+        order = null;
     }
 }

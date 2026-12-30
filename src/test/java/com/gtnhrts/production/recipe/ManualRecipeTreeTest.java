@@ -36,6 +36,67 @@ class ManualRecipeTreeTest {
         return key -> java.util.Arrays.stream(all).filter(step -> step.primaryOutput.equals(key)).toList();
     }
 
+    @Test void savedChestAndChangedComponentAreUsedByANewOrderAfterReload(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var file = dir.resolve("world.json").toFile();
+        queue.useSuccessfulRecipeWorld(file);
+        var chest = ItemKey.of("minecraft:chest");
+        var table = craft("chest-grid", chest, consumed(INGOT, 8));
+        String id = "gt.recipe.assembler";
+        var assembler = new RecipeStep("chest-machine", RecipeStep.Kind.GT_MACHINE, id, 1, -1, 16,
+                List.of(consumed(PLATE, 4)), List.of(), false, chest, 1, List.of());
+        var stations = List.of(WorldStation.gtMachine(new BlockPos3(3, 64, 5), id, "Basic Assembler", 1, 123, -1));
+        var source = recipes(table, assembler, PRESS);
+        assertTrue(queue.savePattern(chest, encodeIndexedChoice(table)));
+        var row = new ProductionQueue.QueueEntry(chest, null, 1);
+        var stock = Map.of(INGOT, 64);
+        queue.selectTreeRecipe(row, chest, PinnedRecipeSpec.encodeMenuChoice(assembler, null, stock));
+        queue.selectTreeRecipe(row, PLATE, PinnedRecipeSpec.encodeMenuChoice(PRESS, null, stock));
+
+        var fresh = new ProductionQueue();
+        fresh.setRequirePatterns(true);
+        fresh.useSuccessfulRecipeWorld(file);
+        fresh.addOrIncrement(chest, null, 2);
+        fresh.replanAll(stock, stations, source);
+        var plan = fresh.getEntries().get(0).getLastPlan();
+        assertTrue(plan.success, plan.summary);
+        assertEquals(id, plan.rootTree.recipe.machineId);
+        assertEquals(PRESS.recipeId, plan.rootTree.children.get(0).recipe.recipeId);
+        assertEquals(8, plan.baseResourcesUsed.get(INGOT));
+    }
+
+    @Test void visibleAssemblerCardWinsOverSavedHopperWorkbenchForDraftAndQueue() {
+        var hopper = ItemKey.of("minecraft:hopper");
+        var box = ItemKey.of("minecraft:chest");
+        var workbench = craft("cheap-hopper", hopper, consumed(INGOT, 1));
+        String id = "gt.recipe.assembler";
+        var assembler = new RecipeStep("assembler-hopper", RecipeStep.Kind.GT_MACHINE, id, 1, -1, 16,
+                List.of(consumed(PLATE, 5), consumed(box, 1)), List.of(), false, hopper, 1, List.of());
+        var stations = List.of(WorldStation.gtMachine(new BlockPos3(3, 64, 5), id, "Basic Assembler", 1, 123, -1));
+        var stock = Map.of(PLATE, 10, box, 2, INGOT, 64);
+        var source = recipes(workbench, assembler);
+        var chosen = PinnedRecipeSpec.encodeWithFocusedInputs(assembler, List.of(
+                PinnedRecipeSpec.SlotInput.single(PLATE, 5), PinnedRecipeSpec.SlotInput.single(box, 1)));
+        assertNotNull(chosen);
+        queue.replaceNeiFavorites(Map.of(hopper.canonicalKey(), encodeIndexedChoice(workbench)));
+        var draft = new ProductionQueue.QueueEntry(hopper, null, 1, chosen);
+        for (var row : List.of(draft, draft.previewWithCount(2))) {
+            var plan = ProductionPlanner.plan(hopper, row.getCount(), true, stock, stations, source,
+                    queue.getEffectivePinnedRecipes(row));
+            assertTrue(plan.success, plan.summary);
+            assertEquals(id, plan.rootTree.recipe.machineId);
+            assertEquals(row.getCount() * 5, plan.baseResourcesUsed.get(PLATE));
+        }
+        draft.setCount(2);
+        queue.enqueueDraft(draft);
+        queue.replanAll(stock, stations, source);
+        var order = queue.getSelectedEntry();
+        assertEquals(id, order.getLastPlan().rootTree.recipe.machineId);
+        assertEquals(id, order.getLastPlan().stages.get(0).recipe.machineId);
+        var other = new ProductionQueue.QueueEntry(hopper, null, 1);
+        assertEquals(encodeIndexedChoice(workbench), queue.getEffectivePinnedRecipes(other).get(hopper.canonicalKey()));
+    }
+
     @Test
     void policyAppliesToBothPreviewAndExistingOrdersWithoutChangingRecipePriority() {
         var orders = new ProductionQueue();

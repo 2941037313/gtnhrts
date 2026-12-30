@@ -66,9 +66,11 @@ final class OrderSheet {
                 ? -1 : (int) liters;
     }
 
-    static int presetCount(ItemKey target, int current, int preset, boolean add) {
+    static int presetCount(ItemKey target, int current, int preset, boolean multiple) {
         int max = com.gtnhrts.production.recipe.ProductionQueue.QueueEntry.maxAllowedCount(target);
-        return (int) Math.min(max, Math.max(1L, (add ? (long) current : 0L) + preset));
+        if (preset <= 0) return current;
+        long next = multiple ? (Math.max(0, current) / preset + 1L) * preset : preset;
+        return (int) Math.min(max, next);
     }
 
     /** 数量输入、加减和四个预设在同一行。返回左侧可滚轮调整的范围。 */
@@ -85,7 +87,7 @@ final class OrderSheet {
             String hint = value == 0 ? zhEn("选择做法后按每批升数换算", "Choose a recipe for liters per batch")
                     : value < 0 ? zhEn("超过单次下单上限", "Exceeds order limit")
                     : zhEn("左键设为 ", "Click to set ") + value + (fluid ? " L" : "")
-                    + zhEn(" · Shift+左键 +", " · Shift+click +") + value + (fluid ? " L" : "");
+                    + zhEn(" · Shift+左键跳到下一个整倍数", " · Shift+click for the next multiple");
             k.button(buttons.cell(i, 4, 3), label, null, value > 0 && selected == value ? Style.PRIMARY : Style.OUTLINE,
                     hint, value > 0 ? () -> apply.accept(value) : null);
         }

@@ -36,8 +36,9 @@ public final class SurplusDeposit {
 
     /** 续单按背包中的目标数量扣减订单。保留成品、取液容器和快捷栏，只暂存能取回的材料。 */
     public static StorageDepositAction forRecovery(Minecraft mc, ItemKey target, BlockPos3 resumeAt,
-                                                    Set<BlockPos3> tried) {
+                                                    Set<BlockPos3> tried, Set<ItemKey> reserved) {
         Set<ItemKey> keep = keepTools(mc);
+        keep.addAll(reserved);
         if (target != null) keep.add(target);
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
         Map<Integer, ItemKey> candidates = new HashMap<>();
@@ -45,7 +46,8 @@ public final class SurplusDeposit {
             ItemStack stack = inventory[i];
             if (stack == null || stack.stackSize <= 0 || stack.getMaxStackSize() <= 1
                     || stack.isItemStackDamageable() || ItemKeyAdapter.isEmptyFluidContainer(stack)
-                    || ItemKeyAdapter.stackMatches(stack, target)) continue;
+                    || ItemKeyAdapter.stackMatches(stack, target)
+                    || reserved.stream().anyMatch(key -> ItemKeyAdapter.stackMatches(stack, key))) continue;
             ItemKey key = ItemKeyAdapter.fromStack(stack);
             if (key != null && !keep.contains(key)) candidates.put(i, key);
         }
@@ -63,7 +65,7 @@ public final class SurplusDeposit {
             String reg = ItemKeyAdapter.getCachedRegistryId(st.getItem());
             if (reg.contains("gt.metatool") || reg.contains("WoodenBrickForm")
                     || st.getItem().getClass().getName().contains("ToolCore") || ChiselRecipeBridge.isChiselItem(st)
-                    || UnifiedStorageBridge.isKeepUtilityItem(st)) {
+                    || UnifiedStorageBridge.isKeepUtilityItem(st) || StorageDepositAction.EvictionPolicy.protectedTool(st)) {
                 ItemKey key = ItemKeyAdapter.fromStack(st);
                 if (key != null) keep.add(key);
             }

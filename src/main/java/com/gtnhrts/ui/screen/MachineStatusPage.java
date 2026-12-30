@@ -231,7 +231,8 @@ final class MachineStatusPage {
             text(ref.displayName, start, 0, w - used - start - 4, h, 13, over ? p.accent : p.ink);
             right(message, w - used, 0, used - 4, h, 11, color);
             if (over) {
-                k.tooltip(ref.displayName + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order));
+                k.tooltip(ref.displayName + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order)
+                        + com.gtnhrts.client.ObservationText.machine(ref.station));
             }
         }, (i, mouse) -> {
             if (i >= machines.size()) return;

@@ -44,8 +44,9 @@ public final class DrainResupply {
     private final Budget budget = new Budget();
     private FluidStack sample;
     private BlockPos3 port;
-    private boolean previous;
+    private boolean previous, inputReturn;
     private int plannedMb, quotaMb;
+    private int neededMb = Integer.MAX_VALUE;
     private boolean recycled, recheck;
     private ItemKey fetching;
 
@@ -77,6 +78,23 @@ public final class DrainResupply {
         budget.revisit();
     }
 
+    /** 输入余液仍按本批回收，不能因缺容器把原工序重新派发。 */
+    public void requestReturn(BlockPos3 port, FluidStack fluid) {
+        request(port, fluid, false, 0);
+        inputReturn = true;
+    }
+
+    // 允许最后一个普通单元装满，避免小缺口优先灌满大储罐。
+    public static int materialLimit(int needed) {
+        return (int) Math.min(Integer.MAX_VALUE, (needed + 999L) / 1000 * 1000);
+    }
+
+    /** 找料按缺口备空罐。实槽仍按完整液位模拟，最后一只允许多装。 */
+    public void requestMaterial(BlockPos3 port, FluidStack fluid, int needed) {
+        request(port, fluid, false, 0);
+        neededMb = needed;
+    }
+
     /** 仅经两端核对的排液或玩家明确继续才能重置。取回空瓶本身不是排液进展。 */
     public void resetAttempts() {
         budget.reset();
@@ -95,9 +113,10 @@ public final class DrainResupply {
 
     public void returning() {
         recheck = false;
-        displaced = false;
+        displaced = inputReturn = false;
         supply = null;
         sample = null;
+        neededMb = Integer.MAX_VALUE;
         fetching = null;
     }
 
@@ -152,6 +171,12 @@ public final class DrainResupply {
                     && (st.stackSize == 1 || ProductionInventory.freeSlots(mc) > 0)) return true;
         }
         return false;
+    }
+
+    /** 只有实际待排的输出能装进通用单元，补做它才有意义。 */
+    boolean canUseNewCell() {
+        return pending() && !previous && !inputReturn && !displaced && !stalled() && neededMb == Integer.MAX_VALUE
+                && acceptedMb(ItemKeyAdapter.toStack(ItemKeyAdapter.getUniversalFluidCellKey())) > 0;
     }
 
     int acceptedMb(ItemStack empty) {
@@ -353,6 +378,7 @@ public final class DrainResupply {
         // Keep the same reservation, permissions and per-store failure checks for every type.
         var options = new LinkedHashSet<>(candidates(ItemKeyAdapter.getUniversalFluidCellKey(), sample.amount, plannedMb));
         for (var store : stores.values()) options.addAll(store.keySet());
+        Choice fallback = null;
         for (ItemKey key : options) {
             if (key == null || key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
                     || key.registryId == null || key.registryId.contains("#fluid=") || key.registryId.contains("#tic=")) continue;
@@ -361,15 +387,23 @@ public final class DrainResupply {
             if (accepted <= 0) continue;
             boolean partial = ItemKeyAdapter.isPartialFluidContainer(empty);
             int unitMb = partial ? ItemKeyAdapter.getContainerCapacity(empty) : accepted;
-            int want = target(Math.min(quotaMb, sample.amount), plannedMb, previous, partial, unitMb);
+            int want = neededMb == Integer.MAX_VALUE
+                    ? target(Math.min(quotaMb, sample.amount), plannedMb, previous, partial, unitMb)
+                    : Math.min(32, 1 + (Math.min(neededMb, sample.amount) - 1) / accepted);
             int limit = batchLimit(slots, empty.getMaxStackSize());
             Choice choice = choose(stores, reserved, exhausted, feet, port, key, Math.min(limit, want));
             if (choice == null) continue;
-            if (!budget.beginFetch()) return null;
-            fetching = key;
-            return new StorageFetchAction(choice.source(), Map.of(key, choice.count()), port);
+            // 找料时优先普通单元。只有大罐可用时带一只，实际灌装仍按整槽模拟。
+            if (accepted > materialLimit(neededMb)) {
+                if (fallback == null) fallback = choice;
+                continue;
+            }
+            fallback = choice;
+            break;
         }
-        return null;
+        if (fallback == null || !budget.beginFetch()) return null;
+        fetching = fallback.key();
+        return new StorageFetchAction(fallback.source(), Map.of(fetching, fallback.count()), port);
     }
 
     public void fetched(StorageFetchAction action) {

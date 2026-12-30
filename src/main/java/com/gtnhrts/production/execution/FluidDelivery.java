@@ -83,6 +83,12 @@ public record FluidDelivery(int perBatch, boolean solidLimited) {
         public Map<String, Integer> at(BlockPos3 port) { return pending.getOrDefault(port, Map.of()); }
 
         public void received(BlockPos3 port, String fluid, int amount) {
+            settle(port, fluid, amount, 0);
+        }
+
+        /** 已耗用的整批量只冲减原口欠退量，不能作为容器实收或重新变成投料需求。 */
+        public void settle(BlockPos3 port, String fluid, int received, int consumed) {
+            int amount = received + consumed;
             String name = fluid.toLowerCase(java.util.Locale.ROOT);
             int expected = at(port).getOrDefault(name, 0);
             if (amount <= 0 || amount > expected) throw new IllegalArgumentException("Unexpected fluid return");

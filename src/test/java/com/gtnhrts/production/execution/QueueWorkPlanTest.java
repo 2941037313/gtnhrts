@@ -157,8 +157,10 @@ class QueueWorkPlanTest {
         assertNull(schedule.next(List.of("press"), null));
         assertTrue(schedule.paused("press"));
         assertEquals(List.of(run), schedule.singleOrder().machines());
+        assertTrue(schedule.singleOrder().held().contains(run));
         schedule.requestResume("press");
         assertFalse(schedule.scheduled("press"));
+        assertFalse(schedule.singleOrder().held().contains(run));
         assertEquals(List.of(run), schedule.context(ids, "wire").machines());
         schedule.resume("press");
         assertTrue(schedule.singleOrder().machines().isEmpty());
@@ -191,6 +193,7 @@ class QueueWorkPlanTest {
         assertEquals("wire", schedule.next(ids, "wire"));
         var context = schedule.context(ids, "wire");
         assertEquals(List.of(run), context.machines());
+        assertTrue(context.held().contains(run));
         var dispatch = new MachineDispatch(current.job().getPlan(), new boolean[3], Map.of());
         dispatch.queueMachines(context.machines());
         assertTrue(dispatch.isOccupied(EBF.pos));

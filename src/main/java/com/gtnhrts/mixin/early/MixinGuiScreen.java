@@ -25,8 +25,9 @@ public class MixinGuiScreen {
 
     @Inject(method = "handleKeyboardInput", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$handleStandalonePickerKeyboard(CallbackInfo ci) {
-        if (StandaloneQuantityPickerOverlay.get()
-                .handleGuiKeyboardInput((GuiScreen) (Object) this)) {
+        GuiScreen gui = (GuiScreen) (Object) this;
+        if (StandaloneQuantityPickerOverlay.get().handleGuiKeyboardInput(gui)
+                || com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get().handleResearchKey(gui)) {
             ci.cancel();
         }
     }

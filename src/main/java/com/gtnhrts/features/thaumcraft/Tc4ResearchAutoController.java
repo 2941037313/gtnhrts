@@ -49,6 +49,11 @@ public final class Tc4ResearchAutoController {
     private static Class<?> clsScribeTools;
     private static Field fGuiNote;
     private static Field fGuiTile;
+    private static Class<?> tableType;
+    private static Method readNote;
+    private GuiButton solveButton;
+    private TileEntity solvingTable;
+    private boolean showHelp;
     private static Field fNoteHexes;
     private static Field fNoteHexEntries;
     private static Field fNoteComplete;
@@ -102,6 +107,8 @@ public final class Tc4ResearchAutoController {
                 fGuiNote.setAccessible(true);
                 fGuiTile = clsGuiResearchTable.getDeclaredField("tileEntity");
                 fGuiTile.setAccessible(true);
+                tableType = Class.forName("thaumcraft.common.tiles.TileResearchTable");
+                readNote = Class.forName("thaumcraft.common.lib.research.ResearchManager").getMethod("getData", ItemStack.class);
 
                 Class<?> clsNote = Class.forName("thaumcraft.common.lib.research.ResearchNoteData");
                 fNoteHexes = clsNote.getField("hexes");
@@ -183,50 +190,87 @@ public final class Tc4ResearchAutoController {
     @SubscribeEvent
     public void onGuiInitPost(GuiScreenEvent.InitGuiEvent.Post event) {
         initReflection();
-        if (!tc4Available || event.gui == null || !clsGuiResearchTable.isInstance(event.gui)) return;
-        int bx = Math.max(6, event.gui.width / 2 - 128);
-        int by = Math.max(6, event.gui.height / 2 - 104);
+        showHelp = false;
+        solveButton = null;
+        if (table(event.gui) == null) return;
+        int bx = Math.max(2, event.gui.width / 2 - 54);
+        int by = Math.max(2, event.gui.height / 2 - 136);
         String btnText = isBusy()
                 ? RtsI18n.zhEn("停止解题", "Stop Solve")
                 : RtsI18n.zhEn("自动解题", "Auto Solve");
-        event.buttonList.add(new GuiButton(SOLVE_BUTTON_ID, bx, by, 72, 18, btnText));
+        solveButton = new GuiButton(SOLVE_BUTTON_ID, bx, by, 108, 18, "RTS · " + btnText);
+        event.buttonList.add(solveButton);
     }
 
     @SubscribeEvent
     public void onGuiButtonAction(GuiScreenEvent.ActionPerformedEvent.Pre event) {
         initReflection();
-        if (!tc4Available || event.gui == null || !clsGuiResearchTable.isInstance(event.gui)) return;
+        if (event.button != solveButton || table(event.gui) == null) return;
         if (event.button != null && event.button.id == SOLVE_BUTTON_ID) {
             if (isBusy()) {
                 pendingPackets.clear();
                 lastStatus = RtsI18n.zhEn("已停止 TC4 自动解题", "Stopped TC4 auto-solving");
-                event.button.displayString = RtsI18n.zhEn("自动解题", "Auto Solve");
+                syncSolveButtonLabel(false);
                 event.setCanceled(true);
                 return;
             }
             if (solveOpenResearchTable(Minecraft.getMinecraft()) && isBusy()) {
-                event.button.displayString = RtsI18n.zhEn("停止解题", "Stop Solve");
+                syncSolveButtonLabel(true);
             }
             event.setCanceled(true);
         }
     }
 
-    private static void syncSolveButtonLabel(GuiScreen screen, boolean busy) {
-        if (screen == null) return;
-        try {
-            Field fBtnList = GuiScreen.class.getDeclaredField("buttonList");
-            fBtnList.setAccessible(true);
-            Object listObj = fBtnList.get(screen);
-            if (listObj instanceof List) {
-                for (Object o : (List<?>) listObj) {
-                    if (o instanceof GuiButton && ((GuiButton) o).id == SOLVE_BUTTON_ID) {
-                        ((GuiButton) o).displayString = busy
-                                ? RtsI18n.zhEn("停止解题", "Stop Solve")
-                                : RtsI18n.zhEn("自动解题", "Auto Solve");
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+    // Research Tweaks replaces GuiResearchTable with a generic container. Bind to the real
+    // research table behind its two slots, never to an arbitrary screen with the same GUI class.
+    private static TileEntity table(GuiScreen screen) {
+        if (!tc4Available || !(screen instanceof net.minecraft.client.gui.inventory.GuiContainer gui)) return null;
+        var bound = boundTable(gui.inventorySlots, tableType);
+        if (bound != null) return bound;
+        if (clsGuiResearchTable.isInstance(gui)) {
+            try { return (TileEntity) fGuiTile.get(gui); }
+            catch (IllegalAccessException ignored) { return null; }
+        }
+        return null;
+    }
+
+    static TileEntity boundTable(net.minecraft.inventory.Container container, Class<?> expected) {
+        if (container == null) return null;
+        for (Object entry : container.inventorySlots) {
+            if (entry instanceof net.minecraft.inventory.Slot slot && expected.isInstance(slot.inventory))
+                return (TileEntity) slot.inventory;
+        }
+        return null;
+    }
+
+    public boolean handleResearchKey(GuiScreen gui) {
+        if (solveButton == null || !org.lwjgl.input.Keyboard.getEventKeyState()
+                || org.lwjgl.input.Keyboard.isRepeatEvent()
+                || org.lwjgl.input.Keyboard.getEventKey() == 0
+                || org.lwjgl.input.Keyboard.getEventKey() != com.gtnhrts.client.RtsKeyHandler.getOpenRtsKeyCode()
+                || table(gui) == null || com.gtnhrts.compat.nei.NeiBridge.isAnyTextFieldFocused()) return false;
+        showHelp = !showHelp;
+        return true;
+    }
+
+    @SubscribeEvent
+    public void drawResearchHelp(GuiScreenEvent.DrawScreenEvent.Post event) {
+        if (!showHelp || solveButton == null || !(table(event.gui) instanceof IInventory inventory)) return;
+        String hint = isBusy() ? RtsI18n.zhEn("正在连线，剩余 ", "Solving, remaining ") + pendingPackets.size()
+                : inventory.getStackInSlot(1) == null ? RtsI18n.zhEn("请放入研究笔记", "Insert a research note")
+                : !hasUsableScribeTools((TileEntity) inventory) ? RtsI18n.zhEn("请补充笔墨", "Add ink and scribing tools")
+                : RtsI18n.zhEn("笔记和笔墨已就绪，点击上方按钮解题", "Ready. Click Auto Solve above.");
+        var font = Minecraft.getMinecraft().fontRenderer;
+        int x = (event.gui.width - font.getStringWidth(hint)) / 2;
+        int y = solveButton.yPosition + 20;
+        net.minecraft.client.gui.Gui.drawRect(x - 4, y - 2, event.gui.width - x + 4, y + 11, 0xe018232b);
+        font.drawStringWithShadow(hint, x, y, 0xffffff);
+    }
+
+    private void syncSolveButtonLabel(boolean busy) {
+        if (solveButton != null) solveButton.displayString = "RTS · " + (busy
+                ? RtsI18n.zhEn("停止解题", "Stop Solve") : RtsI18n.zhEn("自动解题", "Auto Solve"));
+        if (!busy) solvingTable = null;
     }
 
     @SubscribeEvent
@@ -235,8 +279,9 @@ public final class Tc4ResearchAutoController {
         if (pendingPackets.isEmpty()) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.currentScreen == null
-                || !clsGuiResearchTable.isInstance(mc.currentScreen)) {
+                || table(mc.currentScreen) != solvingTable) {
             pendingPackets.clear();
+            syncSolveButtonLabel(false);
             return;
         }
         if (packetCooldownTicks > 0) {
@@ -248,7 +293,7 @@ public final class Tc4ResearchAutoController {
             tcPacketHandler.sendToServer((IMessage) pkt);
             packetCooldownTicks = 3;
             if (pendingPackets.isEmpty()) {
-                syncSolveButtonLabel(mc.currentScreen, false);
+                syncSolveButtonLabel(false);
                 lastStatus = RtsI18n.zhEn("TC4 自动解题发包完成！", "TC4 auto-solving complete!");
                 TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + lastStatus);
             }
@@ -274,14 +319,16 @@ public final class Tc4ResearchAutoController {
             return false;
         }
         GuiScreen gui = mc.currentScreen;
-        if (gui == null || !clsGuiResearchTable.isInstance(gui)) {
+        TileEntity te = table(gui);
+        if (te == null) {
             lastStatus = RtsI18n.zhEn("请先打开神秘时代研究台界面", "Please open a Thaumcraft Research Table GUI first");
             return false;
         }
         try {
-            Object note = fGuiNote.get(gui);
-            TileEntity te = (TileEntity) fGuiTile.get(gui);
-            if (note == null || te == null) {
+            ItemStack stack = ((IInventory) te).getStackInSlot(1);
+            Object note = stack == null ? null : readNote.invoke(null, stack);
+            if (note == null && stack != null && clsGuiResearchTable.isInstance(gui)) note = fGuiNote.get(gui);
+            if (note == null) {
                 lastStatus = RtsI18n.zhEn("研究台中未放入研究笔记", "No Research Note placed in the Research Table");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + lastStatus);
                 return false;
@@ -358,7 +405,8 @@ public final class Tc4ResearchAutoController {
                 }
             }
             packetCooldownTicks = 0;
-            syncSolveButtonLabel(gui, !pendingPackets.isEmpty());
+            solvingTable = pendingPackets.isEmpty() ? null : te;
+            syncSolveButtonLabel(isBusy());
             lastStatus = RtsI18n.zhEn(
                     "TC4 自动解题开始：合成 " + res.combines.size() + " 次，放置 " + res.placements.size() + " 格",
                     "TC4 auto-solve started: " + res.combines.size() + " combine(s), " + res.placements.size() + " placement(s)");

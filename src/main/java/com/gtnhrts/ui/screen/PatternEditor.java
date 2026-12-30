@@ -249,7 +249,8 @@ final class PatternEditor {
             var order = fromTree != null && target.equals(fromTree.target)
                     ? fromTree.previewWithCount(quantity.amount())
                     : new ProductionQueue.QueueEntry(target, ItemKeyAdapter.toStack(draft.output()), quantity.amount(), selected);
-            if (fromTree != null) order.selectRecipe(target, selected);
+            if (fromTree != null && host.selectTreeRecipe(order, target, selected))
+                CraftingUiApi.get().requestQueuePreview();
             if (destination == Destination.TREE) {
                 clear();
                 host.openPatternTree(order);

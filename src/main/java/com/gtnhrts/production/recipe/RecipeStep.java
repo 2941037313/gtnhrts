@@ -347,7 +347,7 @@ public final class RecipeStep {
     }
 
     RecipeStep withProductsOf(Object source, int variant, List<ItemKey> optional) {
-        if (!extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000
+        if (primaryFluidInCells() || !extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000
                 || "gt.recipe.blastfurnace".equals(machineId) || "gt.recipe.primitiveblastfurnace".equals(machineId))
             products = new Products(Objects.requireNonNull(source), variant, List.copyOf(optional));
         return this;
@@ -363,7 +363,9 @@ public final class RecipeStep {
         return List.copyOf(keys);
     }
 
-    List<ItemKey> optionalProducts() { return products == null ? List.of() : products.optional; }
+    public List<ItemKey> optionalProducts() { return products == null ? List.of() : products.optional; }
+
+    Object productSource() { return products == null ? null : products.source; }
 
     public boolean isProductOf(Object source) {
         return products != null && products.source == source;
@@ -699,8 +701,22 @@ public final class RecipeStep {
         return false;
     }
 
+    /** GT 的满单元按所含流体参与规划，实物从物品槽收取。 */
+    public boolean primaryFluidInCells() {
+        return primaryOutput.isFluid() && recipeId.startsWith("gt_cellfl:");
+    }
+
+    public boolean primaryFluidInTank() {
+        return primaryOutput.isFluid() && !primaryFluidInCells();
+    }
+
     public boolean producesFluid() {
-        if (primaryOutput.isFluid()) return true;
+        return primaryFluidInCells() || hasTankOutput();
+    }
+
+    /** 只有实际排液才需要另备空容器，满单元配方仍可能有液态副产物。 */
+    public boolean hasTankOutput() {
+        if (primaryFluidInTank()) return true;
         for (ItemAmount ex : extraOutputs) {
             if (ex.item.isFluid()) return true;
         }

@@ -10,6 +10,12 @@ version = rtsVersion
 
 tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
+// Minecraft 容器模拟会跨用例持有大量方块、配方和点击记录。分批释放测试进程。
+tasks.test {
+    maxHeapSize = "1g"
+    forkEvery = 120
+}
+
 tasks.withType<org.gradle.language.jvm.tasks.ProcessResources>().configureEach {
     filteringCharset = "UTF-8"
 }

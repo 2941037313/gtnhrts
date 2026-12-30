@@ -39,6 +39,19 @@ public class GtCraftToolsTest {
         return ProductionPlanner.plan(OUT, count, true, stock, List.of(), SOURCE, pins);
     }
 
+    @Test void toolboxIsAHintAndNeverAReplacementForAnActualHammer() {
+        var toolbox = ItemKey.of("gregtech:gt.Item_Toolbox", 0);
+        var pins = Map.of(ProductionQueue.MANUAL_TREE_KEY, "1", OUT.canonicalKey(),
+                PinnedRecipeSpec.encodeIndexedChoice(PLATE));
+        var missing = plan(1, Map.of(toolbox, 1, BLANK, 1), pins);
+        assertFalse(missing.success);
+        assertTrue(missing.missing.stream().noneMatch(ProductionPlan.MissingRequirement::missingPattern),
+                missing.summary);
+        String text = missing.availabilitySummary();
+        assertTrue(text.contains("工具箱") || text.contains("toolbox"), text);
+        assertTrue(plan(1, Map.of(toolbox, 1, HAMMER.withCraftUses(8), 1, BLANK, 1), pins).success);
+    }
+
     @Test void partialToolRunsFirstEvenWhenReplacementMaterialIsAvailable() {
         var old = HAMMER.withCraftUses(32);
         var plan = plan(64, Map.of(old, 1, BLANK, 64, IRON, 12), Map.of());

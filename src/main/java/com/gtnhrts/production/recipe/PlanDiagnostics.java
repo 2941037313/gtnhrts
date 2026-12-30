@@ -198,24 +198,28 @@ final class PlanDiagnostics {
         }
         List<ProductionPlan.MissingRequirement> out = new ArrayList<>(aggregated.size());
         for (LeafMissingAcc acc : aggregated.values()) {
-            out.add(new ProductionPlan.MissingRequirement(acc.item, acc.missingCount, acc.reason, acc.stationMissing));
+            out.add(acc.requirement());
         }
         return out;
     }
 
     private static final class LeafMissingAcc {
-        final ItemKey item;
+        final RecipeTreeNode first;
         int missingCount;
-        final String reason;
-        final boolean isCatalystOrStation;
-        final boolean stationMissing;
+        boolean combined;
 
-        LeafMissingAcc(ItemKey item, int missingCount, String reason, boolean catalyst, boolean stationMissing) {
-            this.item = item;
+        LeafMissingAcc(RecipeTreeNode first, int missingCount) {
+            this.first = first;
             this.missingCount = missingCount;
-            this.reason = reason;
-            this.isCatalystOrStation = catalyst || stationMissing;
-            this.stationMissing = stationMissing;
+        }
+
+        ProductionPlan.MissingRequirement requirement() {
+            boolean stationMissing = first.isStationMissing();
+            String reason = combined ? first.combinedShortageNote(missingCount) : first.statusNote;
+            if (reason.isEmpty() && !stationMissing) {
+                reason = RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", missingCount);
+            }
+            return new ProductionPlan.MissingRequirement(first.item, missingCount, reason, stationMissing);
         }
     }
 
@@ -226,7 +230,7 @@ final class PlanDiagnostics {
             String stKey = "station:" + node.item.canonicalKey() + ":" + node.statusNote;
             if (!out.containsKey(stKey)) {
                 int shortfall = Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
-                out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, false, true));
+                out.put(stKey, new LeafMissingAcc(node, shortfall));
             }
         }
         boolean anyMissingChild = false;
@@ -248,11 +252,9 @@ final class PlanDiagnostics {
         String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
         LeafMissingAcc prev = out.get(key);
         if (prev == null) {
-            String reason = node.statusNote != null && !node.statusNote.isEmpty()
-                    ? node.statusNote
-                    : RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", shortfall);
-            out.put(key, new LeafMissingAcc(node.item, shortfall, reason, node.catalyst, false));
-        } else if (!prev.isCatalystOrStation) {
+            out.put(key, new LeafMissingAcc(node, shortfall));
+        } else if (!node.catalyst) {
+            prev.combined = true;
             prev.missingCount = (int) Math.min(Integer.MAX_VALUE, (long) prev.missingCount + shortfall);
         }
     }

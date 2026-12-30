@@ -18,6 +18,45 @@ class RecipeMenuTest {
             List.of(IngredientSpec.tool(List.of(hammer), "hammer"), IngredientSpec.consumed(stone, 1)),
             List.of(), false, gravel, 1, List.of());
 
+    @Test void hammerChoicesStayDistinctFromMenuThroughEightPlateOrder() {
+        var reusable = GtCraftTools.Role.HARD_HAMMER.key();
+        var disposable = ItemKey.of("gregtech:gt.ggfab.d1", 2, "一次性锻造锤");
+        var gold = ItemKey.of("test:gold");
+        var plate = ItemKey.of("test:plateGold");
+        var tools = IngredientSpec.tool(List.of(disposable, reusable), "hammer");
+        var ingot = IngredientSpec.consumed(gold, 1);
+        var grid = List.of(tools, ingot, ingot);
+        var craft = new RecipeStep("test:plates", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table", 0, -1, 1,
+                grid, grid, true, plate, 1, List.of());
+        IRecipeSource source = item -> item.equals(plate) ? List.of(craft) : List.of();
+        var items = Map.of(gold, 277, reusable.withCraftUses(50), 1);
+        var stock = new RecipeStock(items);
+        var choices = ProductionPlanner.treeRecipeChoices(plate, source, List.of()).recipes();
+        assertEquals(2, choices.size());
+        var durable = choices.get(0);
+        var first = stock.bill(durable, 8);
+        var other = stock.bill(choices.get(1), 8);
+        assertEquals(reusable, first.tool().key());
+        assertEquals("1/1", first.tool().quantity());
+        assertEquals(disposable, other.tool().key());
+        assertEquals("0/8", other.tool().quantity());
+        var pin = PinnedRecipeSpec.encodeMenuChoice(durable, null, items);
+        var plan = ProductionPlanner.plan(plate, 8, true, items, List.of(), source,
+                Map.of(plate.canonicalKey(), pin), null, null);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(List.of(reusable), plan.stages.get(0).requiredTools);
+        assertEquals(16, plan.baseResourcesUsed.get(gold));
+        assertFalse(plan.baseResourcesUsed.containsKey(disposable));
+    }
+
+    @Test void kitTierPickerIncludesIconAndLabelButLeavesToggleAndQuantityButtonsAlone() {
+        assertFalse(MultiblockKitSidebar.modelArea(22, 226, false));
+        for (int x : List.of(23, 36, 51, 100, 183)) assertTrue(MultiblockKitSidebar.modelArea(x, 226, false));
+        assertFalse(MultiblockKitSidebar.modelArea(184, 226, false));
+        assertFalse(MultiblockKitSidebar.modelArea(216, 226, false));
+        assertTrue(MultiblockKitSidebar.modelArea(216, 226, true));
+    }
+
     @Test void headerReservesFourIconsIndependentOfTranslatedButtonLabels() {
         assertEquals(104, LiquidWidgets.recipeHeaderWidth(180, 4) - LiquidWidgets.recipeHeaderWidth(180, 0));
         assertTrue(LiquidWidgets.recipeHeaderWidth(280, 4) <= 432);

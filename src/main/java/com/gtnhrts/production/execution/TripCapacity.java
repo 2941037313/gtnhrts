@@ -1,0 +1,198 @@
+package com.gtnhrts.production.execution;
+
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.scheduling.SchedulingSnapshot.BagSpace;
+import com.gtnhrts.production.scheduling.policy.FetchCapacityPolicy;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationType;
+import net.minecraft.client.Minecraft;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Function;
+
+/** Counts outstanding receipts together, so two producers cannot both claim the same half-empty stack. */
+final class TripCapacity {
+    private final Function<ItemKey, BagSpace> space;
+    private final Map<ItemKey, Integer> solids = new LinkedHashMap<>();
+    private final Map<ItemKey, Integer> fluids = new LinkedHashMap<>();
+    private int otherSlots;
+
+    TripCapacity(Function<ItemKey, BagSpace> space) {
+        this.space = space;
+    }
+
+    TripCapacity copy() {
+        var trial = new TripCapacity(space);
+        trial.solids.putAll(solids);
+        trial.fluids.putAll(fluids);
+        trial.otherSlots = otherSlots;
+        return trial;
+    }
+
+    static TripCapacity live(Minecraft mc) {
+        Map<ItemKey, BagSpace> known = new LinkedHashMap<>();
+        return new TripCapacity(key -> known.computeIfAbsent(key, item -> {
+            var sample = mc == null ? null : ItemKeyAdapter.toStack(item);
+            int limit = sample == null ? ProductionPlanner.estimateMaxStackSize(item) : sample.getMaxStackSize();
+            int merge = sample == null ? 0 : StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, item, sample, limit);
+            return new BagSpace(limit, merge);
+        }));
+    }
+
+    void add(ItemKey item, long count) {
+        if (count <= 0 || item.isSmelteryFluid()) return;
+        var target = item.isFluid() ? fluids : solids;
+        target.merge(item, (int) Math.min(Integer.MAX_VALUE, count), StageSupplies::add);
+    }
+
+    void includePrevious(Minecraft mc, PlannedStage stage) {
+        if (mc == null || stage.station == null || stage.station.type != StationType.GT_SINGLEBLOCK) return;
+        for (var stack : GtMachineInspector.visibleSingleblockOutputs(mc.theWorld, stage.station.getTelemetryPos())) {
+            var key = ItemKeyAdapter.fromStack(stack);
+            if (key == null || key.isFluid()) otherSlots++;
+            else add(key, stack.stackSize);
+        }
+    }
+
+    void expect(PlannedStage stage, int batches, ActiveMachineRun run) {
+        if (stage == null || batches <= 0) return;
+        var recipe = stage.recipe;
+        int collected = run == null ? 0 : run.collectedOutput;
+        long primary = Math.min(stage.expectedOutputCount, (long) recipe.primaryOutputCount * batches);
+        if (recipe.primaryFluidInCells()) {
+            otherSlots += (int) ((Math.max(0, primary - collected) + 63999) / 64000);
+        } else {
+            add(recipe.primaryOutput, primary - collected);
+        }
+        if (!recipe.extraOutputs.isEmpty()) {
+            var extraTotals = new LinkedHashMap<ItemKey, Integer>();
+            for (var extra : recipe.extraOutputs)
+                extraTotals.merge(extra.item, extra.count, StageSupplies::add);
+            extraTotals.forEach((item, perBatch) -> {
+                int received = run == null ? 0 : item.isFluid()
+                        ? run.receivedFluidExtras.getOrDefault(item.getFluidName().toLowerCase(java.util.Locale.ROOT), 0)
+                        : run.receivedByproducts.getOrDefault(item, 0);
+                add(item, (long) perBatch * batches - received);
+            });
+        }
+        // In the initial input budget the tools are still in the bag. Only a confirmed load frees them.
+        if (run != null) otherSlots += run.catalystsLoaded.size();
+        var input = run == null ? stage.consumedInputs : run.remainingFluidsToLoad;
+        for (var key : input.keySet()) if (key.isFluid() && input.get(key) > 0) otherSlots++;
+    }
+
+    boolean needsCarriers() { return !fluids.isEmpty(); }
+
+    int slots(DrainCargo cargo) {
+        long slots = otherSlots;
+        for (var entry : solids.entrySet()) slots += space.apply(entry.getKey()).slots(entry.getValue());
+        if (!fluids.isEmpty()) {
+            int extra = cargo == null ? -1 : cargo.allocate(fluids);
+            // Until a known compatible carrier is available, reserve space for each distinct fluid.
+            slots += extra >= 0 ? extra : fluids.size();
+        }
+        return (int) Math.min(Integer.MAX_VALUE, slots);
+    }
+
+    int spare(int free, int fetched, DrainCargo cargo) {
+        long reserved = Math.max(ProductionJob.MIN_FREE_SLOTS_AFTER_PREFETCH,
+                (long) slots(cargo) + FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH);
+        return (int) Math.max(0L, free - (long) fetched - reserved);
+    }
+
+    /**
+     * Restrict the shopping list, never the job's total, machine counters or dependencies.
+     * A machine can start a complete partial load and use its normal top-up path afterwards.
+     * Do not divide a mix of alternative ingredients, tanks, consumable tools or chance recipes.
+     */
+    Map<ItemKey, Integer> firstLoad(PlannedStage stage, Map<ItemKey, Integer> bag,
+                                    Map<ItemKey, Integer> required, int free) {
+        if (!stage.consumedInputs.equals(required) || !divisible(stage)) return required;
+        int count = loadThrough(stage, null, bag, 0, free);
+        return count == stage.batches ? required : inputs(stage, null, count);
+    }
+
+    /** Already fed batches still need space until their outputs have actually been collected.
+     * A top-up can only reduce the original request (which may itself be capped by the input bus). */
+    Map<ItemKey, Integer> refill(ActiveMachineRun run, Map<ItemKey, Integer> bag,
+                                 Map<ItemKey, Integer> request, int free) {
+        var stage = run.stage;
+        if (request.isEmpty() || run.boundLine != null || !divisible(stage)
+                || !stage.consumedInputs.keySet().containsAll(request.keySet())) return request;
+        int fed = fed(run);
+        if (fed >= stage.batches) return request;
+        int count = loadThrough(stage, run, bag, fed, free);
+        if (count == stage.batches) return request;
+        var missing = StageSupplies.deficits(bag, inputs(stage, run, count), stage);
+        var capped = new LinkedHashMap<ItemKey, Integer>();
+        request.forEach((key, amount) -> {
+            int take = Math.min(amount, missing.getOrDefault(key, 0));
+            if (take > 0) capped.put(key, take);
+        });
+        return capped;
+    }
+
+    static int fed(ActiveMachineRun run) {
+        return LineExecutionPolicy.computeFullyFedBatches(run.stage.batches, run.stage.consumedInputs,
+                run.remainingItemsToLoad, run.remainingFluidsToLoad);
+    }
+
+    /** 预留两格挡住首批时，普通可堆叠材料可借其中一格，装机后自然归还。 */
+    static int firstBatchTopUp(int take, int wanted, int availableSlots, int stack, int merge,
+                               int carried, int batch) {
+        int gap = batch - carried;
+        if (take >= gap || availableSlots < 2 || stack <= 1 || gap > wanted
+                || gap > (long) stack + merge) return take;
+        return gap;
+    }
+
+    private static boolean divisible(PlannedStage stage) {
+        var recipe = stage.recipe;
+        if (stage.batches < 2 || recipe.kind != RecipeStep.Kind.GT_MACHINE || recipe.outputChance != 10000
+                || recipe.hasChancedInputs() || recipe.producesFluid() || recipe.isTreeFarm()
+                || !stage.requiredTools.isEmpty() || !recipe.controllerItems().isEmpty()
+                || recipe.inventoryOnlyContainer() != null || !recipe.supplied().isEmpty()
+                || stage.consumedInputs.isEmpty()) return false;
+        for (var e : stage.consumedInputs.entrySet()) {
+            if (e.getKey().isFluid() || e.getKey().isSmelteryFluid() || e.getKey().isWaterOrConcreteBucket()
+                    || e.getValue() <= 0 || e.getValue() % stage.batches != 0) return false;
+        }
+        return true;
+    }
+
+    private int loadThrough(PlannedStage stage, ActiveMachineRun run, Map<ItemKey, Integer> bag, int fed, int free) {
+        if (fits(stage, run, bag, stage.batches, free)) return stage.batches;
+        // Harvest an outstanding wave before fetching again if even the next recipe would crowd it out.
+        int lo = run != null && (long) fed * stage.recipe.primaryOutputCount > run.collectedOutput ? fed : fed + 1;
+        int hi = stage.batches - 1;
+        while (lo < hi) {
+            int middle = lo + (hi - lo + 1) / 2;
+            if (fits(stage, run, bag, middle, free)) lo = middle;
+            else hi = middle - 1;
+        }
+        return lo;
+    }
+
+    private boolean fits(PlannedStage stage, ActiveMachineRun run, Map<ItemKey, Integer> bag, int batches, int free) {
+        var trial = copy();
+        trial.expect(stage, batches, run);
+        StageSupplies.deficits(bag, inputs(stage, run, batches), stage).forEach(trial::add);
+        return trial.slots(null) <= free - FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+    }
+
+    private static Map<ItemKey, Integer> inputs(PlannedStage stage, ActiveMachineRun run, int batches) {
+        Map<ItemKey, Integer> slice = new LinkedHashMap<>();
+        stage.consumedInputs.forEach((key, total) -> {
+            int loaded = run == null ? 0 : Math.max(0, total - run.remainingItemsToLoad.getOrDefault(key, 0));
+            int needed = total / stage.batches * batches - loaded;
+            if (needed > 0) slice.put(key, needed);
+        });
+        return slice;
+    }
+}

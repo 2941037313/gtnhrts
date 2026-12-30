@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
@@ -145,19 +146,104 @@ public record TaskReport(State state, String task, String step, String reason, S
 
     /** Known causes keep their original measurements. A symptom alone warrants a check, not a diagnosis. */
     public static TaskReport problem(State state, String task, String step, String raw, String detail) {
+        return diagnose(state, task, step, raw, detail).report();
+    }
+
+    record Diagnosis(TaskReport report, String brief) {}
+
+    // Controller reports start with the line/machine name and position. Only the observation
+    // belongs to this attempt. Keep the original report, including historical readings, intact.
+    private static String observation(String reason) {
+        for (String suffix : new String[]{"GT 显示（未确认属于本批）", "GT display (batch unknown)",
+                "，上次停机原因 ", ". Last shutdown:", " remainingItemsToLoad=", " 上次中断时，", " At the last interruption,"}) {
+            int i = reason.indexOf(suffix);
+            if (i >= 0) reason = reason.substring(0, i);
+        }
+        int at = reason.indexOf(" @(");
+        int end = at < 0 ? -1 : reason.indexOf(") · ", at);
+        return end < 0 ? reason : reason.substring(end + 4);
+    }
+
+    private static final Pattern VOLTAGE = Pattern.compile(
+            "(?:配方电压不足，需 |Insufficient recipe voltage, requires )\\d+ V \\((\\w+) T\\d+\\)"
+                    + "(?:，识别到的加工等级 |\\. Detected processing tier )(\\w+) T\\d+");
+    private static final Pattern POWER = Pattern.compile(
+            "(?:配方功率不足，需 |Insufficient recipe power, requires )(\\d+ EU/t)");
+
+    static String voltage(String need, String current) {
+        return zhEn("需 " + need + "，当前 " + current + "，请核对电压", "Need " + need + ", now " + current + ". Check tier");
+    }
+
+    static String machineAdvice(String observation, String key) {
+        var voltage = VOLTAGE.matcher(observation);
+        if (voltage.find()) return voltage(voltage.group(1), voltage.group(2));
+        var power = POWER.matcher(observation);
+        if (power.find()) return zhEn("功率不足，需 ", "Supply ") + power.group(1);
+        if (contains(key, "结构未成型", "控制器报告未成型", "incomplete structure"))
+            return zhEn("未成型，请检查结构", "Check incomplete structure");
+        if (contains(key, "排气口被挡", "steam vent blocked"))
+            return zhEn("排气受阻，请清空排气面", "Clear blocked steam vent");
+        if (contains(key, "输出仍堵塞", "output still blocked"))
+            return zhEn("输出堵塞，请清理出口", "Clear blocked output");
+        if (contains(key, "工作开关已关闭", "机器开关已关闭", "switch off. check", "机器原本已关闭",
+                "machine was already off", "复机后回读仍为关闭", "still switched off after restart"))
+            return zhEn("已关机，请核对开关", "Off. Check work switch");
+        if (contains(key, "禁止工作", "block reports work disabled", "未收到工作开关读数",
+                "no switch reading", "未找到工作开关", "no switch found"))
+            return zhEn("开关未读，请核对原机", "Verify machine switch");
+        if (contains(key, "维护故障", "维护全部失效", "未找到维护仓", "maintenance faults",
+                "maintenance checks failed", "missing maintenance hatch"))
+            return zhEn("请检查维护仓", "Check maintenance hatch");
+        if (contains(key, "未识别控制器状态控件", "unrecognized controller controls"))
+            return zhEn("控件未识别，请核对控制器", "Unknown controls. Check UI");
+        if (contains(key, "未收到成型或错误码读数", "no structure or error reading"))
+            return zhEn("未读到成型状态，请复查", "No structure data. Recheck");
+        if (contains(key, "控制器窗口或方块不匹配", "controller window or block mismatch"))
+            return zhEn("窗口不符，请核对控制器", "Check controller window");
+        if (contains(key, "控制器窗口已关闭", "controller window closed"))
+            return zhEn("窗口已关，请重开控制器", "Reopen controller window");
+        if (contains(key, "区块未加载", "chunk unloaded"))
+            return zhEn("区块未加载，请靠近", "Move closer to load chunk");
+        if (contains(key, "蒸汽不足", "low steam"))
+            return zhEn("蒸汽不足，请检查供汽", "Low steam. Check supply");
+        if (contains(key, "供能检查未通过", "power check failed", "供能余量", "power wait timed out",
+                "蒸汽或电力供应不足", "insufficient steam or power"))
+            return zhEn("请核对供能余量", "Check available power");
+        if (contains(key, "加工断续", "gt reports stuttering"))
+            return zhEn("加工断续，请检查供能", "Stuttering. Check supply");
+        if (contains(key, "gt 报告故障", "gt reports an error"))
+            return zhEn("GT 报错，请查看机器", "GT error. Check machine");
+        if (contains(key, "未见新产物", "没有新产物", "no new product", "no new output"))
+            return zhEn("未见产物，请核对配方和进出料", "No output. Check recipe and I/O");
+        return "";
+    }
+
+    static Diagnosis diagnose(State state, String task, String step, String raw, String detail) {
         String reason = clean(raw);
-        String key = reason.toLowerCase(Locale.ROOT);
+        String observation = observation(reason);
+        String key = observation.toLowerCase(Locale.ROOT);
+        String brief = machineAdvice(observation, key);
         String hint;
-        if (key.startsWith("timed out opening gui of ")
+        if (!brief.isEmpty()) {
+            hint = brief;
+        } else if (key.startsWith("timed out opening gui of ")
                 && contains(key, "storage", "储物容器", "输入口", "输出口", " input port", " output port")) {
             detail = join(detail, reason);
             reason = zhEn("等待储物容器打开超时", "Storage did not open in time");
+            brief = zhEn("容器打不开，请检查权限", "Check storage access");
             hint = zhEn("检查距离、遮挡和开箱权限，靠近容器后重试",
                     "Check reach, obstruction and permissions, then retry nearby");
         } else if (contains(key, "输入槽无法接收", "input slot cannot accept")) {
+            brief = zhEn("投料受阻，请清理输入槽", "Clear blocked inputs");
             hint = zhEn("检查输入槽的空间、过滤和锁定设置，排除堵塞后继续",
                     "Check input space, filters and locks, then resume");
         } else if (contains(key, "待补原料未到背包", "missing top-up in inventory")) {
+            int end = observation.indexOf("，已投 ");
+            if (end < 0) end = observation.indexOf(", loaded ");
+            int start = key.startsWith("待补原料未到背包 ") ? "待补原料未到背包 ".length()
+                    : key.startsWith("missing top-up in inventory ") ? "missing top-up in inventory ".length() : -1;
+            brief = start >= 0 && end > start ? zhEn("请核对取料 ", "Check supply of ") + observation.substring(start, end)
+                    : zhEn("原料未取到，请核对库存", "Check input availability");
             hint = zhEn("检查剩余原料和仓储取出权限，补齐后继续",
                     "Check available stock and storage access, then resupply and resume");
         } else if (key.contains("ae2") && contains(key, "wireless", "无线", "terminal", "终端")) {
@@ -165,9 +251,11 @@ public record TaskReport(State state, String task, String step, String reason, S
             reason = key.contains("missing linked")
                     ? zhEn("背包里没有已绑定的 AE2 无线终端", "Linked AE2 wireless terminal missing")
                     : zhEn("无法访问 AE2 无线终端", "AE2 wireless terminal inaccessible");
+            brief = zhEn("终端离线，请检查连接", "Check terminal link");
             hint = zhEn("检查终端绑定、电量、无线覆盖范围和网络权限", "Check linking, charge, range and network access");
         } else if (contains(key, "no valid path", "cannot path", "out of reach", "out of front pickup reach", "path execution", "pathfinder", "navigation", "unreachable",
                 "no path", "pathing", "failed to reach", "寻路", "路线受阻", "不可达", "无法到达", "无法靠近", "入口")) {
+            brief = zhEn("无法靠近，请清理通道", "Clear blocked access");
             hint = zhEn("检查通道是否够高、门能否打开，目标旁是否有地方站立",
                     "Check standing space, headroom and doors. Move closer and retry");
             if (contains(key, "out of reach", "out of front pickup reach")) {
@@ -184,18 +272,23 @@ public record TaskReport(State state, String task, String step, String reason, S
             detail = join(detail, reason);
             reason = key.contains("chanced_shortfall[") ? zhEn("概率产物未达到计划数量", "Chance output below target")
                     : zhEn("等待时间过长，产物还没收齐", "Timed out before all output was collected");
+            brief = zhEn("未收齐，请检查输出", "Check missing output");
             hint = zhEn("核对输出槽、总线、管道抽取和实际产量", "Check output slots, buses, extraction and yield");
         } else if (contains(key, "programmed circuit", "电路不匹配")) {
+            brief = zhEn("请核对电路编号", "Check circuit number");
             hint = zhEn("检查机器是否支持编程电路，并核对电路编号", "Verify circuit support and configuration number");
         } else if (contains(key, "背包空间", "背包已满", "空格不足", "背包满", "inventory full", "inventory space", "free slots")) {
+            brief = zhEn("背包已满，请腾出空位", "Free inventory space");
             hint = zhEn("腾出背包空间，或找一个能存放物品的容器", "Free inventory slots or provide writable storage");
         } else if (contains(key, "空单元", "空容器", "empty cell", "empty fluid", "empty container")) {
             if (key.contains("out of empty fluid cells")) {
                 detail = join(detail, reason);
                 reason = zhEn("空单元快用完了，产物还没收齐", "Collection stalled with few empty cells");
             }
+            brief = zhEn("缺空容器，请补充", "Supply empty containers");
             hint = zhEn("准备兼容的空容器，并检查输出仓能否取液", "Supply compatible empty containers and check hatch access");
-        } else if (contains(key, "电压", "供电", "电力", "蒸汽", "voltage", "underpowered", "power", "steam")) {
+        } else if (contains(key, "电压不足", "供电不足", "电力不足", "insufficient voltage", "underpowered")) {
+            brief = zhEn("请核对供能和电压", "Check power and tier");
             hint = zhEn("核对配方电压、接线、能源仓或蒸汽供应", "Check recipe tier, wiring, energy hatches or steam supply");
         } else if (contains(key, "gui", "界面", "打开", "open container", "window", "交互")) {
             if (key.contains("timed out opening gui") || key.contains("gui closed")) {
@@ -203,23 +296,32 @@ public record TaskReport(State state, String task, String step, String reason, S
                 reason = key.contains("gui closed") ? zhEn("操作期间机器界面被关闭", "Machine UI closed during interaction")
                         : zhEn("等待机器界面打开超时", "Machine UI did not open in time");
             }
+            brief = zhEn("打不开，请检查交互面", "Check access face");
             hint = zhEn("检查交互面、遮挡和访问权限，确认能手动打开目标", "Check the face, obstruction and permission to open the target");
         } else if (contains(key, "输出", "产物", "output", "collect", "收料")) {
+            brief = zhEn("收货受阻，请检查输出", "Check blocked output");
             hint = zhEn("检查输出总线和输出仓是否选对、是否有空位，产物有没有被管道抽走",
                     "Check output bindings, free space and any pipes extracting the product");
         } else if (contains(key, "tool", "工具", "耐久")) {
+            brief = zhEn("请检查工具和耐久", "Check tool durability");
             hint = zhEn("检查所需工具、耐久度和采掘等级", "Check tools, durability and harvest level");
+        } else if (contains(key, "仓储未能核实", "storage not verified", "没有可读取的匹配库存", "no readable matching stock")) {
+            brief = zhEn("库存未核实，请检查取料权限", "Verify stock and access");
+            hint = zhEn("请核对仓储是否可读，再刷新库存", "Check storage access and rescan stock");
         } else if (contains(key, "材料", "原料", "缺少", "miss", "input", "ingredient", "取料", "库存", "ae2")) {
             if (key.startsWith("missing ") && reason.contains(": "))
                 reason = zhEn("缺少 ", "Missing ") + reason.substring(reason.indexOf(": ") + 2);
+            brief = zhEn("取料受阻，请核对库存", "Check available stock");
             hint = zhEn("检查材料种类、数量、仓储权限和背包空位", "Check item variants, stock, storage access and free slots");
         } else if (contains(key, "机器", "工作站", "station", "machine", "配方", "recipe", "tier")) {
+            brief = zhEn("请核对配方和机器等级", "Check recipe and tier");
             hint = zhEn("核对配方、机器等级和工作范围，然后刷新设备", "Check the recipe, tier and bindings, then rescan stations");
         } else {
+            brief = zhEn("生产中断，请查看订单", "Stopped. Check order");
             hint = zhEn("检查上一步和目标位置，若反复出现请保留失败日志", "Check the last step and target. Keep the failure log if this recurs");
         }
         if (reason.isBlank()) reason = zhEn("没有收到具体失败原因", "No failure reason was reported");
-        return new TaskReport(state, task, step, reason, hint, detail);
+        return new Diagnosis(new TaskReport(state, task, step, reason, hint, detail), brief);
     }
 
     private static boolean contains(String text, String... keys) {

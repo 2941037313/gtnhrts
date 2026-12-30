@@ -15,7 +15,7 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
         this(source, tile, partner, restored, true, null);
     }
 
-    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY }
+    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY, LOCAL }
 
     /** 展示用的精确升数、完整性只影响存盘，不改变可规划的数量。 */
     boolean sameCacheSource(StorageObservation previous) {
@@ -25,10 +25,19 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
 
     // 仅决定显式巡查是否需要再开一次。旧库存仍可用于规划、选路和到箱复核。
     private static final long INSPECTION_INTERVAL_MS = 60_000L;
+    static final long LOCAL_INTERVAL_MS = 5_000L;
+
+    StorageObservation historical() {
+        return new StorageObservation(source, tile, partner, true, complete, tankAmount);
+    }
+
+    boolean expired(long timestamp, long now) {
+        return restored || stale(timestamp, now, source == Source.LOCAL ? LOCAL_INTERVAL_MS : INSPECTION_INTERVAL_MS);
+    }
 
     boolean needsInspection(long timestamp, long now) {
-        if (restored || source == Source.HOLO || source == Source.TILE || source == Source.LEGACY) return true;
-        return stale(timestamp, now, INSPECTION_INTERVAL_MS);
+        return !complete && source != Source.SYNCED || source == Source.HOLO || source == Source.TILE || source == Source.LEGACY
+                || expired(timestamp, now);
     }
 
     static boolean stale(long timestamp, long now, long age) {

@@ -23,6 +23,18 @@ class MultiblockPowerTest {
     }
 
     @Test
+    void twoMvHatchesDisplayTheirActualSupplyAndStillRunHv() {
+        var power = new MultiblockPower();
+        power.add(A, 128, 2);
+        power.add(B, 128, 2);
+        assertEquals("4A MV", power.supplyLabel());
+        assertEquals(3, power.processingTier());
+        assertEquals(List.of("gt:supply=4A MV"), power.withSupply(List.of()));
+        power.add(new BlockPos3(2, 1, 0), 512, 2);
+        assertEquals("", power.supplyLabel());
+    }
+
+    @Test
     void aSecondPhysicalHatchEnablesTheNextTier() {
         for (int tier = 1; tier <= 5; tier++) {
             long voltage = 8L << (2 * tier);

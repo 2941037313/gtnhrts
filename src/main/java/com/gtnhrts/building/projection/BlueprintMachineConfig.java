@@ -37,23 +37,58 @@ public final class BlueprintMachineConfig {
         private final Set<ValueSyncHandler<?, ?>> pending = new HashSet<>();
         private final BlockPos3 pos;
 
-        public InitialSync(BlockPos3 pos) {
+        private final String[] controls;
+        private ValueSyncHandler<?, ?> power;
+        private final java.util.Map<String, ValueSyncHandler<?, ?>> handlers = new java.util.LinkedHashMap<>();
+
+        /** 只认本次正式窗口实际回调过的控件。0、false 和空列表均是有效回包。 */
+        public Object received(Container window, String name) {
+            var value = handlers.get(name);
+            if (value == null || !attempt.accepted(window) || pending.contains(value)
+                    || !(window instanceof ModularContainer gui)) return null;
+            var panel = gui.getSyncManager().getMainPSM();
+            return panel != null && panel.findSyncHandlerNullable(name) == value ? value.getValue() : null;
+        }
+
+        public boolean recognizes(Container window, String key) {
+            return attempt.accepted(window) && handlers.containsKey(key);
+        }
+
+        public String diagnostic(Container window) {
+            if (!attempt.accepted(window)) return "foreign window";
+            return "controls=" + handlers.keySet() + " pending=" + handlers.entrySet().stream()
+                    .filter(e -> pending.contains(e.getValue())).map(java.util.Map.Entry::getKey).toList();
+        }
+
+        public InitialSync(BlockPos3 pos, String... controls) {
             this.pos = pos;
+            this.controls = controls;
+        }
+
+        public boolean powerSynced(Container window) {
+            return attempt.accepted(window) && power != null && !pending.contains(power)
+                    && window instanceof ModularContainer gui
+                    && gui.getSyncManager().getMainPSM().findSyncHandlerNullable("powerSwitch") == power;
         }
 
         private boolean observe(String name, Container container) {
-            if (!(container instanceof ModularContainer)) return false;
+            handlers.clear();
+            pending.clear();
+            power = null;
+            if (!(container instanceof ModularContainer)) return controls.length > 0 && "powerSwitch".equals(controls[0]);
             ModularContainer gui = (ModularContainer) container;
             if (!(gui.getGuiData() instanceof PosGuiData)) return false;
             PosGuiData data = (PosGuiData) gui.getGuiData();
             if (data.getX() != pos.x || data.getY() != pos.y || data.getZ() != pos.z) return false;
-            pending.clear(); // 本地预测窗口与正式窗口不是同一个对象。
             PanelSyncManager panel = gui.getSyncManager().getMainPSM();
-            for (String key : new String[]{"ghostCircuitIndex", "fluidAutoOutput", "itemAutoOutput",
-                    "powerSwitch", "mufflerSyncer"}) {
+            if (panel == null) return false;
+            for (String key : controls.length > 0 ? controls : new String[]{"ghostCircuitIndex", "fluidAutoOutput",
+                    "itemAutoOutput", "powerSwitch", "mufflerSyncer"}) {
                 SyncHandler<?> control = panel.findSyncHandlerNullable(key);
                 if (!(control instanceof ValueSyncHandler)) continue;
                 ValueSyncHandler<?, ?> value = (ValueSyncHandler<?, ?>) control;
+                handlers.put(key, value);
+                if ("powerSwitch".equals(key)) power = value;
                 Runnable previous = value.getChangeListener();
                 pending.add(value);
                 value.setChangeListener(() -> {

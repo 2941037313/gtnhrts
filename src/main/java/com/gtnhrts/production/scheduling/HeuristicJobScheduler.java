@@ -1,16 +1,17 @@
 package com.gtnhrts.production.scheduling;
 
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.scheduling.constraint.ConstraintSpacePlanner;
 import com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 
-import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
- * 模块化启发式订单调度器（{@link IJobScheduler} 默认实现，100% 纯 Java 零副作用）。
+ * 生产派工入口。先确定可执行的动作，多个走法竞争时再用有限步推演调整首步。
  *
  * <p>统一承载主调度循环的全部确定性决策逻辑：
  * <ol>
@@ -31,8 +32,84 @@ import java.util.Set;
 public final class HeuristicJobScheduler implements IJobScheduler {
     public static final int LONG_OPERATION_TICKS = 160;
 
+    private static final ConstraintSpacePlanner LOOKAHEAD = new ConstraintSpacePlanner();
+    private static final long LOOKAHEAD_NANOS = 8_000_000L;
+
     @Override
     public DispatchIntent decide(SchedulingSnapshot snapshot) {
+        var first = immediate(snapshot);
+        if (!compareRoutes(snapshot, first)) return first;
+        var alternative = LOOKAHEAD.propose(snapshot, LOOKAHEAD_NANOS);
+        if (alternative == null) return first;
+        var selected = snapshot.pending(first.trace().selectedStageIndex());
+        if (alternative instanceof DispatchIntent.DepositBag deposit) {
+            return snapshot.depositableBagSlots() > 0 && deposit.storagePos().equals(snapshot.depositChestPos())
+                    && (snapshot.freeBagSlots() == 0 || selected != null && !selected.canLoadNow()) ? deposit : first;
+        }
+        if (alternative instanceof DispatchIntent.WaitIdle wait) {
+            // 远距离合送由执行层按实测往返和实际可用槽位判断。这里仅等即将到期的一次核对。
+            return selected != null && !selected.canLoadNow() && wait.wakeUpJobTick() > snapshot.jobTick()
+                    && wait.wakeUpJobTick() - snapshot.jobTick() <= 5 ? wait : first;
+        }
+        if (alternative instanceof DispatchIntent.VisitMachine visit && visit.mode() != DispatchIntent.VisitMode.LOAD) {
+            for (var run : snapshot.runningMachines())
+                if (run.stageIndex() == visit.stageIndex() && run.readyForVisit() && !run.needsTopUp()
+                        && !run.retryingProbe()) return visit;
+            return first;
+        }
+        var next = snapshot.pending(alternative.trace().selectedStageIndex());
+        if (next == null || !next.dependenciesComplete() || !next.inputsPhysicallyAvailable()
+                || next.blockedByPowerOrTool() || next.stage().station != null && next.freeStation() == null
+                || !hasEnoughFluidCellsToStart(snapshot, next)) return first;
+        if (alternative instanceof DispatchIntent.FetchSupplies fetch) {
+            // 跨箱只优化本趟主材的路线。不得用另一工序的大批原料挤掉已确定的首批。
+            return next == selected && !next.canLoadNow() && !fetch.prepareAhead() ? fetch : first;
+        }
+        if (!next.canLoadNow() || next == selected || snapshot.freeBagSlots() <= 4) return first;
+        if (selected != null && (selected.bucketOrder() < next.bucketOrder()
+                || selected.stage().consumedInputs.containsKey(next.stage().recipe.primaryOutput)
+                || selected.readyBranchTicks() > next.readyBranchTicks())) return first;
+        return alternative;
+    }
+
+    private static boolean compareRoutes(SchedulingSnapshot s, DispatchIntent first) {
+        if (s.pauseNewDispatches() || s.cellBootstrapPending() || s.stickyFetchStageIndex() >= 0
+                || s.readySmelteryTopUpStageIndex() >= 0 || s.openCraftingStationPos() != null
+                || s.queue().hasOtherWork() || !ConstraintSpacePlanner.withinBudget(
+                s.plan().stages.size(), s.pendingStages().size(), s.storageSnapshots().size())) return false;
+        switch (first.trace().selectedRule()) {
+            case "CRITICAL_PATH", "PARALLEL_START", "BEST_REMAINING", "COLLECT_OR_TOP_UP" -> {}
+            default -> { return false; }
+        }
+        boolean tight = s.freeBagSlots() <= 8 && s.depositableBagSlots() > 0 && s.depositChestPos() != null;
+        if (!tight && s.storageSnapshots().isEmpty() && s.playerStock().isEmpty()) return false;
+        if (!supportsLookahead(s.pendingStages(), s.runningMachines())) return false;
+        if (tight) return true;
+        int ready = 0;
+        for (var view : s.pendingStages()) {
+            if (view.dependenciesComplete() && view.inputsPhysicallyAvailable() && !view.blockedByPowerOrTool())
+                ready++;
+        }
+        return ready > 0 && (ready > 1 || s.storageSnapshots().size() > 1
+                || s.runningMachines().stream().anyMatch(SchedulingSnapshot.RunningMachineView::readyForVisit));
+    }
+
+    /** 构造箱存快照前和派工前都用这一组限制，避免为必须立即处理的任务扫描仓库。 */
+    public static boolean supportsLookahead(List<SchedulingSnapshot.PendingStageView> pending,
+                                            List<SchedulingSnapshot.RunningMachineView> machines) {
+        for (var run : machines) {
+            if (run.prioritizeOutputRelease() || run.refillWaveDue() || run.refillBranchTicks() > 0
+                    || run.needsTopUp() || run.retryingProbe() || run.willSaturateOutputSlot()) return false;
+        }
+        for (var view : pending) {
+            if (view.essential() || view.bucketOrder() != 0 || view.canStreamWaveFromBag() && !view.inputsInBag()
+                    || view.stage().recipe.isTinkersSmelteryRecipe() || view.parallelCount() > 1
+                    || view.stage().recipe.hasTankOutput() || stageConsumesFluid(view.stage())) return false;
+        }
+        return true;
+    }
+
+    private static DispatchIntent immediate(SchedulingSnapshot snapshot) {
         DecisionTrace.Builder trace = DecisionTrace.builder();
 
         // 1. 优先处理已完工或即将塞满 64 输出槽（PRE_EMPTY）的机器，避免端口阻塞或满槽停火
@@ -55,8 +132,7 @@ public final class HeuristicJobScheduler implements IJobScheduler {
                 && snapshot.stickyFetchStageIndex() <= snapshot.plan().fluidCellBootstrapStageIndex
                 && bestVisit != null
                 && !isBootstrap(snapshot.plan(), bestVisit.stageIndex())
-                && bestVisit.stage().recipe.primaryOutput != null
-                && bestVisit.stage().recipe.primaryOutput.isFluid()
+                && bestVisit.stage().recipe.primaryFluidInTank()
                 && !bestVisit.complete()) {
             SchedulingSnapshot.PendingStageView boot = pickBestReadyStage(snapshot, true, trace).first;
             if (boot != null) {
@@ -127,7 +203,7 @@ public final class HeuristicJobScheduler implements IJobScheduler {
         // 8. 优先启动并行慢速机器（含顺路零等待收货 ON_ROUTE_COLLECT）
         if (canLaunchMachine && bestMachine != null) {
             boolean consumesFluid = stageConsumesFluid(bestMachine.stage());
-            boolean pureFluidProducer = bestMachine.stage().recipe.producesFluid() && !consumesFluid;
+            boolean pureFluidProducer = bestMachine.stage().recipe.hasTankOutput() && !consumesFluid;
             int cpTicks = snapshot.plan().getCriticalPathTicks(bestMachine.stageIndex());
             boolean allowedPreempt = !(snapshot.emptyUniversalCells() < snapshot.cellTarget()
                     && pureFluidProducer && cpTicks < 600);
@@ -184,7 +260,7 @@ public final class HeuristicJobScheduler implements IJobScheduler {
 
         // 12. 机器全忙空档期：提前前往箱子备好下游工序的静态非在途原料（Prepare-Ahead）
         if (!snapshot.pauseNewDispatches() && snapshot.allowPrepareAhead() && !snapshot.runningMachines().isEmpty()) {
-            Set<Integer> completedIndices = collectCompletedIndices(snapshot);
+            Set<Integer> completedIndices = snapshot.resolveCompletedStages();
             DispatchIntent.FetchSupplies prepareAhead = SupplyBatchPlanner.planIdlePrepareAhead(
                     snapshot, completedIndices, trace);
             if (prepareAhead != null) {
@@ -282,7 +358,34 @@ public final class HeuristicJobScheduler implements IJobScheduler {
                 bestMachine = cand;
             }
         }
-        return new ReadySelection(best, bestMachine);
+        // Feed a ready consumer before building up another load of the same intermediate.
+        // Keep the power, cell, bucket, sticky and release gates in the outer decision.
+        var machine = drainBacklog(snapshot, bestMachine);
+        return new ReadySelection(best == bestMachine ? machine : best, machine);
+    }
+
+    private static SchedulingSnapshot.PendingStageView drainBacklog(SchedulingSnapshot snapshot,
+                                                                    SchedulingSnapshot.PendingStageView source) {
+        if (source == null || source.essential() || source.isBootstrap(snapshot.plan())
+                || source.bucketOrder() < 0 || source.stage().recipe.primaryOutput.isFluid()
+                || snapshot.pauseNewDispatches() || snapshot.stickyFetchStageIndex() >= 0) return source;
+        var output = source.stage().recipe.primaryOutput;
+        int available = snapshot.totalAvailableStock().getOrDefault(output, 0);
+        if (available <= 0) return source;
+        SchedulingSnapshot.PendingStageView best = null;
+        for (var pending : snapshot.pendingStages()) {
+            if (pending == source || pending.freeStation() == null || !pending.dependenciesComplete()
+                    || !pending.inputsPhysicallyAvailable() || pending.blockedByPowerOrTool()
+                    || pending.essential() || pending.bucketOrder() > source.bucketOrder()
+                    || !pending.stage().runsIndependently() || pending.stage().consumedInputs.size() != 1
+                    || pending.stage().recipe.primaryOutput.equals(output)) continue;
+            int need = pending.stage().consumedInputs.getOrDefault(output, 0);
+            if (need <= 0 || need > available) continue;
+            long buffer = pending.estimatedDurationTicks() >= source.estimatedDurationTicks() ? need : 2L * need;
+            if (available < buffer && !pending.inputsInBag()) continue;
+            if (best == null || isHigherPriorityStage(pending, best)) best = pending;
+        }
+        return best != null ? best : source;
     }
 
     private static SchedulingSnapshot.PendingStageView findEligiblePendingByIndex(SchedulingSnapshot snapshot,
@@ -325,7 +428,7 @@ public final class HeuristicJobScheduler implements IJobScheduler {
 
     private static boolean hasEnoughFluidCellsToStart(SchedulingSnapshot snapshot,
                                                       SchedulingSnapshot.PendingStageView pending) {
-        if (!pending.stage().recipe.producesFluid()) return true;
+        if (!pending.stage().recipe.hasTankOutput()) return true;
         return stageConsumesFluid(pending.stage()) || snapshot.emptyUniversalCells() >= snapshot.cellTarget();
     }
 
@@ -384,17 +487,6 @@ public final class HeuristicJobScheduler implements IJobScheduler {
             }
         }
         return best;
-    }
-
-    private static Set<Integer> collectCompletedIndices(SchedulingSnapshot snapshot) {
-        Set<Integer> activeOrPending = new HashSet<>();
-        for (var r : snapshot.runningMachines()) activeOrPending.add(r.stageIndex());
-        for (var p : snapshot.pendingStages()) activeOrPending.add(p.stageIndex());
-        Set<Integer> completed = new HashSet<>();
-        for (ProductionPlan.PlannedStage s : snapshot.plan().stages) {
-            if (!activeOrPending.contains(s.stageIndex)) completed.add(s.stageIndex);
-        }
-        return completed;
     }
 
     private static long computeNextWakeTick(SchedulingSnapshot snapshot) {

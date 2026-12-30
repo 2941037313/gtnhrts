@@ -666,8 +666,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var original = CraftingUiApi.get().treeRecipeChoices(parentChoice.item).recipes().stream()
                 .filter(step -> step.sameIndexedRecipe(physical))
                 .findFirst().orElse(physical);
-        var materials = RecipeAlternatives.collect(parent, node, original, parentPin, displayed.initialStockSnapshot,
+        var candidates = RecipeAlternatives.collect(parent, node, original, parentPin, displayed.initialStockSnapshot,
                 () -> PatternEditor.knownVariants(original));
+        var materials = candidates == null ? null : candidates.visible(key ->
+                com.gtnhrts.compat.nei.NeiBridge.hiddenIngredient(key)
+                        && CraftingUiApi.get().treeRecipeChoices(key).recipes().isEmpty());
         if (materials != null) ui.alternatives(materials, option -> {
             if (!checkRecipeChoice(parentChoice)) return;
             String next = materials.pin(option);
@@ -676,10 +679,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 return;
             }
             ui.closePopup();
-            entry.setRoutePin(parentChoice.item, next);
+            boolean saved = selectTreeRecipe(entry, parentChoice.item, next);
             if (!ProductionQueue.useStock(parentChoice.pins, parentChoice.item))
                 entry.setUseStock(parentChoice.item, false);
-            refreshRoute(entry, false);
+            refreshRoute(entry, saved);
         });
     }
 
@@ -770,8 +773,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void applyDiagnosticChoice(RecipeChoiceContext choice, String pin) {
         if (!checkRecipeChoice(choice)) return;
         ui.closePopup();
-        choice.entry.selectRecipe(choice.item, pin);
-        refreshRoute(choice.entry, false);
+        refreshRoute(choice.entry, selectTreeRecipe(choice.entry, choice.item, pin));
+    }
+
+    boolean selectTreeRecipe(ProductionQueue.QueueEntry entry, ItemKey item, String pin) {
+        var result = ProductionQueue.get().selectTreeRecipe(entry, item, pin);
+        if (result == ProductionQueue.TreeSelection.SAVE_FAILED)
+            showToast(zhEn("已换做法，样板保存失败", "Method changed, but the pattern could not be saved"));
+        return result == ProductionQueue.TreeSelection.SAVED;
     }
 
     void refreshRoute(ProductionQueue.QueueEntry row, boolean saved) {

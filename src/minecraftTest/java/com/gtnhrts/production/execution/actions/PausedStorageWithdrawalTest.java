@@ -181,7 +181,9 @@ class PausedStorageWithdrawalTest {
             assertEquals(37, stations.getStoredCountIn(pos, ingot));
             for (int i = 0; sent == 0 && i < 10; i++) assertEquals(RUNNING, fetch.tick(mc));
             assertTrue(sent > 0);
-            assertFalse(stations.hasCachedStorage(pos));
+            assertEquals(0, stations.getStoredCountIn(pos, key), "An in-flight stack is not available twice");
+            assertEquals(37, stations.getStoredCountIn(pos, ingot));
+            assertTrue(stations.needsStorageInspection(pos));
             first.invalidate();
             if (barrel) when(mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z)).thenReturn(8);
             replaceTile(barrel);
@@ -212,7 +214,7 @@ class PausedStorageWithdrawalTest {
         return current;
     }
 
-    @Test void twoStacksDispatchOnConsecutiveReceiptsAndRefreshOnlyAtWindowBoundaries() {
+    @Test void twoStacksDispatchOnConsecutiveReceiptsAndQuarantineEachWithdrawal() {
         chest.setInventorySlotContents(20, new ItemStack(coal.getItem(), 16));
         chest.setInventorySlotContents(21, null);
         chest.setInventorySlotContents(22, null);
@@ -231,7 +233,10 @@ class PausedStorageWithdrawalTest {
         assertEquals(DONE, fetch.tick(mc));
         assertEquals(64, fetch.getTotalFetchedCount());
         assertNull(bag.getItemStack());
-        verify(StationRegistry.get(), times(1)).invalidateStorageSnapshot(pos);
+        verify(StationRegistry.get(), never()).invalidateStorageSnapshot(pos);
+        verify(StationRegistry.get(), times(2)).pendingStorageMove(eq(pos), any());
+        verify(StationRegistry.get()).rememberMove(pos, key, -48, false);
+        verify(StationRegistry.get()).rememberMove(pos, key, -16, false);
         verify(StationRegistry.get(), times(2)).recordOpenStorageContainer(pos, window);
     }
 
@@ -485,6 +490,21 @@ class PausedStorageWithdrawalTest {
                 player.openContainer = player.inventoryContainer;
                 if (interruption.equals("held") || interruption.equals("sent")) {
                     assertEquals(interruption.equals("sent"), bag.getItemStack() == null);
+                    if (interruption.equals("sent")) {
+                        // A filled cell alone cannot settle the sent transfer. Wait for the bounded sync window.
+                        for (int wait = 1; wait < 60; wait++) {
+                            var status = fetch.tick(mc);
+                            if (status == IExecutionStep.Status.DONE) {
+                                assertEquals(23, fetch.getTotalFetchedCount());
+                                assertEquals(23000, StorageFetchAction.countInPlayerMainInv(mc, water));
+                                gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, true), times(1));
+                                verify(walk, never()).tick(mc);
+                                return;
+                            }
+                            assertEquals(RUNNING, status);
+                            assertEquals(0, fetch.getTotalFetchedCount());
+                        }
+                    }
                     var hold = assertThrows(ClickReceipts.Hold.class, () -> fetch.tick(mc));
                     assertTrue(hold.getMessage().contains("储罐操作中窗口改变"));
                     verify(walk, never()).tick(mc);
@@ -774,7 +794,7 @@ class PausedStorageWithdrawalTest {
         assertNull(bag.getItemStack());
     }
 
-    @Test void pauseBeforeFirstAckFinishesOnlyTheStartedSplit() throws Exception {
+    @Test void pauseBeforeFirstAckDefersTheStartedSplitUntilResume() throws Exception {
         pickup(1);
         var job = fetchingJob();
         job.pauseByUser(mc);
@@ -785,12 +805,13 @@ class PausedStorageWithdrawalTest {
             job.tick(mc);
         }
         assertTrue(job.isUserPaused());
-        assertEquals(3, sent);
+        assertEquals(1, sent);
+        assertNotNull(bag.getItemStack());
+        job.resumeFromPause();
+        complete();
         assertNull(bag.getItemStack());
         assertEquals(47, chest.getStackInSlot(19).stackSize);
         assertEquals(1, StorageFetchAction.countInPlayerMainInv(mc, key));
-        job.resumeFromPause();
-        complete();
         assertEquals(3, sent);
         assertEquals(1, fetch.getTotalFetchedCount());
     }

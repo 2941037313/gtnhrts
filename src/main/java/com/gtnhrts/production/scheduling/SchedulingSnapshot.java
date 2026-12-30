@@ -61,6 +61,11 @@ public record SchedulingSnapshot(
         }
     }
 
+    public PendingStageView pending(int index) {
+        for (var view : pendingStages) if (view.stageIndex == index) return view;
+        return null;
+    }
+
     public BagSpace spaceFor(ItemKey key, int fallback) {
         return bagSpace.getOrDefault(key, new BagSpace(fallback, 0));
     }
@@ -231,6 +236,13 @@ public record SchedulingSnapshot(
             missingDeficits = missingDeficits == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(missingDeficits));
+        }
+
+        public PendingStageView withDeficits(Map<ItemKey, Integer> missing) {
+            return new PendingStageView(stageIndex, stage, dependenciesComplete, dependenciesRunningOrComplete,
+                    freeStation, parallelCount, inputsInBag, canStreamWaveFromBag, inputsPhysicallyAvailable,
+                    blockedByPowerOrTool, blockReason, missing, estimatedDurationTicks, criticalPathTicks, machineTicks,
+                    bucketOrder, bucketSlotGrowth, essential, dependencyLayer, candidateCost, openCraftingGridCandidate);
         }
 
         public boolean isBootstrap(ProductionPlan plan) {

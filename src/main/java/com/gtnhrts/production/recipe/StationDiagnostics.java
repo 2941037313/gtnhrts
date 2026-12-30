@@ -16,6 +16,10 @@ public final class StationDiagnostics {
     private static final List<String> TIERS = List.of("ULV", "LV", "MV", "HV", "EV", "IV", "LuV",
             "ZPM", "UV", "UHV", "UEV", "UIV", "UMV", "UXV", "MAX");
 
+    public static String tierName(int level) {
+        return level >= 0 && level < TIERS.size() ? TIERS.get(level) : "T" + level;
+    }
+
     public static String tier(int level) {
         return (level >= 0 && level < TIERS.size() ? TIERS.get(level) + " " : "") + "T" + level;
     }

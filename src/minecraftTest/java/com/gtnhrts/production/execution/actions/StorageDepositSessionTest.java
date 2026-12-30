@@ -116,6 +116,31 @@ class StorageDepositSessionTest {
         assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
     }
 
+    @Test void duplicateAndWornToolsStayInTheirSlotsEvenWithoutAnOrder() {
+        Item tool = new Item().setMaxStackSize(1).setMaxDamage(128);
+        var fresh = new ItemStack(tool, 1, 0);
+        var worn = new ItemStack(tool, 1, 127);
+        bag.setInventorySlotContents(11, fresh);
+        bag.setInventorySlotContents(16, worn);
+        assertTrue(StorageDepositAction.EvictionPolicy.protectedTool(fresh));
+        assertTrue(StorageDepositAction.EvictionPolicy.protectedTool(worn));
+        Item cobble = new Item();
+        bag.setInventorySlotContents(23, new ItemStack(cobble, 64));
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 34, instantOpener(window), new TestRuntime());
+        finishDeposit(action);
+        assertEquals(1, action.getDepositedCount());
+        assertSame(cobble, chestInv.getStackInSlot(0).getItem());
+        assertSame(fresh, bag.mainInventory[11]);
+        assertSame(worn, bag.mainInventory[16]);
+
+        var again = new StorageDepositAction(CHEST_POS, Set.of(ItemKeyAdapter.fromStack(fresh)), 34,
+                instantOpener(window), new TestRuntime());
+        finishDeposit(again);
+        assertEquals(0, again.getDepositedCount());
+        assertSame(fresh, bag.mainInventory[11]);
+        assertSame(worn, bag.mainInventory[16]);
+    }
+
     @Test void reservedEmptyHotbarCannotSatisfyTheFourthFreeSlot() throws Exception {
         Item material = new Item();
         for (int i = 0; i < 33; i++) bag.setInventorySlotContents(i, new ItemStack(material, 1));
@@ -175,7 +200,7 @@ class StorageDepositSessionTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"true,false", "false,false", "true,true"})
-    void failedSnapshotInvalidatesOnlyAfterPhysicalDeposit(boolean deposit, boolean recorded) {
+    void missingClosingSnapshotNeverDiscardsOtherMaterials(boolean deposit, boolean recorded) {
         if (deposit) bag.setInventorySlotContents(9, new ItemStack(new Item(), 10));
         var registry = mock(StationRegistry.class);
         try (var stores = mockStatic(StationRegistry.class, CALLS_REAL_METHODS)) {
@@ -185,8 +210,12 @@ class StorageDepositSessionTest {
             finishDeposit(action);
             assertEquals(deposit ? 1 : 0, action.getDepositedCount());
             var order = inOrder(registry);
-            if (deposit) order.verify(registry).recordOpenStorageContainer(CHEST_POS, window);
-            order.verify(registry, times(deposit && !recorded ? 1 : 0)).invalidateStorageSnapshot(CHEST_POS);
+            if (deposit) {
+                order.verify(registry).pendingStorageMove(eq(CHEST_POS), any());
+                order.verify(registry).rememberMove(eq(CHEST_POS), any(), eq(10), eq(false));
+                order.verify(registry).recordOpenStorageContainer(CHEST_POS, window);
+            }
+            verify(registry, never()).invalidateStorageSnapshot(CHEST_POS);
         }
     }
 

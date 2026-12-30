@@ -31,11 +31,10 @@ final class StageDependencies {
         }
     }
 
-    /**
-     * 通过 FIFO 批次台账计算精确的“生产者-消费者”阶段依赖关系（{@code dependsOn}），
-     * 执行器据此判断哪些机器可以同时工作。
-     */
-    static List<ProductionPlan.PlannedStage> resolve(
+    /** 依赖图及对应的合并限制，索引均为拆批后的工序编号。 */
+    record Resolution(List<ProductionPlan.PlannedStage> stages, boolean[] keepUnmerged) {}
+
+    static Resolution resolve(
             List<RawStage> rawStages,
             Map<ItemKey, Integer> initialStock,
             int prependedCellStages,
@@ -76,14 +75,28 @@ final class StageDependencies {
         // 确保排在前面的子阶段不会误扣已被父阶段锁定的实体单元镜像流体而漏建对新建产气阶段的 dependsOn 边。
         preDeductSolidDedicatedInitialMirrors(rawStages, lots, initMirroredLots);
 
-        int ufcFinalStageIdx = prependedCellStages > 0 ? (prependedCellStages - 1) : -1;
+        // Explicit dependencies are expressed in original indices. Remember the full range of
+        // emitted stages for each producer, including those split at an actual delivery boundary.
+        int[] first = new int[rawStages.size() + 1];
+        boolean[] keep = new boolean[Math.max(rawStages.size(), ProductionPlanner.MAX_RAW_STAGES)];
+        var pending = new ArrayDeque<RawStage>();
         List<ProductionPlan.PlannedStage> stages = new ArrayList<>(rawStages.size());
         // 四个可在不同配方分支之间循环使用的桶位。-1 表示开工前就可用。
         ArrayDeque<Integer> freeBucketSlots = new ArrayDeque<>();
         for (int slot = 0; slot < ProductionPlanner.BUCKETS_PER_WAVE; slot++) freeBucketSlots.addLast(-1);
 
-        for (int i = 0; i < rawStages.size(); i++) {
-            RawStage r = rawStages.get(i);
+        for (int raw = 0; raw < rawStages.size() || !pending.isEmpty();) {
+            int i = stages.size();
+            if (pending.isEmpty()) {
+                var next = rawStages.get(raw);
+                int available = ProductionPlanner.MAX_RAW_STAGES - i - (rawStages.size() - raw - 1);
+                if (raw >= prependedCellStages && available > 1)
+                    pending.addAll(deliveries(next, lots, available));
+                if (pending.isEmpty()) pending.add(next);
+                first[++raw] = i + pending.size();
+            }
+            RawStage r = pending.removeFirst();
+            keep[i] = r.keepUnmerged || r.recipe.hasChancedInputs();
             Set<Integer> deps = new LinkedHashSet<>();
 
             // 1. 不消耗工具/催化剂的前置依赖
@@ -105,11 +118,12 @@ final class StageDependencies {
             }
 
             // 1b. 显式指定的生产者依赖（例如专为流体固化机拆分出的 <=1000L 精确小批量流体阶段）
-            for (int explicitProd : r.explicitDeps) {
-                if (explicitProd >= 0 && explicitProd < i) {
-                    deps.add(explicitProd);
-                }
+            Set<Integer> explicit = new LinkedHashSet<>();
+            for (int producer : r.explicitDeps) {
+                if (producer < 0 || producer >= raw - 1) continue;
+                for (int index = first[producer]; index < first[producer + 1]; index++) explicit.add(index);
             }
+            deps.addAll(explicit);
 
             // 2. 基于精确 plannerReservedInputs 的消耗物品与流体依赖（采用 FIFO 核算，优先扣减 explicitDeps 专属批次）
             Map<ItemKey, Integer> reservationMap = (r.plannerReservedInputs != null && !r.plannerReservedInputs.isEmpty())
@@ -119,13 +133,13 @@ final class StageDependencies {
                 if (need <= 0) continue;
                 ItemKey key = req.getKey();
                 // 优先从显式拆分的专属批次生产者中扣减，避免动用大宗初始库存
-                if (!r.explicitDeps.isEmpty()) {
+                if (!explicit.isEmpty()) {
                     for (Map.Entry<ItemKey, List<LotEntry>> lotEntry : lots.entrySet()) {
                         if (need <= 0) break;
                         if (!lotEntry.getKey().matches(key) && !key.matches(lotEntry.getKey())) continue;
                         for (LotEntry lot : lotEntry.getValue()) {
                             if (need <= 0) break;
-                            if (lot.remaining <= 0 || !r.explicitDeps.contains(lot.producerStageIdx)) continue;
+                            if (lot.remaining <= 0 || !explicit.contains(lot.producerStageIdx)) continue;
                             int take = Math.min(lot.remaining, need);
                             consumeLotWithInitialMirror(lots, initMirroredLots, lotEntry.getKey(), lot, take);
                             need -= take;
@@ -218,7 +232,58 @@ final class StageDependencies {
                     i, r.recipe, r.station, r.batches, r.expectedOutputCount,
                     r.consumedInputs, r.requiredTools, deps));
         }
-        return stages;
+        return new Resolution(stages, keep);
+    }
+
+    /**
+     * Preview FIFO boundaries without spending the lots. Only deterministic, divisible solid
+     * work can move ahead this way. The normal pass still accounts for every input exactly once.
+     * A partial recipe at a lot boundary carries over to the next delivery.
+     */
+    private static List<RawStage> deliveries(RawStage stage, Map<ItemKey, List<LotEntry>> lots, int limit) {
+        var recipe = stage.recipe;
+        if (stage.batches < 2 || recipe.kind != RecipeStep.Kind.GT_MACHINE || recipe.outputChance != 10000
+                || recipe.hasChancedInputs() || !stage.explicitDeps.isEmpty() || !stage.requiredTools.isEmpty()
+                || recipe.producesFluid() || !recipe.supplied().isEmpty() || !recipe.controllerItems().isEmpty()
+                || recipe.inventoryOnlyContainer() != null || stage.consumedInputs.size() != 1
+                || stage.plannerReservedInputs != null && !stage.plannerReservedInputs.isEmpty()
+                        && !stage.plannerReservedInputs.equals(stage.consumedInputs)
+                || (long) recipe.primaryOutputCount * stage.batches != stage.expectedOutputCount) return List.of();
+        var input = stage.consumedInputs.entrySet().iterator().next();
+        ItemKey key = input.getKey();
+        int total = input.getValue();
+        if (total <= 0 || total % stage.batches != 0 || key.isFluid() || key.isSmelteryFluid()
+                || key.isWaterOrConcreteBucket() || key.matches(recipe.primaryOutput)) return List.of();
+        // Keep short single-stack intermediates together. Breaking every small component
+        // at DFS lot boundaries would undo consolidation of large crafting trees.
+        int stack = ProductionPlanner.estimateMaxStackSize(key);
+        if (stack == 1 || total <= stack && StageMetrics.durationTicks(recipe, stage.station, stage.batches)
+                <= com.gtnhrts.production.scheduling.policy.TravelAwareDispatchPolicy.SOLO_INLINE_MAX_TICKS)
+            return List.of();
+
+        int perBatch = total / stage.batches;
+        int covered = 0, emitted = 0;
+        var waves = new ArrayList<RawStage>();
+        for (var entry : lots.entrySet()) {
+            if (!entry.getKey().matches(key) && !key.matches(entry.getKey())) continue;
+            for (var lot : entry.getValue()) {
+                if (lot.remaining <= 0) continue;
+                covered += Math.min(total - covered, lot.remaining);
+                int complete = covered / perBatch;
+                if (complete == emitted) continue;
+                if (complete == stage.batches && emitted == 0) return List.of();
+                int batches = complete - emitted;
+                var used = Map.of(key, perBatch * batches);
+                var wave = new RawStage(recipe, stage.station, batches, batches * recipe.primaryOutputCount,
+                        used, used, stage.requiredTools, Set.of());
+                wave.keepUnmerged = true;
+                waves.add(wave);
+                if (complete == stage.batches) return waves;
+                if (waves.size() >= limit) return List.of();
+                emitted = complete;
+            }
+        }
+        return List.of();
     }
 
     /**

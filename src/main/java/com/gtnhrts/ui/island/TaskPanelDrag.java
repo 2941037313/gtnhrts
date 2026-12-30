@@ -23,9 +23,14 @@ final class TaskPanelDrag {
 
     boolean handle(TaskIslandPanel panel, int x, int y, int button, boolean down,
                    double left, double top, double roomX, double roomY) {
+        return handle(panel, x, y, button, down, left, top, roomX, roomY, false);
+    }
+
+    boolean handle(TaskIslandPanel panel, int x, int y, int button, boolean down,
+                   double left, double top, double roomX, double roomY, boolean insidePill) {
         if (button == 0 && down) {
             reset();
-            if (!panel.contains(x, y)) return false;
+            if (!insidePill && !panel.contains(x, y)) return false;
             pressed = true;
             startX = x;
             startY = y;

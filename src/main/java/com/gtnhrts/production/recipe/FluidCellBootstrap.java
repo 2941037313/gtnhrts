@@ -59,7 +59,7 @@ final class FluidCellBootstrap {
         }
         // 即使备不齐整批周转量，也应尝试先做一只可装零头的通用单元。旧产液另按现场液位补给。
         if (existingUfcOnly == 0 && !attempts.contains(1)
-                && stages.stream().anyMatch(s -> s.recipe.producesFluid())) attempts.add(1);
+                && stages.stream().anyMatch(s -> s.recipe.hasTankOutput())) attempts.add(1);
         return attempts;
     }
 
@@ -73,7 +73,7 @@ final class FluidCellBootstrap {
             for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
                 if (input.getKey().isFluid()) limit += cellsFor(input.getValue());
             }
-            if (stage.recipe.primaryOutput.isFluid()) limit += cellsFor(stage.expectedOutputCount);
+            if (stage.recipe.primaryFluidInTank()) limit += cellsFor(stage.expectedOutputCount);
             for (RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) {
                 if (extra.item.isFluid()) limit += cellsFor((long) extra.count * stage.batches);
             }
@@ -103,9 +103,14 @@ final class FluidCellBootstrap {
     /** 只记实际可用的实体容器。按工序先投料再收液，同液中间产物无需再占一份供液空间。 */
     private static final class Volume {
         // free 可为负，负数表示尚需空罐承接的部分，peak 只记录最大缺口。
-        long held, free, peak, consumed;
+        long held, free, peak, consumed, inCells;
         boolean produced;
         void consume(long amount) {
+            // 上游满单元可直接供液。用掉后不假定它能接收别的排液，也不能再次供液。
+            long fromCells = Math.min(inCells, amount);
+            inCells -= fromCells;
+            amount -= fromCells;
+            if (amount == 0) return;
             consumed += amount;
             peak = Math.max(peak, amount - held - free);
             long used = Math.min(held, amount);
@@ -167,7 +172,9 @@ final class FluidCellBootstrap {
             }
             if (stage.recipe.primaryOutput.isFluid()) {
                 handled = true;
-                volumes.computeIfAbsent(stage.recipe.primaryOutput, ignored -> new Volume()).produce(stage.expectedOutputCount);
+                var volume = volumes.computeIfAbsent(stage.recipe.primaryOutput, ignored -> new Volume());
+                if (stage.recipe.primaryFluidInCells()) volume.inCells += stage.expectedOutputCount;
+                else volume.produce(stage.expectedOutputCount);
             }
             for (var extra : stage.recipe.extraOutputs) {
                 if (!extra.item.isFluid()) continue;
@@ -242,7 +249,7 @@ final class FluidCellBootstrap {
     private static boolean planRequiresFluidCells(List<RawStage> stages) {
         long totalByproductFluidMb = 0L;
         for (RawStage s : stages) {
-            if (s.recipe.primaryOutput.isFluid() || s.recipe.hasFluidInputs()) {
+            if (s.recipe.primaryFluidInTank() || s.recipe.hasFluidInputs()) {
                 return true;
             }
             for (RecipeStep.ItemAmount ex : s.recipe.extraOutputs) {
@@ -258,7 +265,7 @@ final class FluidCellBootstrap {
     private static int countFluidBearingStages(List<RawStage> stages) {
         int count = 0;
         for (RawStage s : stages) {
-            boolean hasFl = s.recipe.primaryOutput.isFluid() || s.recipe.hasFluidInputs();
+            boolean hasFl = s.recipe.primaryFluidInTank() || s.recipe.hasFluidInputs();
             if (!hasFl) {
                 for (RecipeStep.ItemAmount ex : s.recipe.extraOutputs) {
                     if (ex.item.isFluid() && ex.count > 0) {
@@ -278,7 +285,7 @@ final class FluidCellBootstrap {
     private static int maxFluidOutputCells(List<RawStage> stages) {
         int max = 1;
         for (RawStage s : stages) {
-            if (s.recipe.primaryOutput.isFluid()) {
+            if (s.recipe.primaryFluidInTank()) {
                 int cells = (int) cellsFor(s.expectedOutputCount);
                 if (cells > max) max = cells;
             } else {
@@ -317,7 +324,7 @@ final class FluidCellBootstrap {
             if (s.station != null && s.station.type == StationType.GT_MULTIBLOCK) {
                 continue;
             }
-            if (s.recipe.primaryOutput.isFluid()) {
+            if (s.recipe.primaryFluidInTank()) {
                 if (s.expectedOutputCount > 16000) {
                     totalCells += FluidCellBootstrapPolicy.computeSingleblockStageDrainCells(
                             s.expectedOutputCount, 16000, true);
@@ -354,7 +361,7 @@ final class FluidCellBootstrap {
                     }
                 }
             }
-            if (s.recipe.primaryOutput.isFluid()) {
+            if (s.recipe.primaryFluidInTank()) {
                 if (s.recipe.primaryOutputCount % 1000 != 0 || s.expectedOutputCount % 1000 != 0) {
                     stageNonThousand = true;
                     stageCells = Math.max(stageCells, (int) cellsFor(s.expectedOutputCount));
@@ -395,7 +402,7 @@ final class FluidCellBootstrap {
                     }
                 }
             }
-            if (s.recipe.primaryOutput.isFluid()) {
+            if (s.recipe.primaryFluidInTank()) {
                 if (s.recipe.primaryOutputCount % 1000 != 0) return false;
                 if (s.expectedOutputCount > 16000) sawOverflow = true;
             }

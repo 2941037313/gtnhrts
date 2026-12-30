@@ -80,10 +80,22 @@ public final class Goals {
         return new GoalGetToBlock(pos);
     }
 
+    /** 在客户端标记有稳定支撑的格子。异步寻路仍可选其余能交互的位置。 */
+    public record WalkExit(BlockPos3 next, Set<BlockPos3> supported) {
+        public WalkExit {
+            supported = Set.copyOf(supported);
+        }
+    }
+
     /** 候选均已在客户端验证视线。一次搜索全部站位，避免为同个密室逐批重算。 */
-    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath) implements Goal {
+    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath,
+                               WalkExit walkExit) implements Goal {
         public VisibleStand(BlockPos3 target, Set<BlockPos3> positions) {
             this(target, positions, true);
+        }
+
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath) {
+            this(target, positions, requiresCompletePath, null);
         }
 
         public VisibleStand {

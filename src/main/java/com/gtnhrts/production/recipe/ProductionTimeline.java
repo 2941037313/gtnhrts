@@ -117,6 +117,11 @@ public final class ProductionTimeline {
     }
 
     public ProductionTimeline(ProductionPlan plan, IntFunction<Observation> observations) {
+        this(plan, observations, null);
+    }
+
+    /** Optional display-only forecast. Preserve the dependency, tool and physical station constraints. */
+    public ProductionTimeline(ProductionPlan plan, IntFunction<Observation> observations, IntToLongFunction forecast) {
         int n = plan.stages.size();
         steps = new Step[n];
         var stations = new WorldStation[n];
@@ -145,6 +150,12 @@ public final class ProductionTimeline {
                 long left = Math.max(1, duration - Math.max(observation.working, (long) (duration * actual)));
                 steps[i] = new Step(State.ACTIVE, observation.elapsed, duration, left, percent, work > actual, received);
                 late |= observation.working >= duration || received == target;
+            }
+            if (forecast != null && steps[i].state != State.DONE) {
+                var step = steps[i];
+                long left = Math.max(1, forecast.applyAsLong(i));
+                duration = Math.max(duration, left);
+                steps[i] = new Step(step.state, step.elapsed, duration, left, step.percent, true, step.received);
             }
             totalWork += duration;
             completeWork += duration - steps[i].remaining;

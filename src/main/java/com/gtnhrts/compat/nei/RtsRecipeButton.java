@@ -123,9 +123,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     }
 
     public boolean rightClick(int x, int y) {
+        return rightClick(x, y, handlerRef);
+    }
+
+    public boolean rightClick(int x, int y, RecipeHandlerRef visibleCard) {
         if (resolveMode || !visible || !enabled || !RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(
                 x, y, xPosition, yPosition, width, height)) return false;
-        activate(true);
+        // Use the recipe owning the clicked widget, even if NEI reused a button from another tab.
+        activate(true, visibleCard != null && visibleCard.handler != null ? visibleCard : handlerRef);
         return true;
     }
 
@@ -138,14 +143,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             return;
         }
 
-        activate(false);
+        activate(false, handlerRef);
     }
 
-    private void activate(boolean right) {
+    private void activate(boolean right, RecipeHandlerRef handlerRef) {
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
 
-        ItemKey cardOutKey = resolveMode ? null : queriedProduct(mc.currentScreen);
+        ItemKey cardOutKey = resolveMode ? null : queriedProduct(mc.currentScreen, handlerRef);
         ItemStack outStack = cardOutKey == null ? extractPrimaryOutput(handlerRef) : ItemKeyAdapter.toStack(cardOutKey);
         if (cardOutKey == null && outStack != null) cardOutKey = ItemKeyAdapter.fromRecipeOrNeiStack(outStack);
         if (cardOutKey == null) {
@@ -190,7 +195,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                         RtsI18n.zhEn("本次选择未改变正在执行的做法", "Kept the recipe already running"), "warn");
                 return;
             }
-            ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
+            var result = ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
+            if (result == ProductionQueue.TreeSelection.SAVE_FAILED)
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("样板保存失败", "Pattern not saved"),
+                        RtsI18n.zhEn("已换做法，请检查存档", "Method changed. Check world storage."), "warn");
             ProductionQueue.get().clearPendingResolution();
             returnToTree(mc, original, order, draft, pending);
             return;
@@ -226,7 +234,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         screen.resumeRecipeChoice(order, pending);
     }
 
-    private ItemKey queriedProduct(GuiScreen screen) {
+    private static ItemKey queriedProduct(GuiScreen screen, RecipeHandlerRef handlerRef) {
         ItemKey item = NeiBridge.queriedProduct(screen);
         return item != null && RtsRecipeButtonHandler.recipeProduces(handlerRef, item) ? item : null;
     }

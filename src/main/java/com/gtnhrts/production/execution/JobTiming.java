@@ -32,6 +32,14 @@ final class JobTiming {
         cached = null;
     }
 
+    void finish(int index, long tick, ActiveMachineRun run) {
+        // Keep the final receipt even if the last pickup and release occur between two activity samples.
+        // Do not call received() here: the recorder already handled the transfer.
+        if (run != null && index >= 0 && index < receipts.length && finished[index] < 0)
+            receipts[index] = run.checkingOldOutputs ? 0 : Math.max(0, run.collectedOutput);
+        finish(index, tick);
+    }
+
     void finish(int index, long tick) {
         if (index < 0 || index >= started.length || finished[index] >= 0) return;
         begin(index, tick);
@@ -56,15 +64,19 @@ final class JobTiming {
         received(index, count);
     }
 
+    int receipts(int index) { return receipts[index]; }
+
+    ProductionTimeline.Observation observation(int i, long tick) {
+        if (started[i] < 0) return null;
+        boolean done = finished[i] >= 0;
+        long elapsed = Math.max(0, (done ? finished[i] : tick) - started[i]);
+        return new ProductionTimeline.Observation(done, elapsed, working[i] / Math.max(1, controllers[i]),
+                receipts[i], assigned[i], controllers[i]);
+    }
+
     ProductionTimeline snapshot(ProductionPlan plan, long tick) {
         if (cached != null && cachedPlan == plan && cachedTick == tick) return cached;
-        cached = new ProductionTimeline(plan, i -> {
-            if (started[i] < 0) return null;
-            boolean done = finished[i] >= 0;
-            long elapsed = Math.max(0, (done ? finished[i] : tick) - started[i]);
-            return new ProductionTimeline.Observation(done, elapsed, working[i] / Math.max(1, controllers[i]),
-                    receipts[i], assigned[i], controllers[i]);
-        });
+        cached = new ProductionTimeline(plan, i -> observation(i, tick));
         cachedPlan = plan;
         cachedTick = tick;
         return cached;

@@ -111,6 +111,7 @@ class OrderShortcutsTest {
         assertTrue(PinnedRecipeSpec.matchesExactRecipe(branch.recipe, pins.get(board.canonicalKey())));
         assertTrue(PinnedRecipeSpec.matchesExactRecipe(auto.recipe, pins.get(foil.canonicalKey())));
         assertEquals("draw", pins.get(wire.canonicalKey()));
+        assertTrue(ProductionQueue.useStock(pins, wire));
         assertTrue(draft.clearedRouteKeys().contains(cleared.canonicalKey()));
         assertFalse(draft.hasRoutePin(cleared));
         assertTrue(ProductionQueue.stockOnly(pins, stored));
@@ -149,6 +150,7 @@ class OrderShortcutsTest {
         var parent = new ProductionQueue.QueueEntry(machine, null, 1);
         parent.selectRecipe(board, "etch");
         parent.selectRecipe(wire, "draw");
+        parent.setUseStock(wire, false);
         parent.selectRecipe(other, "press");
         queue.enqueueDraft(parent);
         var child = queue.enqueueChild(parent, root, board);

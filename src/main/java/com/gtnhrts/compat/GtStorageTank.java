@@ -47,6 +47,19 @@ public final class GtStorageTank {
         return !(window instanceof ModularContainer) || (expected != null && expected == openedTank(window));
     }
 
+    /** 单向存液允许 GT++ 分级罐。数字缸仍须核对两个销毁开关和真实容量。 */
+    public static int storageCapacity(TileEntity tile) {
+        if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid()) return 0;
+        var meta = gt.getMetaTileEntity();
+        if (meta instanceof MTEDigitalTankBase tank) {
+            int capacity = tank.getCapacity();
+            return safeForRefill(tank.isVoidFluidPart(), tank.isVoidFluidFull(),
+                    tank.getRealCapacity(), capacity) ? capacity : 0;
+        }
+        return meta instanceof gtPlusPlus.xmod.gregtech.common.tileentities.storage.MTETieredTank tank
+                ? Math.max(0, tank.getCapacity()) : 0;
+    }
+
     /** 数字缸开启销毁时 getCapacity() 可能返回 MAX_VALUE。只信本次窗口同步的开关和物理容量。 */
     public static boolean safeForRefill(TileEntity tile, int capacity) {
         if (!(tile instanceof IGregTechTileEntity gt) || tile.isInvalid()) return false;
