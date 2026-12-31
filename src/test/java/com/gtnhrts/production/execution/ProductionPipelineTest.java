@@ -134,10 +134,14 @@ class ProductionPipelineTest {
         assertTrue(pipeline.ready(first, completed, active));
     }
 
-    @Test void oddLotsCanSupplyPairsButCannotPayForTheSamePairTwice() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void oddLotsCanSupplyPairsButCannotPayForTheSamePairTwice(boolean smallFirst) {
+        // Explicitly exercise both legal producer orders. Set.of has no iteration order.
+        var orderOfLots = new java.util.LinkedHashSet<>(smallFirst ? List.of(0, 1) : List.of(1, 0));
         var original = order(step(0, 15, 200, Map.of(ORE, 1), MG, 1, Set.of()),
                 step(1, 45, 200, Map.of(ORE, 1), MG, 1, Set.of()),
-                step(2, 30, 100, Map.of(MG, 2), COLD, 1, Set.of(0, 1)));
+                step(2, 30, 100, Map.of(MG, 2), COLD, 1, orderOfLots));
         var pipeline = new ProductionPipeline();
         var plan = pipeline.prepare(original);
         var first = plan.stages.get(2);
@@ -146,16 +150,19 @@ class ProductionPipelineTest {
         var a = running(plan.stages.get(0));
         var b = running(plan.stages.get(1));
         var active = Map.of(0, a, 1, b);
-        assertEquals(Set.of(0, 1), first.dependsOn);
-        assertEquals(Set.of(1), second.dependsOn);
-        a.collectedOutput = 15;
-        b.collectedOutput = first.batches * 2 - 16;
+        assertEquals(smallFirst ? Set.of(0, 1) : Set.of(1), first.dependsOn);
+        assertEquals(smallFirst ? Set.of(1) : Set.of(0, 1), second.dependsOn);
+        a.collectedOutput = smallFirst ? 15 : 0;
+        b.collectedOutput = first.batches * 2 - a.collectedOutput - 1;
         assertFalse(pipeline.ready(first, completed, active));
         b.collectedOutput++;
         assertTrue(pipeline.ready(first, completed, active));
         completed[2] = true;
         assertFalse(pipeline.ready(second, completed, active));
-        b.collectedOutput = 45;
+        a.collectedOutput = 15;
+        b.collectedOutput = 44;
+        assertFalse(pipeline.ready(second, completed, active));
+        b.collectedOutput++;
         assertTrue(pipeline.ready(second, completed, active));
         assertEquals(60, first.consumedInputs.get(MG) + second.consumedInputs.get(MG));
     }

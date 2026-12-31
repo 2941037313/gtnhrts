@@ -20,6 +20,8 @@ import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.interaction.window.IntegratedMachineSync;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.production.recipe.ItemModelOrder;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -1254,8 +1256,8 @@ class MachineInputVisitTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"same", "reserved", "full", "noBulk", "carried"})
-    void measuredStorageTanksOutrankCellsButMustBeAvailableAndRefillable(String scenario) throws Exception {
+    @ParameterizedTest @ValueSource(strings = {"same", "reserved", "full", "noBulk", "carried", "default"})
+    void measuredStorageTanksRespectOrderAndMustBeAvailableAndRefillable(String scenario) throws Exception {
         var item = new DirectFluidInputTest.PortableTank();
         var empty = ItemKey.of("demo:tank", 0);
         var same = ItemKey.of("demo:tank#fluid=water", 0)
@@ -1273,6 +1275,11 @@ class MachineInputVisitTest {
         var tank = new FluidSlotSyncHandler(backing).canDrainSlot(true).canFillSlot(true);
         tank.setValue(backing.getFluid(), false, false);
         var request = new com.gtnhrts.production.execution.DrainResupply();
+        var saved = RtsConfig.fluidCarrierOrder;
+        var preference = RtsConfig.preferredFluidContainer;
+        RtsConfig.preferredFluidContainer = "AUTO";
+        RtsConfig.fluidCarrierOrder = scenario.equals("default") ? new ItemModelOrder()
+                : new ItemModelOrder("demo:tank@0", "IC2:itemFluidCell@0");
         try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
              var registry = mockStatic(com.gtnhrts.world.StationRegistry.class);
              var safety = mockStatic(com.gtnhrts.production.execution.HotItemSafetyHelper.class)) {
@@ -1292,7 +1299,7 @@ class MachineInputVisitTest {
             var slots = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(window, station, host);
             var choice = request.selectInput(mc, pos, slots, tank, false, Map.of(),
                     scenario.equals("reserved") ? Map.of(same, 1) : Map.of(), new MachineInputLoans());
-            if (scenario.equals("noBulk") || scenario.equals("carried")) {
+            if (scenario.equals("noBulk") || scenario.equals("carried") || scenario.equals("default")) {
                 assertNotNull(choice);
                 assertEquals(scenario.equals("carried") ? 50_000 : 1000, choice.unitMb());
                 return;
@@ -1310,6 +1317,9 @@ class MachineInputVisitTest {
             assertEquals(scenario.equals("same"), fetch.acceptsCarrier(live));
             item.fill(live, fluid(4_000_000), true);
             assertFalse(fetch.acceptsCarrier(live));
+        } finally {
+            RtsConfig.fluidCarrierOrder = saved;
+            RtsConfig.preferredFluidContainer = preference;
         }
     }
 
