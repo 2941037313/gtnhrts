@@ -7,7 +7,7 @@ import java.util.List;
 /** 一台设备的一次只读观测。未同步字段用 null，物料清单只列已知项，永远不作收货凭据。 */
 public record MachineReading(Source source, long observedMs, Work work, Power power, Structure structure,
                              List<Content> inputs, List<Content> outputs, List<Content> expected) {
-    public enum Source { WAILA, LOCAL }
+    public enum Source { WAILA, LOCAL, MTEGUI }
 
     public record Work(Boolean active, Boolean allowed, Integer progress, Integer total,
                        Boolean stuttering, Boolean ventBlocked, Boolean outputBlocked) {

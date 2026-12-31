@@ -8,6 +8,7 @@ import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.Collection;
+import java.util.ArrayList;
 
 import static com.gtnhrts.production.execution.WorkshopTiming.Role.COLLECT;
 import static com.gtnhrts.production.execution.WorkshopTiming.Role.LOAD;
@@ -22,6 +23,8 @@ final class BatchPickup {
     private int progress;
     private boolean retry;
     private String reason;
+    private record Cycle(long end, int duration, int batches) {}
+    private final ArrayList<Cycle> clocks = new ArrayList<>();
 
     String reason() { return due >= 0 ? reason : null; }
 
@@ -70,6 +73,7 @@ final class BatchPickup {
     /** 先用各台机器自己的读数校时，再由生产者查看下游还够做多久。 */
     void sample(ActiveMachineRun run, long tick, long now) {
         due = dry = -1;
+        clocks.clear();
         if (anchor < 0 || !run.loadedOnce || run.isComplete() || run.checkingOldOutputs
                 || run.oldBatchWake > 0 || run.outputBlockedByInventory
                 || run.interruptedTransfer != null || run.outputDrainReceipt != null || run.waitingForCellsVisits > 0
@@ -84,7 +88,8 @@ final class BatchPickup {
         width = Math.max(1, run.observedActiveControllers());
         int visible = run.visibleOutput(now);
         long rounds = (remaining + (long) per - 1) / per;
-        long target = retry ? 1 : Math.min(rounds, capacity);
+        var space = run.outputSpace(now);
+        long target = retry ? 1 : Math.min(rounds, space.measured() ? space.batches() : capacity);
         boolean clock = false;
         if (sample != null) {
             var reading = sample.current();
@@ -117,17 +122,77 @@ final class BatchPickup {
                 if (item.capacity() != null && item.amount() >= item.capacity()) target = 0;
             }
         }
+        boolean allTimed = run.parallel != null && parallelClocks(run, tick, now, per);
         // 仓口有实物时以它校时。读数缺失不等于空仓，也不因每帧重读而延后出发。
         long cycles = clock ? completedAtSample : Math.max(0L, tick - anchor) / period;
         done = visible > 0 ? visible / per : cycles * width;
         next = clock ? cycleDue : anchor + (1 + done / width) * period;
-        first = done > 0 || visible > 0 ? tick : Math.min(next, anchor + 2L * period);
+        if (!clocks.isEmpty()) {
+            next = Long.MAX_VALUE;
+            for (var cycle : clocks) next = Math.min(next, cycle.end);
+        }
+        // All direct outputs were actually empty and the controller is still processing.
+        // Missing inventory fields cannot veto a visit, nor can a bus feeding an external box.
+        if (run.emptyOutlets(now) && (clock || allTimed) && next > tick && target > 0 && !run.hasRemainingInputsToLoad())
+            done = 0;
+        first = done > 0 || visible > 0 ? tick : clock || !clocks.isEmpty() ? next : Math.min(next, anchor + 2L * period);
+        if (space.measured() && space.freeBatches() < Integer.MAX_VALUE) {
+            // One more simultaneous completion might overflow a common bus before the next visit.
+            long room = space.freeBatches();
+            if (room < width && room < rounds - done) room = 0;
+            target = Math.min(target, done + room);
+        }
         dry = finish(rounds, done, tick);
         due = finish(target, done, tick);
         reason = retry ? "RECHECK" : target < rounds ? "OUTPUT_SPACE" : "FED_BATCH";
         // 并联中有一台先停，不能只按还亮着的机器估算整组。
-        if (run.controllerCount() > 1 && run.observedActiveControllers() < run.controllerCount())
+        if (run.controllerCount() > 1 && run.observedActiveControllers() < run.controllerCount()
+                && (!allTimed || !run.progressing() || run.hasRemainingInputsToLoad()))
             earlier(run.lastVisitTick + 300, "PARTIAL_STOP");
+    }
+
+    private boolean parallelClocks(ActiveMachineRun run, long tick, long now, int per) {
+        int widthSum = 0;
+        for (var sample : run.memberClocks()) {
+            var data = sample.current();
+            var work = data.work();
+            if (!data.recent(now) || data.observedMs() < sampledAt || sample.conflict()
+                    || data.interrupted() || sample.stalled() || !Boolean.TRUE.equals(work.active())
+                    || work.total() == null || work.progress() == null || work.progress() < 0
+                    || work.progress() >= work.total()) continue;
+            int amount = 0;
+            for (var entry : data.expected()) if (entry.key().equals(run.stage.recipe.primaryOutput))
+                amount = StageSupplies.add(amount, entry.amount());
+            if (amount == 0 && !data.expected().isEmpty()) continue;
+            int batches = Math.max(1, amount / per);
+            long left = sample.remainingTicks(now);
+            if (left < 0) left = Math.max(0L, work.total() - work.progress() - (now - data.observedMs()) / 50);
+            clocks.add(new Cycle(tick + left, work.total(), batches));
+            widthSum = StageSupplies.add(widthSum, batches);
+        }
+        if (clocks.isEmpty()) return false;
+        // Round-robin replies can cover fewer machines than there are lights. Only fill the gaps.
+        int missing = Math.max(0, run.observedActiveControllers() - clocks.size());
+        if (missing > 0) clocks.add(new Cycle(tick + period - Math.max(0L, tick - anchor) % period, period, missing));
+        width = StageSupplies.add(widthSum, missing);
+        return missing == 0;
+    }
+
+    /** Earliest time the independently staggered machines can complete n more batches. */
+    private long parallelFinish(long n, long tick) {
+        long lo = tick, hi = Long.MAX_VALUE;
+        for (var cycle : clocks) hi = Math.min(hi, cycle.end + (n - 1) / cycle.batches * cycle.duration);
+        while (lo < hi) {
+            long mid = lo + (hi - lo) / 2, remaining = n;
+            for (var cycle : clocks) if (mid >= cycle.end) {
+                long rounds = 1 + (mid - cycle.end) / cycle.duration;
+                if (rounds > (remaining - 1) / cycle.batches) { remaining = 0; break; }
+                remaining -= rounds * cycle.batches;
+            }
+            if (remaining <= 0) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
     }
 
     private void earlier(long tick, String why) {
@@ -138,15 +203,17 @@ final class BatchPickup {
 
     private long finish(long target, long done, long tick) {
         if (target <= done) return tick;
-        long eta = next + (target - done - 1) / width * period;
+        long eta = clocks.isEmpty() ? next + (target - done - 1) / width * period
+                : parallelFinish(target - done, tick);
         // 一个仓口的数量长期不变（例如漏斗在抽走）也不能无限推迟复核。
-        return Math.min(eta, anchor + ((target - 1) / width + 2) * period);
+        long deadline = anchor + ((target - 1) / width + 2) * period;
+        return Math.min(eta, Math.max(first, deadline));
     }
 
     private long remainingUntil(ItemKey product, ActiveMachineRun run, long now) {
         int stock = run.visibleInput(product, now);
         int total = run.stage.consumedInputs.getOrDefault(product, 0);
-        if (stock <= 0 || total <= 0) return dry;
+        if (stock <= 0 || total <= 0 || run.stage.recipe.hasChancedInputs()) return dry;
         // 输入槽的余料不含正在加工的一炉。只用正读数提前补料，不写入投料账。
         long queued = (long) stock * run.stage.batches / total;
         long cycles = (queued + width - 1) / width;
@@ -173,6 +240,8 @@ final class BatchPickup {
         if (source.collectedOutput >= quantity) return tick;
         if (due < 0) return Long.MAX_VALUE;
         long left = quantity - source.collectedOutput;
+        if (source.stage.recipe.outputChance < 10000)
+            return source.visibleOutput(System.currentTimeMillis()) >= left ? tick : Long.MAX_VALUE;
         if (left > source.uncollectedFedOutput()) return Long.MAX_VALUE;
         long batches = 1 + (left - 1) / Math.max(1, source.primaryPerBatch());
         return finish(batches, done, tick);
@@ -188,7 +257,8 @@ final class BatchPickup {
             var buffer = other.pickup;
             if (buffer.dry < 0) continue;
             long lead = trip(feet, source.assignedStation.pos, dest.station.pos);
-            leave = Math.max(leave, buffer.dry - Math.max(buffer.period, lead));
+            leave = Math.max(leave, buffer.remainingUntil(source.stage.recipe.primaryOutput, other,
+                    System.currentTimeMillis()) - Math.max(buffer.period, lead));
         }
         earlier(Math.max(ready, leave), "DELIVERY");
     }

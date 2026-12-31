@@ -80,7 +80,7 @@ final class ProductionPipeline {
                 for (var part : parts.get(dep)) deps.add(part.stageIndex);
                 var producer = plan.stages.get(dep);
                 var product = producer.recipe.primaryOutput;
-                if (users[dep] == 1 && eligible(producer) && stage.consumedInputs.containsKey(product)
+                if (users[dep] == 1 && canSupply(producer) && stage.consumedInputs.containsKey(product)
                         && stage.station != null && !stage.station.pos.equals(producer.station.pos)
                         && producer.recipe.extraOutputs.stream().noneMatch(x -> stage.consumedInputs.containsKey(x.item)))
                     supplies.computeIfAbsent(product, k -> new ArrayList<>()).addAll(parts.get(dep));
@@ -88,7 +88,7 @@ final class ProductionPipeline {
             int start = out.size();
             int extra = ProductionPlanner.MAX_RAW_STAGES - plan.stages.size() - (start - stage.stageIndex);
             if (!supplies.isEmpty() && stage.stageIndex > plan.fluidCellBootstrapStageIndex
-                    && extra > 0 && eligible(stage)) {
+                    && extra > 0 && canSplit(stage)) {
                 // A shared lot or surplus with an ambiguous allocation retains its original dependency.
                 supplies.entrySet().removeIf(e -> e.getValue().stream().mapToLong(s -> s.expectedOutputCount).sum()
                         != stage.consumedInputs.get(e.getKey()));
@@ -104,9 +104,18 @@ final class ProductionPipeline {
                 plan.baseResourcesUsed, plan.initialStockSnapshot, plan.rootTree, bootstrap);
     }
 
-    private static boolean eligible(PlannedStage stage) {
+    // The producer stays intact. A mould, catalyst or returnable container stays with that run.
+    // A random yield can release a delivery only by actual receipts, never by the number of rolls.
+    private static boolean canSupply(PlannedStage stage) {
+        return stage.station != null && stage.recipe.kind == RecipeStep.Kind.GT_MACHINE
+                && stage.batches > 0 && stage.recipe.primaryOutputCount > 0 && stage.expectedOutputCount > 0
+                && !stage.recipe.primaryOutput.isSmelteryFluid() && !stage.recipe.primaryOutput.isWaterOrConcreteBucket()
+                && !stage.consumedInputs.containsKey(stage.recipe.primaryOutput);
+    }
+
+    private static boolean canSplit(PlannedStage stage) {
         var recipe = stage.recipe;
-        if (stage.station == null || recipe.kind != RecipeStep.Kind.GT_MACHINE || stage.batches < 1
+        if (!canSupply(stage)
                 || recipe.outputChance != 10000 || recipe.hasChancedInputs() || !stage.requiredTools.isEmpty()
                 || !recipe.controllerItems().isEmpty() || recipe.inventoryOnlyContainer() != null
                 || (long) recipe.primaryOutputCount * stage.batches != stage.expectedOutputCount) return false;
@@ -167,8 +176,11 @@ final class ProductionPipeline {
             // A fast receiver can wait for larger lots. Feed a slow receiver sooner, then let it run.
             long window = Math.max(400L, trip * (production > downstream ? 8 : 4));
             long batches = Math.max(production > downstream ? 16 : 8, (window + production - 1) / production);
-            long output = (long) BatchPickup.waveCapacity(first.recipe, first.recipe.primaryOutputCount)
-                    * first.recipe.primaryOutputCount;
+            var space = OutputSpace.estimate(first.recipe, first.recipe.primaryOutputCount,
+                    com.gtnhrts.world.WorkshopObservations.get().outletSizes(first.station));
+            long capacity = space.measured() ? space.batches()
+                    : BatchPickup.waveCapacity(first.recipe, first.recipe.primaryOutputCount);
+            long output = capacity * first.recipe.primaryOutputCount;
             long amount = entry.getKey().isFluid() ? stage.station.inputFluidVolume(16000)
                     : ProductionPlanner.estimateMaxStackSize(entry.getKey());
             size = Math.min(size, Math.min(batches, Math.max(1, Math.min(output, amount) / per)));

@@ -58,7 +58,9 @@ final class AdjacentOutput {
         return finishing ? queue.peek() : null;
     }
     private WalkAndOpenAction walk;
-    private WalkAndOpenAction inspectedMachine;
+    private final StationRead inquiry = new StationRead();
+    private com.gtnhrts.world.RemoteMteGuiProbe.Read outputSwitch;
+    private BlockPos3 collecting;
     private boolean itemTransfer;
     private Container window;
     private int wait, windowId;
@@ -242,36 +244,20 @@ final class AdjacentOutput {
         return toggle != null && toggle.getBoolValue();
     }
 
-    /** 只对有候选箱子的单机等候本次开窗的初始同步。关闭导出时让普通投料继续使用原窗口。 */
     private Status checkMachine(Minecraft mc, ActiveMachineRun run) {
         var station = run.assignedStation;
         if (run.loadedOnce || station.type != StationType.GT_SINGLEBLOCK || run.stage.recipe.primaryFluidInTank()
                 || run.boundLine != null && !inputProxy(run)) return Status.DONE;
         var pos = station.getTelemetryPos();
-        if (walk == null) {
+        if (outputSwitch == null) {
             var candidates = GtMachineInspector.candidateOutputBoxes(mc.theWorld, pos);
             if (candidates.isEmpty() || candidates.equals(GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, false)))
                 return Status.DONE;
-            walk = WalkAndOpenAction.inspectOutput(pos, station.displayName);
+            outputSwitch = new com.gtnhrts.world.RemoteMteGuiProbe.Read(pos, "itemAutoOutput");
         }
         if (!run.directOperationPermitted()) return fail(mc, "机器权限已变化 @" + pos);
-        Status status = walk.tick(mc);
-        if (status == Status.FAILED) return fail(mc, walk.getFailureReason());
-        if (status != Status.DONE) return status;
-        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
-        itemTransfer = exports(mc, pos, open, "itemAutoOutput");
-        if (run.boundLine == null && GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, itemTransfer).isEmpty())
-            inspectedMachine = walk;
-        else HeadlessContainerHelper.closeServerContainerSafely(mc);
-        walk = null;
-        return Status.DONE;
-    }
-
-    WalkAndOpenAction takeInspectedMachine(Minecraft mc) {
-        var previous = inspectedMachine;
-        inspectedMachine = null;
-        return previous != null && previous.ownsMachineWindow(HeadlessContainerHelper.getOpenServerContainer(mc))
-                ? previous : null;
+        return outputSwitch.pending(mc, (sync, open) ->
+                itemTransfer = Boolean.TRUE.equals(sync.received(open, "itemAutoOutput"))) ? Status.RUNNING : Status.DONE;
     }
 
     Status prepare(Minecraft mc, ActiveMachineRun run) {
@@ -463,6 +449,48 @@ final class AdjacentOutput {
         return queue.isEmpty() ? Status.DONE : Status.RUNNING;
     }
 
+    /** Read the starting balance remotely. Only actual old cargo warrants a trip to an idle bus. */
+    private Status observeOutput(Minecraft mc, ActiveMachineRun run, BlockPos3 pos, WorldStation owner,
+                                 ActiveMachineRun.OutputBox info, boolean bus) {
+        var registry = StationRegistry.get();
+        if (bus) {
+            var member = owner != null ? owner : registry.getRecoveryStation(run.sharedFurnaceBuses.get(pos));
+            if (member != null && inquiry.port(mc, member, pos)) return Status.RUNNING;
+        } else if (inquiry.storage(pos)) return Status.RUNNING;
+        var stock = bus ? inquiry.stock() : null;
+        if (owner != null && stock != null && !stock.entries().isEmpty()) {
+            inquiry.reset();
+            collecting = pos;
+            return Status.RUNNING;
+        }
+        if (finishing) {
+            run.finishOutputReview(pos);
+        } else {
+            if (owner != null && stock != null && stock.complete() && stock.entries().isEmpty())
+                run.recordEmptyBeforeLoad(pos);
+            if (info != null) {
+                java.util.function.ToIntFunction<ItemKey> count = key -> {
+                    if (key == null) return -1;
+                    if (!bus) return inquiry.balance(mc, key, true);
+                    if (stock == null) return -1;
+                    long seen = stock.entries().stream().filter(row -> key.matches(row.key()))
+                            .mapToLong(com.gtnhrts.world.MachineReading.Content::amount).sum();
+                    return seen > 0 || stock.complete() ? (int) Math.min(Integer.MAX_VALUE, seen) : -1;
+                };
+                var product = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
+                        : run.stage.recipe.primaryOutput;
+                int initial = count.applyAsInt(product);
+                run.outputBoxes.put(pos, new ActiveMachineRun.OutputBox(info.source(), info.partner(), initial));
+                var extras = run.priorByproducts.computeIfAbsent(pos, ignored -> new LinkedHashMap<>());
+                for (var key : run.expectedSolidByproducts().keySet()) extras.put(key, count.applyAsInt(key));
+                com.gtnhrts.FailureLog.event("投料前遥测输出 @" + pos + " 原有=" + (initial < 0 ? "未知" : initial));
+            }
+        }
+        inquiry.reset();
+        queue.remove();
+        return Status.RUNNING;
+    }
+
     Status visit(Minecraft mc, ActiveMachineRun run, java.util.function.IntConsumer account) {
         if (tankFetch != null) {
             var status = tankFetch.tick(mc);
@@ -506,12 +534,33 @@ final class AdjacentOutput {
             return unavailable(mc, run, "输出面、箱子或仓储权限已变化 @" + box);
         }
         if (window == null) {
+            if (sampling && !box.equals(collecting)) return observeOutput(mc, run, box, owner, info, bus);
+            if (!sampling && walk == null && !hasPendingTransfer()) {
+                boolean skip;
+                if (bus) {
+                    var member = StationRegistry.get().getRecoveryStation(controller);
+                    if (inquiry.port(mc, member, box)) return Status.RUNNING;
+                    var stock = inquiry.stock();
+                    skip = stock != null && stock.complete() && stock.entries().isEmpty();
+                } else {
+                    if (inquiry.storage(box)) return Status.RUNNING;
+                    var key = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
+                            : run.stage.recipe.primaryOutput;
+                    int seen = inquiry.balance(mc, key, false);
+                    skip = !moreByproducts(run) && (info.initialCount() < 0 || seen >= 0 && seen <= info.initialCount());
+                }
+                inquiry.reset();
+                if (skip) {
+                    queue.remove();
+                    return Status.RUNNING;
+                }
+            }
             if (!bus && (lidBlocked(mc.theWorld, box) || lidBlocked(mc.theWorld, info.partner()))) {
                 return unavailable(mc, run, "输出箱 @" + box + " 的箱盖被上方方块挡住，请把箱子移到机器侧面并调整输出方向，或换成能在下方打开的容器");
             }
             if (walk == null) {
-                walk = bus ? new WalkAndOpenAction(box, "核对机器输出总线", controller)
-                        : WalkAndOpenAction.storage(box, sampling ? "核对输出箱库存" : "收取自动输出", info.source());
+                walk = bus ? new WalkAndOpenAction(box, "收取总线物品", controller)
+                        : WalkAndOpenAction.storage(box, "收取自动输出", info.source());
                 if (bus) walk.preferFurnaceStand(run);
             }
             Status status = walk.tick(mc);
@@ -591,6 +640,7 @@ final class AdjacentOutput {
             if (cleanup == Status.FAILED) return fail(mc, oldOutputs.failure);
             if (cleanup != Status.DONE) return cleanup;
             run.recordEmptyBeforeLoad(box);
+            collecting = null;
         }
         var cell = singleBlockCells(run) ? ItemKeyAdapter.primaryCell(run.stage.recipe) : null;
         int count = 0;
@@ -772,6 +822,8 @@ final class AdjacentOutput {
     }
 
     void cancel(Minecraft mc) {
+        inquiry.reset();
+        if (outputSwitch != null) outputSwitch.cancel();
         if (tankFetch != null) tankFetch.cancel(mc);
         if (walk != null) walk.cancel(mc);
         clicks.clear();

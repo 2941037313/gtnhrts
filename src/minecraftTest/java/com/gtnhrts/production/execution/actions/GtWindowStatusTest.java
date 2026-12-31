@@ -1,6 +1,5 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
 import com.cleanroommc.modularui.value.sync.IntSyncValue;
@@ -22,9 +21,10 @@ class GtWindowStatusTest {
     private final WorldStation station = WorldStation.gtMachine(pos, "gt.recipe.lathe", "Lathe", 2, 1, -1);
 
     @Test void realModularCallbacksDistinguishDefaultsZeroAndAnotherWindow() throws Exception {
-        var sync = WalkAndOpenAction.controller(pos, "controller", null).readings();
+        var sync = com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync.remote(
+                pos, "machine", "errorID", "wrench", "powerSwitch");
         var gui = mock(ModularContainer.class, RETURNS_DEEP_STUBS);
-        when(gui.getGuiData()).thenReturn(mock(PosGuiData.class));
+        when(gui.getGuiData()).thenReturn(mock(gregtech.api.modularui2.ProxiedMteGui.ProxiedMteGuiData.class));
         var panel = gui.getSyncManager().getMainPSM();
         var machine = new BooleanSyncValue(() -> false, b -> {});
         var wrench = new BooleanSyncValue(() -> false, b -> {});

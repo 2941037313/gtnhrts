@@ -167,6 +167,29 @@ class ProductionPipelineTest {
         assertEquals(60, first.consumedInputs.get(MG) + second.consumedInputs.get(MG));
     }
 
+    @Test void chancedProducerKeepsItsCatalystAndOnlyReceiptsReleaseTheNextStage() {
+        var first = step(0, 128, 50, Map.of(ORE, 1), MG, 1, Set.of());
+        var recipe = new RecipeStep("test:spin", RecipeStep.Kind.GT_MACHINE, first.recipe.machineId,
+                1, -1, 0, false, false, 5000, 50,
+                List.of(consumed(ORE, 1), com.gtnhrts.production.recipe.IngredientSpec.nonConsumedCatalyst(SALT)),
+                null, false, MG, 1, List.of());
+        var spin = new PlannedStage(0, recipe, first.station, 128, 64, first.consumedInputs, List.of(SALT));
+        var pipeline = new ProductionPipeline();
+        var plan = pipeline.prepare(order(spin, step(1, 64, 100, Map.of(MG, 1), COLD, 1, Set.of(0))));
+        assertTrue(plan.stages.size() > 2);
+        assertEquals(1, plan.stages.stream().filter(s -> s.requiredTools.contains(SALT)).count());
+        var run = running(plan.stages.get(0));
+        var next = plan.stages.get(1);
+        int needed = next.consumedInputs.get(MG);
+        var completed = new boolean[plan.stages.size()];
+        assertEquals(Long.MAX_VALUE, run.pickup.readyAt(run, needed, 20));
+        run.collectedOutput = needed - 1;
+        assertFalse(pipeline.ready(next, completed, Map.of(0, run)));
+        run.collectedOutput++;
+        assertTrue(pipeline.ready(next, completed, Map.of(0, run)));
+        assertFalse(pipeline.ready(plan.stages.get(2), completed, Map.of(0, run)));
+    }
+
     @Test void shortOrdersAndSharedLotsStayIntact() {
         var small = order(step(0, 4, 200, Map.of(ORE, 1), MG, 1, Set.of()),
                 step(1, 4, 100, Map.of(MG, 1), COLD, 1, Set.of(0)));

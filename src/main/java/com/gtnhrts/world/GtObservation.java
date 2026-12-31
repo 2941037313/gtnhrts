@@ -126,8 +126,23 @@ final class GtObservation {
         return List.of();
     }
 
+    static boolean emptyBus(NBTTagCompound data) {
+        for (var name : List.of("Items", "Inventory", "list")) {
+            if (data.getTag(name) instanceof net.minecraft.nbt.NBTTagList list)
+                return list.tagCount() == 0;
+        }
+        return false;
+    }
+
     static List<Content> storedFluids(NBTTagCompound data) {
         var contents = new ArrayList<Content>();
+        // WAILAPlugins' IFluidHandler provider wraps each fluid in a lower-case "fluid" tag.
+        // A compatibility provider may also supply Tanks for the same physical tank.
+        if (data.hasKey("fluidInfo", 9)) {
+            var list = data.getTagList("fluidInfo", 10);
+            for (int i = 0; i < Math.min(LIMIT, list.tagCount()); i++) readTank(contents, list.getCompoundTagAt(i));
+            if (!contents.isEmpty()) return List.copyOf(contents);
+        }
         for (var key : List.of("Tanks", "tanks", "mTanks", "mFluids")) {
             if (!data.hasKey(key, 9)) continue;
             var list = data.getTagList(key, 10);
@@ -144,9 +159,20 @@ final class GtObservation {
     }
 
     private static void readTank(List<Content> contents, NBTTagCompound data) {
-        var fluid = data.hasKey("Fluid", 10) ? data.getCompoundTag("Fluid") : data;
+        var fluid = data.hasKey("Fluid", 10) ? data.getCompoundTag("Fluid")
+                : data.hasKey("fluid", 10) ? data.getCompoundTag("fluid") : data;
         if (fluid.hasKey("FluidName", 8))
-            fluid(contents, FluidStack.loadFluidStackFromNBT(fluid), data.getInteger("Capacity"));
+            fluid(contents, FluidStack.loadFluidStackFromNBT(fluid),
+                    data.hasKey("capacity", 99) ? data.getInteger("capacity") : data.getInteger("Capacity"));
+    }
+
+    /** Only an explicitly empty single tank can clear a previous reading. Missing NBT is unknown. */
+    static int emptyTankCapacity(NBTTagCompound data) {
+        var list = data.getTagList("fluidInfo", 10);
+        if (list.tagCount() != 1) return 0;
+        var tank = list.getCompoundTagAt(0);
+        return tank.hasKey("fluid") || tank.hasKey("FluidName") || tank.hasKey("Fluid")
+                ? 0 : Math.max(0, tank.getInteger("capacity"));
     }
 
     static List<Content> tanks(List<?> tanks) {

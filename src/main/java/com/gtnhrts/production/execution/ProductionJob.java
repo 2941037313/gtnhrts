@@ -819,6 +819,7 @@ public final class ProductionJob {
             if (runningStages.size() > 1)
                 for (var run : runningStages.values()) run.pickup.supply(run, runningStages.values(), feet, jobTick);
             pipeline.schedule(plan, completedStages, runningStages, feet, jobTick);
+            for (var run : runningStages.values()) run.requestPickupReading(jobTick, now);
         }
     }
 
@@ -4934,6 +4935,7 @@ public final class ProductionJob {
         if (step instanceof IExecutionStep.FluidCollector collector) {
             ActiveMachineRun run = collector.getRun();
             com.gtnhrts.world.WorkshopObservations.get().watch(run.assignedStation);
+            if (isCollect && recorder != null) recorder.guard(() -> recorder.pickup(run));
             reservations.reserveSiblingFluids(run);
             run.orderTarget = plan.target;
             run.checkingOldOutputs = (!isCollect || run.checkingOldOutputs) && !run.loadedOnce

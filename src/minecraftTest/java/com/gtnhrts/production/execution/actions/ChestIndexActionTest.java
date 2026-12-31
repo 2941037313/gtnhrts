@@ -229,17 +229,20 @@ class ChestIndexActionTest {
             doReturn(11000).when(registry).getStoredCountIn(b, chlorine);
             doReturn(true).when(registry).isStorageCacheOlderThan(b, 10000);
             var need = Map.of(chlorine, 640000);
-            var check = ChestIndexAction.verifyIntermediate(mc, need, java.util.Set.of());
-            assertNotNull(check);
-            check.tick(mc);
-            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
-            walks.verify(() -> WalkAndOpenAction.storage(eq(a), any(), any()), never());
-            check.cancel(mc);
+            try (var reads = mockConstruction(StationRead.class)) {
+                var check = ChestIndexAction.verifyIntermediate(mc, need, java.util.Set.of());
+                assertNotNull(check);
+                check.tick(mc);
+                verify(reads.constructed().get(0)).storage(b);
+                assertEquals(java.util.Set.of(b), check.unreadSources());
+                walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), never());
+                check.cancel(mc);
+            }
             assertNull(ChestIndexAction.verifyIntermediate(mc, need, java.util.Set.of(b)));
         }
     }
 
-    @Test void aShortageReopensItsKnownSourceWithoutFindItAndStopsWhenTheBagHasEnough() {
+    @Test void aShortageQueriesItsKnownSourceWithoutWalkingAndStopsWhenTheBagHasEnough() {
         ItemKey cable = new ItemKey("test:cable", 0);
         var registry = spy(StationRegistry.get());
         doReturn(targets).when(registry).inspectionStations(eq(world), any());
@@ -254,14 +257,17 @@ class ChestIndexActionTest {
             var check = ChestIndexAction.recheck(mc, Map.of(cable, 15), java.util.Set.of());
             assertNotNull(check);
             check.tick(mc);
-            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
             assertFalse(check.isDone());
             assertTrue(check.checkedSources().isEmpty());
+            doReturn(new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFIRMED, "LOCAL",
+                    System.currentTimeMillis(), true)).when(registry).storageEvidence(b);
+            check.tick(mc);
+            assertEquals(java.util.Set.of(b), check.checkedSources());
             check.cancel(mc);
             var next = ChestIndexAction.recheck(mc, Map.of(cable, 15), java.util.Set.of());
             doReturn(Map.of(cable, 16)).when(registry).collectAvailableStock(mc.thePlayer);
             assertEquals(IExecutionStep.Status.DONE, next.tick(mc));
-            walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), times(1));
+            walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), never());
         }
     }
 
@@ -296,7 +302,9 @@ class ChestIndexActionTest {
             var check = ChestIndexAction.recheck(mc, Map.of(ingot, 8), java.util.Set.of(),
                     java.util.Set.of(ingot, plate), java.util.Set.of());
             assertEquals(IExecutionStep.Status.RUNNING, check.tick(mc));
-            walks.verify(() -> WalkAndOpenAction.storage(eq(b), any(), any()));
+            tick(check, 25);
+            assertTrue(check.checkedSources().contains(b));
+            walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), never());
             assertTrue(registry.collectAvailableStock(mc.thePlayer).isEmpty());
             check.cancel(mc);
         }
@@ -372,23 +380,14 @@ class ChestIndexActionTest {
         assertTrue(check.isDone());
     }
 
-    @Test void longApproachRenewsTimeoutOnlyWhenGettingCloser() {
+    @Test void distantManualInspectionFinishesInPlaceWhenTheServerDoesNotReply() {
         var check = ChestIndexAction.inspect(mc, targets);
-        when(walk.approachingStorage()).thenReturn(true);
         mc.thePlayer.posX = a.x - 50;
         tick(check, 105);
-        mc.thePlayer.posX += 20;
-        tick(check, 105);
-        assertEquals(a, check.highlighted(mc, false));
+        assertTrue(check.isDone());
+        assertTrue(check.checkedSources().isEmpty());
         assertFalse(check.manual());
-        // 在刚经过的两格间来回走，不能反复续期。
-        for (int i = 0; i < 100; ++i) {
-            mc.thePlayer.posX = a.x - 30 - i % 2;
-            check.tick(mc);
-        }
-        assertFalse(check.manual());
-        assertEquals(b, check.highlighted(mc, false));
-        verify(walk).cancel(mc);
+        walks.verify(() -> WalkAndOpenAction.storage(any(), any(), any()), never());
     }
 
     @Test void stalledOpenReleasesControlAndTimesOutWithoutEndingTheBatch() {

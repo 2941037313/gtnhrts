@@ -149,13 +149,12 @@ public record ProductionWork(int runId, int stageIndex, int lights, int received
                 received, goal, stage.batches,
                 inputs(run, reading), outputs(run, reading), cycle, total, elapsed,
                 reading == null ? 0 : reading.observedMs(), measured, fraction, left, inputs(run, null), outputs(run, null),
-                stock(station, reading), false);
+                stock(run, reading), false);
     }
 
-    private static Contents stock(WorldStation station, MachineReading reading) {
-        var ports = WorkshopObservations.get();
-        var output = ports.portStock(station, true, 0);
-        var input = ports.portStock(station, false, 0);
+    private static Contents stock(ActiveMachineRun run, MachineReading reading) {
+        var output = WorkshopObservations.stock(run.bays(true, run.hudSince()));
+        var input = WorkshopObservations.stock(run.bays(false, run.hudSince()));
         if (output.isEmpty() && input.isEmpty() && reading == null) return null;
         var items = observed(input.isEmpty() && reading != null ? reading.inputs() : input, null);
         items.addAll(observed(output.isEmpty() && reading != null ? reading.outputs() : output, null));

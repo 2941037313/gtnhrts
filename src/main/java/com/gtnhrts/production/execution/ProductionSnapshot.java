@@ -190,27 +190,41 @@ final class ProductionSnapshot {
         var data = sample == null ? null : sample.current();
         var work = data == null ? null : data.work();
         var ports = new ArrayList<Object>();
-        if (station != null && run.isMultiblock()) {
-            for (var group : List.of(station.inputBuses, station.inputHatches, station.outputBuses, station.outputHatches)) {
-                for (var pos : group) {
-                    var bay = observations.contents(pos);
-                    if (bay == null) continue;
-                    ports.add(fields("pos", pos(pos), "input", group == station.inputBuses || group == station.inputHatches,
-                            "source", bay.source(), "observedMs", bay.observedMs(), "complete", bay.complete(),
-                            "visible", observed(bay.entries())));
-                }
+        for (boolean output : List.of(false, true)) {
+            for (var bay : run.bays(output, run.hudSince())) {
+                var stock = bay.stock();
+                ports.add(fields("pos", pos(bay.pos()), "input", !output,
+                        "waila", observations.response(bay.pos()),
+                        "source", stock == null ? null : stock.source(),
+                        "observedMs", stock == null ? null : stock.observedMs(),
+                        "complete", stock == null ? null : stock.complete(),
+                        "slots", bay.size().slots(), "tankMb", bay.size().tankMb(),
+                        "largestStack", bay.size().largestStack(),
+                        "visible", stock == null ? null : observed(stock.entries())));
             }
         }
+        var space = run.outputSpace(System.currentTimeMillis());
+        var controllers = new ArrayList<Object>();
+        if (station != null) for (var member : run.parallel == null ? List.of(station) : run.parallel.members) {
+            var p = member.getTelemetryPos();
+            var reading = observations.sample(member);
+            controllers.add(fields("pos", pos(p), "waila", observations.response(p),
+                    "progress", reading == null ? null : reading.current().work().progress(),
+                    "total", reading == null ? null : reading.current().work().total()));
+        }
         return fields("source", data == null ? "UNKNOWN" : data.source().name(),
+                "controllers", controllers,
                 "observedMs", data == null ? null : data.observedMs(), "conflict", sample == null ? null : sample.conflict(),
                 "progress", work == null ? null : work.progress(), "total", work == null ? null : work.total(),
                 "active", work == null ? null : work.active(), "allowed", work == null ? null : work.allowed(),
                 "stuttering", work == null ? null : work.stuttering(), "outputBlocked", work == null ? null : work.outputBlocked(),
-                "ventBlocked", work == null ? null : work.ventBlocked(), "incomplete", data == null ? null : data.structure().incomplete(),
+                "ventBlocked", work == null ? null : work.ventBlocked(), "incomplete", data == null || data.structure() == null ? null : data.structure().incomplete(),
                 "cycleExpected", data == null ? null : observed(data.expected()),
                 "inputSlots", data == null ? null : observed(data.inputs()),
                 "outputSlots", data == null ? null : observed(data.outputs()),
                 "ports", ports.isEmpty() ? null : List.copyOf(ports),
+                "outputBatches", space.measured() ? space.batches() : null,
+                "freeBatches", space.freeBatches() == Integer.MAX_VALUE ? null : space.freeBatches(),
                 "pickupTick", run.pickup.due() < 0 ? null : run.pickup.due(), "pickupReason", run.pickup.reason(),
                 "received", run.collectedOutput, "due", run.expectedHarvest());
     }

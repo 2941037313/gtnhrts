@@ -163,8 +163,19 @@ public final class LocalWorkshop {
         return new Result(target, tag, List.of(), -1, List.of());
     }
 
+    /** Standalone inventories with a known slot layout. Never treat an arbitrary IInventory as a chest. */
+    public static boolean standaloneChest(TileEntity tile) {
+        return tile instanceof IInventory && (tile.getClass() == net.minecraft.tileentity.TileEntityHopper.class
+                || tile.getClass().getName().contains(".ironchest.")
+                || tile.getClass().getName().equals("ganymedes01.etfuturum.tileentities.TileEntityBarrel"));
+    }
+
     private static Result chest(WorldServer world, Target target, TileEntity tile) {
         BlockPos3 pos = target.pos;
+        if (target.partner == null && standaloneChest(tile)) {
+            var inventory = (IInventory) tile;
+            return inventory(target, inventory, inventory.getSizeInventory());
+        }
         if (tile.getClass() != TileEntityChest.class) return null;
         var block = world.getBlock(pos.x, pos.y, pos.z);
         if (block == null || block.getClass() != BlockChest.class) return null;

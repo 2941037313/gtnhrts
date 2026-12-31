@@ -17,6 +17,7 @@ import gregtech.api.metatileentity.BaseMetaTileEntity;
 import gregtech.api.metatileentity.MetaTileEntity;
 import gregtech.api.net.PacketObserveMachine;
 import gregtech.api.net.PacketOpenRemoteMteGui;
+import com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.inventory.Container;
@@ -49,6 +50,7 @@ public final class RemoteMteGuiProbe {
 
     private final Deque<Target> queue = new ArrayDeque<>();
     private final Map<BlockPos3, Result> results = new LinkedHashMap<>();
+    private final Map<BlockPos3, Long> retryAt = new LinkedHashMap<>();
     private boolean scanning;
     private Target current;
     private int stage;
@@ -64,6 +66,65 @@ public final class RemoteMteGuiProbe {
     private int completed;
     private int failed;
     private String lastError = "";
+    private Read foreground;
+    private int idleTicks;
+
+    /** One read, advanced only by the step that owns the production turn. Never used to transfer items. */
+    public static final class Read {
+        private final BlockPos3 pos;
+        private final InitialSync sync;
+        private boolean attempted;
+        private java.util.function.BiConsumer<InitialSync, Container> receiver;
+
+        public Read(BlockPos3 pos, String... fields) {
+            this.pos = pos;
+            sync = fields.length == 0 ? null : InitialSync.remote(pos, fields);
+        }
+
+        public boolean pending(Minecraft mc, java.util.function.BiConsumer<InitialSync, Container> receive) {
+            return INSTANCE.advance(mc, this, receive);
+        }
+
+        public void cancel() {
+            synchronized (INSTANCE) {
+                if (INSTANCE.foreground == this) INSTANCE.stop();
+            }
+        }
+    }
+
+    private synchronized boolean advance(Minecraft mc, Read read,
+                                          java.util.function.BiConsumer<InitialSync, Container> receive) {
+        try {
+            if (!read.attempted) {
+                read.attempted = true;
+                if (scanning || !HeadlessContainerHelper.canReadDuringStep(mc, null)
+                        || mc.theWorld == null || mc.theWorld.provider == null) return false;
+                var p = read.pos;
+                if (StationRegistry.loadedStorageChunk(mc.theWorld, p.x, p.y, p.z) == null) return false;
+                var target = targetOf(mc.theWorld.getTileEntity(p.x, p.y, p.z), "", true);
+                if (target == null || !target.pos.equals(p) || !permitted(mc, target)) return false;
+                if (!inSession(mc)) {
+                    results.clear();
+                    retryAt.clear();
+                }
+                long now = System.currentTimeMillis();
+                retryAt.values().removeIf(at -> at <= now);
+                if (retryAt.containsKey(p)) return false;
+                begin(mc, List.of(target));
+                foreground = read;
+                read.receiver = receive;
+            }
+            if (foreground != read) return false;
+            idleTicks = 0;
+            tick();
+            return foreground == read;
+        } catch (RuntimeException | LinkageError error) {
+            lastError = "production read: " + error.getClass().getSimpleName();
+            read.cancel();
+            com.gtnhrts.FailureLog.event("MTEGUI @" + read.pos + " " + lastError);
+            return false;
+        }
+    }
 
     private RemoteMteGuiProbe() {}
 
@@ -79,8 +140,16 @@ public final class RemoteMteGuiProbe {
         if (scanning) return statusJson();
         if (!HeadlessContainerHelper.canProbe(mc, null)) return error("player or job is using a window");
         List<Target> targets = collectTargets(mc, query, includeMachines, limit);
-        queue.clear();
         results.clear();
+        begin(mc, targets);
+        if (queue.isEmpty()) lastError = "no loaded MUI2 GT hatch/bus targets found";
+        JsonObject out = statusJson();
+        out.addProperty("queued", targets.size());
+        return out;
+    }
+
+    private void begin(Minecraft mc, List<Target> targets) {
+        queue.clear();
         queue.addAll(targets);
         completed = 0;
         failed = 0;
@@ -96,10 +165,6 @@ public final class RemoteMteGuiProbe {
         sessionOpen = false;
         syntheticWindow = false;
         scanning = !queue.isEmpty();
-        if (queue.isEmpty() && lastError.isEmpty()) lastError = "no loaded MUI2 GT hatch/bus targets found";
-        JsonObject out = statusJson();
-        out.addProperty("queued", targets.size());
-        return out;
     }
 
     public synchronized JsonObject resultsJson() {
@@ -180,6 +245,8 @@ public final class RemoteMteGuiProbe {
         }
         sessionOpen = false;
         scanning = false;
+        if (foreground != null) foreground.receiver = null;
+        foreground = null;
         current = null;
         stage = 0;
         stageTicks = 0;
@@ -192,6 +259,10 @@ public final class RemoteMteGuiProbe {
         if (event.phase != TickEvent.Phase.END) return;
         synchronized (this) {
             try {
+                if (foreground != null) {
+                    if (!inSession(Minecraft.getMinecraft()) || ++idleTicks > 2) stop();
+                    return;
+                }
                 tick();
             } catch (RuntimeException | LinkageError ex) {
                 lastError = "probe: " + ex.getClass().getSimpleName();
@@ -215,12 +286,14 @@ public final class RemoteMteGuiProbe {
         if (!inSession(mc)) {
             stop();
             results.clear();
+            retryAt.clear();
             sessionWorld = null;
             sessionPlayer = null;
             return;
         }
         if (!scanning) return;
-        if (!HeadlessContainerHelper.canProbe(mc, owned)) {
+        if (!(foreground == null ? HeadlessContainerHelper.canProbe(mc, owned)
+                : HeadlessContainerHelper.canReadDuringStep(mc, owned))) {
             lastError = "yielded to player or automation";
             stop();
             return;
@@ -254,9 +327,15 @@ public final class RemoteMteGuiProbe {
         if (stage == 1) {
             stageTicks++;
             if (stageTicks == 2) {
-                HeadlessContainerHelper.beginSyntheticAuto(window -> {
+                HeadlessContainerHelper.beginSyntheticAuto(foreground != null, window -> {
                     if (current == null || owned != null || !inSession(mc) || !matchesGui(window, current)) return false;
                     owned = window;
+                    if (foreground != null && foreground.sync != null) {
+                        var attempt = foreground.sync.attempt;
+                        attempt.beginUse();
+                        attempt.endUse();
+                        attempt.observe(window.getClass().getName(), window, false);
+                    }
                     return true;
                 });
                 syntheticWindow = true;
@@ -294,13 +373,23 @@ public final class RemoteMteGuiProbe {
                 }
                 var tanks = WorkshopObservations.windowTanks(open);
                 var scanned = countNonPlayerSlots(open);
-                if (scanned == 0 && tanks.isEmpty()) {
+                if (foreground != null && foreground.sync != null && stageTicks < 10 && !foreground.sync.ready()) return;
+                if (scanned == 0 && tanks.isEmpty() && (foreground == null || foreground.sync == null)) {
                     failCurrent("no accessible slots or tanks");
+                    return;
+                }
+                WorkshopObservations.get().remoteWindow(current.pos, open, tanks);
+                if (foreground != null) {
+                    WorkshopObservations.get().remoteMachine(current.pos, open, foreground.sync);
+                    if (foreground.receiver != null) foreground.receiver.accept(foreground.sync, open);
+                    com.gtnhrts.FailureLog.event("MTEGUI @" + current.pos + " 已读取 槽数=" + scanned + " 液仓=" + tanks.size());
+                    completed++;
+                    stop();
                     return;
                 }
                 List<ProbeSlot> slots = readSlots(open);
                 results.put(current.pos, new Result(sessionDimension, current.pos, current.tileClass,
-                        System.currentTimeMillis(), scanned > 0, slots, GtObservation.tanks(tanks), scanned, null));
+                        System.currentTimeMillis(), scanned > 0 || !tanks.isEmpty(), slots, GtObservation.tanks(tanks), scanned, null));
                 completed++;
                 closeProbeContainer(mc);
                 endSynthetic();
@@ -315,6 +404,13 @@ public final class RemoteMteGuiProbe {
     }
 
     private void failCurrent(String message) {
+        if (foreground != null) {
+            lastError = message;
+            if (message.endsWith("timeout")) retryAt.put(foreground.pos, System.currentTimeMillis() + 10000L);
+            com.gtnhrts.FailureLog.event("MTEGUI @" + foreground.pos + " " + message);
+            stop();
+            return;
+        }
         if (current != null) {
             results.put(current.pos, new Result(sessionDimension, current.pos, current.tileClass,
                     System.currentTimeMillis(), false, List.of(), List.of(), 0, message));
@@ -364,7 +460,8 @@ public final class RemoteMteGuiProbe {
             Method gx = type.getMethod("getX");
             Method gy = type.getMethod("getY");
             Method gz = type.getMethod("getZ");
-            return ((Integer) gx.invoke(data)) == target.pos.x
+            return ((Integer) type.getMethod("getMetaId").invoke(data)) == target.metaId
+                    && ((Integer) gx.invoke(data)) == target.pos.x
                     && ((Integer) gy.invoke(data)) == target.pos.y
                     && ((Integer) gz.invoke(data)) == target.pos.z;
         } catch (ReflectiveOperationException | RuntimeException failure) {

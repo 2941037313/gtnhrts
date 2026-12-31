@@ -395,6 +395,8 @@ public final class ChestIndexAction implements IExecutionStep {
     private boolean optionalOutput;
     public boolean optionalOutput() { return optionalOutput; }
     private boolean verifying;
+    private final StationRead inquiry = new StationRead();
+    private boolean retainedSource;
     private final Set<BlockPos3> unread = new HashSet<>();
     public Set<BlockPos3> unreadSources() { return Set.copyOf(unread); }
 
@@ -788,6 +790,17 @@ public final class ChestIndexAction implements IExecutionStep {
             return;
         }
 
+        if (verifying || !missingHints.isEmpty() || !requiredStock.isEmpty()
+                || inspection != null && currentSession == null && target.pos.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 16) {
+            if (inquiry.storage(target.pos)) return;
+            var evidence = StationRegistry.get().storageEvidence(target.pos);
+            if (evidence.confidence() == StationRegistry.Confidence.CONFIRMED && evidence.complete()) readCount++;
+            // 已记录的取料点仍可在真正取料时核对。查询没回不能从计划中凭空扣掉这份库存。
+            else retainedSource = evidence.observedMs() > 0 && evidence.confidence() != StationRegistry.Confidence.CONFLICT
+                    && evidence.confidence() != StationRegistry.Confidence.UNKNOWN;
+            advanceNext();
+            return;
+        }
         if (currentSession == null) {
             if (StationRegistry.get().skipChestInspection(mc.theWorld, target.pos)) {
                 advanceNext();
@@ -1282,12 +1295,17 @@ public final class ChestIndexAction implements IExecutionStep {
                 checked.add(partner);
                 StationRegistry.get().inspectedOutput(partner, null);
             }
+        } else if (retainedSource) {
+            checked.add(activeTarget.pos);
+            if (partner != null) checked.add(partner);
         } else if (verifying || !requiredStock.isEmpty()) {
             unread.add(activeTarget.pos);
             if (partner != null) unread.add(partner);
             if (unverified.isEmpty())
                 unverified = zhEn("仓储未能核实 ", "Storage not verified at ") + activeTarget.pos;
         }
+        retainedSource = false;
+        inquiry.reset();
         forceRefreshPositions.remove(activeTarget.pos);
         findItPriorityPositions.remove(activeTarget.pos);
         if (partner != null) findItPriorityPositions.remove(partner);

@@ -247,6 +247,10 @@ public final class ProductionRecorder {
         if (choices != null) choice(index, "STATION_CANDIDATE", fields("pos", pos(station.pos), "score", score));
     }
 
+    void pickup(ActiveMachineRun run) {
+        send(File.MACHINES, "PICKUP_DUE", fields("index", run.stage.stageIndex, "observation", observation(run)));
+    }
+
     void activity(ActiveMachineRun run, int active) {
         Integer previous = activeMachines.put(run.stage.stageIndex, active);
         if (previous == null || previous != active)

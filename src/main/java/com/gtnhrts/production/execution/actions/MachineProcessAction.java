@@ -665,6 +665,51 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
     }
 
+    private com.gtnhrts.world.RemoteMteGuiProbe.Read pickupRead;
+    private boolean checkedPickup, stillProcessing;
+
+    /** A timer can be early. Check the assigned machine before leaving for an empty output. */
+    private Status checkPickup(Minecraft mc) {
+        if (checkedPickup || mode != Mode.COLLECT_OR_TOPUP || phase != Phase.WALK_AND_OPEN || !run.loadedOnce
+                || station.type != StationType.GT_SINGLEBLOCK || run.boundLine != null || run.isComplete()
+                || run.hasRemainingInputsToLoad() || run.interruptedTransfer != null || run.outputDrainReceipt != null
+                || !run.outputBoxes.isEmpty() || run.outputTank != null || run.outputBlockedByInventory
+                || run.checkingOldOutputs || hasPendingTransfer() || restarting || resumePhase != null) return null;
+        if (pickupRead == null) {
+            var live = GtWindowStatus.live(station);
+            if (live != null && (live.interrupted() || !live.outputs().isEmpty())) {
+                checkedPickup = true;
+                return null;
+            }
+            if (live != null && run.progressing() && run.waitingForFirstOutput()) return Status.DONE;
+            pickupRead = new com.gtnhrts.world.RemoteMteGuiProbe.Read(station.getTelemetryPos(),
+                    "machineActive", "powerSwitch", "progressTime", "maxProgressTime", "itemAutoOutput", "fluidAutoOutput");
+        }
+        if (pickupRead.pending(mc, (sync, window) -> {
+            if (!Boolean.TRUE.equals(sync.received(window, "machineActive"))
+                    || Boolean.FALSE.equals(sync.received(window, "powerSwitch"))
+                    || Boolean.TRUE.equals(sync.received(window, "itemAutoOutput"))
+                    || Boolean.TRUE.equals(sync.received(window, "fluidAutoOutput"))
+                    || !(sync.received(window, "progressTime") instanceof Number progress)
+                    || !(sync.received(window, "maxProgressTime") instanceof Number total)
+                    || progress.intValue() < 0 || progress.intValue() >= total.intValue()) return;
+            var p = station.getTelemetryPos();
+            var slots = ContainerSlotAdapter.inspect(window, station, mc.theWorld.getTileEntity(p.x, p.y, p.z));
+            if (stage.recipe.primaryFluidInTank()) {
+                var tanks = FluidGuiHelper.findFluidHandlers(window);
+                stillProcessing = tanks.stream().anyMatch(h -> h.canDrainSlot())
+                        && tanks.stream().noneMatch(h -> h.canDrainSlot() && h.getValue() != null && h.getValue().amount > 0);
+            } else {
+                stillProcessing = !slots.machineOutputSlots.isEmpty() && !slots.machineOutputSlots.stream().anyMatch(Slot::getHasStack)
+                        && com.gtnhrts.interaction.window.ChestWindowSync.received(window);
+            }
+        })) return Status.RUNNING;
+        checkedPickup = true;
+        if (!stillProcessing) return null;
+        run.everSawActivity = run.sawActive = true;
+        return Status.DONE;
+    }
+
     private WalkAndOpenAction machineOpen() {
         return station.type == StationType.GT_SINGLEBLOCK && (run.boundLine == null || run.usesMachineIo()) && !restoring()
                 ? WalkAndOpenAction.powerMachine(station.pos, station.displayName, nextTargetHint, false)
@@ -1752,6 +1797,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!openedMachine && run.interruptedTransfer == null && run.outputDrainReceipt != null) {
             return pollOutputDrain();
         }
+        var pickupStatus = checkPickup(mc);
+        if (pickupStatus != null) return pickupStatus;
         if (mode != Mode.RECLAIM_REMAINDER && !restoring() && !run.outputBoxesChecked) {
             Status status = adjacentOutput.prepare(mc, run);
             if (status == Status.FAILED) failureReason = adjacentOutput.failure;
@@ -1846,9 +1893,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         }
         switch (phase) {
             case WALK_AND_OPEN: {
-                var inspected = adjacentOutput.takeInspectedMachine(mc);
-                if (inspected != null) walkAction = inspected;
-                Status st = inspected != null ? Status.DONE : walkAction.tick(mc);
+                Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
                     if (hasPendingTransfer()) throw unresolved(walkAction.getFailureReason());
                     failureReason = walkAction.getFailureReason();
@@ -5311,6 +5356,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
 
     @Override
     public void cancel(Minecraft mc) {
+        if (pickupRead != null) pickupRead.cancel();
         if (ownsStop && powerChecked && !restarting && mc != null && mc.thePlayer != null && mc.theWorld != null
                 && sameMachine(mc) && stoppedTile == machineTile && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
                 && !hasPendingTransfer() && mc.thePlayer.inventory.getItemStack() == null

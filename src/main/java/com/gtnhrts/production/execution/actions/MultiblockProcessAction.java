@@ -272,9 +272,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private enum Phase {
         INIT,
-        VERIFY_CONTROLLER,
         CHECK_OLD_FLUID,
-        REPAIR_MAINTENANCE_WALK,
         REPAIR_MAINTENANCE_CLICK,
         ENABLE_WORK_WALK,
         ENABLE_WORK_CLICK,
@@ -282,6 +280,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         IN_INPUT_BUS,
         IN_INPUT_HATCH,
         BEGIN_OUTPUT_COLLECTION,
+        READ_OUTPUTS,
         WAIT_PROCESSING,
         IN_OUTPUT_BUS,
         IN_OUTPUT_CHEST,
@@ -300,10 +299,12 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.INIT;
-    private int verifiedControllers, controllerWait;
-    private boolean reopenedController;
+    private int verifiedControllers;
+    private final StationRead previousLiquid = new StationRead();
+    private final StationRead outletRead = new StationRead();
+    private final java.util.ArrayDeque<BlockPos3> outlets = new java.util.ArrayDeque<>();
     private final java.util.Set<BlockPos3> emptyThisCollection = new java.util.LinkedHashSet<>();
-    private WalkAndOpenAction controllerWalk;
+    private BlastFurnaceCheck preflight;
     private WorldStation failedController;
     private PreLoadFailure controllerFailure;
     private BlastFurnaceCheck diagnosis;
@@ -316,7 +317,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     private Status diagnose(Minecraft mc) {
         if (diagnosis == null) {
             var member = members().get(probeMember);
-            diagnosis = new BlastFurnaceCheck(run, member, null, true);
+            diagnosis = new BlastFurnaceCheck(run, member, true);
         }
         Status status = diagnosis.tick(mc);
         if (status == Status.RUNNING) return status;
@@ -332,7 +333,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         diagnosis.cancel(mc);
         diagnosis = null;
         if (++probeMember < members().size()) {
-            diagnosis = new BlastFurnaceCheck(run, members().get(probeMember), null, true);
+            diagnosis = new BlastFurnaceCheck(run, members().get(probeMember), true);
             return Status.RUNNING;
         }
         // 读控制器期间也可能刚出货。先让出并重新收一次，只有连续空访才报告。
@@ -654,28 +655,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return Status.RUNNING;
     }
 
-    private Status controllerProblem(Minecraft mc, String reason, boolean retry) {
-        var member = members().get(verifiedControllers);
-        com.gtnhrts.FailureLog.event("GT @" + member.pos + " " + reason + " " + controllerDetail);
-        if (retry && !run.loadedOnce && !reopenedController && !hasPendingTransfer() && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
-                && mc.thePlayer.inventory.getItemStack() == null) {
-            reopenedController = true;
-            var open = HeadlessContainerHelper.getOpenServerContainer(mc);
-            if (activeWalk != null) activeWalk.cancel(mc);
-            if (open != null && controllerWalk != null && controllerWalk.ownsMachineWindow(open))
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-            window = null;
-            activeWalk = null;
-            phase = Phase.INIT;
-            return Status.RUNNING;
-        }
-        failedController = member;
-        controllerFailure = retry ? PreLoadFailure.UNREAD
-                : activeWalk != null && activeWalk.failedBeforeOpen() ? PreLoadFailure.NO_PATH : PreLoadFailure.MACHINE;
-        failureReason = member.displayName + " @" + member.pos + " · " + reason;
-        return Status.FAILED;
-    }
-
     private Status invalidPort(String reason) {
         if (hasPendingTransfer()) throw hold(reason);
         failureReason = portReason(reason);
@@ -770,10 +749,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return invalidPort("手动绑定的控制器或仓室未加载或已更换，请检查工作区");
         }
         if (window != null && !window.valid(mc)) {
-            // 只读窗口可能被服务端关闭或重建。没有任何投料请求时可以重新绑定同一方块，不能重放点击。
-            if (phase == Phase.VERIFY_CONTROLLER)
-                return controllerProblem(mc, BlastFurnaceCheck.windowProblem(mc, members().get(verifiedControllers)),
-                        window.sameParts(mc));
             if (tryAcceptBeforeWindowLoss(mc) || reopenPort(mc)) return Status.RUNNING;
             return invalidPort("多方块窗口、控制器或仓室已变化，请核对");
         }
@@ -809,9 +784,17 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         && stage.recipe.producesFluid()) {
                     var outlets = outputHatches();
                     if (previousFluidHatch < outlets.size()) {
+                        var hatch = outlets.get(previousFluidHatch);
+                        if (previousLiquid.port(mc, portOwner(hatch), hatch)) return Status.RUNNING;
+                        var stock = previousLiquid.stock();
+                        previousLiquid.reset();
+                        if (stock == null || stock.entries().stream().noneMatch(this::mustDrainPrevious)) {
+                            previousFluidHatch++;
+                            return Status.RUNNING;
+                        }
                         previousFluidWindow = null;
                         previousFluidWait = 0;
-                        startWalkTo(outlets.get(previousFluidHatch), "检查原有产液", Phase.CHECK_OLD_FLUID);
+                        startWalkTo(hatch, "收取原有产液", Phase.CHECK_OLD_FLUID);
                         return Status.RUNNING;
                     }
                 }
@@ -827,15 +810,43 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if ((!run.loadedOnce && mode != Mode.COLLECT_OR_TOPUP)
                         || (stage.recipe.isTreeFarm() && !run.catalystsToLoad.isEmpty())) {
                     var members = run.parallel == null ? List.of(station) : run.parallel.members;
-                    while (!maintenanceAttempted && !reopenedController && verifiedControllers < members.size() && !stage.recipe.isTreeFarm()
-                            && !com.gtnhrts.production.recipe.RecipeStep.requiresControllerItem(stage.recipe.machineId)) {
-                        if (!BlastFurnaceCheck.canReuse(mc, members.get(verifiedControllers))) break;
-                        verifiedControllers++;
-                        reopenedController = false;
-                    }
                     if (verifiedControllers < members.size()) {
-                        controllerWait = 0;
-                        startWalkTo(members.get(verifiedControllers).pos, "核对结构、维护与开机状态", Phase.VERIFY_CONTROLLER);
+                        var member = members.get(verifiedControllers);
+                        if (preflight == null) preflight = new BlastFurnaceCheck(run, member, false);
+                        var status = preflight.tick(mc);
+                        if (status == Status.RUNNING) return status;
+                        controllerDetail = member.pos + " " + preflight.detail();
+                        var hatch = member.getMaintenanceHatchPos();
+                        if (preflight.repairWindow() != null && !maintenanceAttempted && hatch != null
+                                && isWithinMaintenanceReach(mc, hatch)
+                                && findDuctTapeOrToolboxSlot(mc) >= 0
+                                && GtMachineInspector.permittedMaintenanceHatch(mc.theWorld, member.pos, hatch)
+                                && repairs.add(member.pos)) {
+                            repairWindow = preflight.repairWindow();
+                            preflight = null;
+                            repairHatch = mc.theWorld.getTileEntity(hatch.x, hatch.y, hatch.z);
+                            repairReadAt = System.nanoTime();
+                            activeHatchPos = hatch;
+                            maintenanceAttempted = true;
+                            maintAttempts = maintWaitTicks = 0;
+                            phase = Phase.REPAIR_MAINTENANCE_CLICK;
+                            return Status.RUNNING;
+                        }
+                        if (status == Status.FAILED) {
+                            failedController = member;
+                            controllerFailure = preflight.failureKind();
+                            failureReason = preflight.failure();
+                            return status;
+                        }
+                        if (!GtMachineInspector.controllerRecipeReady(mc.theWorld, member.pos, stage.recipe)) {
+                            failureReason = stage.recipe.isTreeFarm()
+                                    ? "树场控制器需要预先放入能产出 " + stage.recipe.primaryOutput.displayName + " 的树苗 @" + member.pos
+                                    : "无法确认配方所需的控制器烙印或培养皿，请预先配置 @" + member.pos;
+                            return Status.FAILED;
+                        }
+                        verifiedControllers++;
+                        preflight = null;
+                        maintenanceAttempted = false;
                         return Status.RUNNING;
                     }
                 }
@@ -871,104 +882,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 return startEnableOrLoading(mc);
             }
 
-            case VERIFY_CONTROLLER: {
-                Container window = HeadlessContainerHelper.getOpenServerContainer(mc);
-                var member = run.parallel == null ? station : run.parallel.members.get(verifiedControllers);
-                if (window == null || !controllerWalk.ownsMachineWindow(window))
-                    return controllerProblem(mc, BlastFurnaceCheck.windowProblem(mc, member), true);
-                var report = GtWindowStatus.read(controllerWalk.readings(), window, member, GtWindowStatus.live(member));
-                if (report.waiting(++controllerWait)) return Status.RUNNING;
-                controllerDetail = member.pos + " #" + window.windowId + " " + report.detail();
-                String fault = report.problem(member);
-                if (!Boolean.TRUE.equals(report.formed()))
-                    return controllerProblem(mc, fault.isEmpty() ? BlastFurnaceCheck.missing(controllerWalk, this.window) : fault,
-                            fault.isEmpty());
-                // NO_REPAIR 会关机。六项全坏仍可按原权限尝试维修，但不替玩家开机。
-                if (Boolean.FALSE.equals(report.enabled()) && !report.allBroken())
-                    return controllerProblem(mc, fault, false);
-                String conflict = report.switchConflict(this.window);
-                if (!conflict.isEmpty()) return controllerProblem(mc, conflict, true);
-                if (member.blast != null) {
-                    var issue = BlastFurnaceCheck.liveProblem(mc, member);
-                    if (issue != null) return controllerProblem(mc, issue.reason(), issue.unread());
-                }
-                if (!GtMachineInspector.controllerRecipeReady(mc.theWorld, member.pos, stage.recipe)) {
-                    if (controllerWait < 40) return Status.RUNNING;
-                    failureReason = stage.recipe.isTreeFarm()
-                            ? "树场控制器需要预先放入能产出 " + stage.recipe.primaryOutput.displayName + " 的树苗 @" + member.pos
-                            : "无法确认配方所需的控制器烙印或培养皿，请预先配置 @" + member.pos;
-                    return Status.FAILED;
-                }
-                BlockPos3 hatch = member.getMaintenanceHatchPos();
-                if (report.maintenance() && !maintenanceAttempted && hatch != null
-                        && findDuctTapeOrToolboxSlot(mc) >= 0 && report.repairConfirmed(controllerWalk.readings(), window)
-                        && GtMachineInspector.permittedMaintenanceHatch(mc.theWorld, member.pos, hatch)
-                        && repairs.add(member.pos)) {
-                    repairWindow = this.window;
-                    repairHatch = mc.theWorld.getTileEntity(hatch.x, hatch.y, hatch.z);
-                    repairReadAt = System.nanoTime();
-                    activeHatchPos = hatch;
-                    maintenanceAttempted = true;
-                    maintAttempts = maintWaitTicks = 0;
-                    maintPathStarted = false;
-                    closeAndThen(Phase.REPAIR_MAINTENANCE_WALK);
-                    return Status.RUNNING;
-                }
-                if (!fault.isEmpty()) return controllerProblem(mc, fault, false);
-                if (!run.loadedOnce) run.priorRecipeReports.put(member.pos, report.result());
-                verifiedControllers++;
-                reopenedController = false;
-                maintenanceAttempted = false;
-                // 主机核对完直接关闭，不让收发料的点击队列在控制器窗口上运行。
-                HeadlessContainerHelper.closeServerContainerSafely(mc);
-                this.window = null;
-                phase = Phase.INIT;
-                return Status.RUNNING;
-            }
-
             case CHECK_OLD_FLUID: {
                 return checkPreviousFluid(mc);
             }
 
-            case REPAIR_MAINTENANCE_WALK: {
-                BlockPos3 maintPos = activeHatchPos;
-                if (!canRepair(mc, maintPos)) {
-                    NavigationEngine.get().cancel();
-                    phase = Phase.INIT;
-                    return Status.RUNNING;
-                }
-                if (isWithinMaintenanceReach(mc, maintPos)) {
-                    NavigationEngine.get().cancel();
-                    phase = Phase.REPAIR_MAINTENANCE_CLICK;
-                    maintWaitTicks = 0;
-                    return Status.RUNNING;
-                }
-                if (!maintPathStarted) {
-                    maintPathStarted = true;
-                    HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    NavigationEngine.get().setGoalAndPath(
-                            Goals.near(maintPos.x, maintPos.y, maintPos.z, 2));
-                    return Status.RUNNING;
-                }
-                NavigationEngine.State st = NavigationEngine.get().getState();
-                if (st == NavigationEngine.State.ARRIVED
-                        || st == NavigationEngine.State.IDLE
-                        || st == NavigationEngine.State.FAILED) {
-                    if (isWithinMaintenanceReach(mc, maintPos)) {
-                        phase = Phase.REPAIR_MAINTENANCE_CLICK;
-                        maintWaitTicks = 0;
-                        return Status.RUNNING;
-                    }
-                    GtnhRtsMod.LOG.warn("[Multiblock] Could not reach Maintenance Hatch @{}; rechecking controller", maintPos);
-                    phase = Phase.INIT;
-                    return Status.RUNNING;
-                }
-                return Status.RUNNING;
-            }
-
             case REPAIR_MAINTENANCE_CLICK: {
                 BlockPos3 maintPos = activeHatchPos;
-                if (!canRepair(mc, maintPos)) {
+                if (!isWithinMaintenanceReach(mc, maintPos) || !canRepair(mc, maintPos)) {
                     GtnhRtsMod.LOG.info("[Multiblock] Maintenance Hatch @{} requires recheck", maintPos);
                     phase = Phase.INIT;
                     return Status.RUNNING;
@@ -1137,8 +1057,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         }
                         noInputRoute = true;
                     }
-                    if (afterWalkPhase == Phase.VERIFY_CONTROLLER)
-                        return controllerProblem(mc, activeWalk.getFailureReason(), !activeWalk.failedBeforeOpen());
                     failureReason = activeWalk.getFailureReason();
                     return Status.FAILED;
                 }
@@ -1148,7 +1066,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         case IN_OUTPUT_BUS -> Port.OUTPUT_BUS;
                         case IN_INPUT_HATCH, IN_RECLAIM_INPUT_HATCHES -> Port.INPUT_HATCH;
                         case IN_OUTPUT_HATCH, CHECK_OLD_FLUID -> Port.OUTPUT_HATCH;
-                        case VERIFY_CONTROLLER -> null;
                         default -> throw hold("无法确认多方块交互类型");
                     };
                     window = MultiblockWindow.capture(mc, activeHatchPos, port, members());
@@ -1156,10 +1073,6 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     if (window == null && HeadlessContainerHelper.isServerContainerOpen(mc)
                             && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && ++bindingWait <= 4)
                         return Status.RUNNING;
-                    if (afterWalkPhase == Phase.VERIFY_CONTROLLER) {
-                        if (window == null || !controllerWalk.ownsMachineWindow(window.container()))
-                            return controllerProblem(mc, BlastFurnaceCheck.windowProblem(mc, members().get(verifiedControllers)), true);
-                    }
                     if (window == null) {
                         if (!HeadlessContainerHelper.isServerContainerOpen(mc)
                                 && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && !hasPendingTransfer()
@@ -1636,6 +1549,25 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
             case BEGIN_OUTPUT_COLLECTION: {
                 beginOutputCollection(mc);
+                return Status.RUNNING;
+            }
+
+            case READ_OUTPUTS: {
+                if (!outlets.isEmpty()) {
+                    var pos = outlets.peek();
+                    if (outletRead.port(mc, portOwner(pos), pos)) return Status.RUNNING;
+                    var stock = outletRead.stock();
+                    outletRead.reset();
+                    outlets.remove();
+                    com.gtnhrts.FailureLog.event("收货前遥测 @" + pos + " " + (stock == null ? "未返回库存"
+                            : stock.source() + (stock.complete() && stock.entries().isEmpty() ? " 确认空，跳过" : " 发现存货")));
+                    if (stock != null && stock.complete() && stock.entries().isEmpty()) {
+                        activeOutputBuses = activeOutputBuses.stream().filter(p -> !p.equals(pos)).toList();
+                        activeOutputHatches = activeOutputHatches.stream().filter(p -> !p.equals(pos)).toList();
+                    }
+                    if (!outlets.isEmpty()) return Status.RUNNING;
+                }
+                collectFromOutlets();
                 return Status.RUNNING;
             }
 
@@ -2176,6 +2108,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return Status.FAILED;
     }
 
+    private boolean mustDrainPrevious(com.gtnhrts.world.MachineReading.Content fluid) {
+        if (fluid.amount() <= 0 || !fluid.key().isFluid()) return false;
+        if (stage.recipe.primaryOutput.matches(fluid.key())) return true;
+        long extra = 0;
+        for (var product : stage.recipe.extraOutputs)
+            if (product.item.matches(fluid.key())) extra += (long) product.count * stage.batches;
+        return extra == 0 || fluid.capacity() == null || extra + fluid.amount() > fluid.capacity();
+    }
+
     private Status checkPreviousFluid(Minecraft mc) {
         Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
         var owner = portOwner(activeHatchPos);
@@ -2304,8 +2245,19 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             }).toList();
         }
         activeOutputHatches = HatchOrderPolicy.orderNearestNeighbor(candidates, hatchOrigin);
+        // A scheduled collection is an opportunity to read, not a reason to tour every outlet.
+        outlets.clear();
+        if (hasItemOutputs() && (run.parallel != null || run.sharedFurnaceBuses.isEmpty()))
+            outlets.addAll(activeOutputBuses);
+        else activeOutputBuses = List.of();
+        outlets.addAll(activeOutputHatches);
+        if (outlets.isEmpty()) collectFromOutlets();
+        else phase = Phase.READ_OUTPUTS;
+    }
 
-        if (run.parallel == null && !run.sharedFurnaceBuses.isEmpty()) {
+    private void collectFromOutlets() {
+        if (run.parallel == null && !run.sharedFurnaceBuses.isEmpty()
+                || hasItemOutputs() && activeOutputBuses.isEmpty() && !run.outputBoxes.isEmpty()) {
             // 任何一台共用输入的炉子都可能先吃料。所有相关总线都按投料前的基线收取，不能直接整格搬走。
             adjacentOutput.collect(run);
             phase = Phase.IN_OUTPUT_CHEST;
@@ -2885,13 +2837,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 || stage.recipe.requiredCircuit > 0;
     }
 
-    /** 只提示下一站。核对完控制器以后仍按当时脚下位置和实收情况决定实际的投料顺序。 */
-    private BlockPos3 afterFurnaceCheck(BlockPos3 pos, Phase check) {
-        if (check == Phase.CHECK_OLD_FLUID && previousFluidHatch + 1 < outputHatches().size())
-            return outputHatches().get(previousFluidHatch + 1);
-        int next = verifiedControllers + (check == Phase.VERIFY_CONTROLLER ? 1 : 0);
-        var controllers = members();
-        if (next < controllers.size()) return controllers.get(next).pos;
+    private BlockPos3 afterFurnaceCheck(BlockPos3 pos) {
         List<BlockPos3> ports;
         if (!inputBuses().isEmpty() && needsInputBusVisit()) ports = inputBuses();
         else if (!fluidLoadQueue.isEmpty()) ports = inputHatches();
@@ -2902,9 +2848,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     }
 
     private void startWalkTo(BlockPos3 pos, String label, Phase nextPhase) {
-        boolean check = station.isBlastFurnace()
-                && (nextPhase == Phase.CHECK_OLD_FLUID || nextPhase == Phase.VERIFY_CONTROLLER);
-        startWalkTo(pos, label, nextPhase, check ? afterFurnaceCheck(pos, nextPhase) : null);
+        boolean check = station.isBlastFurnace() && nextPhase == Phase.CHECK_OLD_FLUID;
+        startWalkTo(pos, label, nextPhase, check ? afterFurnaceCheck(pos) : null);
         if (check) activeWalk.preferWalkExit();
     }
 
@@ -2912,14 +2857,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         bindingWait = 0;
         com.gtnhrts.world.WorkshopObservations.get().approach(station, pos);
         activeHatchPos = pos;
-        activeWalk = nextPhase == Phase.VERIFY_CONTROLLER ? WalkAndOpenAction.controller(pos, label, nextTargetHint)
-                : new WalkAndOpenAction(pos, label, nextTargetHint);
+        activeWalk = new WalkAndOpenAction(pos, label, nextTargetHint);
         activeWalk.preferFurnaceStand(run);
-        if (nextPhase == Phase.VERIFY_CONTROLLER) {
-            controllerWalk = activeWalk;
-            controllerWalk.delegateWindowClosingToSession();
-            controllerDetail = "";
-        }
         afterWalkPhase = nextPhase;
         phase = Phase.WALK_AND_OPEN_SUB;
     }
@@ -3282,6 +3221,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     @Override
     public void cancel(Minecraft mc) {
         if (diagnosis != null) diagnosis.cancel(mc);
+        if (preflight != null) preflight.cancel(mc);
+        previousLiquid.reset();
+        outletRead.reset();
         adjacentOutput.cancel(mc);
         if (activeWalk != null) activeWalk.cancel(mc);
         clicker.clear();

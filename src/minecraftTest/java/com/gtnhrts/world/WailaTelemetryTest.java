@@ -15,6 +15,24 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WailaTelemetryTest {
+    @Test void upcomingPickupPrioritizesOnePhysicalPortAndASilentPortDoesNotBlockOtherWork() {
+        var queue = new WorkshopQueue();
+        var other = new BlockPos3(1, 2, 3);
+        var bus = new BlockPos3(1, 2, 4);
+        var controller = new BlockPos3(1, 2, 5);
+        queue.offer(other, false, 1000);
+        for (int i = 0; i < 4; i++) queue.beforePickup(bus, false, 1000);
+        assertEquals(bus, queue.poll(1000));
+        queue.timeout(bus, 2500);
+        queue.beforePickup(bus, false, 2500);
+        queue.offer(controller, true, 2500);
+        assertEquals(controller, queue.poll(2500));
+        assertEquals(other, queue.poll(2750));
+        assertTrue(queue.empty());
+        queue.offer(bus, false, 8000);
+        assertEquals(bus, queue.poll(8000));
+    }
+
     @Test void taskReadsRotateWithoutStarvingMachineOrReplayingAnExpiredPort() {
         var queue = new WorkshopQueue();
         var furnace = new BlockPos3(1, 2, 3);

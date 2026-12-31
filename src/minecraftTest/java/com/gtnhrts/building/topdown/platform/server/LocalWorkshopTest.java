@@ -61,6 +61,18 @@ class LocalWorkshopTest {
         player.posX += 20;
         assertEquals(2, LocalWorkshop.readTarget(world, player, target).items().get(0).stackSize);
         assertEquals(0, chest.numPlayersUsing);
+        var hopper = new net.minecraft.tileentity.TileEntityHopper();
+        hopper.setWorldObj(world);
+        hopper.setInventorySlotContents(4, stack);
+        chunk.chunkTileEntityMap.put(new ChunkPosition(8, 64, 8), hopper);
+        var outlet = LocalWorkshop.readTarget(world, player, target);
+        assertEquals(5, outlet.slots());
+        assertEquals(2, outlet.items().get(0).stackSize);
+        var barrel = new ganymedes01.etfuturum.tileentities.TileEntityBarrel();
+        barrel.setWorldObj(world);
+        barrel.setInventorySlotContents(0, stack);
+        chunk.chunkTileEntityMap.put(new ChunkPosition(8, 64, 8), barrel);
+        assertEquals(2, LocalWorkshop.readTarget(world, player, target).items().get(0).stackSize);
         verify(provider, never()).provideChunk(anyInt(), anyInt());
     }
 }

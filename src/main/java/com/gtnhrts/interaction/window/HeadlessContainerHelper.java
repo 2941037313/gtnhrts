@@ -89,6 +89,7 @@ public final class HeadlessContainerHelper {
     private static GuiContainer activeHeadlessGui;
     /** 远程 MTE GUI 探针用：在请求发出到容器到达之间临时启用无头托管。 */
     private static java.util.function.Predicate<Container> probeWindow;
+    private static boolean productionProbe;
     private static GuiContainer handoff;
     private static Object handoffPlayer;
     private record InventoryRequest(Object player, Object world, GuiScreen previous, GuiScreen inventory) {}
@@ -199,17 +200,24 @@ public final class HeadlessContainerHelper {
     }
 
     /** 远程 MTE GUI 探针发出的容器请求，不经过玩家右键，使用临时自动托管。 */
-    public static void beginSyntheticAuto(java.util.function.Predicate<Container> match) {
+    public static void beginSyntheticAuto(boolean production, java.util.function.Predicate<Container> match) {
+        productionProbe = production;
         probeWindow = match;
     }
 
     public static void endSyntheticAuto() {
         probeWindow = null;
+        productionProbe = false;
     }
 
     public static boolean canProbe(Minecraft mc, Container owned) {
-        return mc != null && mc.thePlayer != null && !InteractionHost.current().isAutoControlActive()
-                && !InteractionHost.current().isContainerAutomationActive()
+        return !InteractionHost.current().isAutoControlActive() && !InteractionHost.current().isContainerAutomationActive()
+                && canReadDuringStep(mc, owned);
+    }
+
+    /** Only the foreground production step can wait for its own observation window. */
+    public static boolean canReadDuringStep(Minecraft mc, Container owned) {
+        return mc != null && mc.thePlayer != null
                 && (mc.currentScreen == null || isInRtsScreen(mc))
                 && !shouldYieldContainerActions(mc) && handoff == null && !ClickReceipts.live().unsettled()
                 && mc.thePlayer.inventory.getItemStack() == null && !awaitingAutoOpen(System.currentTimeMillis())
@@ -835,7 +843,8 @@ public final class HeadlessContainerHelper {
         Container container = incoming.inventorySlots;
         if (container == null || container == mc.thePlayer.inventoryContainer) return;
 
-        boolean synthetic = probeWindow != null && canProbe(mc, container) && probeWindow.test(container);
+        boolean synthetic = probeWindow != null && (productionProbe ? canReadDuringStep(mc, container)
+                : canProbe(mc, container)) && probeWindow.test(container);
         boolean autoActive = InteractionHost.current().isAutoControlActive() || synthetic;
         long now = System.currentTimeMillis();
         boolean requested = awaitingAutoOpen(now) || synthetic;

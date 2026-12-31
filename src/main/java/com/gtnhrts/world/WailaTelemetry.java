@@ -320,14 +320,19 @@ public final class WailaTelemetry {
         if (!captureHooksSeen) pollResponse(now);
         if (outstanding != null || outstandingEntity != null || inquiry != null) {
             if (now - outstandingSinceMs < (inquiry == null ? RESPONSE_TIMEOUT_MS : 1500L)) return;
-            if (inquiry != null) workTimeouts++;
-            else timeouts++;
+            boolean job = inquiry != null;
+            if (job) {
+                workTimeouts++;
+                workshop.timeout(inquiry.pos(), now);
+            } else timeouts++;
             outstanding = null;
             outstandingEntity = null;
             inquiry = null;
             consecutiveTimeouts++;
             long backoff = Math.max(250, intervalMs) * (1L << Math.min(consecutiveTimeouts, 6));
-            nextSendMs = Math.max(nextSendMs, now + Math.min(30000L, backoff));
+            // One silent port should not hold up another controller. Keep the shared limit for outages.
+            if (!job || consecutiveTimeouts > 1)
+                nextSendMs = Math.max(nextSendMs, now + Math.min(30000L, backoff));
         }
         if (now < nextSendMs) return;
         // 不打开容器，也不启动诊断用的全区扫描。即使诊断已开启也只发一个在途请求。
@@ -789,7 +794,7 @@ public final class WailaTelemetry {
                 intValue(item, "count", intValue(item, "Amount", 0)));
         if (count <= 0) return null;
         int damage = intValue(item, "Damage", intValue(item, "damage", 0));
-        int slot = intValue(item, "Slot", intValue(item, "slot", fallbackSlot));
+        int slot = intValue(item, "IntSlot", intValue(item, "Slot", intValue(item, "slot", fallbackSlot)));
         String nbt = item.hasKey("tag", 10) ? item.getCompoundTag("tag").toString() : null;
         return new ItemSlot(slot, role, id, count, damage, nbt);
     }
@@ -801,7 +806,8 @@ public final class WailaTelemetry {
             if (value instanceof NBTTagCompound compound) {
                 FluidContent fluid = fluidValue(compound, key);
                 if (fluid != null) out.add(fluid);
-            } else if (value instanceof NBTTagList list && key.toLowerCase(Locale.ROOT).contains("tank")) {
+            } else if (value instanceof NBTTagList list && (key.toLowerCase(Locale.ROOT).contains("tank")
+                    || key.equals("fluidInfo"))) {
                 for (int i = 0; i < list.tagCount(); i++) {
                     NBTBase element = NbtCompat.listElement(list, i);
                     if (element instanceof NBTTagCompound compound) {
@@ -815,6 +821,8 @@ public final class WailaTelemetry {
     }
 
     private static FluidContent fluidValue(NBTTagCompound tag, String role) {
+        if (tag.hasKey("fluid", 10)) tag = tag.getCompoundTag("fluid");
+        else if (tag.hasKey("Fluid", 10)) tag = tag.getCompoundTag("Fluid");
         String fluid = tag.hasKey("FluidName", 8) ? tag.getString("FluidName")
                 : tag.hasKey("Fluid", 8) ? tag.getString("Fluid") : "";
         int amount = intValue(tag, "Amount", intValue(tag, "amount", 0));

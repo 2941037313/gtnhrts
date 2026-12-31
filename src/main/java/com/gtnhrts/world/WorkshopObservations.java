@@ -43,6 +43,12 @@ public final class WorkshopObservations {
     public record Contents(String source, long observedMs, List<MachineReading.Content> entries, boolean complete,
                            Integer emptyCapacity) {}
     private record Held(TileEntity tile, Contents contents) {}
+    /** Physical dimensions survive a stale stock reading, but never a replacement or chunk unload. */
+    public record PortSize(int slots, int slotLimit, int tankMb, int largestStack) {
+        public static final PortSize UNKNOWN = new PortSize(0, 0, 0, 0);
+    }
+    private record Layout(TileEntity tile, int meta, PortSize size) {}
+    public record Bay(BlockPos3 pos, boolean fluid, PortSize size, Contents stock) {}
     private record Pending(Target target, TileEntity tile, TileEntity paired,
                            StorageObservation before, StorageObservation partnerBefore) {}
     private record Reply(LocalWorkshop.Query query, List<LocalWorkshop.Result> results) {}
@@ -55,6 +61,9 @@ public final class WorkshopObservations {
     private final Map<BlockPos3, Machine> hudClocks = new HashMap<>();
     private final Map<BlockPos3, Port> ports = new HashMap<>();
     private final Map<BlockPos3, Held> contents = new HashMap<>();
+    private final Map<BlockPos3, Layout> layouts = new HashMap<>();
+    private record Response(long at, String state) {}
+    private final Map<BlockPos3, Response> responses = new HashMap<>();
     private final Set<BlockPos3> active = new LinkedHashSet<>(), nearby = new LinkedHashSet<>();
     private final Map<BlockPos3, Pending> pending = new LinkedHashMap<>();
     private final AtomicReference<LocalWorkshop.Query> request = new AtomicReference<>();
@@ -80,6 +89,8 @@ public final class WorkshopObservations {
         machines.clear();
         hudClocks.clear();
         contents.clear();
+        layouts.clear();
+        responses.clear();
         ports.clear();
         discardPending();
     }
@@ -100,6 +111,8 @@ public final class WorkshopObservations {
         machines.keySet().removeIf(unloaded);
         hudClocks.keySet().removeIf(unloaded);
         contents.keySet().removeIf(unloaded);
+        layouts.keySet().removeIf(unloaded);
+        responses.keySet().removeIf(unloaded);
         ports.entrySet().removeIf(e -> unloaded.test(e.getKey()) || unloaded.test(e.getValue().controller));
         if (pending.values().stream().anyMatch(p -> unloaded.test(p.target.pos())
                 || p.target.partner() != null && unloaded.test(p.target.partner()))) discardPending();
@@ -170,6 +183,7 @@ public final class WorkshopObservations {
             hudClocks.values().removeIf(entry -> !entry.reading.recent(now));
             ports.values().removeIf(port -> port.until < now);
             contents.values().removeIf(entry -> StorageObservation.stale(entry.contents.observedMs, now, 5000));
+            responses.values().removeIf(entry -> StorageObservation.stale(entry.at, now, 15000));
             registry.importHoloInventoryCache(dim);
         }
         var server = mc.getIntegratedServer();
@@ -249,6 +263,39 @@ public final class WorkshopObservations {
 
     boolean hasRequests() { return multiplayer && !remote.empty(); }
 
+    void timeout(BlockPos3 pos, long now) {
+        remote.timeout(pos, now);
+        responses.put(pos, new Response(now, "timeout"));
+    }
+
+    public String response(BlockPos3 pos) {
+        return response(pos, 0);
+    }
+
+    public String response(BlockPos3 pos, long since) {
+        var reply = responses.get(pos);
+        return reply == null || reply.at < since || !inSession()
+                || System.currentTimeMillis() - reply.at > 15000 ? null : reply.state;
+    }
+
+    public void beforePickup(WorldStation station, boolean fluid, long now) {
+        if (world == null || station == null || station.metaTileId <= 0) return;
+        var controller = station.getTelemetryPos();
+        var reading = machines.get(controller);
+        if (reading == null || now - reading.reading.observedMs() > 500)
+            prioritize(controller, true, now);
+        for (var pos : fluid ? station.outputHatches : station.outputBuses) {
+            var held = contents.get(pos);
+            if (ports.containsKey(pos) && (held == null || now - held.contents.observedMs() > 500))
+                prioritize(pos, false, now);
+        }
+    }
+
+    private void prioritize(BlockPos3 pos, boolean machine, long now) {
+        if (multiplayer) remote.beforePickup(pos, machine, now);
+        else active.add(pos);
+    }
+
     Inquiry nextInquiry(long now) {
         if (!hasRequests() || !inSession()) return null;
         for (int i = 0; i < 8; i++) {
@@ -259,10 +306,11 @@ public final class WorkshopObservations {
             var kind = prior.target.kind();
             boolean machine = kind == Kind.MULTI || kind == Kind.SINGLE;
             if (!machine && player.openContainer != player.inventoryContainer) continue;
-            if ((kind == Kind.CHEST || kind == Kind.TANK) && prior.before != null
-                    && !prior.before.acceptsPassive(StorageObservation.Source.WAILA)) continue;
+            boolean publish = prior.before == null || prior.before.acceptsPassive(StorageObservation.Source.WAILA);
             long revision = windowRevision;
+            responses.put(pos, new Response(now, "requested"));
             return new Inquiry(pos, data -> {
+                if (inSession()) responses.put(pos, new Response(now, "superseded"));
                 if (!inSession() || !multiplayer || !machine
                         && (player.openContainer != player.inventoryContainer || revision != windowRevision)) return;
                 var check = candidate(pos);
@@ -271,14 +319,30 @@ public final class WorkshopObservations {
                 var registry = StationRegistry.get();
                 switch (kind) {
                     case MULTI, SINGLE -> readMachine(pos, prior.tile, registry.getStationAt(pos), data, now);
-                    case BUS -> store(pos, prior.tile, "WAILA", now, items(GtObservation.inventory(data)), false);
+                    case BUS -> store(pos, prior.tile, "WAILA", now, items(GtObservation.inventory(data)),
+                            GtObservation.emptyBus(data));
                     case HATCH, TANK -> {
                         var tanks = GtObservation.storedFluids(data);
-                        store(pos, prior.tile, "WAILA", now, tanks, false);
-                        if (kind == Kind.TANK) registry.acceptWailaStorage(pos, prior.tile, List.of(), tanks, now);
+                        int empty = tanks.isEmpty() ? GtObservation.emptyTankCapacity(data) : 0;
+                        if (kind == Kind.HATCH && empty > 0) learn(pos, prior.tile, 0, 0, empty);
+                        store(pos, prior.tile, "WAILA", now, tanks, empty > 0, empty > 0 ? empty : null);
+                        if (kind == Kind.TANK && publish) registry.acceptWailaStorage(pos, prior.tile, List.of(), tanks, now);
                     }
-                    case CHEST -> registry.acceptWailaStorage(pos, prior.tile, GtObservation.inventory(data), List.of(), now);
+                    case CHEST -> {
+                        var stacks = GtObservation.inventory(data);
+                        // A targeted reply can direct a collection without replacing a stronger inventory ledger.
+                        store(pos, prior.tile, "WAILA", now, items(stacks), GtObservation.emptyBus(data));
+                        if (publish) registry.acceptWailaStorage(pos, prior.tile, stacks, List.of(), now);
+                    }
                 }
+                var held = contents.get(pos);
+                var controller = machines.get(pos);
+                String state = "no-usable-fields";
+                if (machine && controller != null && controller.reading.observedMs() == now) state = "machine";
+                else if (held != null && held.contents.observedMs == now)
+                    state = held.contents.entries.isEmpty() ? "empty" : "contents";
+                else if (kind == Kind.CHEST && registry.storageEvidence(pos).observedMs() == now) state = "items";
+                responses.put(pos, new Response(now, state));
             });
         }
         return null;
@@ -324,9 +388,7 @@ public final class WorkshopObservations {
                 }
             } else if (UnifiedStorageBridge.isGtDigitalTank(tile)
                     || multiplayer && UnifiedStorageBridge.isStandaloneFluidTank(tile)) kind = Kind.TANK;
-            else if (multiplayer && (tile instanceof net.minecraft.tileentity.TileEntityHopper
-                    || tile instanceof net.minecraft.inventory.IInventory
-                    && tile.getClass().getName().contains(".ironchest."))) kind = Kind.CHEST;
+            else if (LocalWorkshop.standaloneChest(tile)) kind = Kind.CHEST;
             else return null;
             if (!registry.allowsLocalStorage(world, pos, pair)) return null;
         } else return null;
@@ -356,8 +418,14 @@ public final class WorkshopObservations {
                             empty && tank.capacity > 0 ? tank.capacity : null);
                 }
             }
-            case BUS -> store(pos, prior.tile, "LOCAL", observed, items(result.items()), true);
-            case HATCH -> store(pos, prior.tile, "LOCAL", observed, GtObservation.tanks(result.tanks()), false);
+            case BUS -> {
+                learn(pos, prior.tile, result.slots(), 0, 0);
+                store(pos, prior.tile, "LOCAL", observed, items(result.items()), true);
+            }
+            case HATCH -> {
+                learnTanks(pos, prior.tile, result.tanks());
+                store(pos, prior.tile, "LOCAL", observed, GtObservation.tanks(result.tanks()), true);
+            }
         }
     }
 
@@ -399,7 +467,8 @@ public final class WorkshopObservations {
 
     private void track(BlockPos3 pos, BlockPos3 p, Kind kind, long until) {
         var old = ports.get(p);
-        if (old == null || old.until < until - 1000 || !pos.equals(old.controller)) {
+        if (old == null || old.until < until - 1000 || old.kind != kind
+                || !pos.equals(old.controller) && !permitted(p, old)) {
             ports.put(p, new Port(pos, kind, until));
             if (multiplayer) remote.offer(p, false, until - 2000);
             else active.add(p);
@@ -411,6 +480,12 @@ public final class WorkshopObservations {
         checkStorage(pos);
         if (multiplayer && pos != null && !WorldStation.isZeroWalkVirtualStorage(pos))
             remote.offer(pos, false, System.currentTimeMillis());
+    }
+
+    public void requestStorage(BlockPos3 pos) {
+        if (world == null || pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        watchStorage(pos);
+        prioritize(pos, false, System.currentTimeMillis());
     }
 
     public void approach(WorldStation station, BlockPos3 port) {
@@ -450,11 +525,13 @@ public final class WorkshopObservations {
             if (port.kind == Kind.HATCH) {
                 var tanks = windowTanks(open);
                 if (!tanks.isEmpty()) {
+                    learnTanks(pos, tile(pos), tanks);
                     var visible = GtObservation.tanks(tanks);
                     if (visible.isEmpty()) contents.remove(pos);
                     else store(pos, tile(pos), "WINDOW", now, visible, false);
                 }
             } else if (!slots.isEmpty()) {
+                learn(pos, tile(pos), slots.size(), slots.stream().mapToInt(Slot::getSlotStackLimit).min().orElse(0), 0);
                 var visible = items(slots.stream().map(Slot::getStack).toList());
                 if (visible.isEmpty()) contents.remove(pos);
                 else store(pos, tile(pos), "WINDOW", now, visible, false);
@@ -462,6 +539,57 @@ public final class WorkshopObservations {
         } catch (RuntimeException | LinkageError error) {
             if (!warned) GtnhRtsMod.LOG.debug("Unavailable GT port reading", error);
             warned = true;
+        }
+    }
+
+    void remoteMachine(BlockPos3 pos, Container open,
+                       com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync sync) {
+        if (sync == null || !inSession() || open != player.openContainer) return;
+        var station = StationRegistry.get().getStationAt(pos);
+        var te = tile(pos);
+        if (!matches(station, te)) return;
+        Boolean active = sync.received(open, "machineActive") instanceof Boolean b ? b : null;
+        Boolean enabled = sync.received(open, "powerSwitch") instanceof Boolean b ? b : null;
+        Integer progress = sync.received(open, "progressTime") instanceof Number n ? n.intValue() : null;
+        Integer total = sync.received(open, "maxProgressTime") instanceof Number n ? n.intValue() : null;
+        Boolean incomplete = sync.received(open, "machine") instanceof Boolean b ? !b : null;
+        if (active == null && progress == null && incomplete == null) return;
+        long now = System.currentTimeMillis();
+        var prior = machines.get(pos);
+        if (prior != null && prior.tile == te && prior.reading.recent(now) && prior.reading.work().progress() != null
+                && progress == null) return;
+        var work = new MachineReading.Work(active, enabled, progress, total, null, null, null);
+        var structure = new MachineReading.Structure(incomplete, null, null, null);
+        remember(pos, te, station.metaTileId, new MachineReading(MachineReading.Source.MTEGUI, now, work,
+                new MachineReading.Power(null, null, null), structure, List.of(), List.of(), List.of()));
+    }
+
+    /** Only the verified remote GT window may supply this snapshot. No player or configuration slots. */
+    void remoteWindow(BlockPos3 pos, Container open, List<net.minecraftforge.fluids.FluidTankInfo> tanks) {
+        if (!inSession() || open != player.openContainer) return;
+        var port = ports.get(pos);
+        if (!permitted(pos, port)) return;
+        var te = tile(pos);
+        if (te == null) return;
+        long now = System.currentTimeMillis();
+        if (port.kind == Kind.HATCH) {
+            if (tanks.isEmpty()) return;
+            learnTanks(pos, te, tanks);
+            var fluids = GtObservation.tanks(tanks);
+            Integer capacity = fluids.isEmpty() && tanks.size() == 1 && tanks.get(0).capacity > 0
+                    ? Integer.valueOf(tanks.get(0).capacity) : null;
+            store(pos, te, "MTEGUI", now, fluids, capacity != null || !fluids.isEmpty(), capacity);
+        } else {
+            var adapter = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(open, null, te);
+            var slots = new LinkedHashSet<Slot>(adapter.machineInputSlots);
+            slots.addAll(adapter.machineOutputSlots);
+            slots.remove(adapter.circuitSlot);
+            slots.removeIf(s -> com.gtnhrts.interaction.click.ContainerSlotAdapter.isPlayerInventorySlot(s)
+                    || s instanceof com.cleanroommc.modularui.widgets.slot.ModularSlot ms && (ms.isPhantom() || !ms.func_111238_b()));
+            if (slots.isEmpty()) return;
+            learn(pos, te, slots.size(), slots.stream().mapToInt(Slot::getSlotStackLimit).min().orElse(0), 0);
+            var visible = items(slots.stream().map(Slot::getStack).toList());
+            store(pos, te, "MTEGUI", now, visible, com.gtnhrts.interaction.window.ChestWindowSync.received(open));
         }
     }
 
@@ -487,7 +615,10 @@ public final class WorkshopObservations {
     boolean portFluids(World current, BlockPos3 pos, List<?> tanks) {
         var port = ports.get(pos);
         if (world == null || world != current || port == null || port.kind != Kind.HATCH) return false;
-        if (permitted(pos, port)) rememberTanks(pos, tile(pos), GtObservation.tanks(tanks));
+        if (permitted(pos, port)) {
+            learnTanks(pos, tile(pos), tanks);
+            rememberTanks(pos, tile(pos), GtObservation.tanks(tanks));
+        }
         return true;
     }
 
@@ -507,6 +638,7 @@ public final class WorkshopObservations {
         if (old != null && old.tile == tile && old.contents.observedMs > now) return;
         if (old != null && old.tile == tile && "LOCAL".equals(old.contents.source) && !"LOCAL".equals(source) && !"WINDOW".equals(source)
                 && !StorageObservation.stale(old.contents.observedMs, now, 5000)) return;
+        learnStock(pos, tile, entries);
         contents.put(pos, new Held(tile, new Contents(source, now, List.copyOf(entries), complete, emptyCapacity)));
     }
 
@@ -532,16 +664,96 @@ public final class WorkshopObservations {
         return item.contents;
     }
 
-    /** 物理仓口去重，供展示和收货选路。未观察的仓口不补零。 */
-    public List<MachineReading.Content> portStock(WorldStation station, boolean output, long since) {
-        if (station == null || station.type != StationType.GT_MULTIBLOCK || contents.isEmpty()) return List.of();
-        var unique = new LinkedHashSet<>(output ? station.outputBuses : station.inputBuses);
-        unique.addAll(output ? station.outputHatches : station.inputHatches);
-        var result = new ArrayList<MachineReading.Content>();
-        for (var p : unique) {
-            var current = contents(p);
-            if (current != null && current.observedMs >= since) result.addAll(current.entries);
+    /** Short-lived signal for the nominated output, independent of the stock used in planning. */
+    public Contents storageReply(BlockPos3 pos, long since) {
+        var held = contents.get(pos);
+        if (held == null || held.contents.observedMs < since || !inSession() || held.tile != tile(pos)
+                || !"WAILA".equals(held.contents.source) || ports.containsKey(pos)
+                || !StationRegistry.get().allowsLocalStorage(world, pos, null)) return null;
+        var evidence = StationRegistry.get().storageEvidence(pos);
+        return evidence.observedMs() > held.contents.observedMs || evidence.confidence() == StationRegistry.Confidence.CONFLICT
+                ? null : held.contents;
+    }
+
+    private void learnTanks(BlockPos3 pos, TileEntity tile, List<?> tanks) {
+        if (tanks.size() == 1 && tanks.get(0) instanceof net.minecraftforge.fluids.FluidTankInfo tank)
+            learn(pos, tile, 0, 0, tank.capacity);
+    }
+
+    private PortSize learn(BlockPos3 pos, TileEntity tile, int slots, int limit, int tankMb) {
+        if (!(tile instanceof IGregTechTileEntity gt)) return PortSize.UNKNOWN;
+        int meta = gt.getMetaTileID();
+        var prior = layouts.get(pos);
+        PortSize base;
+        if (prior != null && prior.tile == tile && prior.meta == meta) {
+            if (slots <= 0 && limit <= 0 && tankMb <= 0) return prior.size;
+            base = prior.size;
+        } else {
+            if (prior != null) contents.remove(pos);
+            var layout = GtMachineInspector.inspectSlotLayout(tile);
+            int count = layout == null ? 0 : Math.max(layout.inputCount, layout.outputCount);
+            int tank = 0;
+            try {
+                if (gt.getMetaTileEntity() instanceof gregtech.api.metatileentity.implementations.MTEHatchOutput hatch
+                        && count <= 0) tank = hatch.getCapacity();
+            } catch (RuntimeException | LinkageError ignored) { /* Optional client-side capacity. */ }
+            base = new PortSize(count, 0, tank, 0);
         }
+        var size = new PortSize(slots > 0 ? slots : base.slots, limit > 0 ? limit : base.slotLimit,
+                tankMb > 0 ? tankMb : base.tankMb, base.largestStack);
+        layouts.put(pos, new Layout(tile, meta, size));
+        return size;
+    }
+
+    /** An observed amount proves a lower bound even when the reply omits empty slots. */
+    private void learnStock(BlockPos3 pos, TileEntity tile, List<MachineReading.Content> entries) {
+        var port = ports.get(pos);
+        if (port == null || entries.isEmpty() || !(tile instanceof IGregTechTileEntity gt)) return;
+        var size = learn(pos, tile, 0, 0, 0);
+        if (port.kind == Kind.BUS) {
+            int largest = size.largestStack;
+            for (var item : entries) largest = Math.max(largest, item.amount());
+            if (largest > size.largestStack || entries.size() > size.slots)
+                layouts.put(pos, new Layout(tile, gt.getMetaTileID(), new PortSize(
+                        Math.max(size.slots, entries.size()), size.slotLimit, 0, largest)));
+        } else if (entries.size() == 1) {
+            var tank = entries.get(0);
+            if (tank.capacity() != null) learn(pos, tile, 0, 0, tank.capacity());
+        }
+    }
+
+    /** Reuse the machine type and previous window size at planning time, never previous stock. */
+    public List<Bay> outletSizes(WorldStation station) {
+        if (world == null || station.type != StationType.GT_MULTIBLOCK || !inSession()) return List.of();
+        var result = new ArrayList<Bay>();
+        for (var group : List.of(station.outputBuses, station.outputHatches)) for (var pos : group) {
+            if (StorageAccessConfig.get().portAccess(station, pos) != StorageAccessConfig.Access.ALLOWED) continue;
+            var tile = tile(pos);
+            if (tile != null) result.add(new Bay(pos, group == station.outputHatches, learn(pos, tile, 0, 0, 0), null));
+        }
+        return result;
+    }
+
+    /** All members of a shared order can see the same bus. Count each physical position once. */
+    public List<Bay> bays(List<BlockPos3> buses, List<BlockPos3> hatches, long since) {
+        if (ports.isEmpty() || !inSession()) return List.of();
+        var result = new ArrayList<Bay>();
+        var seen = new LinkedHashSet<BlockPos3>();
+        for (var group : List.of(buses, hatches)) for (var p : group) {
+            if (!seen.add(p) || !permitted(p, ports.get(p))) continue;
+            var tile = tile(p);
+            if (tile == null) continue;
+            var size = learn(p, tile, 0, 0, 0);
+            var current = contents(p);
+            if (current != null && current.observedMs < since) current = null;
+            result.add(new Bay(p, group == hatches, size, current));
+        }
+        return result;
+    }
+
+    public static List<MachineReading.Content> stock(List<Bay> bays) {
+        var result = new ArrayList<MachineReading.Content>();
+        for (var bay : bays) if (bay.stock != null) result.addAll(bay.stock.entries);
         return result;
     }
 

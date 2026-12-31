@@ -2900,7 +2900,9 @@ public final class StationRegistry {
         int free = 0;
         int amount = 0;
         if (target.kind() == LocalWorkshop.Kind.CHEST) {
-            if (result.slots() != (paired == null ? 27 : 54) || result.items().size() > result.slots()) return;
+            int slots = paired != null ? 54 : LocalWorkshop.standaloneChest(tile)
+                    ? ((net.minecraft.inventory.IInventory) tile).getSizeInventory() : 27;
+            if (result.slots() != slots || result.items().size() > slots) return;
             free = result.slots() - result.items().size();
             for (var stack : result.items()) {
                 if (stack.stackSize <= 0 || ItemKeyAdapter.fromStack(stack) == null) return;

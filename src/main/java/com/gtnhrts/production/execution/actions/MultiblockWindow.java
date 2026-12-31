@@ -85,6 +85,18 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
         return true;
     }
 
+    /** Only remember the identity of a controller after a verified remote maintenance reading.
+     * The resulting observation cannot pass valid() for a local transfer window. */
+    static MultiblockWindow maintenance(Minecraft mc, WorldStation station, Container remote) {
+        var p = station.pos;
+        var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+        var part = Part.read(tile);
+        if (part == null || !(tile instanceof IGregTechTileEntity gt) || gt.getMetaTileID() != station.metaTileId
+                || mc.getNetHandler() == null || remote != mc.thePlayer.openContainer) return null;
+        return new MultiblockWindow(mc.getNetHandler(), remote, remote.windowId, tile, p, null,
+                List.of(station), Map.of(p, part));
+    }
+
     private boolean matchesTile() {
         if (container instanceof ModularContainer mui) {
             return mui.getGuiData() instanceof PosGuiData data && !(data instanceof CoverGuiData)

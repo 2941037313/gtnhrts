@@ -69,23 +69,6 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return step;
     }
 
-    static WalkAndOpenAction inspectOutput(BlockPos3 pos, String label) {
-        var step = blueprintMachine(pos, label, "itemAutoOutput", "powerSwitch", "powerfail", "hasError");
-        step.partialSync = true;
-        return step;
-    }
-
-    static WalkAndOpenAction controller(BlockPos3 pos, String label, BlockPos3 hint) {
-        var sync = new BlueprintMachineConfig.InitialSync(pos, "powerSwitch", "machine", "errorID",
-                "structureErrors", "machineActive", "progressTime", "maxProgressTime", "wasShutdown",
-                "shutdownReason", "checkRecipeResult", "wrench", "screwdriver", "softMallet",
-                "hardHammer", "solderingTool", "crowbar");
-        var step = new WalkAndOpenAction(pos, label, hint, sync.attempt);
-        step.machineSync = sync;
-        step.partialSync = true; // 控制器检查按可用字段判断，不等所有控件
-        return step;
-    }
-
     BlueprintMachineConfig.InitialSync readings() { return machineSync; }
 
     boolean ownsMachineWindow(net.minecraft.inventory.Container open) {
@@ -142,9 +125,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private boolean sessionManagesWindow;
     private boolean checkTeamClaim;
 
-    /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
+    /** 就地核对时只允许打开手边的容器，不发起寻路。 */
     void requireReachableStand() {
         inspection = true;
+        nearbyOnly = true;
     }
 
     /** 高炉检查后还要去下一口，步行时让寻路器选有出路的落脚点。 */

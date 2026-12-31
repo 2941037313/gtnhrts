@@ -112,6 +112,10 @@ class LineBarrelHarvestTest {
         when(rules.isAvailableForPort(BOX, true)).thenReturn(true);
         var stations = mock(StationRegistry.class);
         registry.when(StationRegistry::get).thenReturn(stations);
+        when(stations.storageEvidence(BOX)).thenAnswer(c -> run.loadedOnce ? null :
+                new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFIRMED, "LOCAL",
+                        System.currentTimeMillis(), true));
+        when(stations.getEffectiveStoredCountInOrPairedChest(mc.theWorld, BOX, plate)).thenReturn(60);
         windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc))
                 .thenAnswer(c -> player.openContainer == player.inventoryContainer ? null : player.openContainer);
         windows.when(() -> HeadlessContainerHelper.closeServerContainerSafely(mc))
@@ -134,6 +138,8 @@ class LineBarrelHarvestTest {
         rebuild(60, 8);
         finish(collect());
         assertEquals(60, run.baselineOutputSnapshot.get(BOX));
+        assertTrue(walks.constructed().isEmpty(), "投料前读原有库存不能寻路");
+        assertEquals(0, opens);
         assertEquals(0, sent);
         // 直投已经结束，之前的窗口合计确认七块。
         run.loadedOnce = true;
@@ -157,7 +163,7 @@ class LineBarrelHarvestTest {
     private IExecutionStep.Status openBarrel() {
         assertSame(player.inventoryContainer, player.openContainer);
         player.openContainer = window = new ContainerChestGeneric(bag, barrel);
-        window.windowId = 67 + ++opens;
+        window.windowId = 68 + ++opens;
         if (sync) syncWindow();
         return DONE;
     }
@@ -215,7 +221,7 @@ class LineBarrelHarvestTest {
         rebuild(61, 8);
         finish(collect());
         check(9);
-        assertEquals(4, opens);
+        assertEquals(3, opens);
     }
 
     private JobRecoveryManager.RecoverySnapshot checkpoint() {
@@ -375,7 +381,7 @@ class LineBarrelHarvestTest {
         when(mc.theWorld.getTileEntity(BOX.x, BOX.y, BOX.z)).thenReturn(null);
         assertEquals(RUNNING, action.tick(mc));
         assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
-        assertEquals(1, opens);
+        assertEquals(0, opens);
         var walk = walks.constructed().get(walks.constructed().size() - 1);
         doReturn(RUNNING).when(walk).tick(mc);
         assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
@@ -435,7 +441,7 @@ class LineBarrelHarvestTest {
         player.openContainer = player.inventoryContainer;
         rebuild(60, 0);
         finish(action);
-        assertEquals(2, opens);
+        assertEquals(1, opens);
         assertEquals(0, sent);
         check(7);
     }
@@ -493,7 +499,7 @@ class LineBarrelHarvestTest {
             if (action.tick(mc) == FAILED) {
                 assertEquals(7, run.collectedOutput);
                 assertEquals(0, sent);
-                assertTrue(opens <= 2);
+                assertTrue(opens <= 1);
                 return;
             }
         }
@@ -568,7 +574,7 @@ class LineBarrelHarvestTest {
         assertFalse(settle.getAsBoolean());
         receipts.reset();
         finish(action);
-        assertEquals(2, opens);
+        assertEquals(1, opens);
         assertEquals(clicks, sent);
         check(9);
     }

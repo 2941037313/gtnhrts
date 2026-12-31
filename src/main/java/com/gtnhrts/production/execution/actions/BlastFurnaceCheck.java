@@ -1,11 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.world.RemoteMteGuiProbe;
 import com.gtnhrts.production.execution.actions.IExecutionStep.Status;
 import com.gtnhrts.production.execution.actions.IExecutionStep.PreLoadFailure;
 import com.gtnhrts.production.recipe.StationDiagnostics;
-import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -18,19 +17,16 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 final class BlastFurnaceCheck {
     private final WorldStation station;
     private final ActiveMachineRun run;
-    private final BlockPos3 hint;
     private final boolean diagnosing;
-    private WalkAndOpenAction walk;
-    private MultiblockWindow window;
-    private int wait, retries;
-    private int previousProgress = -1, previousMax;
-    private boolean advanced;
+    private RemoteMteGuiProbe.Read query;
+    private int ticks;
+    private GtWindowStatus report;
+    private MultiblockWindow repair;
     private String failure;
 
-    BlastFurnaceCheck(ActiveMachineRun run, WorldStation station, BlockPos3 hint, boolean diagnosing) {
+    BlastFurnaceCheck(ActiveMachineRun run, WorldStation station, boolean diagnosing) {
         this.run = run;
         this.station = station;
-        this.hint = hint;
         this.diagnosing = diagnosing;
     }
 
@@ -41,83 +37,58 @@ final class BlastFurnaceCheck {
     private boolean specific;
     boolean specific() { return specific; }
     void cancel(Minecraft mc) {
-        if (walk == null) return;
-        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
-        if (open != null && walk.ownsMachineWindow(open) && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
-                && mc.thePlayer.inventory.getItemStack() == null)
-            HeadlessContainerHelper.closeServerContainerSafely(mc);
-        if (window == null) walk.cancel(mc);
+        if (query != null) query.cancel();
     }
+
+    MultiblockWindow repairWindow() { return repair; }
+    String detail() { return report == null ? "" : report.detail(); }
 
     Status tick(Minecraft mc) {
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (!StorageAccessConfig.get().isPublicStationPermitted(station, feet))
             return fail(StationDiagnostics.restriction(station, StorageAccessConfig.get(), feet));
-        if (walk == null) {
-            if (!diagnosing && retries == 0 && canReuse(mc, station)) return Status.DONE;
-            walk = WalkAndOpenAction.controller(station.pos, label(), hint);
-            walk.delegateWindowClosingToSession();
-            walk.preferWalkExit();
+        var live = GtWindowStatus.live(station);
+        var pos = station.pos;
+        if (query == null) {
+            if (!diagnosing && !com.gtnhrts.production.recipe.RecipeStep.requiresControllerItem(run.stage.recipe.machineId)
+                    && canReuse(mc, station)) return Status.DONE;
+            if (++ticks < 8 && live == null) return Status.RUNNING;
+            query = new RemoteMteGuiProbe.Read(pos, "powerSwitch", "machine", "errorID",
+                    "structureErrors", "machineActive", "progressTime", "maxProgressTime", "wasShutdown",
+                    "shutdownReason", "checkRecipeResult", "wrench", "screwdriver", "softMallet",
+                    "hardHammer", "solderingTool", "crowbar");
         }
-        if (window == null) {
-            Status status = walk.tick(mc);
-            if (status == Status.FAILED) {
-                if (!walk.failedBeforeOpen()) return retry(mc, walk.getFailureReason());
-                failureKind = PreLoadFailure.NO_PATH;
-                return fail(walk.getFailureReason());
-            }
-            if (status != Status.DONE) return status;
-            window = MultiblockWindow.capture(mc, station.pos, null, java.util.List.of(station));
+        if (query.pending(mc, (sync, open) -> {
+            report = GtWindowStatus.read(sync, open, station, GtWindowStatus.live(station));
+            if (!diagnosing && report.repairConfirmed(sync, open))
+                repair = MultiblockWindow.maintenance(mc, station, open);
+        })) return Status.RUNNING;
+        if (report == null) {
+            Boolean formed = live != null && live.structure() != null && live.structure().incomplete() != null
+                    ? Boolean.valueOf(!live.structure().incomplete()) : null;
+            report = new GtWindowStatus(formed, null, live == null ? null : live.work().allowed(),
+                    live != null && Boolean.TRUE.equals(live.work().active()), "", "", null,
+                    live == null ? "no controller reply" : live.source().name());
         }
-        if (window == null || !window.valid(mc) || !walk.ownsMachineWindow(window.container()))
-            return retry(mc, windowProblem(mc, station));
-        var report = GtWindowStatus.read(walk.readings(), window.container(), station, GtWindowStatus.live(station));
-        if (diagnosing && walk.readings().received(window.container(), "progressTime") instanceof Number time
-                && walk.readings().received(window.container(), "maxProgressTime") instanceof Number max) {
-            advanced |= previousProgress >= 0 && previousProgress < time.intValue()
-                    && time.intValue() <= max.intValue() && previousMax == max.intValue();
-            previousProgress = time.intValue();
-            previousMax = max.intValue();
-        }
-        if (report.waiting(++wait)) return Status.RUNNING;
-        com.gtnhrts.FailureLog.event(label() + " #" + window.number() + " " + report.detail());
-        String problem = report.problem(station);
-        String previous = run.priorRecipeReports.get(station.pos);
+        com.gtnhrts.FailureLog.event(label() + " " + report.detail());
+        var problem = report.problem(station);
+        String previous = run.priorRecipeReports.get(pos);
         if (!problem.isEmpty() || diagnosing && report.changedResult(previous)) {
             specific = true;
             return fail(problem.isEmpty() ? report.afterLoad(previous) : problem);
         }
-        if (diagnosing && (advanced || run.progressing())) {
+        if (diagnosing) {
+            if (!run.progressing() && !report.active()) return fail(report.afterLoad(previous));
             run.recordMachineProgress();
             run.emptyCollectVisits = 0;
-            HeadlessContainerHelper.closeServerContainerSafely(mc);
             return Status.DONE;
         }
-        String conflict = report.switchConflict(window);
-        if (!conflict.isEmpty()) return retry(mc, conflict);
-        if (report.formed() == null) return retry(mc, missing(walk, window));
-        // machineActive 仅表示有加工周期。上层还会回原输出口再验一次。
-        if (diagnosing) return fail(report.afterLoad(previous));
-        var issue = liveProblem(mc, station);
-        if (issue != null) return issue.unread() ? retry(mc, issue.reason()) : fail(issue.reason());
-        if (!run.loadedOnce) run.priorRecipeReports.put(station.pos, report.result());
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
-        return Status.DONE;
-    }
-
-    private Status retry(Minecraft mc, String reason) {
-        if (retries++ > 0 || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
-                || mc.thePlayer.inventory.getItemStack() != null) {
-            failureKind = PreLoadFailure.UNREAD;
-            return fail(reason);
+        if (station.blast != null) {
+            var issue = liveProblem(mc, station);
+            if (issue != null && !issue.unread()) return fail(issue.reason());
         }
-        cancel(mc);
-        walk = null;
-        window = null;
-        wait = 0;
-        previousProgress = -1;
-        advanced = false;
-        return Status.RUNNING;
+        if (!run.loadedOnce) run.priorRecipeReports.put(pos, report.result());
+        return Status.DONE;
     }
 
     private Status fail(String reason) {
@@ -125,24 +96,6 @@ final class BlastFurnaceCheck {
                 + (run.hasUntouchedInputs() ? zhEn("，未投料", ", no input sent")
                 : zhEn("，已保留原机记录 ", ". Original machine retained ") + run.collectedOutput + "/" + run.expectedHarvest());
         return Status.FAILED;
-    }
-
-    static String windowProblem(Minecraft mc, WorldStation station) {
-        var p = station.pos;
-        if (!mc.theWorld.blockExists(p.x, p.y, p.z)) return zhEn("控制器区块未加载，请靠近", "Controller chunk unloaded. Move closer");
-        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
-        return open == null ? zhEn("控制器窗口已关闭", "Controller window closed")
-                : zhEn("控制器窗口或方块不匹配 ", "Controller window or block mismatch ")
-                + open.getClass().getSimpleName() + "#" + open.windowId;
-    }
-
-    static String missing(WalkAndOpenAction walk, MultiblockWindow window) {
-        var gui = window.container();
-        String fields = walk.readings().diagnostic(gui);
-        com.gtnhrts.FailureLog.event("GT @" + window.pos() + " " + gui.getClass().getName() + "#" + window.number() + " " + fields);
-        return (!walk.readings().recognizes(gui, "machine") && !walk.readings().recognizes(gui, "errorID") ? zhEn("未识别控制器状态控件 ", "Unrecognized controller controls ")
-                : zhEn("窗口已开，未收到成型或错误码读数 ", "Window open, no structure or error reading "))
-                + gui.getClass().getSimpleName() + "#" + window.number();
     }
 
     // 共用进料端不代表共用控制器。只复用本机近期确认的成型、维护和开关状态。

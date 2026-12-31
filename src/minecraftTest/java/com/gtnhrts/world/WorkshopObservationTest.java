@@ -148,6 +148,36 @@ class WorkshopObservationTest {
         }
     }
 
+    @Test void wailaPluginsFluidInfoIncludesCapacityAndDistinguishesEmptyFromMissing() {
+        var payload = new NBTTagCompound();
+        assertFalse(GtObservation.emptyBus(payload));
+        assertEquals(0, GtObservation.emptyTankCapacity(payload));
+        payload.setTag("Inventory", new net.minecraft.nbt.NBTTagList());
+        assertTrue(GtObservation.emptyBus(payload));
+        var tanks = new net.minecraft.nbt.NBTTagList();
+        var tank = new NBTTagCompound();
+        tank.setInteger("capacity", 64000);
+        tanks.appendTag(tank);
+        payload.setTag("fluidInfo", tanks);
+        assertEquals(64000, GtObservation.emptyTankCapacity(payload));
+        var fluid = new NBTTagCompound();
+        fluid.setString("FluidName", "oxygen");
+        fluid.setInteger("Amount", 11716);
+        tank.setTag("fluid", fluid);
+        payload.setTag("Tanks", tanks);
+        assertEquals(0, GtObservation.emptyTankCapacity(payload));
+        var oxygen = mock(FluidStack.class);
+        when(oxygen.getFluid()).thenReturn(new Fluid("oxygen"));
+        oxygen.amount = 11716;
+        try (var fluids = mockStatic(FluidStack.class)) {
+            fluids.when(() -> FluidStack.loadFluidStackFromNBT(fluid)).thenReturn(oxygen);
+            var read = GtObservation.storedFluids(payload);
+            assertEquals(1, read.size());
+            assertEquals(11716, read.get(0).amount());
+            assertEquals(64000, read.get(0).capacity());
+        }
+    }
+
     @Test void holoTanksKeepIndependentCapacitiesAndIgnoreMissingLiquidsAndOtherDimensions() throws Exception {
         var fluid = mock(FluidStack.class);
         when(fluid.getFluid()).thenReturn(new Fluid("oxygen"));

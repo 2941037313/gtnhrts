@@ -154,6 +154,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private final List<ProductionLine.PortBinding> harvestPorts = new ArrayList<>();
     /** 首次投料前复用收货路线，只读各输出箱，不允许取货。 */
     private boolean checkingOutputs;
+    private final StationRead outputRead = new StationRead();
     private int windowAllowance = -1;
     private StorageTransferBalance balance;
     private int pendingUnit;
@@ -440,7 +441,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry = feedQueue.get(feedPortIdx);
                 if (!furnaceChecked && run.usesExternalInput() && run.assignedStation.blast != null) {
-                    if (furnaceCheck == null) furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, entry.getKey(), false);
+                    if (furnaceCheck == null) furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, false);
                     Status status = furnaceCheck.tick(mc);
                     if (status == Status.FAILED) failureReason = furnaceCheck.failure();
                     if (status != Status.DONE) return status;
@@ -598,7 +599,8 @@ public final class ProductionLineAction implements IExecutionStep {
             case HARVEST_NEXT_PORT: {
                 if (checkingOutputs && harvestPortIdx >= harvestPorts.size()) {
                     if (baseline().isEmpty()) {
-                        failureReason = RtsI18n.zhEn("无法核对输出箱，已停止投料 · ", "Cannot verify output before loading · ") + line.name;
+                        failureReason = RtsI18n.zhEn("出料口未返回库存，开一次出料箱或储罐后继续 · ",
+                                "No output inventory received. Open the output chest or tank once, then resume · ") + line.name;
                         return Status.FAILED;
                     }
                     if (nextOutput(mc)) return Status.RUNNING;
@@ -692,6 +694,19 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                if (outputRead.storage(activePortPos)) return Status.RUNNING;
+                int seen = outputRead.balance(mc, harvestItem(), checkingOutputs);
+                outputRead.reset();
+                if (checkingOutputs) {
+                    if (seen >= 0 && te != null) saveBaseline(mc, seen);
+                    harvestPortIdx++;
+                    return Status.RUNNING;
+                }
+                if (seen >= 0 && ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
+                        line.mode, remainingToHarvest(), seen, baseline().getOrDefault(activePortPos, 0)) == 0) {
+                    harvestPortIdx++;
+                    return Status.RUNNING;
+                }
                 BlockPos3 portHint = resolveNextHarvestHint(harvestPortIdx);
                 activeWalk = WalkAndOpenAction.storage(activePortPos,
                         line.name + RtsI18n.zhEn(" 输出口", " Output Port"), portHint);
@@ -1257,8 +1272,10 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private void saveBaseline(Minecraft mc, int count) {
         if (!WorldStation.isZeroWalkVirtualStorage(activePortPos)) {
+            var tile = portTile(mc);
             run.baselineOutputHosts.put(activePortPos, phase == Phase.HARVEST_TAKE_ITEMS ? portHost
-                    : new ActiveMachineRun.OutputHost(portTile(mc), mc.getNetHandler(), null));
+                    : new ActiveMachineRun.OutputHost(tile, mc.getNetHandler(),
+                    OpeningInventory.isBarrel(tile) ? OpeningInventory.capture(tile, activePortPos) : null));
         }
         baseline().put(activePortPos, count);
         run.baselineChestPartners.put(activePortPos, StorageAccessConfig.get().chestPartner(activePortPos));
@@ -1430,25 +1447,19 @@ public final class ProductionLineAction implements IExecutionStep {
         var tile = tankHost(mc);
         var key = harvestItem();
         if (!key.isFluid()) throw new ClickReceipts.Hold("储罐没有可收取的物品");
-        // 收货时已有正读数可直接交给提取动作复核，避免连开两次窗口。
-        var reading = checkingOutputs || tankWalk != null ? null : UnifiedStorageBridge.readTank(tile);
-        if (reading == null || !reading.known() || reading.contents() == null && UnifiedStorageBridge.isGtDigitalTank(tile))
-            reading = readPortTank(mc, tile);
-        if (reading == null) return Status.RUNNING;
-        closeTankRead(mc);
-        if (!reading.known()) {
-            if (checkingOutputs && baseline().isEmpty() && harvestPortIdx + 1 == harvestPorts.size()) {
-                failureReason = RtsI18n.zhEn("未能核实开工前储罐库存", "Could not verify initial tank inventory")
-                        + " @" + activePortPos;
-                return Status.FAILED;
+        if (outputRead.storage(activePortPos)) return Status.RUNNING;
+        int live = outputRead.balance(mc, key, checkingOutputs);
+        outputRead.reset();
+        if (live < 0) {
+            var reading = UnifiedStorageBridge.readTank(tile);
+            var fluid = reading.known() ? reading.contents() : null;
+            if (!reading.known() || fluid == null && UnifiedStorageBridge.isGtDigitalTank(tile)) {
+                harvestPortIdx++;
+                return Status.RUNNING;
             }
-            // 缺少基线的出口在本单后续访问中也会被跳过。
-            harvestPortIdx++;
-            return Status.RUNNING;
+            live = fluid != null && fluid.getFluid() != null && key.getFluidName().equalsIgnoreCase(fluid.getFluid().getName())
+                    ? fluid.amount : 0;
         }
-        var fluid = reading.contents();
-        int live = fluid != null && fluid.getFluid() != null && key.getFluidName().equalsIgnoreCase(fluid.getFluid().getName())
-                ? fluid.amount : 0;
         if (checkingOutputs) saveBaseline(mc, live);
         else {
             tankLimit = ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
@@ -1760,7 +1771,7 @@ public final class ProductionLineAction implements IExecutionStep {
             }
             if (!run.hasRemainingInputsToLoad() && run.isMultiblock() && run.loadedOnce) {
                 diagnosing = true;
-                furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, null, true);
+                furnaceCheck = new BlastFurnaceCheck(run, run.assignedStation, true);
                 return Status.RUNNING;
             }
             if (!run.hasRemainingInputsToLoad() && run.loadedOnce

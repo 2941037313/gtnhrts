@@ -303,6 +303,56 @@ public final class ActiveMachineRun {
     private int visibleInPorts;
     private List<MachineReading.Content> inputPorts = List.of();
     private long portsObservedAt;
+    private OutputSpace outputSpace = OutputSpace.UNKNOWN;
+    private boolean outletsEmpty;
+    private final List<MachineReading.Sample> memberClocks = new ArrayList<>();
+
+    List<MachineReading.Sample> memberClocks() { return memberClocks; }
+
+    List<WorkshopObservations.Bay> bays(boolean output, long since) {
+        if (!isMultiblock()) return List.of();
+        var ports = WorkshopObservations.get();
+        if (parallel != null) return ports.bays(output ? parallel.outputBuses : parallel.buses,
+                output ? parallel.outputs : parallel.hatches, since);
+        return ports.bays(output ? assignedStation.outputBuses : assignedStation.inputBuses,
+                output ? assignedStation.outputHatches : assignedStation.inputHatches, since);
+    }
+
+    void observePorts(List<WorkshopObservations.Bay> inputs, List<WorkshopObservations.Bay> outputs, long now) {
+        portsObservedAt = now;
+        inputPorts = WorkshopObservations.stock(inputs);
+        visibleInPorts = amount(WorkshopObservations.stock(outputs), stage.recipe.primaryOutput);
+        outputSpace = OutputSpace.estimate(stage.recipe, Math.max(1, primaryPerBatch()), outputs);
+        boolean fluid = stage.recipe.primaryFluidInTank();
+        int count = fluid ? (parallel == null ? assignedStation.outputHatches : parallel.outputs).size()
+                : (parallel == null ? assignedStation.outputBuses : parallel.outputBuses).size();
+        int empty = 0;
+        for (var bay : outputs) if (bay.fluid() == fluid && bay.stock() != null
+                && bay.stock().complete() && bay.stock().entries().isEmpty()) empty++;
+        outletsEmpty = count > 0 && empty == count;
+    }
+
+    boolean emptyOutlets(long now) {
+        return outletsEmpty && now - portsObservedAt < 500 && outputBoxes.isEmpty() && externalOutputPorts.isEmpty();
+    }
+
+    OutputSpace outputSpace(long now) {
+        return now - portsObservedAt < 500 ? outputSpace : OutputSpace.UNKNOWN;
+    }
+
+    private long nextPickupReading;
+
+    void requestPickupReading(long tick, long now) {
+        if (boundLine != null || !loadedOnce || isComplete() || tick < nextPickupReading
+                || assignedStation == null || stage.recipe.kind != RecipeStep.Kind.GT_MACHINE) return;
+        long left = outputCheckAt() - tick;
+        if (left > 30 || left < 0) return;
+        nextPickupReading = tick + 20;
+        var observations = WorkshopObservations.get();
+        boolean fluid = stage.recipe.primaryFluidInTank();
+        if (parallel == null) observations.beforePickup(assignedStation, fluid, now);
+        else for (var member : parallel.members) observations.beforePickup(member, fluid, now);
+    }
 
     int observedActiveControllers() { return activeControllers; }
     boolean hudStopped() { return controllerStoppedAt >= 0 && activeControllers == 0; }
@@ -651,6 +701,11 @@ public final class ActiveMachineRun {
     }
 
     public void confirmOutputBusEmpty(BlockPos3 bus) {
+        finishOutputReview(bus);
+    }
+
+    /** End the optional sweep without asserting an empty starting balance or adding to receipts. */
+    public void finishOutputReview(BlockPos3 bus) {
         if (pendingOutputBuses().containsKey(bus)) clearedOutputs.add(bus);
     }
 
@@ -1280,33 +1335,29 @@ public final class ActiveMachineRun {
         int count = parallel != null && mc != null && mc.theWorld != null
                 ? countActiveControllers(mc) : (isWorkingInWorld(mc) ? 1 : 0);
         advancingMember = null;
+        memberClocks.clear();
         if (mc != null && mc.theWorld != null && assignedStation != null && (boundLine == null || usesMachineIo())
                 && stage.recipe.kind == RecipeStep.Kind.GT_MACHINE) {
             var observations = WorkshopObservations.get();
+            long now = System.currentTimeMillis();
             if (parallel != null || usesMachineIo()) {
-                // 一台炉的连续读数只能延后判停，不能拿来估算整组产量或代替代理输出口的实收。
-                long now = System.currentTimeMillis();
+                // 各控制器分别校时，共用出口的库存只读一次。代理产线仍以绑定的出口为准。
                 if (!loadedOnce) observedSince = 0;
                 else if (observedSince == 0) observedSince = now;
                 for (var member : parallel == null ? List.of(assignedStation) : parallel.members) {
                     observations.watch(member);
                     var sample = observations.sample(member);
                     if (loadedOnce && advancing(sample, now)) advancingMember = sample;
+                    if (loadedOnce && parallel != null && sample != null && sample.current().observedMs() >= observedSince)
+                        memberClocks.add(sample);
                 }
             } else {
                 observations.watch(assignedStation);
-                long now = System.currentTimeMillis();
                 observeReading(observations.sample(assignedStation), now);
-                if (loadedOnce && isMultiblock() && now - portsObservedAt >= 250) {
-                    portsObservedAt = now;
-                    visibleInPorts = 0;
-                    long since = Math.max(observedSince, now - MachineReading.VALID_MS);
-                    inputPorts = observations.portStock(assignedStation, false, since);
-                    for (var item : observations.portStock(assignedStation, true, since)) {
-                        if (stage.recipe.primaryOutput.equals(item.key()))
-                            visibleInPorts = StageSupplies.add(visibleInPorts, item.amount());
-                    }
-                }
+            }
+            if (loadedOnce && boundLine == null && isMultiblock() && now - portsObservedAt >= 250) {
+                long since = Math.max(observedSince, now - MachineReading.VALID_MS);
+                observePorts(bays(false, since), bays(true, since), now);
             }
         }
         observeActivity(count, nowTick);
@@ -1453,6 +1504,10 @@ public final class ActiveMachineRun {
             observedSince = System.currentTimeMillis();
             observedOutput = visibleInPorts = 0;
             inputPorts = List.of();
+            portsObservedAt = 0;
+            outputSpace = OutputSpace.UNKNOWN;
+            outletsEmpty = false;
+            memberClocks.clear();
         }
         long scheduled = solidRefillAt;
         long previousEnd = solidWaveEnd;
@@ -1686,11 +1741,11 @@ public final class ActiveMachineRun {
         if (steamStopPending(nowTick)) return false;
         long sinceVisit = nowTick - lastVisitTick;
         // 只提前安排开窗核对。保留开窗后的旧货、实收和重试判定。
-        if (sinceVisit >= 40 && loadedOnce && parallel == null && !checkingOldOutputs && emptyCollectVisits == 0
+        if (sinceVisit >= 40 && loadedOnce && !checkingOldOutputs && emptyCollectVisits == 0
                 && !outputBlockedByInventory && visibleInPorts > 0 && !hasRemainingInputsToLoad()
                 && System.currentTimeMillis() - portsObservedAt < 500
                 && (visibleInPorts >= expectedHarvest() - collectedOutput
-                || !stage.recipe.primaryOutput.isFluid() && visibleInPorts >= 64)) return true;
+                || !outputSpace.measured() && !stage.recipe.primaryOutput.isFluid() && visibleInPorts >= 64)) return true;
         if (sinceVisit >= 40 && observedOutput > 0 && reading() != null && !outputBlockedByInventory
                 && !hasRemainingInputsToLoad() && (observedOutput >= expectedHarvest() - collectedOutput
                 || Boolean.TRUE.equals(reading.current().work().outputBlocked())
@@ -1787,6 +1842,7 @@ public final class ActiveMachineRun {
         if (hasRemainingInputsToLoad()) return false;
         if (!isReadyForVisit(mc, nowTick)) return false;
         if (boundLine != null) return true;
+        if (isMultiblock() && visibleOutput(System.currentTimeMillis()) > 0) return true;
         if (!isWorkingInWorld(mc)) return true;
         if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && mc != null && mc.theWorld != null) {

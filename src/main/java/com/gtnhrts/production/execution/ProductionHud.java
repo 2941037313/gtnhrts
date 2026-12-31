@@ -244,7 +244,7 @@ public record ProductionHud(String product, int received, int goal, boolean flui
         int visible = 0;
         var observed = WorkshopObservations.get();
         var sample = observed.sample(run.assignedStation);
-        var current = run.isMultiblock() ? observed.portStock(run.assignedStation, true, run.hudSince())
+        var current = run.isMultiblock() ? WorkshopObservations.stock(run.bays(true, run.hudSince()))
                 : sample != null && !sample.conflict() && sample.current().observedMs() >= run.hudSince()
                 ? sample.current().outputs() : List.<MachineReading.Content>of();
         for (var item : current)

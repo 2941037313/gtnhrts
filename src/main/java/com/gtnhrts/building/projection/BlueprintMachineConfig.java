@@ -38,6 +38,7 @@ public final class BlueprintMachineConfig {
         private final BlockPos3 pos;
 
         private final String[] controls;
+        private boolean remote;
         private ValueSyncHandler<?, ?> power;
         private final java.util.Map<String, ValueSyncHandler<?, ?>> handlers = new java.util.LinkedHashMap<>();
 
@@ -65,6 +66,12 @@ public final class BlueprintMachineConfig {
             this.controls = controls;
         }
 
+        public static InitialSync remote(BlockPos3 pos, String... controls) {
+            var sync = new InitialSync(pos, controls);
+            sync.remote = true;
+            return sync;
+        }
+
         public boolean powerSynced(Container window) {
             return attempt.accepted(window) && power != null && !pending.contains(power)
                     && window instanceof ModularContainer gui
@@ -77,9 +84,11 @@ public final class BlueprintMachineConfig {
             power = null;
             if (!(container instanceof ModularContainer)) return controls.length > 0 && "powerSwitch".equals(controls[0]);
             ModularContainer gui = (ModularContainer) container;
-            if (!(gui.getGuiData() instanceof PosGuiData)) return false;
-            PosGuiData data = (PosGuiData) gui.getGuiData();
-            if (data.getX() != pos.x || data.getY() != pos.y || data.getZ() != pos.z) return false;
+            if (remote) {
+                if (!(gui.getGuiData() instanceof gregtech.api.modularui2.ProxiedMteGui.ProxiedMteGuiData data)
+                        || data.getX() != pos.x || data.getY() != pos.y || data.getZ() != pos.z) return false;
+            } else if (!(gui.getGuiData() instanceof PosGuiData data)
+                    || data.getX() != pos.x || data.getY() != pos.y || data.getZ() != pos.z) return false;
             PanelSyncManager panel = gui.getSyncManager().getMainPSM();
             if (panel == null) return false;
             for (String key : controls.length > 0 ? controls : new String[]{"ghostCircuitIndex", "fluidAutoOutput",

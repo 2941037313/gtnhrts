@@ -7,6 +7,7 @@ import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.MachineReading;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.WorkshopObservations;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -108,6 +109,87 @@ class BatchPickupTest {
         assertEquals("OUTPUT_SPACE", source.pickup.reason());
         assertTrue(source.idleSignal(null, 8000).ready());
         assertEquals(0, source.collectedOutput);
+    }
+
+    private static final ItemKey POWDER = ItemKey.of("test:powder");
+    private static final BlockPos3 BUS = HERE.offset(0, 0, 1);
+
+    private static ActiveMachineRun furnaces(int count) {
+        String id = "gt.recipe.blastfurnace";
+        var members = new java.util.ArrayList<WorldStation>();
+        for (int i = 0; i < count; i++) members.add(WorldStation.gtMultiblock(HERE.offset(i, 0, 0),
+                id, "EBF", 3, 1000, 2801, false, List.of(), List.of(HERE.offset(0, 0, 2)),
+                List.of(BUS), List.of(), List.of()));
+        var recipe = new RecipeStep("test:hot", RecipeStep.Kind.GT_MACHINE, id, 3, -1, 800,
+                List.of(IngredientSpec.consumed(RAW, 1)), null, false, PART, 1,
+                List.of(new RecipeStep.ItemAmount(POWDER, 6)));
+        var stage = new PlannedStage(0, recipe, members.get(0), 640, 640, Map.of(RAW, 640), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        if (count > 1) run.parallel = new MultiblockBatch(stage, members);
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.observeActivity(count, 0);
+        run.finishVisit(0);
+        return run;
+    }
+
+    private static WorkshopObservations.Bay bus(int slots, MachineReading.Content... stacks) {
+        return new WorkshopObservations.Bay(BUS, false, new WorkshopObservations.PortSize(slots, 64, 0, 0),
+                new WorkshopObservations.Contents("WAILA", System.currentTimeMillis(), List.of(stacks), true, null));
+    }
+
+    @Test void fourFurnacesShareOneLargeBusAndAllProductsCompeteForItsSlots() {
+        var run = furnaces(4);
+        assertEquals(List.of(BUS), run.parallel.outputBuses);
+        assertEquals(1, run.parallel.buses.size());
+        long now = System.currentTimeMillis();
+        var input = new WorkshopObservations.Bay(run.parallel.buses.get(0), false, WorkshopObservations.PortSize.UNKNOWN,
+                new WorkshopObservations.Contents("WAILA", now, List.of(new MachineReading.Content(RAW, 18, null)), false, null));
+        run.observePorts(List.of(input), List.of(bus(16, new MachineReading.Content(PART, 64, null))), now);
+        assertEquals(18, run.visibleInput(RAW, now));
+        assertEquals(64, run.visibleOutput(now));
+        assertEquals(138, run.outputSpace(now).batches()); // 3 stacks of ingots and 13 of powder
+        run.pickup.sample(run, 12800, now);
+        assertFalse(run.idleSignal(null, 12800).ready());
+        assertTrue(run.pickup.due() > 12800);
+        assertEquals(0, run.visibleOutput(now + 501));
+        assertEquals(0, run.collectedOutput);
+        run.observePorts(List.of(), List.of(bus(2, new MachineReading.Content(PART, 10, null),
+                new MachineReading.Content(POWDER, 60, null))), now);
+        run.pickup.sample(run, 12800, now);
+        assertEquals(12800, run.pickup.due());
+        assertTrue(run.idleSignal(null, 12800).ready());
+        assertEquals(0, run.collectedOutput);
+    }
+
+    @Test void staggeredFurnacesCanBeCheckedRemotelyWithoutAssumingAllFinishTogether() {
+        var run = furnaces(4);
+        long now = System.currentTimeMillis();
+        for (int progress : List.of(700, 500, 300, 100))
+            run.memberClocks().add(new MachineReading.Sample(reading(now, progress, 0), null, false));
+        run.observePorts(List.of(), List.of(bus(16)), now);
+        run.pickup.sample(run, 800, now);
+        assertEquals(900, run.pickup.readyAt(run, 1, 800));
+        assertEquals(1500, run.pickup.readyAt(run, 4, 800));
+        assertEquals(1700, run.pickup.readyAt(run, 5, 800));
+        run.memberClocks().subList(1, 4).clear();
+        run.pickup.sample(run, 200, now);
+        assertEquals(300, run.pickup.readyAt(run, 1, 200));
+        assertEquals(800, run.pickup.readyAt(run, 4, 200));
+        assertEquals(0, run.collectedOutput);
+    }
+
+    @Test void measuredFluidAndOversizedBusReplaceTheFallbackWithoutCreditingGoods() {
+        var run = machine(RAW, PART, 50, 640);
+        var big = new WorkshopObservations.Bay(BUS, false, new WorkshopObservations.PortSize(1, 64, 0, 1024), null);
+        assertEquals(1024, OutputSpace.estimate(run.stage.recipe, 1, List.of(big)).batches());
+        var liquid = ItemKey.fluid("oxygen");
+        var tank = new WorkshopObservations.Bay(BUS, true, new WorkshopObservations.PortSize(0, 0, 64000, 0),
+                new WorkshopObservations.Contents("WAILA", 1000,
+                        List.of(new MachineReading.Content(liquid, 63000, 64000)), false, null));
+        var space = OutputSpace.estimate(machine(RAW, liquid, 50, 640).stage.recipe, 1000, List.of(tank));
+        assertEquals(64, space.batches());
+        assertEquals(1, space.freeBatches());
     }
 
     @Test void checkingAnEmptyOutputDoesNotStartAnotherFullStackWait() {

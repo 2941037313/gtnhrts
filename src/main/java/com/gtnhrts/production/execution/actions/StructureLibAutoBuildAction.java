@@ -60,6 +60,8 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private boolean waitingAfterClick;
     private TileEntity controller;
     private WalkAndOpenAction verifyOpen;
+    private com.gtnhrts.world.RemoteMteGuiProbe.Read remoteCheck;
+    private Boolean remoteFormed;
     private long verifySince;
     private int verifyTicks;
     private boolean verifyingWindow;
@@ -183,11 +185,22 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             }
 
             case VERIFY: {
-                // 结构变化后 GT 可能延迟复检。等一轮再开控制器，旧 GUI 的 0 不能作为成型依据。
+                // 等 GT 复检后先问控制器。新建的机器可能尚未登记，只允许在原建造位置就地核对。
                 if (++verifyTicks < 30) return Status.RUNNING;
+                if (remoteCheck == null) {
+                    remoteCheck = new com.gtnhrts.world.RemoteMteGuiProbe.Read(controllerPos, "machine");
+                }
+                if (remoteCheck.pending(mc, (sync, window) -> {
+                    if (sync.received(window, "machine") instanceof Boolean formed) remoteFormed = formed;
+                })) return Status.RUNNING;
+                if (Boolean.TRUE.equals(remoteFormed)) {
+                    statusText = "控制器已确认结构成型 @" + controllerPos;
+                    return Status.DONE;
+                }
                 if (verifyOpen == null) {
                     verifySince = System.nanoTime();
                     verifyOpen = new WalkAndOpenAction(controllerPos, "核对多方块成型状态");
+                    verifyOpen.requireReachableStand();
                 }
                 if (!verifyingWindow) {
                     Status result = verifyOpen.tick(mc);
@@ -411,6 +424,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     }
 
     private void closeVerification(Minecraft mc) {
+        if (remoteCheck != null) remoteCheck.cancel();
+        remoteCheck = null;
+        remoteFormed = null;
         if (verifyingWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
         else if (verifyOpen != null) verifyOpen.cancel(mc);
         verifyOpen = null;
