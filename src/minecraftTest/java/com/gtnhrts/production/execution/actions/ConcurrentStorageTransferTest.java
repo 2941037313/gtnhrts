@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -209,6 +211,76 @@ class ConcurrentStorageTransferTest {
         for (int i = 0; i < 8; ++i)
             assertEquals(StorageFetchAction.DrawerReceipt.WAIT, request.check(30, 0, 26));
         assertEquals(StorageFetchAction.DrawerReceipt.RECEIVED, request.check(30, 0, 65));
+    }
+
+    @Test void pauseAfterEightOfTenCreditsEightOnceAndLeavesTwo() throws Exception {
+        var pos = new BlockPos3(-29, 64, -1);
+        var key = ItemKey.of("minecraft:sand");
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(tile);
+        var step = new StorageFetchAction(pos, Map.of(key, 10)).forStage(3);
+        var stack = new ItemStack(item);
+        var slot = new StorageDrawerBridge.SlotMatch(0, stack, 30);
+        var pending = StorageFetchAction.DrawerWithdrawal.begin(mc, tile, key, 20, slot, 10, 1, true);
+        var phase = StorageFetchAction.class.getDeclaredField("phase");
+        var receipt = StorageFetchAction.class.getDeclaredField("pendingWithdrawal");
+        phase.setAccessible(true);
+        receipt.setAccessible(true);
+        for (var state : phase.getType().getEnumConstants())
+            if (state.toString().equals("DRAWER_FETCHING")) phase.set(step, state);
+        receipt.set(step, pending);
+        step.pauseSplit();
+        bag.mainInventory[12] = new ItemStack(item, 28, 0);
+        var access = mock(StorageAccessConfig.class);
+        var stores = mock(StationRegistry.class);
+        try (var rules = mockStatic(StorageAccessConfig.class); var registry = mockStatic(StationRegistry.class);
+             var items = mockStatic(ItemKeyAdapter.class); var drawers = mockStatic(StorageDrawerBridge.class)) {
+            rules.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(eq(pos), any(), eq(key))).thenReturn(true);
+            registry.when(StationRegistry::get).thenReturn(stores);
+            items.when(() -> ItemKeyAdapter.stackMatches(bag.mainInventory[12], key)).thenReturn(true);
+            drawers.when(() -> StorageDrawerBridge.findMatchingSlot(tile, key))
+                    .thenReturn(new StorageDrawerBridge.SlotMatch(0, stack, 22));
+            for (int i = 0; i < 4; i++) assertEquals(IExecutionStep.Status.RUNNING, step.tick(mc));
+            assertEquals(IExecutionStep.Status.DONE, step.tick(mc));
+            assertEquals(IExecutionStep.Status.DONE, step.tick(mc));
+            assertEquals(8, step.getTotalFetchedCount());
+            assertEquals(2, step.remainingUnits(key));
+            verify(stores, times(1)).rememberMove(pos, key, -8, false);
+            drawers.verify(() -> StorageDrawerBridge.sendTakeClick(any(), any(), any(), anyInt(), anyBoolean()), never());
+        }
+    }
+
+    @Test void onlyRetryAnUnchangedSolidDrawerAfterFreshServerUpdates() {
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var key = ItemKey.of("minecraft:sand");
+        var sample = new ItemStack(item, 1, 0);
+        var slot = new com.gtnhrts.compat.StorageDrawerBridge.SlotMatch(0, sample, 30);
+        try (var drawer = mockStatic(com.gtnhrts.compat.FunctionalDrawer.class)) {
+            drawer.when(() -> com.gtnhrts.compat.FunctionalDrawer.serverTick(mc)).thenReturn(10L);
+            var missed = StorageFetchAction.DrawerWithdrawal.begin(mc, tile, key, 4, slot, 1, 1, false);
+            var delayed = StorageFetchAction.DrawerWithdrawal.begin(mc, tile, key, 4, slot, 1, 1, false);
+            var liquid = StorageFetchAction.DrawerWithdrawal.begin(mc, tile, ItemKey.fluid("oxygen"),
+                    0, slot, 1, 1000, true);
+            var fewer = new com.gtnhrts.compat.StorageDrawerBridge.SlotMatch(0, sample, 29);
+            delayed.check(mc, tile, 4, fewer);
+            for (int i = 0; i < 50; i++) {
+                assertNotEquals(StorageFetchAction.DrawerReceipt.UNCHANGED, liquid.check(mc, tile, 0, slot));
+                assertNotEquals(StorageFetchAction.DrawerReceipt.UNCHANGED, missed.check(mc, tile, 4, slot));
+                assertNotEquals(StorageFetchAction.DrawerReceipt.UNCHANGED, delayed.check(mc, tile, 4, slot));
+            }
+            drawer.when(() -> com.gtnhrts.compat.FunctionalDrawer.serverTick(mc)).thenReturn(30L);
+            liquid.check(mc, tile, 0, slot);
+            assertEquals(StorageFetchAction.DrawerReceipt.WAIT, missed.check(mc, tile, 4, slot));
+            delayed.check(mc, tile, 4, slot);
+            drawer.when(() -> com.gtnhrts.compat.FunctionalDrawer.serverTick(mc)).thenReturn(50L);
+            assertEquals(StorageFetchAction.DrawerReceipt.UNCERTAIN, liquid.check(mc, tile, 0, slot));
+            assertEquals(StorageFetchAction.DrawerReceipt.UNCHANGED, missed.check(mc, tile, 4, slot));
+            assertTrue(missed.facts(4, slot).contains("serverTimeAdvanced=true"));
+            assertNotEquals(StorageFetchAction.DrawerReceipt.UNCHANGED, delayed.check(mc, tile, 4, slot));
+            assertEquals(StorageFetchAction.DrawerReceipt.RECEIVED, delayed.check(mc, tile, 5, slot));
+        }
     }
 
     @Test void changedDrawerCountBeforeDispatchDiscardsIntent() {

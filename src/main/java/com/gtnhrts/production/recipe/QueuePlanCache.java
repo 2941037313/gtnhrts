@@ -20,7 +20,7 @@ public final class QueuePlanCache {
         List<List<?>> machines = new ArrayList<>(stations.size());
         for (WorldStation station : stations) machines.add(station.planningProperties());
         return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current(),
-                ProductionQueue.get().disabledRecipes());
+                ProductionQueue.get().disabledRecipes(), com.gtnhrts.RtsConfig.fluidCarrierOrder);
     }
 
     public static List<?> stockKey(Map<ItemKey, Integer> stock) {

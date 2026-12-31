@@ -25,6 +25,52 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ProductionRecorderClientTest {
+    @Test void separatesDispatchFromReceiptsAndAttributesPausedHelpToTheRightStage() {
+        var events = new ArrayList<ProductionRecorder.Event>();
+        var recorder = new ProductionRecorder("order", events::add);
+        var dust = ItemKey.of("gregtech:gt.metaitem.01", 2364);
+        var ingot = ItemKey.of("test:ingot");
+        var recipe = new RecipeStep("furnace", RecipeStep.Kind.GT_MACHINE, "gt.recipe.blastfurnace",
+                2, 11, 1200, List.of(IngredientSpec.consumed(dust, 1)), List.of(), false, ingot, 1, List.of());
+        var port = new BlockPos3(3, 64, -17);
+        var stages = java.util.stream.IntStream.range(0, 4)
+                .mapToObj(i -> new ProductionPlan.PlannedStage(i, recipe, null, 2, 2, Map.of(dust, 2), List.of()))
+                .toList();
+        var plan = ProductionPlan.ok(ingot, 8, stages, Map.of(dust, 8), Map.of(dust, 8), null);
+        var run = new ActiveMachineRun(stages.get(3), 0);
+        recorder.begin(null, plan, List.of(), 8, false, false);
+        recorder.enter(null, 15);
+        try {
+            recorder.startAction("MultiblockProcessAction", 3, port, true, false, null);
+            ProductionRecorder.transferStep("BUS_SENT", port, dust, "requested=2");
+            assertTrue(recorder.archive().actions().stream().anyMatch(e -> e.kind().equals("BUS_SENT")
+                    && e.stage() == 3 && e.data().toString().contains("requested=2")));
+            assertTrue(recorder.archive().transfers().isEmpty());
+            recorder.portTransfer(run, ItemMovements.Action.LOAD, port, dust, 2, 0, 11, 9, 7, false);
+            recorder.portTransfer(run, ItemMovements.Action.RECEIVE, null, ingot, 2, -1, -1, null, null, true);
+            var receipts = events.stream().filter(e -> e.file() == ProductionRecorder.File.TRANSFERS).toList();
+            assertEquals(2, receipts.size());
+            var data = (Map<?, ?>) receipts.get(0).data();
+            assertEquals(List.of(3, 64, -17), data.get("pos"));
+            assertEquals(9, data.get("bagBefore"));
+            assertEquals(7, data.get("bagAfter"));
+            assertEquals(11, data.get("bagSlot"));
+            assertEquals(3, receipts.get(1).stage());
+            assertEquals(0, receipts.get(1).action());
+            assertTrue((boolean) ((Map<?, ?>) receipts.get(1).data()).get("manual"));
+            assertFalse(((Map<?, ?>) receipts.get(1).data()).containsKey("pos"));
+            assertFalse(run.busDiagnostic().contains("{"));
+            try (var log = mockStatic(FailureLog.class)) {
+                log.when(() -> FailureLog.event(anyString())).thenThrow(new IllegalStateException("offline"));
+                ProductionRecorder.transferStep("BUS_MATCHED", port, dust, "confirmed=2");
+                assertEquals(1, recorder.droppedEvents());
+                assertEquals(2, recorder.archive().transfers().size());
+            }
+        } finally {
+            recorder.leave();
+        }
+    }
+
     @Test void sameJobAndInventoryWithRecordingDisabledEnabledOrBroken() throws Exception {
         try (var registry = mockStatic(StationRegistry.class);
              var loader = mockStatic(Loader.class);

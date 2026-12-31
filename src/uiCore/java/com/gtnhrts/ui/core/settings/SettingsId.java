@@ -31,7 +31,7 @@ public enum SettingsId {
     SHOW_WORKFLOW_PANEL(SettingsSectionId.HUD, SettingsRowKind.HINT_TOGGLE, true),
     HUD_PREVIEW(SettingsSectionId.HUD, SettingsRowKind.ACTION),
     PATTERN_POLICY(SettingsSectionId.CRAFT, SettingsRowKind.CHOICE, true),
-    PREFERRED_FLUID_CONTAINER(SettingsSectionId.CRAFT, SettingsRowKind.CHOICE, true),
+    PREFERRED_FLUID_CONTAINER(SettingsSectionId.CRAFT, SettingsRowKind.ACTION, true),
     PRODUCTION_RECORDER(SettingsSectionId.CRAFT, SettingsRowKind.HINT_TOGGLE, true),
     DURABILITY(SettingsSectionId.CRAFT, SettingsRowKind.STEP_VALUE, true),
     MATERIALS(SettingsSectionId.CRAFT, SettingsRowKind.ACTION, true),

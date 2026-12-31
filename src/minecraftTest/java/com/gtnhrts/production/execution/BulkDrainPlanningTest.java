@@ -1,6 +1,9 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.production.recipe.FluidCarrierOrder;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -23,6 +26,68 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BulkDrainPlanningTest {
+    @Test void storagePicksOnePreferredFlaskThenOnlyEnabledAlternatives() {
+        var previous = RtsConfig.fluidCarrierOrder;
+        var oxygen = ItemKey.fluid("oxygen");
+        var flask = ItemKey.of("gregtech:gt.Volumetric_Flask_Infinite", 0);
+        var cell = ItemKey.of("IC2:itemFluidCell", 0);
+        var bottle = new ItemStack(new Item());
+        var small = new ItemStack(new Item());
+        var recipe = new RecipeStep("split", RecipeStep.Kind.GT_MACHINE, "split", 1, -1, 10,
+                List.of(), List.of(), false, oxygen, 64000, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 64000, Map.of(), List.of());
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var reservations = mock(JobReservations.class);
+        var registry = mock(StationRegistry.class);
+        var stock = new LinkedHashMap<ItemKey, Integer>();
+        stock.put(cell, 64);
+        stock.put(flask, 1);
+        when(registry.getStorageContentsSnapshot()).thenReturn(Map.of(new BlockPos3(1, 2, 3), stock));
+        var fluid = mock(FluidStack.class);
+        try (var world = mockStatic(StationRegistry.class); var adapter = mockStatic(ItemKeyAdapter.class);
+             var fills = mockStatic(TankContainerFill.class); var gui = mockStatic(FluidGuiHelper.class)) {
+            world.when(StationRegistry::get).thenReturn(registry);
+            adapter.when(() -> ItemKeyAdapter.toStack(flask)).thenReturn(bottle);
+            adapter.when(() -> ItemKeyAdapter.toStack(cell)).thenReturn(small);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(bottle.getItem())).thenReturn(flask.registryId);
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(small.getItem())).thenReturn(cell.registryId);
+            adapter.when(() -> ItemKeyAdapter.getContainerCapacity(bottle)).thenReturn(64000);
+            adapter.when(() -> ItemKeyAdapter.isEmptyFluidContainer(any())).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(bottle)).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.toFluidStack(any(), anyInt())).thenReturn(fluid);
+            fills.when(() -> TankContainerFill.bulkFillAmount(bottle, fluid, 64000, false)).thenReturn(64000);
+            gui.when(() -> FluidGuiHelper.simulatedFillMb(small, fluid)).thenReturn(1000);
+            String id = flask.canonicalKey() + "~64000";
+            var ordered = new FluidCarrierOrder(cell.canonicalKey(), id).move(id, cell.canonicalKey());
+            var deficits = new LinkedHashMap<ItemKey, Integer>();
+            RtsConfig.fluidCarrierOrder = ordered;
+            assertTrue(FluidContainers.planLargeDrain(mc, stage, 0, deficits, reservations));
+            assertEquals(Map.of(flask, 1), deficits);
+            RtsConfig.fluidCarrierOrder = ordered.toggle(id);
+            deficits.clear();
+            assertTrue(FluidContainers.planLargeDrain(mc, stage, 0, deficits, reservations));
+            assertEquals(Map.of(cell, 32), deficits, "only the first wave");
+            RtsConfig.fluidCarrierOrder = ordered.toggle(id).toggle(cell.canonicalKey());
+            deficits.clear();
+            assertFalse(FluidContainers.planLargeDrain(mc, stage, 0, deficits, reservations));
+            assertTrue(deficits.isEmpty());
+
+            // A fixed cell cannot take the final half bucket. Re-evaluate the remaining volume.
+            var tail = mock(FluidStack.class);
+            adapter.when(() -> ItemKeyAdapter.toFluidStack(oxygen, 500)).thenReturn(tail);
+            fills.when(() -> TankContainerFill.bulkFillAmount(bottle, fluid, 1500, false)).thenReturn(1500);
+            fills.when(() -> TankContainerFill.bulkFillAmount(bottle, tail, 500, false)).thenReturn(500);
+            var shortStage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1500, Map.of(), List.of());
+            RtsConfig.fluidCarrierOrder = ordered.move(cell.canonicalKey(), id);
+            assertTrue(FluidContainers.planLargeDrain(mc, shortStage, 0, deficits, reservations));
+            assertEquals(Map.of(cell, 1, flask, 1), deficits);
+        } finally {
+            RtsConfig.fluidCarrierOrder = previous;
+        }
+    }
+
     @Test void keepOnlyTheSevenEmptyCellsStillNeededForSixteenDirectFills() {
         var empty = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
         var full = ItemKey.of("gregtech:gt.metaitem.01#fluid=sulfurdioxide", 30651, "SO2");

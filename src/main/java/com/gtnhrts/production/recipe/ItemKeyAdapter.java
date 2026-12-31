@@ -440,7 +440,7 @@ public final class ItemKeyAdapter {
             return true;
         }
         if (isGtLargeFluidCellKey(key)) return true;
-        return reg.startsWith("gregtech:gt.Volumetric_Flask");
+        return FluidCarrierChoice.flask(reg);
     }
 
     /**
@@ -480,8 +480,7 @@ public final class ItemKeyAdapter {
         if (isGtLargeFluidCell(base, meta)) {
             return true;
         }
-        String lower = base.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("gregtech:gt.volumetric_flask")) {
+        if (FluidCarrierChoice.flask(base)) {
             return true;
         }
         return capacityMb > 1000;
@@ -505,12 +504,12 @@ public final class ItemKeyAdapter {
     /** 只放行可双向装卸的储罐和大型单元。其他模组用单件副本验证装卸，不碰真实背包。 */
     public static boolean isBulkFluidCarrier(ItemStack stack) {
         if (stack == null
-                || !(stack.getItem() instanceof IFluidContainerItem) || getContainerCapacity(stack) <= 1000) return false;
+                || !(stack.getItem() instanceof IFluidContainerItem)) return false;
         String id = getCachedRegistryId(stack.getItem());
+        if (getContainerCapacity(stack) <= 1000 && !FluidCarrierChoice.flask(id)) return false;
         int meta = stack.getItemDamage();
         if (isGtLargeFluidCell(id, meta)) return true;
-        if (id == null || isDedicatedModCanisterRegistryId(id)
-                || id.toLowerCase(Locale.ROOT).startsWith("gregtech:gt.volumetric_flask")) return false;
+        if (id == null || isDedicatedModCanisterRegistryId(id)) return false;
         try {
             if (stack.getItem() instanceof gregtech.common.blocks.ItemMachines) {
                 var machine = gregtech.common.blocks.ItemMachines.getMetaTileEntity(stack);
@@ -532,6 +531,17 @@ public final class ItemKeyAdapter {
         return false;
     }
 
+    /** 只还原用于显示或模拟的副本，不能改变玩家给容量瓶设定的刻度。 */
+    public static ItemStack flaskSample(ItemKey empty, int capacity) {
+        if (capacity <= 0 || !FluidCarrierChoice.flask(empty.registryId)) return null;
+        var sample = toStack(empty);
+        if (sample == null || !(sample.getItem() instanceof gregtech.common.items.ItemVolumetricFlask flask))
+            return null;
+        sample = sample.copy();
+        flask.setCapacity(sample, capacity);
+        return getContainerCapacity(sample) == capacity ? sample : null;
+    }
+
     /** 仓库同键大罐的实测装量只用于模拟。普通 toStack 会按物品上限装满。 */
     public static void visitRefillableTanks(ItemKey key, int count, java.util.function.ObjIntConsumer<ItemStack> visit) {
         if (key == null || key.bulkContents().isEmpty()
@@ -542,7 +552,7 @@ public final class ItemKeyAdapter {
         var empty = ItemKey.of(key.registryId.substring(0, suffix), key.meta);
         for (var cell : key.bulkContents()) {
             if (cell.amount() >= cell.capacity()) continue;
-            var stack = toStack(empty);
+            var stack = FluidCarrierChoice.flask(empty.registryId) ? flaskSample(empty, cell.capacity()) : toStack(empty);
             if (!isBulkFluidCarrier(stack) || getContainerCapacity(stack) != cell.capacity()) continue;
             try {
                 var sample = toFluidStack(ItemKey.fluid(name), cell.amount());
@@ -557,7 +567,8 @@ public final class ItemKeyAdapter {
     }
 
     public static boolean canSupplyMachineFluid(ItemStack stack) {
-        return !isDedicatedFluidComponentStack(stack) || isBulkFluidCarrier(stack);
+        return (!isDedicatedFluidComponentStack(stack) || isBulkFluidCarrier(stack))
+                && FluidCarrierChoice.enabled(stack);
     }
 
     /** 比较实际装量，精确匹配优先。大批量先用一件够量的储罐，避免逐组取单元。 */
@@ -565,11 +576,10 @@ public final class ItemKeyAdapter {
         FluidStack fs = getContainedFluid(stack);
         if (fs == null || fs.amount <= 0 || !canSupplyMachineFluid(stack)) return -1;
         int amount = fs.amount;
-        if (amount == needMb) return 20_000_000_000L;
-        if (amount < 1000 && amount <= needMb
-                && needMb <= 1000) return 17_000_000_000L + amount;
-        if (amount < needMb) return 9_000_000_000L + amount;
-        return 4_000_000_000L - amount;
+        long fit = amount == needMb ? 20_000_000_000L
+                : amount < 1000 && amount < needMb && needMb <= 1000 ? 17_000_000_000L + amount
+                : amount < needMb ? 9_000_000_000L + amount : 4_000_000_000L - amount;
+        return FluidCarrierChoice.ranked(stack, fit);
     }
 
     /** 判断真实 {@link ItemStack} 是否属于严禁充当通用 1000mB 流体单元（UFC）/铁桶使用的专用合成流体容器或大容量储罐（FIX-052）。 */

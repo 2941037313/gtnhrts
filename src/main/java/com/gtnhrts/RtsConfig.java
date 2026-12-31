@@ -49,6 +49,8 @@ public final class RtsConfig {
     public static boolean deleteStockOnlyPatterns = false;
     /** 默认流体容器，保留已选物品和元数据。 */
     public static volatile String preferredFluidContainer = "AUTO";
+    public static volatile com.gtnhrts.production.recipe.FluidCarrierOrder fluidCarrierOrder =
+            new com.gtnhrts.production.recipe.FluidCarrierOrder();
 
     public static String normalizeFluidContainer(String value) {
         if (value == null) return "AUTO";
@@ -227,7 +229,9 @@ public final class RtsConfig {
 
     public static void readSchedulingAndRecorderConfig(Configuration cfg) {
         preferredFluidContainer = normalizeFluidContainer(cfg.getString("preferredFluidContainer", "execution",
-                "AUTO", "AUTO, UFC, METAL, TANK or mod:item@meta. Falls back to a compatible container."));
+                "AUTO", "Legacy preference, used until the container order is customized."));
+        fluidCarrierOrder = new com.gtnhrts.production.recipe.FluidCarrierOrder(cfg.getStringList(
+                "fluidCarrierOrder", "execution", new String[0], "Ordered models. ! disables a model for fluid handling."));
         removeLegacySchedulerKeys(cfg);
         productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", true,
                 "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Keeps the last 20 runs. Default true.");
@@ -235,6 +239,7 @@ public final class RtsConfig {
 
     public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
         cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
+        cfg.get("execution", "fluidCarrierOrder", new String[0]).set(fluidCarrierOrder.save());
         removeLegacySchedulerKeys(cfg);
         cfg.get("execution", "productionRecorderEnabled", true).set(productionRecorderEnabled);
     }

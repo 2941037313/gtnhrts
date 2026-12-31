@@ -89,7 +89,7 @@ final class Ae2FluidTransfer {
         for (Slot slot : slots) {
             ItemStack stack = slot.getStack();
             if (ProductionInventory.availableInStack(stack, pending) <= 0 || !slot.canTakeStack(mc.thePlayer)
-                    || !canExchange(slot.getSlotIndex(), stack)) continue;
+                    || !canExchange(slot.getSlotIndex(), stack) || !FluidCarrierChoice.enabled(stack)) continue;
             var candidate = UnifiedStorageBridge.ae2FluidExchange(stack, request);
             if (candidate == null || candidate.amount() > amount || !candidate.fluid().equals(fluid)
                     || !permitted.test(candidate.output())) continue;

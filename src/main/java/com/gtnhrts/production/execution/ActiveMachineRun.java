@@ -169,8 +169,10 @@ public final class ActiveMachineRun {
     }
 
     public String busDiagnostic() {
-        return " remainingItemsToLoad=" + remainingItemsToLoad
-                + " inputBuses=" + lastInputBusContents + " outputBuses=" + lastOutputBusContents;
+        // 只输出物品 ID 和数量，避免把 Map 的大括号与物品 ID 组合成类似 NBT 的原始文本。
+        return " remainingItemsToLoad=" + ProductionSnapshot.amounts(remainingItemsToLoad).entrySet()
+                + " remainingFluidsToLoad=" + ProductionSnapshot.amounts(remainingFluidsToLoad).entrySet()
+                + "\n inputBuses=" + lastInputBusContents.entrySet() + "\n outputBuses=" + lastOutputBusContents.entrySet();
     }
 
     public final DrainResupply drainSupply = new DrainResupply();

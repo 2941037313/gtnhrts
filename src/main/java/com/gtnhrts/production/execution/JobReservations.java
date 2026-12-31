@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.ProductionJob.EmptyDrainContainerPolicy;
 import com.gtnhrts.production.execution.ProductionJob.FluidContainerReservationPolicy;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -424,6 +425,7 @@ final class JobReservations {
         }
         var keep = new java.util.HashSet<>(EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(required.hasFluidWork,
                 ItemKeyAdapter.getUniversalFluidCellKey(), required.allowStandardCells, required.allowBuckets));
+        keep.removeIf(key -> !FluidCarrierChoice.enabledKey(key));
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.returnCarrier != null) keep.add(run.returnCarrier);
             keep.addAll(run.returnCarriers);
@@ -456,7 +458,10 @@ final class JobReservations {
             boolean resupplyCovered = false;
             if (run.hatchReturns.pending() && run.canTopUpSplitOxygen("oxygen")) {
                 var bag = mc.thePlayer.inventory.mainInventory;
-                for (var port : run.hatchReturns.ports()) {
+                // 没有原罐可续装的仓先留空罐，不能让另一个仓按优先级抢走唯一的空罐。
+                var ports = new ArrayList<>(run.hatchReturns.ports());
+                ports.sort(Comparator.comparing(run.partialHatchCarriers::containsKey));
+                for (var port : ports) {
                     int due = run.hatchReturns.at(port).getOrDefault("oxygen", 0);
                     if (due <= 0) continue;
                     var original = run.partialHatchCarriers.get(port);

@@ -155,11 +155,29 @@ final class TripCapacity {
         return (take + extra <= merge || tail > 0 && tail + extra <= stack) ? take + extra : take;
     }
 
-    /** 预留两格挡住首批时，普通可堆叠材料可借其中一格，装机后自然归还。 */
+    /** 首批直接装机的固体可占最后一格。先计入要清出的旧产物、合并空间和其他原料。
+     * 缺工具、流体容器或另有装填步骤时仍走各自的取料规则。 */
+    int directLoadSlots(PlannedStage stage, Map<ItemKey, Integer> missing) {
+        if (stage.recipe.kind != RecipeStep.Kind.GT_MACHINE || missing.isEmpty()
+                || stage.recipe.inventoryOnlyContainer() != null || ProductionJob.bucketSlotGrowth(stage) > 0)
+            return -1;
+        int slots = slots(null);
+        for (var entry : missing.entrySet()) {
+            var item = entry.getKey();
+            if (item.isFluid() || item.isSmelteryFluid() || item.isWaterOrConcreteBucket()
+                    || !stage.consumedInputs.containsKey(item)) return -1;
+            var capacity = space.apply(item);
+            if (capacity.stackLimit() <= 1 || capacity.slots(entry.getValue()) > 1) return -1;
+            slots += capacity.slots(entry.getValue());
+        }
+        return slots;
+    }
+
+    /** 通常保留一格。确认整批能直接装机时，只为首批差额借用最后一格。 */
     static int firstBatchTopUp(int take, int wanted, int availableSlots, int stack, int merge,
-                               int carried, int batch) {
+                               int carried, int batch, boolean fitsDirectly) {
         int gap = batch - carried;
-        if (take >= gap || availableSlots < 2 || stack <= 1 || gap > wanted
+        if (take >= gap || availableSlots < (fitsDirectly ? 1 : 2) || stack <= 1 || gap > wanted
                 || gap > (long) stack + merge) return take;
         return gap;
     }

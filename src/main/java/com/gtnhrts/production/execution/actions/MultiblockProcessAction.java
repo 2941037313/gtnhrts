@@ -4,6 +4,7 @@ import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.production.execution.ItemMovements;
 import com.gtnhrts.production.execution.MultiblockBatch;
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.navigation.NavigationEngine;
@@ -26,6 +27,7 @@ import com.gtnhrts.interaction.click.CursorReturn;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.interaction.click.GtCircuitHelper;
 import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -369,8 +371,9 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         var occupied = new java.util.StringJoiner(", ", "[", "]");
         for (Slot slot : slots) {
             var item = slot.getStack();
-            if (item != null && item.stackSize > 0)
-                occupied.add(slot.getSlotIndex() + "=" + ItemKeyAdapter.fromStack(item) + "×" + item.stackSize);
+            if (item == null || item.stackSize <= 0) continue;
+            var key = ItemKeyAdapter.fromStack(item);
+            occupied.add(slot.getSlotIndex() + "=" + (key == null ? "?" : key.canonicalKey()) + "×" + item.stackSize);
         }
         return occupied.toString();
     }
@@ -1365,7 +1368,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     if (!beginBusTransfer(mc, slots, key, src, dst, move, true)) return Status.RUNNING;
                     clicker.enqueueBusInput(open, src, dst, move);
-                    pendingBus.receipt().dispatch(mc, open, clicker);
+                    dispatchBus(mc, open);
                     return Status.RUNNING;
                 }
 
@@ -2455,7 +2458,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     || direction * (atBus - move.busBefore()) != amount)
                 throw hold("归位后背包和总线数量不符，请核对物料");
             if (amount == 0) pendingBus = null;
-            else settleBusTransfer(slots, playerNow, amount);
+            else settleBusTransfer(slots, playerNow, atBus, amount);
         });
     }
 
@@ -2480,7 +2483,18 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         } else {
             OutputPickup.enqueue(clicker, open, source, destination, take, true);
         }
-        pendingBus.receipt().dispatch(mc, open, clicker);
+        dispatchBus(mc, open);
+    }
+
+    private void dispatchBus(Minecraft mc, Container open) {
+        var receipt = pendingBus.receipt();
+        boolean attempted = receipt.attempted;
+        receipt.dispatch(mc, open, clicker);
+        if (!attempted && receipt.attempted) {
+            ProductionRecorder.transferStep("BUS_SENT", activeHatchPos, pendingBus.key(),
+                    receipt.kind + " window=" + open.windowId + " slot=" + receipt.index
+                            + " requested=" + pendingBus.requested() + " witnessed=" + receipt.witnessed());
+        }
     }
 
     private boolean beginBusTransfer(Minecraft mc, ContainerSlotAdapter slots, ItemKey key, Slot src,
@@ -2502,6 +2516,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 countStack(loading ? slots.machineInputSlots : slots.machineOutputSlots, sample), dst, loading, receipt);
         ownerWasActive = window.ownerActive(mc);
         busSettleTicks = 0;
+        Slot bag = loading ? src : dst;
+        ProductionRecorder.transferStep("BUS_PLAN", activeHatchPos, key,
+                receipt.kind + " controller=" + station.pos + " window=" + window.container().windowId
+                        + " portSlot=" + receipt.index + " bagSlot=" + (bag == null ? -1 : bag.getSlotIndex())
+                        + " requested=" + requested + " bagBefore=" + before + " busBefore=" + pendingBus.busBefore());
         return true;
     }
 
@@ -2535,6 +2554,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 clicker.clear();
                 if (placed == 0) {
                     rejectedTarget = pendingBus.destination();
+                ProductionRecorder.transferStep("BUS_RESELECT", activeHatchPos, pendingBus.key(),
+                        "slot=" + receipt.index + " targetChanged=true placed=0 retry=" + (inputRetries + 1));
                     pendingBus = null;
                     reselectPort(false);
                 }
@@ -2542,7 +2563,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 return placed == 0 || valid;
             }
             if (!clicker.isIdle()) {
-                receipt.dispatch(mc, open, clicker);
+                dispatchBus(mc, open);
                 return true;
             }
         }
@@ -2588,14 +2609,21 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     && (receipt.confirmedNoOp(mc, move.destination())
                     || receipt.correctedInput(mc.thePlayer.inventory, move.destination(), 0) == 0))) {
                 rejectedTarget = move.destination();
+                ProductionRecorder.transferStep("BUS_RESELECT", activeHatchPos, move.key(),
+                        "slot=" + receipt.index + " bagDelta=0 busDelta=0 retry=" + (inputRetries + 1));
                 reselectPort(false);
                 pendingBus = null;
                 return Status.RUNNING;
             }
+            ProductionRecorder.transferStep("BUS_UNRESOLVED", activeHatchPos, move.key(),
+                    receipt.kind + " window=" + window.container().windowId + " portSlot=" + receipt.index
+                            + " requested=" + move.requested() + " bag=" + move.playerBefore() + "→" + playerNow
+                            + " bus=" + move.busBefore() + "→" + busNow + " inventoryMatches=" + inventoryMatches
+                            + " witnessed=" + witnessed + " shared=" + shared + " waited=" + busSettleTicks);
             throw hold("总线收发未确认 " + move.key().displayName + "，请求 " + move.requested()
                     + "，背包变化 " + transferred + "，总线变化 " + atBus);
         }
-        settleBusTransfer(slots, playerNow, transferred);
+        settleBusTransfer(slots, playerNow, busNow, transferred);
         return Status.RUNNING;
     }
 
@@ -2614,7 +2642,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         inputContents(slots));
     }
 
-    private void settleBusTransfer(ContainerSlotAdapter slots, int playerNow, int transferred) {
+    private void settleBusTransfer(ContainerSlotAdapter slots, int playerNow, int busNow, int transferred) {
         var move = pendingBus;
         if (move.loading()) {
             int need = run.remainingItemsToLoad.getOrDefault(move.key(), 0);
@@ -2637,10 +2665,22 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             recordOutput(transferred);
         }
         Slot playerSlot = move.loading() ? move.receipt().inputSource : move.destination();
-        ItemMovements.machine(move.loading() ? ItemMovements.Action.LOAD : ItemMovements.Action.RECEIVE,
-                ItemKeyAdapter.fromStack(move.sample()), transferred, move.loading(), activeHatchPos, move.receipt().index,
-                playerSlot == null ? -1 : playerSlot.getSlotIndex());
+        ProductionRecorder.transferStep("BUS_MATCHED", activeHatchPos, move.key(),
+                move.receipt().kind + " bag=" + move.playerBefore() + "→" + playerNow
+                        + " bus=" + move.busBefore() + "→" + busNow + " requested=" + move.requested()
+                        + " confirmed=" + transferred + " waited=" + busSettleTicks);
+        recordPortMove(move.loading() ? ItemMovements.Action.LOAD : ItemMovements.Action.RECEIVE,
+                ItemKeyAdapter.fromStack(move.sample()), transferred, move.receipt().index,
+                playerSlot == null ? -1 : playerSlot.getSlotIndex(), move.playerBefore(), playerNow);
         pendingBus = null;
+    }
+
+    private void recordPortMove(ItemMovements.Action action, ItemKey key, int amount, int slot,
+                                int bagSlot, Integer bagBefore, Integer bagAfter) {
+        boolean loading = action == ItemMovements.Action.LOAD || action == ItemMovements.Action.USE;
+        ItemMovements.machine(action, key, amount, loading, activeHatchPos, slot, bagSlot);
+        ProductionRecorder.observe(r -> r.portTransfer(run, action, activeHatchPos, key, amount,
+                slot, bagSlot, bagBefore, bagAfter, false));
     }
 
     private void recordOutput(int received) {
@@ -2813,8 +2853,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             run.catalystsLoaded.remove(key);
             run.catalystBuses.remove(key);
         }
-        ItemMovements.machine(move.loading() ? ItemMovements.Action.USE : ItemMovements.Action.RECEIVE, key, 1,
-                move.loading(), activeHatchPos, move.loading() ? move.destination().getSlotIndex() : -1, -1);
+        recordPortMove(move.loading() ? ItemMovements.Action.USE : ItemMovements.Action.RECEIVE, key, 1,
+                move.loading() ? move.destination().getSlotIndex() : -1, -1, null, null);
         catalystMove = null;
         return Status.RUNNING;
     }
@@ -2898,7 +2938,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         for (var slot : slots.playerSlots) {
             var stack = slot.getStack();
             if (stack == null || !slot.canTakeStack(mc.thePlayer) || ProductionInventory.availableInStack(stack, pending) <= 0
-                    || !original.test(stack)) continue;
+                    || !original.test(stack) || !FluidCarrierChoice.enabled(stack)) continue;
             var held = ItemKeyAdapter.getContainedFluid(stack);
             if (held == null || keep > 0 && FluidGuiHelper.countUnreservedFluidMb(mc, "oxygen", reserved)
                     - held.amount < keep) continue;
@@ -2939,6 +2979,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         if (amount == 0) return true;
         if (amount == MachineTransfer.Fluid.CONSUMED) amount = 0;
         else if (amount < 0) {
+            pendingFluid.trace("HATCH_RESELECT");
             pendingFluid = null;
             pendingFluidInputEntry = null;
             if (!busyDuringCleanup) reselectPort(true);
@@ -2953,6 +2994,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     : -1L;
             int credited = pendingFluid.confirmInput(run, amount, remainingFluidMb);
             remaining -= credited;
+            ProductionRecorder.transferStep("HATCH_MATCHED", activeHatchPos, ItemKey.fluid(name),
+                    "poured=" + amount + "L credited=" + credited + "L remaining=" + remaining + "L");
             loadedAnythingThisVisit = true;
             pendingFluidInputEntry = null;
             GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} poured at {} (credited {}, remaining {})",
@@ -2990,9 +3033,11 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         boolean previous = !pendingFluid.pouring() && (phase == Phase.CHECK_OLD_FLUID || phase == Phase.IN_INPUT_HATCH
                 || phase == Phase.IN_OUTPUT_HATCH && outputBatchSize(name) == 0);
         if (previous) run.confirmPreviousOutput(mc);
-        ItemMovements.machine(pendingFluid.pouring() ? ItemMovements.Action.LOAD
+        if (!pendingFluid.pouring()) ProductionRecorder.transferStep("HATCH_DRAINED", activeHatchPos,
+                ItemKey.fluid(name), "phase=" + phase + " actual=" + amount + "L previous=" + previous);
+        recordPortMove(pendingFluid.pouring() ? ItemMovements.Action.LOAD
                         : previous ? ItemMovements.Action.PREVIOUS : ItemMovements.Action.RECEIVE,
-                ItemKey.fluid(name), amount, pendingFluid.pouring(), activeHatchPos, -1, -1);
+                ItemKey.fluid(name), amount, pendingFluid.tankIndex(), pendingFluid.bagSlot(), null, null);
         pendingFluid = null;
         return true;
     }
@@ -3197,7 +3242,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 + " mode=" + mode + " phase=" + phase + " " + run.shortLabel() + " 当前端口=" + activeHatchPos
                 + " 输入总线=" + activeInputBuses + " 输入仓=" + activeInputHatches
                 + " 输出总线=" + activeOutputBuses + " 输出仓=" + activeOutputHatches + " 完工待清=" + run.pendingOutputBuses()
-                + run.busDiagnostic() + " wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
+                + " 曾有加工或收货=" + run.everSawActivity + " 已收=" + run.collectedOutput + "/" + run.expectedHarvest()
+                + "\n" + run.busDiagnostic() + "\n wait=" + totalWaitTicks + " noProgress=" + ticksSinceProgress
                 + " fluid=" + pendingFluid + " bus=" + pendingBus + " catalyst=" + catalystMove
                 + " circuitSent=" + circuitSent + " controller=" + controllerDetail
                 + " drained=" + drainedMb + " startedCollection=" + outputCollectionStartedThisVisit

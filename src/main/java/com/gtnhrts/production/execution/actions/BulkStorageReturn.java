@@ -6,6 +6,7 @@ import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.click.GuiClickDriver;
@@ -26,6 +27,14 @@ final class BulkStorageReturn {
     private final TileEntity tile;
     private final int slot, keep, before, hand;
     private int pickup;
+
+    int sourceSlot() { return slot; }
+
+    private void trace(String kind, int gain) {
+        ProductionRecorder.transferStep(kind, pos, key, "slot=" + slot + " bagSlot=" + target
+                + " picked=" + pickup + " toReturn=" + (pickup - keep)
+                + " bagBefore=" + before + " net=" + gain + " waited=" + ticks);
+    }
 
     /** 抽屉实际给得少时，只拆出确实多拿的部分。 */
     boolean needsReturn(int received) {
@@ -90,6 +99,7 @@ final class BulkStorageReturn {
         // 即使最后一次同步来得晚，先结算已确认的退回。已点过原仓的余量绝不重复退。
         if (sent && !changed && !opened && inventory.getItemStack() == null && gain == keep
                 && (transfer == null || transfer.confirmed(mc, tile))) {
+            trace("BULK_RETURN_MATCHED", gain);
             restore(mc);
             StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
             return gain;
@@ -177,6 +187,7 @@ final class BulkStorageReturn {
         StationRegistry.get().invalidateStorageSnapshot(pos);
         HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
         InputOverrideHandler.rightClickBlockWithSneak(mc, bag[target], pos.x, pos.y, pos.z, face, hit, false);
+        trace("BULK_RETURN_SENT", gain);
         return 0;
     }
 

@@ -43,6 +43,7 @@ import com.gtnhrts.production.execution.ProductionHud.Activity;
 import com.gtnhrts.production.execution.ProductionHud.Move;
 import com.gtnhrts.production.execution.ProductionHud.Phase;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionTimeline;
@@ -331,6 +332,7 @@ public final class ProductionJob {
                 run.getRemainingTopUpDeficits().toString());
     }
     private int capacityBlockedStage = -1;
+    private int directLoadSlots = -1;
     private int offloadForFetchStage = -1;
     private int offloadTarget, offloadBefore;
 
@@ -524,7 +526,10 @@ public final class ProductionJob {
     private String failedStepDetail;
 
     String diagnosticDetail() {
-        StringBuilder text = new StringBuilder(planSource).append("\n调度 等待空闲机器=").append(waitingForPeerTicks)
+        StringBuilder text = new StringBuilder();
+        if (movementOrder != null) text.append(com.gtnhrts.FailureLog.describe(movementOrder::diagnostic));
+        text.append("生产记录=").append(recorder == null ? "未启用" : "已启用 丢弃事件=" + recorder.droppedEvents())
+                .append('\n').append(planSource).append("\n调度 等待空闲机器=").append(waitingForPeerTicks)
                 .append("t 空闲=").append(idleZeroRunningTicks).append("t 等待收货=").append(idleFinishedRunningTicks)
                 .append("t 连续取料无进展=").append(consecutiveZeroFetchTicks).append(" 已访问=").append(currentSweepVisitedChests)
                 .append(" 无可取材料=").append(exhaustedStoragesForKey).append(" 无法存入=").append(fullDepositChests).append('\n');
@@ -536,15 +541,19 @@ public final class ProductionJob {
             text.append(com.gtnhrts.FailureLog.describe(ProductionJob::summarizePlayerInventoryForLog)).append('\n');
         }
         for (var run : runningStages.values()) {
-            text.append("在途 ").append(run.shortLabel()).append(" 待投物品=").append(PlanDiagnostics.quantities(run.remainingItemsToLoad))
-                    .append(" 待投流体=").append(PlanDiagnostics.quantities(run.remainingFluidsToLoad))
+            text.append("在途 工序=").append(run.stage.stageIndex + 1).append(' ').append(run.shortLabel())
+                    .append(" 收货=").append(run.collectedOutput).append('/').append(run.expectedHarvest())
+                    .append(" 活动控制器=").append(run.observedActiveControllers()).append('/').append(run.controllerCount())
+                    .append(" 曾有加工或收货=").append(run.everSawActivity).append('\n')
+                    .append("待投物品=").append(ProductionSnapshot.amounts(run.remainingItemsToLoad).entrySet())
+                    .append(" 待投流体=").append(ProductionSnapshot.amounts(run.remainingFluidsToLoad).entrySet()).append('\n')
                     .append(" 已注入(L)=").append(run.pouredByRunInputFluidMb)
                     .append(" 初始流体=").append(run.initialStandingInputFluidMb)
                     .append(" 初始输入仓=").append(run.initialHatchFluids).append(" 已注入输入仓=").append(run.pouredHatchFluids)
                     .append(" 初始输出=").append(run.baselineOutputSnapshot)
                     .append(run.usesExternalOutput() ? " 已投完整批次=" + run.batchesAvailableForHarvest() : "")
                     .append(" 等待空单元=").append(run.waitingForCellsVisits)
-                    .append(" ").append(run.controllerSummary()).append(" 曾运行=").append(run.everSawActivity)
+                    .append('\n').append(run.controllerSummary())
                     .append(" 估时tick=").append(run.estimatedAssignedDurationTicks())
                     .append(" 距下次核对tick=").append(run.ticksToOutputCheck(jobTick))
                     .append(" 已装工具=").append(run.catalystsLoaded.stream().map(PlanDiagnostics::item).toList())
@@ -1293,6 +1302,9 @@ public final class ProductionJob {
             movementOrder.transfers.add(index, input ? ItemMovements.Action.LOAD : ItemMovements.Action.RECEIVE,
                     port == null ? run.assignedStation.pos : port, key, amount);
             movementOrder.playerTransfer(index, port, key, amount, input);
+            if (recorder != null) recorder.guard(() -> recorder.portTransfer(run,
+                    input ? ItemMovements.Action.LOAD : ItemMovements.Action.RECEIVE, port, key, amount,
+                    -1, -1, null, null, true));
         }
         transfers.progress();
         run.recordMachineProgress();
@@ -3961,7 +3973,7 @@ public final class ProductionJob {
         ItemKey ufcKey = ItemKeyAdapter.getUniversalFluidCellKey();
 
         Map<ItemKey, Integer> keepMap = new LinkedHashMap<>(primary != null ? primary.consumedInputs : Collections.emptyMap());
-        keepMap.put(ufcKey, cellsNeeded);
+        if (FluidCarrierChoice.enabledKey(ufcKey)) keepMap.put(ufcKey, cellsNeeded);
         StorageDepositAction deposit = createStorageDepositIfNeeded(mc, primary, keepMap, 3);
         if (deposit != null) {
             deposit.withNextTargetHint(drainPos);
@@ -3972,7 +3984,7 @@ public final class ProductionJob {
         int invEmptyUfc = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
         if (invEmptyUfc <= 0) {
             Map<ItemKey, Integer> playerInv = reservations.playerStock(mc);
-            StorageFetchAction fetchUfc = buildBatchFetchFromDeficits(
+            StorageFetchAction fetchUfc = !FluidCarrierChoice.enabledKey(ufcKey) ? null : buildBatchFetchFromDeficits(
                     mc, playerInv, Collections.singletonMap(ufcKey, cellsNeeded),
                     primary != null ? primary.stageIndex : -1);
             if (fetchUfc != null) {
@@ -4119,7 +4131,9 @@ public final class ProductionJob {
             int available = ProductionInventory.freeSlots(mc, isWaterFill(stage));
             if (offloadTarget == 0) {
                 int need = estimateInputSlotsNeeded(mc, keep, stage.recipe.isMachineRecipe());
-                offloadTarget = offloadGoal(available, computeMinFreeSlotsForPendingStage(stage, need),
+                int minimum = capacityBlockedStage == offloadForFetchStage && directLoadSlots > 0
+                        ? directLoadSlots : computeMinFreeSlotsForPendingStage(stage, need);
+                offloadTarget = offloadGoal(available, minimum,
                         stepToResume != null || run != null && (run.drainSupply.pending() || run.outputBlockedByInventory));
             }
             offloadBefore = available;
@@ -6149,6 +6163,7 @@ public final class ProductionJob {
                                                            Map<ItemKey, Integer> mandatoryDeficits,
                                                            int primaryStageIdx, boolean exactTrip) {
         capacityBlockedStage = -1;
+        directLoadSlots = -1;
         if (mandatoryDeficits.isEmpty()) return null;
 
         // 没有隔热装备时，普通材料先取，高温物品在即将装机时再取。
@@ -6261,6 +6276,16 @@ public final class ProductionJob {
                 unmetFirstBatchCount++;
             }
         }
+        if (!exactTrip && activeRun == null && primaryStage != null && freeSlots <= unmetFirstBatchCount
+                && primaryStage.recipe.kind == RecipeStep.Kind.GT_MACHINE) {
+            var gaps = StageSupplies.deficits(inv, requirements(primaryStage, Scope.FIRST_BATCH), primaryStage);
+            if (unmetFirstBatchKeys.equals(gaps.keySet())) {
+                var capacity = TripCapacity.live(mc);
+                capacity.includePrevious(mc, primaryStage);
+                directLoadSlots = capacity.directLoadSlots(primaryStage, gaps);
+            }
+        }
+        boolean fitsDirectly = directLoadSlots >= 0 && freeSlots >= directLoadSlots;
         int slotCappedZeroCount = 0;
         int matchedInChestCount = 0;
         for (Map.Entry<ItemKey, Integer> e : mandatoryDeficits.entrySet()) {
@@ -6288,7 +6313,7 @@ public final class ProductionJob {
                     && !reqKey.isFluid() && !reqKey.isSmelteryFluid() && !reqKey.isWaterOrConcreteBucket()
                     && primaryStage.consumedInputs.containsKey(reqKey)) {
                 take = TripCapacity.firstBatchTopUp(take, rawWant, effectiveFree, maxStack, mergeSpace,
-                        alreadyCarried, singleBatchMin);
+                        alreadyCarried, singleBatchMin, fitsDirectly);
             }
             // A single carried tank returns to its original slot. Its liquid needs no new item slot.
             int inPlace = inPlaceFills.getOrDefault(reqKey, 0);
@@ -6313,9 +6338,17 @@ public final class ProductionJob {
                     && canStreamCarriedWaveNow(mc, inv, primaryStage, activeRun)) {
                 return null;
             }
-            if (matchedInChestCount > 0 && slotCappedZeroCount == matchedInChestCount) capacityBlockedStage = primaryStageIdx;
+            if (matchedInChestCount > 0 && slotCappedZeroCount == matchedInChestCount) {
+                capacityBlockedStage = primaryStageIdx;
+                com.gtnhrts.FailureLog.event("取料空间不足 工序=" + (primaryStageIdx + 1) + " @" + chosenChest
+                        + " 空位=" + freeSlots + " 首批缺料种类=" + unmetFirstBatchCount
+                        + (directLoadSlots < 0 ? " 常规预留" : " 直接装机需要=" + directLoadSlots)
+                        + " 缺口=" + ProductionSnapshot.amounts(mandatoryDeficits).entrySet());
+            }
             return null;
         }
+        if (fitsDirectly) com.gtnhrts.FailureLog.event("首批按可用格取料 工序=" + (primaryStageIdx + 1)
+                + " 空位=" + freeSlots + " 新占=" + estimatedUsedSlots + " 本趟=" + ProductionSnapshot.amounts(batchList).entrySet());
 
         // 3. 从同一个箱子 / AE2 / 背包执行多物品智能批量预取（固体上限提升至 Math.min(256, demand)）：
         //    （若当前是最后一步提取高温危险物品，则跳过顺带预取，确保携带高温物品直奔真空冷冻机/目标机器）
@@ -6399,7 +6432,8 @@ public final class ProductionJob {
                 if (!HotItemSafetyHelper.isHotKey(key)) allUpcomingKeys.add(key);
             }
         }
-        if (anyUncoveredFluidWork && FluidGuiHelper.countEmptyFluidContainersInInventory(mc) < 16) {
+        if (anyUncoveredFluidWork && FluidCarrierChoice.enabledKey(ItemKeyAdapter.getUniversalFluidCellKey())
+                && FluidGuiHelper.countEmptyFluidContainersInInventory(mc) < 16) {
             allUpcomingKeys.add(ItemKeyAdapter.getUniversalFluidCellKey());
         }
         allUpcomingKeys.removeIf(ProductionJob::fetchOnlyForCurrentStage);
@@ -6867,7 +6901,7 @@ public final class ProductionJob {
             startStep(recycle, -1, false, false, recycle.getTargetPos());
             return true;
         }
-        if (finishing || !RtsConfig.recoverStoredCells
+        if (finishing || !RtsConfig.recoverStoredCells || !FluidCarrierChoice.enabledKey(ItemKeyAdapter.getUniversalFluidCellKey())
                 || !anyUpcomingFluidStages() || ProductionInventory.freeSlots(mc) < 2
                 || FluidContainers.countTotalEmptyUniversalCells(mc) >= cellTarget()) return false;
         return tryStoredPartialCell(mc, feet);

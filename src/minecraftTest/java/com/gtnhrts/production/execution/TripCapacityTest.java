@@ -96,11 +96,67 @@ class TripCapacityTest {
     }
 
     @Test void borrowOneSlotOnlyToCompleteTheFirstMachineBatch() {
-        assertEquals(4, TripCapacity.firstBatchTopUp(0, 128, 2, 64, 0, 2, 6));
-        assertEquals(4, TripCapacity.firstBatchTopUp(1, 128, 2, 64, 1, 2, 6));
-        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 1, 64, 0, 2, 6));
-        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 2, 1, 0, 0, 1));
-        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 2, 64, 0, 0, 65));
+        assertEquals(4, TripCapacity.firstBatchTopUp(0, 128, 2, 64, 0, 2, 6, false));
+        assertEquals(4, TripCapacity.firstBatchTopUp(1, 128, 2, 64, 1, 2, 6, false));
+        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 1, 64, 0, 2, 6, false));
+        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 2, 1, 0, 0, 1, true));
+        assertEquals(0, TripCapacity.firstBatchTopUp(0, 128, 2, 64, 0, 0, 65, true));
+    }
+
+    @Test void fiveSlotsFitTheCircuitAssemblerWhenWireAndSolderAreAlreadyCarried() throws Exception {
+        var parts = new LinkedHashMap<ItemKey, Integer>();
+        for (int i = 0; i < 5; i++) parts.put(ItemKey.of("test:part", i), i < 2 ? 2 : 4);
+        var solder = ItemKey.fluid("molten.solderingalloy");
+        var inputs = new LinkedHashMap<>(parts);
+        inputs.put(solder, 144);
+        inputs.put(ROCK, 4);
+        var recipe = new RecipeStep("processor", RecipeStep.Kind.GT_MACHINE, "gt.recipe.circuitassembler",
+                2, -1, 200, inputs.entrySet().stream().map(e -> IngredientSpec.consumed(e.getKey(), e.getValue() / 2))
+                .toList(), List.of(), false, SALT, 2, List.of());
+        var stage = new PlannedStage(0, recipe, null, 2, 4, inputs, List.of());
+        var job = new ProductionJob(ProductionPlan.ok(SALT, 4, List.of(stage), Map.of(), Map.of(), null));
+        var first = job.requirements(stage, ProductionJob.Scope.FIRST_BATCH);
+        var missing = StageSupplies.deficits(Map.of(solder, 144, ROCK, 4), first, stage);
+        var capacity = new TripCapacity(k -> new BagSpace(64, 0));
+        assertEquals(5, capacity.directLoadSlots(stage, missing));
+        for (var part : missing.entrySet()) {
+            assertEquals(part.getValue().intValue(), TripCapacity.firstBatchTopUp(0, parts.get(part.getKey()),
+                    1, 64, 0, 0, part.getValue(), true));
+        }
+        assertEquals(0, TripCapacity.firstBatchTopUp(0, 2, 0, 64, 0, 0, 1, true));
+        capacity.add(ItemKey.of("test:prior"), 1);
+        assertEquals(6, capacity.directLoadSlots(stage, missing));
+        assertEquals(-1, capacity.directLoadSlots(stage, Map.of(solder, 72)));
+        assertEquals(-1, capacity.directLoadSlots(stage, Map.of(ItemKey.of("test:tool"), 1)));
+
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new net.minecraft.entity.player.InventoryPlayer(mc.thePlayer);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < 31; i++) bag[i] = new ItemStack(new Item(), 64, 0);
+        var pos = new BlockPos3(5, 65, 5);
+        var select = ProductionJob.class.getDeclaredMethod("buildBatchFetchFromDeficits",
+                Minecraft.class, Map.class, Map.class, int.class);
+        select.setAccessible(true);
+        try (var registry = mockStatic(com.gtnhrts.world.StationRegistry.class);
+             var items = mockStatic(ItemKeyAdapter.class);
+             var game = mockStatic(Minecraft.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            var stores = mock(com.gtnhrts.world.StationRegistry.class);
+            registry.when(com.gtnhrts.world.StationRegistry::get).thenReturn(stores);
+            when(stores.getFetchSnapshot(any())).thenReturn(Map.of(pos, parts));
+            items.when(ItemKeyAdapter::getUniversalFluidCellKey).thenReturn(ItemKey.of("IC2:itemFluidCell"));
+            for (var k : parts.keySet()) items.when(() -> ItemKeyAdapter.toStack(k)).thenReturn(new ItemStack(new Item()));
+            assertEquals(5, ProductionInventory.freeSlots(mc));
+            var fetch = select.invoke(job, mc, Map.of(solder, 144, ROCK, 4), parts, 0);
+            assertNotNull(fetch);
+            var list = fetch.getClass().getDeclaredField("remainingToTake");
+            list.setAccessible(true);
+            assertEquals(missing, list.get(fetch));
+            bag[31] = new ItemStack(new Item(), 64, 0);
+            assertNull(select.invoke(job, mc, Map.of(solder, 144, ROCK, 4), parts, 0));
+        }
     }
 
     @Test void onlyTheNewLiquidAndUncollectedPortionCount() {

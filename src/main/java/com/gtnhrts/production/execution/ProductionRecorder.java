@@ -58,6 +58,7 @@ public final class ProductionRecorder {
     }
 
     Archive archive() { return history.snapshot(); }
+    long droppedEvents() { return dropped; }
 
     private final UUID order, run = UUID.randomUUID();
     private final long start = System.nanoTime();
@@ -101,6 +102,19 @@ public final class ProductionRecorder {
         if (recorder != null) recorder.guard(() -> observer.accept(recorder));
     }
 
+    /** 只在动作有变化时记一次。尝试和重选永远不计入实收。 */
+    public static void transferStep(String kind, BlockPos3 port, ItemKey item, String facts) {
+        var recorder = ACTIVE.get();
+        try {
+            String key = item == null ? null : item.canonicalKey();
+            FailureLog.event(kind + " @" + port + " " + key + " " + facts);
+            if (recorder != null) recorder.send(File.ACTIONS, kind, fields("pos", pos(port), "key", key, "facts", facts));
+        } catch (RuntimeException | LinkageError ignored) {
+            // 点击已发出时，日志故障也不能让调用方丢失正在核对的操作。
+            if (recorder != null) recorder.dropped++;
+        }
+    }
+
     void enter(Minecraft mc, long tick) {
         ACTIVE.set(this);
         jobTick = tick;
@@ -112,6 +126,10 @@ public final class ProductionRecorder {
     }
 
     private void send(File file, String kind, Object data) {
+        send(file, kind, data, action, stage);
+    }
+
+    private void send(File file, String kind, Object data, int action, int stage) {
         Event event = new Event(order, run, ++sequence, System.currentTimeMillis(), System.nanoTime() - start,
                 clientTick, jobTick, revision, action, stage, file, kind, data, dropped);
         guard(() -> history.add(event));
@@ -261,6 +279,17 @@ public final class ProductionRecorder {
     public void machineTransfer(ActiveMachineRun run, String kind, ItemKey key, int count) {
         transfer(kind, run.assignedStation == null ? null : run.assignedStation.pos, key, count);
         send(File.MACHINES, "SETTLED", machine(run));
+    }
+
+    /** 实际端口和控制器分别记录。暂停期间玩家的操作可能没有对应的调度动作。 */
+    public void portTransfer(ActiveMachineRun run, ItemMovements.Action kind, BlockPos3 port, ItemKey key,
+                             int amount, int portSlot, int bagSlot, Integer before, Integer after, boolean manual) {
+        if (amount <= 0) return;
+        send(File.TRANSFERS, kind.name(), fields("manual", manual,
+                "controller", run.assignedStation == null ? null : pos(run.assignedStation.pos),
+                "pos", pos(port), "key", key.canonicalKey(), "amount", amount, "unit", key.isFluid() ? "mB" : "item",
+                "portSlot", portSlot, "bagSlot", bagSlot, "bagBefore", before, "bagAfter", after),
+                manual ? 0 : action, run.stage.stageIndex);
     }
 
     record Hold(int owner, String item, int count) {}

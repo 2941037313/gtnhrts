@@ -157,6 +157,9 @@ final class FaultReports {
     // An excluded line is never copied, even in part. Only emit fixed diagnostic categories.
     static String category(String reason) {
         if (reason == null) return "";
+        // “未确认属于本批”限定的是 GT 上次的提示，不能据此推断物品点击未成交。
+        if (reason.contains("已检查输出，未见新产物") || reason.contains("Output checked, no new product"))
+            return "机器输出未收齐";
         if (reason.contains("光标")) return "光标归位未确认";
         if (reason.contains("重同步") || reason.contains("服务器纠正")) return "服务器纠正了物品转移";
         if (reason.contains("窗口") || reason.contains("关窗") || reason.contains("界面关闭")) return "交互窗口变化";

@@ -37,6 +37,30 @@ class FaultReportsTest {
                         + "cursor[0]=gt:mold@2x1 window[1]=gt:cell@0x4 customName=private");
     }
 
+    @Test void anOldMachineMessageDoesNotTurnAnEmptyOutputIntoAFailedTransfer() {
+        var cause = "已检查输出，未见新产物，GT 显示（未确认属于本批）未找到可用合成表\n"
+                + "已收=0/2 空访=4 控制器复核=2\nremainingItemsToLoad={玄钢粉 (gregtech:gt.metaitem.01:2364)=0}";
+        var report = new String(FaultReports.encode(tube(cause), "", "test", ""), StandardCharsets.UTF_8);
+        assertTrue(report.contains("机器输出未收齐"));
+        assertFalse(report.contains("物品转移未确认"));
+        assertFalse(report.contains("remainingItemsToLoad"));
+    }
+
+    @Test void longProductionPlanCanLoseItsTailButNotTheCurrentPortsAndAmounts() {
+        var solid = "工序 15 已确认合计 LOAD @(4, 64, -17) gregtech:gt.metaitem.01@2364 2件";
+        var gas = "工序 15 已确认合计 LOAD @(5, 64, -17) fluid:oxygen@0 2000L";
+        var detail = solid + "\n" + gas + "\nremainingItemsToLoad=[gregtech:gt.metaitem.01@2364=0]"
+                + "\nNBT={display:private}\n" + "合成树".repeat(8000);
+        var failure = new BlackBox.Fault("合成执行", "", "action=MultiblockProcessAction", "已检查输出，未见新产物",
+                "", detail, "");
+        var text = new String(FaultReports.encode(failure, "", "test", "走向出口\n".repeat(1500)), StandardCharsets.UTF_8);
+        var result = new JsonParser().parse(text).getAsJsonObject().get("details").getAsString();
+        assertTrue(result.contains(solid));
+        assertTrue(result.contains(gas));
+        assertTrue(result.contains("remainingItemsToLoad"));
+        assertFalse(result.contains("private"));
+    }
+
     @Test void filteredReasonKeepsOnlyFixedCategoryAndSeparateOutcome() {
         var text = new String(FaultReports.encode(tube("输出未确认 token=hidden-private\n最终暂停 重试次数=2"),
                 "Alex", "test", ""), StandardCharsets.UTF_8);

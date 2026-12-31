@@ -64,6 +64,32 @@ public final class ItemMovements {
             this.product = product;
         }
 
+        /** 故障摘要先列当前工序的累计实收，再附最近几笔明细。即使点击记录已轮换，累计数仍在。 */
+        String diagnostic() {
+            if (stage < 0) return "";
+            var out = new StringBuilder();
+            for (var row : transfers.totals.entrySet()) {
+                var k = row.getKey();
+                if (out.length() >= 2400) break;
+                if (k.stage() != stage) continue;
+                out.append("工序 ").append(stage + 1).append(" 已确认合计 ").append(k.action())
+                        .append(" @").append(k.pos()).append(' ').append(k.item().canonicalKey())
+                        .append(' ').append(row.getValue()).append(k.item().isFluid() ? "L" : "件").append('\n');
+            }
+            if (id.isEmpty()) return out.toString();
+            int count = 0;
+            for (var row : entries) {
+                if (row.stage != stage || !id.equals(row.order) || row.status != Status.CONFIRMED
+                        || row.amount <= 0) continue;
+                out.append("订单明细 ").append(row.time).append(' ').append(row.action).append(' ')
+                        .append(row.item.canonicalKey()).append(' ').append(row.amount)
+                        .append(row.item.isFluid() ? "L " : "件 ").append(row.from).append(" -> ").append(row.to)
+                        .append(' ').append(row.detail).append('\n');
+                if (++count == 6) break;
+            }
+            return out.toString();
+        }
+
         void playerTransfer(int index, BlockPos3 port, ItemKey item, int amount, boolean input) {
             String source = port == null ? zhEn("玩家补齐", "Supplied by player") : at(port, -1);
             int previous = stage;

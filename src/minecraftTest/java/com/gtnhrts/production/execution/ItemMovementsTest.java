@@ -37,6 +37,8 @@ class ItemMovementsTest {
         confirmedAt(Action.FREE_SPACE, pos.up(), PRODUCT, 64);
         for (int i = 0; i <= LIMIT; i++) record(Status.UNKNOWN, Action.LOAD, salt, 0, "", "", "pending");
         assertNull(lastConfirmed(rows(order.id, ""), salt));
+        assertTrue(job.diagnosticDetail().contains("LOAD @" + pos + " test:salt@0 61件"));
+        assertFalse(order.diagnostic().contains("pending"));
         assertTrue(spentSince(revision, salt));
         assertFalse(spentSince(revision, TOOL));
         var origin = new JobRecoveryManager.RecoverySnapshot(PRODUCT, 640, 0, true, List.of(), 1).bind(order.id);
@@ -52,6 +54,22 @@ class ItemMovementsTest {
         assertEquals(7, ProductionJob.offloadGoal(5, 7, false));
         assertEquals(7, ProductionJob.offloadGoal(6, 7, false));
         assertEquals(1, ProductionJob.offloadGoal(0, 4, true));
+    }
+
+    @Test void failureSummaryBelongsToTheCurrentStageAndDistinguishesManualReceipts() {
+        var bus = new BlockPos3(3, 64, -17);
+        enter(order);
+        order.stage = 1;
+        machine(Action.LOAD, TOOL, 1, true, bus, 1, 2);
+        order.stage = 2;
+        var oxygen = ItemKey.fluid("oxygen");
+        machine(Action.LOAD, oxygen, 2000, true, bus.up(), 0, 2);
+        order.playerTransfer(2, bus, PRODUCT, 2, false);
+        var summary = order.diagnostic();
+        assertTrue(summary.contains("LOAD @" + bus.up() + " " + oxygen.canonicalKey() + " 2000L"));
+        assertTrue(summary.contains("#3 -> " + bus.up() + " #1"));
+        assertTrue(summary.contains("RECEIVE " + PRODUCT.canonicalKey()));
+        assertFalse(summary.contains(TOOL.canonicalKey()));
     }
 
     @Test void aConfirmedLoanAnnotatesOneReceiptAndKeepsPlannedAndUncertainCountsSeparate() {

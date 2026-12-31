@@ -15,7 +15,7 @@ final class FluidCellBootstrap {
 
     static List<Integer> quantities(List<RawStage> stages, List<WorldStation> availableStations,
                                     Map<ItemKey, Integer> initialStock, Map<ItemKey, Integer> available, ItemKey cellKey) {
-        if (cellKey == null || !planRequiresFluidCells(stages)) return Collections.emptyList();
+        if (!FluidCarrierChoice.enabledKey(cellKey) || !planRequiresFluidCells(stages)) return Collections.emptyList();
         if (hasPortableCapacity(stages, available, initialStock, FluidCellBootstrap::fillable))
             return Collections.emptyList();
         // 附近有垃圾桶不能降低备料量。仅在所有副产液都被指定去处时减少预估。
@@ -38,8 +38,9 @@ final class FluidCellBootstrap {
         int upperBound = handlingLimit(stages, fluidStageCount, hasFluidTrash ? 0 : nonThousandStats[2]);
         targetCells = Math.min(targetCells, upperBound);
         mandatoryUfcBaseline = Math.min(mandatoryUfcBaseline, targetCells);
-        boolean allowStdCellsCount = areOverflowOutputFluidsThousandMultiple(stages)
-                || (targetCells > mandatoryUfcBaseline && mandatoryUfcBaseline > 0);
+        boolean allowStdCellsCount = com.gtnhrts.RtsConfig.fluidCarrierOrder.enabled("IC2:itemCellEmpty@0")
+                && (areOverflowOutputFluidsThousandMultiple(stages)
+                || (targetCells > mandatoryUfcBaseline && mandatoryUfcBaseline > 0));
         int existingUfcOnly = countEmptyCellsInStock(available, cellKey, false);
         int existingStdOnly = allowStdCellsCount
                 ? Math.max(0, countEmptyCellsInStock(available, cellKey, true) - existingUfcOnly)
@@ -90,7 +91,7 @@ final class FluidCellBootstrap {
             ItemKey key = held.getKey();
             if (fluid.equals(key) && required <= SolidifierCycle.MAX_CELL_MB
                     && key.canMeterFromCell((int) required)) return true;
-            if (key == null || key.isFluid() || held.getValue() <= 0 || !key.registryId.contains("#fluid=")
+            if (!FluidCarrierChoice.enabledKey(key) || key.isFluid() || held.getValue() <= 0 || !key.registryId.contains("#fluid=")
                     || !fluid.getFluidName().equalsIgnoreCase(ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key))
                     || available.getOrDefault(key, 0) <= 0 || !key.bulkContents().isEmpty()) continue;
             if (ItemKeyAdapter.MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", key.registryId)
@@ -143,7 +144,7 @@ final class FluidCellBootstrap {
         for (var entry : available.entrySet()) {
             var key = entry.getKey();
             int count = entry.getValue();
-            if (key.isFluid() || key.isSmelteryFluid() || count <= 0) continue;
+            if (key.isFluid() || key.isSmelteryFluid() || count <= 0 || !FluidCarrierChoice.enabledKey(key)) continue;
             if (!key.bulkContents().isEmpty()) {
                 // 相同物品键可能对应多种装量。若已有部分作实体原料预留，不能猜剩下的是哪一只。
                 var cells = key.bulkContents();
@@ -233,7 +234,7 @@ final class FluidCellBootstrap {
     private static int fillable(ItemKey key, ItemKey fluid) {
         try {
             var stack = ItemKeyAdapter.toStack(key);
-            if (!ItemKeyAdapter.isBulkFluidCarrier(stack) || !ItemKeyAdapter.isEmptyFluidContainer(stack)) return 0;
+            if (!FluidCarrierChoice.enabled(stack) || !ItemKeyAdapter.isBulkFluidCarrier(stack) || !ItemKeyAdapter.isEmptyFluidContainer(stack)) return 0;
             int capacity = ItemKeyAdapter.getContainerCapacity(stack);
             return com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
                     stack, ItemKeyAdapter.toFluidStack(fluid, capacity), capacity, false);

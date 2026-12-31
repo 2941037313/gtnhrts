@@ -10,6 +10,7 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -290,7 +291,8 @@ public final class DrainResupply {
             var plan = allowPour ? FluidGuiHelper.refillPlan(tank, stack, liquid.amount) : null;
             if (plan == null || plan.gain() != fill.unitMb()) return 0;
         }
-        return rank(bulk, same, ItemKeyAdapter.isEmptyUniversalFluidCell(stack), fill.unitMb(), liquid.amount);
+        long fit = rank(bulk, same, ItemKeyAdapter.isEmptyUniversalFluidCell(stack), fill.unitMb(), liquid.amount);
+        return fit == 0 ? 0 : FluidCarrierChoice.ranked(stack, fit);
     }
 
     /** 在关窗前按真实液槽模拟。仓库键不含装量，必须逐仓按实测样本选择并在取件时复查。 */
@@ -319,7 +321,8 @@ public final class DrainResupply {
         }
 
         supply = null;
-        if (best >= (4L << 32)) return carried;
+        if (carried != null && !ItemKeyAdapter.isEmptyFluidContainer(carried.source().getStack())
+                && !com.gtnhrts.RtsConfig.fluidCarrierOrder.customized()) return carried;
         findStoredCarrier(mc, pos, tank, allowPour, demand, loans, reservedFluid);
         if (supply != null && supply.rank > best) return null;
         supply = null;
@@ -405,6 +408,8 @@ public final class DrainResupply {
         var options = new LinkedHashSet<>(candidates(ItemKeyAdapter.getUniversalFluidCellKey(), sample.amount, plannedMb));
         for (var store : stores.values()) options.addAll(store.keySet());
         Choice fallback = null;
+        int bestPriority = -1;
+        boolean oversize = true;
         for (ItemKey key : options) {
             if (key == null || key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
                     || key.registryId == null || key.registryId.contains("#fluid=") || key.registryId.contains("#tic=")) continue;
@@ -419,13 +424,14 @@ public final class DrainResupply {
             int limit = batchLimit(slots, empty.getMaxStackSize());
             Choice choice = choose(stores, reserved, exhausted, feet, port, key, Math.min(limit, want));
             if (choice == null) continue;
-            // 找料时优先普通单元。只有大罐可用时带一只，实际灌装仍按整槽模拟。
-            if (accepted > materialLimit(neededMb)) {
-                if (fallback == null) fallback = choice;
+            // Respect the drain amount limit before comparing the enabled models.
+            boolean excess = accepted > materialLimit(neededMb);
+            int priority = FluidCarrierChoice.priority(empty);
+            if (priority < 0 || !oversize && excess || excess == oversize && priority <= bestPriority)
                 continue;
-            }
+            bestPriority = priority;
+            oversize = excess;
             fallback = choice;
-            break;
         }
         if (fallback == null || !budget.beginFetch()) return null;
         fetching = fallback.key();

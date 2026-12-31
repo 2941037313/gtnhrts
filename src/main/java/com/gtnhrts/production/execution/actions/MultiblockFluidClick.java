@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.ProductionRecorder;
 import com.gtnhrts.production.execution.FluidDelivery;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.interaction.click.GuiClickDriver;
@@ -64,7 +65,14 @@ final class MultiblockFluidClick {
             throw hold("输入仓无法确认原罐和本单余液");
         receipt.origin = slot;
         receipt.keepSharedRemainder = keepSharedRemainder;
+        trace("HATCH_PLAN");
         clicks.enqueueLeftClick(window.container(), slot.slotNumber);
+    }
+
+    void trace(String kind) {
+        ProductionRecorder.transferStep(kind, window.pos(), ItemKey.fluid(name()),
+                (pouring() ? "LOAD" : "DRAIN") + " tank=" + tankIndex() + " bagSlot=" + bagSlot()
+                        + " requested=" + requested + "L tankBefore=" + receipt.tankBefore + "L");
     }
 
     int afterClose(Minecraft mc) {
@@ -75,6 +83,8 @@ final class MultiblockFluidClick {
     }
 
     String name() { return receipt.name; }
+    int tankIndex() { return receipt.tankIndex; }
+    int bagSlot() { return receipt.origin.getSlotIndex(); }
     boolean pouring() { return receipt.input != null; }
     int consumed() { return receipt.consumed; }
     ItemStack returnedOxygenTank(ActiveMachineRun run) {
@@ -171,6 +181,7 @@ final class MultiblockFluidClick {
             waited = 0;
             receipt.sent = receipt.limit;
             if (!FluidGuiHelper.clickFluidSlot(tank, receipt.batch)) throw hold("未能发出流体点击");
+            trace("HATCH_SENT");
             return 0;
         }
 

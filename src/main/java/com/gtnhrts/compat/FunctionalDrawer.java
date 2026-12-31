@@ -59,6 +59,13 @@ public final class FunctionalDrawer {
         public synchronized boolean ready(BlockPos3 pos) {
             return !recent.containsKey(pos);
         }
+
+        public synchronized long lastTick() { return lastTick; }
+    }
+
+    public static long serverTick(Minecraft mc) {
+        return mc.getNetHandler() instanceof ServerTime time
+                ? time.gtnhrts$drawerActivations().lastTick() : Long.MIN_VALUE;
     }
 
     public static boolean canActivate(Minecraft mc, BlockPos3 pos, int waited) {
@@ -182,9 +189,13 @@ public final class FunctionalDrawer {
             return total;
         }
 
+        public boolean matchesInventory(Minecraft mc, TileEntity current, int change) {
+            return tile == current && java.util.Objects.equals(frequency, sharedKey(tile))
+                    && count(mc, sample) - held == change;
+        }
+
         public boolean confirmed(Minecraft mc, TileEntity current) {
-            if (tile != current || !java.util.Objects.equals(frequency, sharedKey(tile))
-                    || count(mc, sample) - held != delta) return false;
+            if (!matchesInventory(mc, current, delta)) return false;
             View view = read(tile);
             if (view == null || view.slots.size() <= before.index) return false;
             Slot after = view.slots.get(before.index);

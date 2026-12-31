@@ -79,7 +79,8 @@ final class FunctionalDrawerAction {
             var stacks = ProductionInventory.slots(mc.thePlayer.inventory.mainInventory);
             for (int i = 0; i < stacks.size(); i++) {
                 ItemStack source = stacks.get(i);
-                if (ProductionInventory.availableInStack(source, pending) <= 0 || TaskManager.isReservedProductionHotbarSlot(i))
+                if (ProductionInventory.availableInStack(source, pending) <= 0 || TaskManager.isReservedProductionHotbarSlot(i)
+                        || !FluidCarrierChoice.enabled(source))
                     continue;
                 var plan = tanks.planWithdrawal(tank, source, need);
                 if (plan == null) continue;

@@ -452,6 +452,7 @@ public final class FluidGuiHelper {
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0
                     && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    && FluidCarrierChoice.enabled(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 sum += st.stackSize;
@@ -469,6 +470,7 @@ public final class FluidGuiHelper {
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st != null && st.stackSize > 0
                     && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    && FluidCarrierChoice.enabled(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 sum += st.stackSize;
             }
@@ -713,7 +715,8 @@ public final class FluidGuiHelper {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
             boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(st);
-            if (bulk ? run == null || room == 0 : ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
+            if (!FluidCarrierChoice.enabled(st)
+                    || (bulk ? run == null || room == 0 : ItemKeyAdapter.isDedicatedFluidComponentStack(st))) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
@@ -1040,7 +1043,8 @@ public final class FluidGuiHelper {
 
         boolean topUp = permitsTopUp(source);
         DrainFit refill = null;
-        DrainFit preferred = null;
+        int highestPriority = -1;
+        boolean coversBatch = false;
         DrainFit bulkFit = null;
         DrainFit partial = null;
         DrainFit stackableFixed = null;
@@ -1051,7 +1055,7 @@ public final class FluidGuiHelper {
             if (s.inventory instanceof net.minecraft.entity.player.InventoryPlayer bag && !s.canTakeStack(bag.player)) continue;
             if (oven && (slots.fluidContainerInSlot == null || !slots.fluidContainerInSlot.isItemValid(st))) continue;
             boolean bulk = !oven && ItemKeyAdapter.isBulkFluidCarrier(st);
-            if (!bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
+            if (!FluidCarrierChoice.enabled(st) || !bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             int maxUsable = ProductionInventory.usable(st);
             if (maxUsable <= 0) continue;
             if (!invTotals.isEmpty()) {
@@ -1075,10 +1079,16 @@ public final class FluidGuiHelper {
             if (fit.room() == 0 || fit.unitMb() > quotaMb) continue;
             if (canCarry != null && !canCarry.test(fit.filled())) continue;
             if (maxUsable < fit.room()) fit = new DrainFit(s, fit.filled(), fit.unitMb(), maxUsable);
-            if (FluidCarrierChoice.preferred(st) && (preferred == null
-                    || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
-                    > FluidCarrierChoice.score(preferred.source().getStack(), preferred.unitMb(), targetFluid.amount)))
-                preferred = fit;
+            // 退液时，优先从能收完这一仓的候选中选。都装不下时仍可分次取。
+            boolean covers = preferBulk && (long) fit.unitMb() * fit.room() >= Math.min(targetFluid.amount, quotaMb);
+            if (coversBatch && !covers) continue;
+            int priority = FluidCarrierChoice.priority(st);
+            if (covers == coversBatch && priority < highestPriority) continue;
+            if (covers != coversBatch || priority > highestPriority) {
+                coversBatch = covers;
+                highestPriority = priority;
+                refill = bulkFit = partial = stackableFixed = bucketExact1000 = null;
+            }
             if (bulk) {
                 if (bulkFit == null || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
                         > FluidCarrierChoice.score(bulkFit.source().getStack(), bulkFit.unitMb(), targetFluid.amount))
@@ -1095,7 +1105,6 @@ public final class FluidGuiHelper {
                 if (bucketExact1000 == null) bucketExact1000 = fit;
             }
         }
-        if (preferred != null) return preferred;
         if (bulkFit != null && (bulkFit.unitMb() >= targetFluid.amount
                 && !ItemKeyAdapter.isEmptyFluidContainer(bulkFit.source().getStack())
                 || targetFluid.amount > 1000 && bulkFit.unitMb() > 1000)) return bulkFit;
@@ -1126,7 +1135,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !FluidCarrierChoice.enabled(st)) continue;
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;

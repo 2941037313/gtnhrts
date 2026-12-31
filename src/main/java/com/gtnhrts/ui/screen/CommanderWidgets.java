@@ -401,6 +401,9 @@ final class CommanderWidgets {
         }
         int index(int cell) { return super.getScrollY() / pitch + cell; }
         int scrollPosition() { return super.getScrollY(); }
+        void scrollBy(int delta) {
+            getScrollData().scrollTo(getScrollArea(), Math.max(0, scrollPosition() + delta));
+        }
         @Override public int getScrollY() { return super.getScrollY() % pitch; }
         @Override public boolean layoutWidgets() {
             if (!super.layoutWidgets()) return false;

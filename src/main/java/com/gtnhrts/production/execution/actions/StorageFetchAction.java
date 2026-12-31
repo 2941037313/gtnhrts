@@ -306,6 +306,7 @@ public final class StorageFetchAction implements IExecutionStep {
     /** 是否已执行过向储物抽屉正前方紧邻格的精准贴近重寻路。 */
     private boolean drawerRepositionedToExactFront;
     private DrawerWithdrawal pendingWithdrawal;
+    private int drawerMisses;
     private DrawerHand borrowedHand;
     private boolean drawerNotSent, releaseHand;
     private Status afterRestore;
@@ -322,7 +323,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /** 库存先扣减时继续等背包回包，禁止补点或跨箱重复提取。 */
-    enum DrawerReceipt { WAIT, RECEIVED, APPROACH, UNCERTAIN }
+    enum DrawerReceipt { WAIT, RECEIVED, APPROACH, UNCHANGED, UNCERTAIN }
 
     static final class DrawerWithdrawal {
         final ItemKey key;
@@ -332,6 +333,20 @@ public final class StorageFetchAction implements IExecutionStep {
         private boolean changed;
         private boolean approaching;
         private FunctionalDrawer.Transfer transfer;
+        private TileEntity source;
+        private ItemStack prototype;
+        private FunctionalDrawer.RepeatGuard sync;
+        private boolean synced;
+        private boolean sameSlot;
+        private int mostRemoved;
+
+        String facts(int inventory, StorageDrawerBridge.SlotMatch current) {
+            return (transfer == null ? "StorageDrawers" : "FunctionalStorage") + " slot=" + slot
+                    + " bag=" + inventoryBefore + "→" + inventory + " drawer=" + storedBefore + "→"
+                    + (current == null || current.slotIndex != slot ? "?" : current.storedCount)
+                    + " maxObservedRemoval=" + mostRemoved + " sameSlot=" + sameSlot
+                    + " serverTimeAdvanced=" + synced + " waited=" + ticks;
+        }
 
         void approachingFront() { approaching = true; }
 
@@ -339,7 +354,10 @@ public final class StorageFetchAction implements IExecutionStep {
                                       StorageDrawerBridge.SlotMatch match, int items, int units, boolean exact) {
             boolean functional = FunctionalDrawer.isDrawer(tile);
             var pending = new DrawerWithdrawal(key, before, match.slotIndex, match.storedCount,
-                    exact || functional ? Math.multiplyExact(items, units) : 0);
+                    exact || functional || (items > 1 && !key.isFluid()) ? Math.multiplyExact(items, units) : 0);
+            pending.source = tile;
+            pending.prototype = match.prototype.copy();
+            pending.sync = new FunctionalDrawer.RepeatGuard(FunctionalDrawer.serverTick(mc));
             if (functional) {
                 var view = FunctionalDrawer.read(tile);
                 if (view == null || match.slotIndex < 0 || view.slots().size() <= match.slotIndex) return null;
@@ -351,9 +369,15 @@ public final class StorageFetchAction implements IExecutionStep {
         }
 
         DrawerReceipt check(Minecraft mc, TileEntity tile, int inventory, StorageDrawerBridge.SlotMatch current) {
+            int gain = inventory - inventoryBefore;
+            sameSlot = tile == source && tile != null && !tile.isInvalid() && current != null
+                    && current.slotIndex == slot && prototype.isItemEqual(current.prototype)
+                    && ItemStack.areItemStackTagsEqual(prototype, current.prototype);
+            synced = sync.elapsed(FunctionalDrawer.serverTick(mc));
+            if (!sameSlot) changed = true;
+            DrawerReceipt result;
             if (transfer != null) {
                 if (tile != transfer.tile() || tile.isInvalid()) return DrawerReceipt.UNCERTAIN;
-                int gain = inventory - inventoryBefore;
                 if (gain == expected && transfer.confirmed(mc, tile)) return DrawerReceipt.RECEIVED;
                 if (gain > 0 && gain < expected && ticks >= 4) {
                     int unit = expected / transfer.delta();
@@ -361,9 +385,32 @@ public final class StorageFetchAction implements IExecutionStep {
                             transfer.before(), transfer.sample(), transfer.held(), gain / unit).confirmed(mc, tile))
                         return DrawerReceipt.RECEIVED;
                 }
-                return ++ticks < 80 ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
+                if (sameSlot) observe(gain, current.slotIndex, current.storedCount);
+                // 管道会补回抽屉。同一实物已进背包即可结算，不要求同一刻两端数量相等。
+                if (!key.isFluid() && gain == expected && ticks >= 4
+                        && transfer.matchesInventory(mc, tile, gain)) return DrawerReceipt.RECEIVED;
+                result = ++ticks < 80 ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
+                if (result == DrawerReceipt.UNCERTAIN
+                        && !transfer.matchesInventory(mc, tile, gain)) return result;
+            } else {
+                result = check(inventory, current == null ? -1 : current.slotIndex, current == null ? 0 : current.storedCount);
             }
-            return check(inventory, current == null ? -1 : current.slotIndex, current == null ? 0 : current.storedCount);
+            return settle(result, gain);
+        }
+
+        // 客户端超时不代表服务器已处理点击。至少见到两次后续服务器时间同步再判断无变化。
+        private DrawerReceipt settle(DrawerReceipt result, int gain) {
+            if (result != DrawerReceipt.UNCERTAIN || key.isFluid() || !sameSlot || gain < 0 || gain > expected)
+                return result;
+            if (!synced) return ticks < 160 ? DrawerReceipt.WAIT : result;
+            if (!changed && gain == 0) return DrawerReceipt.UNCHANGED;
+            if (gain > 0 && mostRemoved <= gain) return DrawerReceipt.RECEIVED;
+            return result;
+        }
+
+        private void observe(int gain, int currentSlot, int currentCount) {
+            changed |= gain != 0 || currentSlot != slot || currentCount != storedBefore;
+            if (currentSlot == slot) mostRemoved = Math.max(mostRemoved, storedBefore - currentCount);
         }
 
         DrawerWithdrawal(ItemKey key, int inventoryBefore, int slot, int storedBefore) {
@@ -385,7 +432,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (ticks >= 4 && gain > 0 && !key.isFluid() && currentSlot == slot && storedBefore - currentCount == gain)
                 return DrawerReceipt.RECEIVED;
             // 管道可能在下一 tick 补回抽屉，已看到的扣减必须保留。
-            changed |= gain != 0 || currentSlot != slot || currentCount != storedBefore;
+            observe(gain, currentSlot, currentCount);
             // No update is not a rejection. Approach once without sending another click.
             if (++ticks == 16 && !changed) return DrawerReceipt.APPROACH;
             return ticks < (approaching ? 100 : 40) ? DrawerReceipt.WAIT : DrawerReceipt.UNCERTAIN;
@@ -967,7 +1014,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private Status unknown(String reason) {
         if (!unconfirmed) ItemMovements.record(ItemMovements.Status.UNKNOWN, ItemMovements.Action.FETCH,
-                lastSolidKey != null ? lastSolidKey : ae2LastKey, 0, ItemMovements.at(chestPos, sourceSlotIndex()),
+                pendingWithdrawal != null ? pendingWithdrawal.key : lastSolidKey != null ? lastSolidKey : ae2LastKey,
+                0, ItemMovements.at(chestPos, pendingWithdrawal == null ? sourceSlotIndex() : pendingWithdrawal.slot),
                 ItemMovements.bag(-1), reason);
         unconfirmed = true;
         if (pendingBalance == null && ae2Fluid == null && tankClick == null && tankInput == null
@@ -1042,10 +1090,11 @@ public final class StorageFetchAction implements IExecutionStep {
             int net = bulk.tick(mc, clicker);
             if (net == 0) return Status.RUNNING;
             var key = bulk.key;
+            int source = bulk.sourceSlot();
             bulk = null;
             remainingToTake.computeIfPresent(key, (k, n) -> Math.max(0, n - net));
             totalFetchedCount += net;
-            recordReceipt(key, net);
+            recordReceipt(key, net, source);
             receivedSolid(key, net);
             fetchedAnything = true;
             if (releaseHand) return Status.RUNNING;
@@ -1228,26 +1277,45 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (pendingWithdrawal.approaching) NavigationEngine.get().cancel();
-                    if (receipt == DrawerReceipt.UNCERTAIN)
-                        return unknown("抽屉点击后未确认收到，请核对 " + key.displayName);
-                    int gained = inventory - pendingWithdrawal.inventoryBefore;
-                    if (bulk != null && bulk.needsReturn(gained)) {
+                    ProductionRecorder.transferStep("DRAWER_" + receipt, chestPos, key,
+                            pendingWithdrawal.facts(inventory, current) + " needBefore=" + remainingUnits(key)
+                                    + " retries=" + drawerMisses);
+                    if (receipt == DrawerReceipt.UNCHANGED) {
                         pendingWithdrawal = null;
-                        return Status.RUNNING;
-                    }
-                    bulk = null;
-                    if ((directFetch || !key.isFluid()) && gained > remainingToTake.getOrDefault(key, 0))
-                        return unknown("抽屉实收超出请求，请核对 " + key.displayName);
-                    pendingWithdrawal = null;
-                    remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
-                    recordReceipt(key, gained);
-                    totalFetchedCount += key.isFluid() ? 1 + (gained - 1) / 1000 : gained;
-                    receivedSolid(key, gained);
-                    fetchedAnything = true;
-                    if (stopAfterTransfer && !releaseHand) return Status.DONE;
-                    if (releaseHand) {
-                        if (!stopAfterTransfer && borrowedHand.empty(mc) && remainingUnits(key) > 0) releaseHand = false;
-                        return Status.RUNNING;
+                        bulk = null;
+                        if (stopAfterTransfer) return Status.DONE;
+                        if (++drawerMisses > 1) return unavailable("重新点击后抽屉和背包均无变化 " + key.displayName + " @" + chestPos);
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        // 仍在原格，直接用本次核对后的库存重选，不留一刻无回执的空档。
+                        if (releaseHand && !borrowedHand.empty(mc)) return Status.RUNNING;
+                        releaseHand = false;
+                    } else {
+                        if (receipt == DrawerReceipt.UNCERTAIN)
+                            return unknown("抽屉取料待核对 " + key.displayName + " 背包=" + pendingWithdrawal.inventoryBefore
+                                    + "→" + inventory + " 抽屉=" + pendingWithdrawal.storedBefore + "→"
+                                    + (current == null || current.slotIndex != pendingWithdrawal.slot ? "?" : current.storedCount)
+                                    + " 还需=" + remainingUnits(key));
+                        drawerMisses = 0;
+                        int gained = inventory - pendingWithdrawal.inventoryBefore;
+                        if (bulk != null && bulk.needsReturn(gained)) {
+                            pendingWithdrawal = null;
+                            return Status.RUNNING;
+                        }
+                        bulk = null;
+                        if ((directFetch || !key.isFluid()) && gained > remainingToTake.getOrDefault(key, 0))
+                            return unknown("抽屉实收超出请求，请核对 " + key.displayName);
+                        int drawerSlot = pendingWithdrawal.slot;
+                        pendingWithdrawal = null;
+                        remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
+                        recordReceipt(key, gained, drawerSlot);
+                        totalFetchedCount += key.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+                        receivedSolid(key, gained);
+                        fetchedAnything = true;
+                        if (stopAfterTransfer && !releaseHand) return Status.DONE;
+                        if (releaseHand) {
+                            if (!stopAfterTransfer && borrowedHand.empty(mc) && remainingUnits(key) > 0) releaseHand = false;
+                            return Status.RUNNING;
+                        }
                     }
                 }
 
@@ -1279,7 +1347,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     var choice = chooseDrawerSlot(mc, te, key, need);
                     if (choice == null) continue;
                     var match = choice.match();
-                    // A local miss is the only safe reason to retry the click. A sent packet has no negative ACK.
+                    // 重试也从实时库存重新选格、瞄准并计算缺口。
                     var aim = DrawerReachPolicy.aim(StorageDrawerBridge.canAimTake(mc, chestPos, te, match.slotIndex),
                             drawerRepositionedToExactFront);
                     if (aim != DrawerReachPolicy.Aim.CLICK) {
@@ -1340,6 +1408,11 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     drawerReselections = 0;
                     var click = StorageDrawerBridge.sendTakeClick(mc, chestPos, te, match.slotIndex, takeFullStack);
+                    ProductionRecorder.transferStep("DRAWER_" + click, chestPos, key,
+                            (pending.transfer == null ? "StorageDrawers" : "FunctionalStorage") + " slot=" + match.slotIndex
+                                    + " bagBefore=" + inventory + " stored=" + match.storedCount + " need=" + need
+                                    + " requested=" + (takeFullStack ? available : 1) + " unit=" + units
+                                    + " returnExcess=" + (bulk != null));
                     if (click != StorageDrawerBridge.TakeResult.SENT) {
                         bulk = null;
                         if (click == StorageDrawerBridge.TakeResult.NO_HAND && borrowedHand == null
@@ -2766,10 +2839,14 @@ public final class StorageFetchAction implements IExecutionStep {
 
     // 共用确认时刻，避免在关窗、恢复和重新开窗时再统计同一笔物品。
     private void recordReceipt(ItemKey key, int amount) {
+        recordReceipt(key, amount, sourceSlotIndex());
+    }
+
+    private void recordReceipt(ItemKey key, int amount, int slot) {
         StationRegistry.get().rememberMove(chestPos, key, -amount, false);
         ItemMovements.confirmedAt(ItemMovements.Action.FETCH, chestPos, key, amount);
         ItemMovements.move(ItemMovements.Action.FETCH, key, amount,
-                ItemMovements.at(chestPos, sourceSlotIndex()), ItemMovements.bag(-1));
+                ItemMovements.at(chestPos, slot), ItemMovements.bag(-1));
         ProductionRecorder.observe(r -> r.transfer("FETCH", chestPos, key, amount));
     }
 
@@ -3128,7 +3205,7 @@ public final class StorageFetchAction implements IExecutionStep {
         var pending = new LinkedHashMap<>(playerReservations);
         for (int i = 0; i < limit; i++) {
             ItemStack st = inv[i];
-            if (ProductionInventory.availableInStack(st, pending) <= 0) continue;
+            if (ProductionInventory.availableInStack(st, pending) <= 0 || !FluidCarrierChoice.enabled(st)) continue;
             boolean large = source.allowsLargeCell(st);
             if (large && (lineTank != null || !externalInputs.isEmpty()
                     || directFetch && TankContainerFill.bulkFillAmount(st, fluid, need, source) > need)) continue;
@@ -3160,7 +3237,7 @@ public final class StorageFetchAction implements IExecutionStep {
         for (Slot ps : slots.playerSlots) {
             ItemStack st = ps.getStack();
             int available = ProductionInventory.availableInStack(st, pending);
-            if (available <= 0 || !ps.canTakeStack(mc.thePlayer)) continue;
+            if (available <= 0 || !ps.canTakeStack(mc.thePlayer) || !FluidCarrierChoice.enabled(st)) continue;
             boolean bulk = ItemKeyAdapter.isBulkFluidCarrier(st);
             boolean refill = !ItemKeyAdapter.isEmptyFluidContainer(st);
             boolean allowSurplus = bulk && !directFetch && lineTank == null && externalInputs.isEmpty();
@@ -3388,7 +3465,8 @@ public final class StorageFetchAction implements IExecutionStep {
         return "取物 chest=" + chestPos + " phase=" + phase
                 + (containerSession != null ? "(" + containerSession.phase() + ")" : "")
                 + (totalFetchedCount == 0 ? " 跳过=" + skipReason() : "")
-                + " 待取=" + remainingToTake
+                + " 实收=" + totalFetchedCount + " 本次点击=" + drawerClicksDone
+                + " 待取=" + remainingToTake.entrySet()
                 + " last=" + lastSolidKey + " move=" + lastSolidMoveSize + " stockBefore=" + stockBeforeSolidMove
                 + " reopen=" + reopenAttempts + " syncWait=" + windowSyncTicks;
     }

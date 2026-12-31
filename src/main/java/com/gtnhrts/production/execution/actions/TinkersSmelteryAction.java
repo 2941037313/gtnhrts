@@ -18,6 +18,7 @@ import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -1921,6 +1922,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         for (int i = 0; i < scanLen; i++) {
             ItemStack st = main[i];
             if (st != null && st.stackSize > 0
+                    && FluidCarrierChoice.enabled(st)
                     && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 FluidStack fs = ItemKeyAdapter.getContainedFluid(st);

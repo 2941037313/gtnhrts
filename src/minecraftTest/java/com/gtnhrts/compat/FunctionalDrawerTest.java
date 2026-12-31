@@ -32,6 +32,10 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static com.gtnhrts.production.recipe.FluidCarrierChoice.score;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
+import com.gtnhrts.production.recipe.FluidCarrierOrder;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -137,6 +141,40 @@ class FunctionalDrawerTest {
         }
     }
 
+    @Test void configuredFlaskBeatsAStackOfUniversalCellsAndDisabledModelsNeverWin() {
+        var original = RtsConfig.fluidCarrierOrder;
+        var flask = new Cell() {
+            @Override public int getCapacity(ItemStack stack) { return 64_000; }
+        };
+        var empty = new ItemStack(flask);
+        var small = new ItemStack(new Cell(), 64, 0);
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(flask)).thenReturn("gregtech:gt.Volumetric_Flask_Infinite");
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(small.getItem())).thenReturn("IC2:itemFluidCell");
+            var cellId = FluidCarrierChoice.model(small);
+            var flaskId = FluidCarrierChoice.model(empty);
+            assertTrue(flaskId.endsWith("~64000"));
+            assertTrue(score(small, 1000, 64000) > score(empty, 64000, 64000));
+            var ordered = new FluidCarrierOrder(cellId, flaskId).move(flaskId, cellId);
+            RtsConfig.fluidCarrierOrder = ordered;
+            assertTrue(score(empty, 64000, 64000) > score(small, 1000, 64000));
+            var filled = empty.copy();
+            flask.fill(filled, water(64000), true);
+            assertEquals(flaskId, FluidCarrierChoice.model(filled));
+            assertTrue(ItemKeyAdapter.isBulkFluidCarrier(filled));
+            assertTrue(ItemKeyAdapter.canSupplyMachineFluid(filled));
+            RtsConfig.fluidCarrierOrder = ordered.toggle(flaskId).toggle(cellId);
+            assertFalse(ItemKeyAdapter.canSupplyMachineFluid(filled));
+            assertEquals(-1, ItemKeyAdapter.fluidSupplyScore(filled, 64000));
+            assertEquals(-1, FluidCarrierChoice.tankScore(empty, 64000, 1000, true));
+            assertEquals(-1, score(small, 1000, 64000));
+            assertFalse(empty.hasTagCompound());
+            assertEquals(64000, flask.getFluid(filled).amount);
+        } finally {
+            RtsConfig.fluidCarrierOrder = original;
+        }
+    }
+
     @Test void portableTankUsesOnlyTheAddedVolumeAndNeverMutatesTheOriginal() {
         var tank = new Cell() {
             @Override public int getCapacity(ItemStack stack) { return 4_000_000; }
@@ -199,7 +237,9 @@ class FunctionalDrawerTest {
             for (String setting : List.of("AUTO", "missing:tank@5", "gregtech:gt.blockmachines@120")) {
                 com.gtnhrts.RtsConfig.preferredFluidContainer = setting;
                 assertTrue(score(partial, 1_152_000, 1_152_000) > score(empty, 1_152_000, 1_152_000));
-                assertTrue(score(empty, 35_216, 4_608) > score(small, 1000, 4_608));
+                // A saved tank wins. Fresh settings and a missing legacy model use the early-game order.
+                assertEquals(setting.equals("gregtech:gt.blockmachines@120"),
+                        score(empty, 35_216, 4_608) > score(small, 1000, 4_608), setting);
             }
             com.gtnhrts.RtsConfig.preferredFluidContainer = "AUTO";
             assertTrue(com.gtnhrts.production.recipe.FluidCarrierChoice.tankScore(empty, 8000, 2000, true)
