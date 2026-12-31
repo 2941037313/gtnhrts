@@ -1,6 +1,6 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.production.recipe.FluidCarrierOrder;
+import com.gtnhrts.production.recipe.ItemModelOrder;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.item.Item;
@@ -26,7 +26,7 @@ class FluidCarrierPageTest {
     @Test void disabledFlaskRemainsVisibleAndIsNotDuplicatedWhenCarried() {
         var id = "gregtech:gt.Volumetric_Flask_Infinite";
         String model = id + "@0~64000";
-        var order = new FluidCarrierOrder("!" + model);
+        var order = new ItemModelOrder("!" + model);
         var flask = new Flask();
         var sample = new ItemStack(flask, 3, 0);
         try (var adapter = mockStatic(ItemKeyAdapter.class)) {
@@ -46,13 +46,13 @@ class FluidCarrierPageTest {
     }
 
     @Test void previewMatchesDropInBothDirections() {
-        var order = new FluidCarrierOrder("a:a@0", "b:b@0", "c:c@0", "d:d@0");
+        var order = new ItemModelOrder("a:a@0", "b:b@0", "c:c@0", "d:d@0");
         var keys = order.models();
         for (int from = 0; from < keys.size(); from++) {
             for (int to = 0; to < keys.size(); to++) {
                 var drop = order.move(keys.get(from), keys.get(to)).models();
                 for (int i = 0; i < keys.size(); i++) {
-                    int pos = i == from ? to : i + FluidCarrierPage.shift(i, from, to);
+                    int pos = i == from ? to : i + ItemPriorityPage.shift(i, from, to);
                     assertEquals(keys.get(i), drop.get(pos));
                 }
             }

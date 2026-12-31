@@ -15,7 +15,7 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
         this(source, tile, partner, restored, true, null);
     }
 
-    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY, LOCAL }
+    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY, LOCAL, WAILA }
 
     /** 展示用的精确升数、完整性只影响存盘，不改变可规划的数量。 */
     boolean sameCacheSource(StorageObservation previous) {
@@ -52,6 +52,7 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
 
     /** 没有服务端时间的被动来源不能覆盖已开窗或已直接同步的库存（包括已确认的空箱）。 */
     boolean acceptsPassive(Source incoming) {
-        return source == Source.TILE || (incoming == Source.HOLO && source == Source.HOLO);
+        return source == Source.TILE || incoming == Source.HOLO && source == Source.HOLO
+                || source == Source.WAILA && (incoming == Source.HOLO || incoming == Source.WAILA);
     }
 }

@@ -193,7 +193,7 @@ final class ProductionFlow {
         double top = y + bar + 2, room = h - bar - 6;
         if (room < 13) return;
         var in = work.recipeInputs();
-        var out = work.recipeOutputs();
+        var out = work.outputs().live() && !work.estimated() ? work.outputs() : work.recipeOutputs();
         int rows = Math.min(rows(work, w), Math.max(1, (int) (room / 13)));
         double step = room / rows;
         if (rows >= 2) {
@@ -204,7 +204,7 @@ final class ProductionFlow {
             rows -= inputs;
         }
         int outputs = Math.max(1, rows - (work.stock() != null ? 1 : 0));
-        column(out, zhEn("每次出", "Yield"), x, top, w, outputs * step, p.dark ? 0xff79f4d3 : 0xff00685a, small);
+        column(out, out.live() ? zhEn("本轮预计", "Expected") : zhEn("每次出", "Yield"), x, top, w, outputs * step, p.dark ? 0xff79f4d3 : 0xff00685a, small);
         if (rows > outputs) column(work.stock(), zhEn("机内", "Stock"), x, top + outputs * step, w, step, p.ink, small);
     }
 
@@ -213,7 +213,7 @@ final class ProductionFlow {
     }
 
     static int rows(ProductionWork work, double w) {
-        return lines(work.recipeInputs(), w) + lines(work.recipeOutputs(), w) + (work.stock() == null ? 0 : 1);
+        return lines(work.recipeInputs(), w) + lines(work.outputs().live() && !work.estimated() ? work.outputs() : work.recipeOutputs(), w) + (work.stock() == null ? 0 : 1);
     }
 
     private void column(ProductionWork.Contents contents, String heading, double x, double y,

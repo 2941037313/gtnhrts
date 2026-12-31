@@ -947,7 +947,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     public void describePlannedWithdrawal() {
-        com.gtnhrts.world.WorkshopObservations.get().checkStorage(chestPos);
+        com.gtnhrts.world.WorkshopObservations.get().watchStorage(chestPos);
         String detail = com.gtnhrts.client.ObservationText.storage(chestPos);
         remainingToTake.forEach((key, amount) -> {
             if (amount > 0) ItemMovements.record(ItemMovements.Status.PLANNED, ItemMovements.Action.FETCH,
@@ -1913,6 +1913,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (!actual.equals(chestPos)) {
                         StationRegistry.get().invalidateBackpack(chestPos);
                         chestPos = actual;
+                        StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
                         wirelessWaitTicks = 3;
                         return Status.RUNNING;
                     }

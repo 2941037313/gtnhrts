@@ -49,8 +49,9 @@ public final class RtsConfig {
     public static boolean deleteStockOnlyPatterns = false;
     /** 默认流体容器，保留已选物品和元数据。 */
     public static volatile String preferredFluidContainer = "AUTO";
-    public static volatile com.gtnhrts.production.recipe.FluidCarrierOrder fluidCarrierOrder =
-            new com.gtnhrts.production.recipe.FluidCarrierOrder();
+    public static volatile com.gtnhrts.world.BackpackRules backpacks = new com.gtnhrts.world.BackpackRules();
+    public static volatile com.gtnhrts.production.recipe.ItemModelOrder fluidCarrierOrder =
+            new com.gtnhrts.production.recipe.ItemModelOrder();
 
     public static String normalizeFluidContainer(String value) {
         if (value == null) return "AUTO";
@@ -228,9 +229,11 @@ public final class RtsConfig {
     }
 
     public static void readSchedulingAndRecorderConfig(Configuration cfg) {
+        backpacks = new com.gtnhrts.world.BackpackRules(cfg.getStringList("backpacks", "execution",
+                new String[0], "Ordered backpacks. ! disables a model. Use bits: personal 1, crafting 2, mining 4."));
         preferredFluidContainer = normalizeFluidContainer(cfg.getString("preferredFluidContainer", "execution",
                 "AUTO", "Legacy preference, used until the container order is customized."));
-        fluidCarrierOrder = new com.gtnhrts.production.recipe.FluidCarrierOrder(cfg.getStringList(
+        fluidCarrierOrder = new com.gtnhrts.production.recipe.ItemModelOrder(cfg.getStringList(
                 "fluidCarrierOrder", "execution", new String[0], "Ordered models. ! disables a model for fluid handling."));
         removeLegacySchedulerKeys(cfg);
         productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", true,
@@ -238,6 +241,7 @@ public final class RtsConfig {
     }
 
     public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
+        cfg.get("execution", "backpacks", new String[0]).set(backpacks.save());
         cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
         cfg.get("execution", "fluidCarrierOrder", new String[0]).set(fluidCarrierOrder.save());
         removeLegacySchedulerKeys(cfg);

@@ -241,13 +241,23 @@ public record ProductionHud(String product, int received, int goal, boolean flui
         var stage = run.stage;
         if (run.isComplete()) return zhEn("已收齐 ", "Received ")
                 + TaskReport.amount(stage.recipe.primaryOutput, run.collectedOutput);
-        int pending = Math.min(stage.expectedOutputCount - run.collectedOutput, run.uncollectedFedOutput());
+        int visible = 0;
+        var observed = WorkshopObservations.get();
+        var sample = observed.sample(run.assignedStation);
+        var current = run.isMultiblock() ? observed.portStock(run.assignedStation, true, run.hudSince())
+                : sample != null && !sample.conflict() && sample.current().observedMs() >= run.hudSince()
+                ? sample.current().outputs() : List.<MachineReading.Content>of();
+        for (var item : current)
+            if (stage.recipe.primaryOutput.equals(item.key())) visible = StageSupplies.add(visible, item.amount());
+        if (visible > 0) return zhEn("输出可见 ", "In output ") + TaskReport.amount(stage.recipe.primaryOutput, visible)
+                + zhEn(" · 已收 ", " · Got ") + run.collectedOutput + "/" + run.expectedHarvest();
+        int pending = Math.min(run.expectedHarvest() - run.collectedOutput, run.uncollectedFedOutput());
         if (pending <= 0 && run.hasRemainingInputsToLoad()) {
             for (var need : run.getRemainingTopUpDeficits().entrySet())
                 return zhEn("待投 ", "Load ") + TaskReport.amount(need.getKey(), need.getValue());
         }
         return (ready ? zhEn("待收取 ", "Collect ") : zhEn("核对产出 ", "Check output "))
-                + TaskReport.amount(stage.recipe.primaryOutput, pending > 0 ? pending : stage.expectedOutputCount - run.collectedOutput);
+                + TaskReport.amount(stage.recipe.primaryOutput, pending > 0 ? pending : run.expectedHarvest() - run.collectedOutput);
     }
 
     static ProductionHud capture(ProductionJob job, JobTiming timing, long tick, Visit visit, int prior,

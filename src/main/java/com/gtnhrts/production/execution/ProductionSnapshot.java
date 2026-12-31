@@ -175,6 +175,46 @@ final class ProductionSnapshot {
         return Collections.unmodifiableMap(slots);
     }
 
+    private static Map<String, Integer> observed(List<com.gtnhrts.world.MachineReading.Content> values) {
+        if (values.isEmpty()) return null;
+        var items = new LinkedHashMap<ItemKey, Integer>();
+        for (var value : values) items.merge(value.key(), value.amount(), StageSupplies::add);
+        return amounts(items);
+    }
+
+    static Object observation(ActiveMachineRun run) {
+        var sample = run.reading();
+        var station = run.assignedStation;
+        var observations = com.gtnhrts.world.WorkshopObservations.get();
+        if (sample == null && station != null) sample = observations.sample(station);
+        var data = sample == null ? null : sample.current();
+        var work = data == null ? null : data.work();
+        var ports = new ArrayList<Object>();
+        if (station != null && run.isMultiblock()) {
+            for (var group : List.of(station.inputBuses, station.inputHatches, station.outputBuses, station.outputHatches)) {
+                for (var pos : group) {
+                    var bay = observations.contents(pos);
+                    if (bay == null) continue;
+                    ports.add(fields("pos", pos(pos), "input", group == station.inputBuses || group == station.inputHatches,
+                            "source", bay.source(), "observedMs", bay.observedMs(), "complete", bay.complete(),
+                            "visible", observed(bay.entries())));
+                }
+            }
+        }
+        return fields("source", data == null ? "UNKNOWN" : data.source().name(),
+                "observedMs", data == null ? null : data.observedMs(), "conflict", sample == null ? null : sample.conflict(),
+                "progress", work == null ? null : work.progress(), "total", work == null ? null : work.total(),
+                "active", work == null ? null : work.active(), "allowed", work == null ? null : work.allowed(),
+                "stuttering", work == null ? null : work.stuttering(), "outputBlocked", work == null ? null : work.outputBlocked(),
+                "ventBlocked", work == null ? null : work.ventBlocked(), "incomplete", data == null ? null : data.structure().incomplete(),
+                "cycleExpected", data == null ? null : observed(data.expected()),
+                "inputSlots", data == null ? null : observed(data.inputs()),
+                "outputSlots", data == null ? null : observed(data.outputs()),
+                "ports", ports.isEmpty() ? null : List.copyOf(ports),
+                "pickupTick", run.pickup.due() < 0 ? null : run.pickup.due(), "pickupReason", run.pickup.reason(),
+                "received", run.collectedOutput, "due", run.expectedHarvest());
+    }
+
     static Object machine(ActiveMachineRun run) {
         return fields("stage", run.stage.stageIndex, "station", station(run.assignedStation),
                 "loaded", run.loadedOnce, "startedTick", run.loadedAtTick, "received", run.collectedOutput,

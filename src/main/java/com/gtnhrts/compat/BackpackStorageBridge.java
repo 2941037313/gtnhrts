@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.world.BackpackRules;
 
 /**
  * 针对 GTNH 2.9.0 各类背包与便携存储模组的纯客户端软反射兼容桥接层（Bug #14）：
@@ -135,15 +137,21 @@ public final class BackpackStorageBridge {
                 : PortableGrid.identify(ItemKeyAdapter.getCachedRegistryId(stack.getItem()), worn);
     }
 
+    public static PortableGrid craftingGrid(ItemStack stack, boolean worn) {
+        var type = grid(stack, worn);
+        return type != null && type.backpack() && !RtsConfig.backpacks.allows(model(stack), BackpackRules.CRAFT)
+                ? null : type;
+    }
+
     public static List<WorldStation> portableGrids(EntityPlayer player) {
         if (player == null || player.inventory == null) return List.of();
         var result = new ArrayList<WorldStation>();
         ItemStack worn = wornAdventure(player);
-        if (grid(worn, true) == PortableGrid.WORN)
+        if (craftingGrid(worn, true) == PortableGrid.WORN)
             result.add(PortableGrid.WORN.station(0, safeDisplayName(worn, "Adventure Backpack")));
         ItemStack[] slots = player.inventory.mainInventory;
         for (int i = 0; i < ProductionInventory.limit(slots); i++) {
-            var grid = grid(slots[i], false);
+            var grid = craftingGrid(slots[i], false);
             if (grid != null) result.add(grid.station(i, safeDisplayName(slots[i], "3×3")));
         }
         return List.copyOf(result);
@@ -273,16 +281,111 @@ public final class BackpackStorageBridge {
         public final int slotIndex;
         public final boolean clientNbtReadable;
         public final Map<ItemKey, Integer> liveContents;
+        public final ItemStack item;
+        public final String model;
+        private final int inventoryFree;
 
         public CarriedBackpack(BlockPos3 virtualPos, String displayName, int kind, int slotIndex,
-                               boolean clientNbtReadable, Map<ItemKey, Integer> liveContents) {
+                               boolean clientNbtReadable, Map<ItemKey, Integer> liveContents, ItemStack item) {
+            this(virtualPos, displayName, kind, slotIndex, clientNbtReadable, liveContents, item, -1);
+        }
+
+        private CarriedBackpack(BlockPos3 virtualPos, String displayName, int kind, int slotIndex,
+                                boolean clientNbtReadable, Map<ItemKey, Integer> liveContents, ItemStack item, int free) {
+            this.inventoryFree = free;
             this.virtualPos = virtualPos;
             this.displayName = displayName;
             this.kind = kind;
             this.slotIndex = slotIndex;
             this.clientNbtReadable = clientNbtReadable;
             this.liveContents = liveContents;
+            this.item = item;
+            this.model = item == null ? wornKey(kind) : model(item);
         }
+    }
+
+    public static String wornKey(int kind) { return "gtnhrts:worn@" + kind; }
+
+    /** Only a player-assigned name distinguishes two otherwise identical packs. Contents never enter the key. */
+    public static String model(ItemStack item) {
+        String id = ItemKeyAdapter.getCachedRegistryId(item.getItem());
+        if (id == null || id.isBlank()) return "";
+        if (item.hasDisplayName()) id += "." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(item.getDisplayName().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return id + "@" + item.getItemDamage();
+    }
+
+    public static int priority(String model) {
+        return RtsConfig.backpacks.order.priority(model, 0);
+    }
+
+    private static volatile Map<BlockPos3, String> positions = Map.of();
+
+    public static void index(List<CarriedBackpack> bags) {
+        var next = new LinkedHashMap<BlockPos3, String>();
+        for (var bag : bags) next.put(bag.virtualPos, bag.model);
+        positions = Map.copyOf(next);
+    }
+
+    public static String at(BlockPos3 pos) { return positions.get(pos); }
+    public static java.util.Set<BlockPos3> positions() { return positions.keySet(); }
+
+    public static boolean crafting(BlockPos3 pos) {
+        return RtsConfig.backpacks.allows(at(pos), BackpackRules.CRAFT);
+    }
+
+    public static int compare(BlockPos3 a, BlockPos3 b) {
+        String x = at(a), y = at(b);
+        if (x == null || y == null) return 0;
+        int cmp = Integer.compare(priority(y), priority(x));
+        return cmp == 0 ? x.compareTo(y) : cmp;
+    }
+
+    /** Only count real storage cells. Unknown server-side capacities are learned on first open. */
+    public static int freeSlots(CarriedBackpack bag) {
+        if (bag.inventoryFree >= 0) return bag.inventoryFree;
+        ItemStack item = bag.item;
+        if (item == null || item.getItem() == null || !bag.clientNbtReadable) return -1;
+        String type = item.getItem().getClass().getSimpleName().toLowerCase(Locale.ROOT);
+        NBTTagCompound nbt = item.hasTagCompound() ? item.getTagCompound() : new NBTTagCompound();
+        if (type.contains("goldenbag")) {
+            int free = GOLDEN_BAG_SLOT_KEYS.length;
+            for (String key : GOLDEN_BAG_SLOT_KEYS) if (nbt.hasKey(key, 10)) free--;
+            return free;
+        }
+        if (item.getItem().getClass().getName().startsWith("forestry.storage.items.")) {
+            try {
+                int size = (int) item.getItem().getClass().getMethod("getBackpackSize").invoke(item.getItem());
+                var cells = nbt.getCompoundTag("Slots");
+                int free = size;
+                for (int i = 0; i < size; i++) if (cells.hasKey(Integer.toString(i, 36), 10)) free--;
+                return free;
+            } catch (ReflectiveOperationException ignored) { return -1; }
+        }
+        if (grid(item, bag.kind == KIND_WORN_ADVENTURE) != null) {
+            var list = nbt.getCompoundTag("wearableData").getTagList("inventory", 10);
+            int free = 39;
+            for (int i = 0; i < list.tagCount(); i++) {
+                var entry = list.getCompoundTagAt(i);
+                if (PortableGrid.storageIndex(entry.hasKey("Slot") ? entry.getByte("Slot") & 255 : i)) free--;
+            }
+            return Math.max(0, free);
+        }
+        return -1;
+    }
+
+    public static List<CarriedBackpack> available(EntityPlayer player, int use) {
+        return available(scanPlayerBackpacks(player), use);
+    }
+
+    public static List<CarriedBackpack> available(List<CarriedBackpack> scanned, int use) {
+        var bags = new ArrayList<>(scanned);
+        bags.removeIf(bag -> bag.kind == KIND_BAUBLES
+                || bag.item != null && bag.item.getItem() instanceof net.minecraft.item.ItemBlock
+                || !RtsConfig.backpacks.allows(bag.model, use));
+        bags.sort(java.util.Comparator.comparingInt((CarriedBackpack bag) -> priority(bag.model)).reversed()
+                .thenComparing(bag -> bag.model));
+        return bags;
     }
 
     public static BlockPos3 virtualPos(int kind, int slotIndex) {
@@ -295,10 +398,15 @@ public final class BackpackStorageBridge {
 
     /** 从主背包调到快捷栏后，重试和库存记录必须使用实际的新槽位。 */
     public static BlockPos3 prepareForOpen(Minecraft mc, BlockPos3 pos) {
+        return prepareForOpen(mc, pos, BackpackRules.CRAFT);
+    }
+
+    public static BlockPos3 prepareForOpen(Minecraft mc, BlockPos3 pos, int use) {
         if (pos.z != KIND_MAIN_INV || pos.x < 9 || pos.x >= ProductionInventory.limit(mc.thePlayer.inventory.mainInventory)) return pos;
         ItemStack bag = mc.thePlayer.inventory.mainInventory[pos.x];
-        if (bag == null || !isAnyBackpackItem(bag)) return pos;
+        if (!canOpen(bag, use)) return pos;
         int slot = pickSafeHotbarSlot(mc.thePlayer);
+        if (slot < 0) return pos;
         if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, pos.x, slot)) return pos;
         return virtualPos(KIND_MAIN_INV, mc.thePlayer.inventory.currentItem);
     }
@@ -310,7 +418,7 @@ public final class BackpackStorageBridge {
         public static boolean isBackpackClassOrRegistry(String className, String registryName) {
             String cls = className != null ? className.toLowerCase(Locale.ROOT) : "";
             String reg = registryName != null ? registryName.toLowerCase(Locale.ROOT) : "";
-            if (cls.contains("adventurebackpack") || cls.contains("eydamos.backpack")
+            if (cls.contains("itemadventurebackpack") || cls.contains("itembackpackbase")
                     || cls.contains("forestry.storage.items.itembackpack")
                     || cls.contains("itemgoldenbag") || cls.contains("itemenderpouch")
                     || cls.contains("itemblockshulkerbox") || cls.contains("itemgttoolbox")
@@ -319,7 +427,8 @@ public final class BackpackStorageBridge {
                     || cls.contains("itemflowerbag") || cls.contains("itemfocuspouch")) {
                 return true;
             }
-            return reg.contains("backpack") || reg.contains("golden_bag") || reg.contains("enderpouch")
+            String name = reg.substring(reg.indexOf(':') + 1);
+            return name.contains("backpack") || reg.contains("golden_bag") || reg.contains("enderpouch")
                     || reg.contains("shulker_box") || reg.contains("knapsack") || reg.contains("satchel")
                     || reg.contains("gt.toolbox") || reg.contains("gt.item_toolbox");
         }
@@ -370,7 +479,7 @@ public final class BackpackStorageBridge {
                 boolean serverOnly = isServerSyncedCarriedBackpack(st);
                 Map<ItemKey, Integer> live = serverOnly ? null : readItemStackBackpackContents(st);
                 String name = safeDisplayName(st, RtsI18n.zhEn("背包 #", "Backpack #") + i);
-                out.add(new CarriedBackpack(virtualPos(KIND_MAIN_INV, i), name, KIND_MAIN_INV, i, !serverOnly, live));
+                out.add(new CarriedBackpack(virtualPos(KIND_MAIN_INV, i), name, KIND_MAIN_INV, i, !serverOnly, live, st));
             }
         }
 
@@ -385,28 +494,21 @@ public final class BackpackStorageBridge {
                     out.add(new CarriedBackpack(
                             virtualPos(KIND_WORN_ADVENTURE, 0),
                             safeDisplayName(worn, RtsI18n.zhEn("冒险者背包(穿戴)", "Adventure Backpack (Worn)")),
-                            KIND_WORN_ADVENTURE, 0, true, live));
+                            KIND_WORN_ADVENTURE, 0, true, live, worn));
                 }
             } catch (Throwable ignored) {}
         }
 
         // 3. 匠魂穿戴背包（tconstruct.armor.ArmorProxyClient.knapsack / TPlayerStats）
-        try {
-            Map<ItemKey, Integer> knapsackItems = readTinkersKnapsackContents(player);
-            if (knapsackItems != null) {
-                out.add(new CarriedBackpack(
-                        virtualPos(KIND_WORN_TIC_KNAPSACK, 0),
-                        RtsI18n.zhEn("匠魂行囊(Knapsack)", "Tinkers' Knapsack"),
-                        KIND_WORN_TIC_KNAPSACK, 0, true, knapsackItems));
-            }
-        } catch (Throwable ignored) {}
+        var knapsack = readTinkersKnapsack(player);
+        if (knapsack != null) out.add(knapsack);
 
         // 4. Eydamos 穿戴式个人背包（模组已加载时可检测；内容在打开时缓存）
-        if (isEydamosBackpackModLoaded()) {
+        if (isEydamosBackpackModLoaded() && !player.getEntityData().getString("pBackpackUUID").isEmpty()) {
             out.add(new CarriedBackpack(
                     virtualPos(KIND_WORN_EYDAMOS, 0),
                     RtsI18n.zhEn("个人穿戴背包(Backpack)", "Worn Personal Backpack"),
-                    KIND_WORN_EYDAMOS, 0, false, null));
+                    KIND_WORN_EYDAMOS, 0, false, null, null));
         }
 
         // 5. Baubles 饰品槽位（兼容将林业背包/冒险背包/挎包穿在 BaublesExpanded 扩展槽中的情况）
@@ -424,7 +526,7 @@ public final class BackpackStorageBridge {
                         out.add(new CarriedBackpack(
                                 virtualPos(KIND_BAUBLES, i),
                                 safeDisplayName(st, RtsI18n.zhEn("饰品栏背包 #", "Baubles Backpack #") + i),
-                                KIND_BAUBLES, i, !serverOnly, live));
+                                KIND_BAUBLES, i, !serverOnly, live, st));
                     }
                 }
             } catch (Throwable ignored) {}
@@ -510,7 +612,7 @@ public final class BackpackStorageBridge {
         return counts;
     }
 
-    private static Map<ItemKey, Integer> readTinkersKnapsackContents(EntityPlayer player) {
+    private static CarriedBackpack readTinkersKnapsack(EntityPlayer player) {
         initTicKnapsack();
         if (mTicStatsGet == null && fTicProxyKnapsack == null) return null;
         try {
@@ -532,34 +634,42 @@ public final class BackpackStorageBridge {
                 if (k instanceof IInventory) knapsackInv = (IInventory) k;
                 if (a instanceof IInventory) armorInv = (IInventory) a;
             }
-            if (knapsackInv == null) return null;
-            if (armorInv != null) {
-                ItemStack slot2 = armorInv.getStackInSlot(2);
-                if (slot2 == null || slot2.stackSize <= 0) return null;
-            }
+            if (knapsackInv == null || armorInv == null) return null;
+            ItemStack worn = armorInv.getStackInSlot(2);
+            if (worn == null || worn.stackSize <= 0) return null;
             Map<ItemKey, Integer> counts = new LinkedHashMap<>();
+            int free = 0;
             for (int i = 0; i < knapsackInv.getSizeInventory(); i++) {
-                addStackToCounts(counts, knapsackInv.getStackInSlot(i));
+                var stack = knapsackInv.getStackInSlot(i);
+                if (stack == null || stack.stackSize <= 0) free++;
+                else addStackToCounts(counts, stack);
             }
-            return counts;
+            return new CarriedBackpack(virtualPos(KIND_WORN_TIC_KNAPSACK, 0),
+                    safeDisplayName(worn, RtsI18n.zhEn("匠魂行囊", "Tinkers' Knapsack")),
+                    KIND_WORN_TIC_KNAPSACK, 0, true, counts, worn, free);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    /**
-     * 尝试在服务端合法打开虚拟随身/穿戴背包的 GUI（全程零走位！）。
-     *
-     * @return 若已发送打开数据包或执行右键（调用方应等待容器同步）则返回 {@code 1}；
-     *         若执行了快捷栏交换（需等待 3 tick 后重试）则返回 {@code 0}；
-     *         若背包已不存在或无法打开则返回 {@code -1}。
-     */
+    private static boolean canOpen(ItemStack bag, int use) {
+        return isAnyBackpackItem(bag) && !(bag.getItem() instanceof net.minecraft.item.ItemBlock)
+                && RtsConfig.backpacks.allows(model(bag), use);
+    }
+
     public static int tryOpenVirtualBackpack(Minecraft mc, BlockPos3 vpos) {
+        return tryOpenVirtualBackpack(mc, vpos, BackpackRules.CRAFT);
+    }
+
+    /** 1 已请求打开，0 等待切换到快捷栏，-1 当前背包不可用。 */
+    public static int tryOpenVirtualBackpack(Minecraft mc, BlockPos3 vpos, int use) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isVirtualBackpackPos(vpos)) {
             return -1;
         }
         int kind = vpos.z;
         int slotIdx = vpos.x;
+        if (kind != KIND_MAIN_INV && available(mc.thePlayer, use).stream().noneMatch(b -> vpos.equals(b.virtualPos)))
+            return -1;
 
         if (kind == KIND_WORN_ADVENTURE) return openAdventure(true) ? 1 : -1;
 
@@ -595,12 +705,13 @@ public final class BackpackStorageBridge {
         if (kind == KIND_MAIN_INV) {
             if (slotIdx < 0 || slotIdx >= ProductionInventory.limit(mc.thePlayer.inventory.mainInventory)) return -1;
             ItemStack bag = mc.thePlayer.inventory.mainInventory[slotIdx];
-            if (bag == null || !isAnyBackpackItem(bag)) return -1;
+            if (!canOpen(bag, use)) return -1;
             if (slotIdx >= 9) return 0; // 仅由 prepareForOpen 执行交换并跟踪新位置
             mc.thePlayer.inventory.currentItem = slotIdx;
             mc.playerController.updateController();
             ItemStack held = mc.thePlayer.inventory.getCurrentItem();
             if (held == null || !isAnyBackpackItem(held)) return 0;
+            if (grid(held, false) == PortableGrid.BACKPACK && openAdventure(false)) return 1;
             // 确保玩家未处于潜行状态，使右键能够正常打开背包 GUI 而不是放置方块或切换模式！
             boolean wasSneak = mc.thePlayer.isSneaking();
             if (wasSneak) {
@@ -664,7 +775,8 @@ public final class BackpackStorageBridge {
         for (int i = 8; i >= 0; i--) {
             if (player.inventory.mainInventory[i] == null) return i;
         }
-        return 8;
+        for (int i = 8; i >= 0; i--) if (!isAnyBackpackItem(player.inventory.mainInventory[i])) return i;
+        return -1;
     }
 
     private static void readNbtItemList(Map<ItemKey, Integer> counts, NBTTagList list) {

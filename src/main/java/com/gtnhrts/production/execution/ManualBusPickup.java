@@ -129,6 +129,8 @@ final class ManualBusPickup {
                 host = tile;
                 active = run;
                 var slots = ContainerSlotAdapter.inspect(open, single ? station : null, tile);
+                if (!single) com.gtnhrts.world.WorkshopObservations.get().window(pos, open,
+                        feed ? slots.machineInputSlots : slots.machineOutputSlots);
                 boolean changed = false;
                 int available = run.uncollectedFedOutput();
                 if (single || feed) {

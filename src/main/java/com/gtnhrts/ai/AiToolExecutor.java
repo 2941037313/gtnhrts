@@ -36,6 +36,8 @@ import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.WailaTelemetry;
+import com.gtnhrts.world.RemoteMteGuiProbe;
 import cpw.mods.fml.common.registry.GameData;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.Item;
@@ -167,6 +169,10 @@ public final class AiToolExecutor {
                     return toolGetTaskInfo();
                 case "take_screenshot":
                     return toolTakeScreenshot(args);
+                case "waila_telemetry":
+                    return toolWailaTelemetry(args);
+                case "gt_remote_gui_probe":
+                    return toolGtRemoteGuiProbe(args);
                 default:
                     return errJson(RtsI18n.zhEn("未知工具: ", "Unknown tool: ") + toolName);
             }
@@ -1496,6 +1502,72 @@ public final class AiToolExecutor {
             out.addProperty("error", "screenshot failed: " + t);
         }
         return out.toString();
+    }
+
+    private static String toolWailaTelemetry(JsonObject args) {
+        WailaTelemetry telemetry = WailaTelemetry.get();
+        String action = getString(args, "action", "snapshot").trim().toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "start": {
+                int rate = clamp(getInt(args, "ratePerSecond", 4), 1, 10);
+                boolean ok = telemetry.start(rate);
+                JsonObject out = telemetry.statusJson();
+                out.addProperty("ok", ok);
+                out.addProperty("action", "start");
+                return out.toString();
+            }
+            case "stop": {
+                telemetry.stop();
+                JsonObject out = telemetry.statusJson();
+                out.addProperty("action", "stop");
+                return out.toString();
+            }
+            case "clear": {
+                telemetry.clear();
+                JsonObject out = telemetry.statusJson();
+                out.addProperty("action", "clear");
+                return out.toString();
+            }
+            case "status":
+                return telemetry.statusJson().toString();
+            case "snapshot":
+            case "get": {
+                boolean includeNbt = getBool(args, "includeNbt", false);
+                String category = getString(args, "category", "all");
+                String query = getString(args, "query", "");
+                int limit = clamp(getInt(args, "limit", 100), 1, 1000);
+                int offset = Math.max(0, getInt(args, "offset", 0));
+                JsonObject out = telemetry.snapshotJson(includeNbt, category, query, limit, offset);
+                out.addProperty("action", "snapshot");
+                return out.toString();
+            }
+            default:
+                return errJson(RtsI18n.zhEn(
+                        "waila_telemetry 的 action 支持 start、stop、status、snapshot、clear",
+                        "waila_telemetry action must be start, stop, status, snapshot, or clear"));
+        }
+    }
+
+    private static String toolGtRemoteGuiProbe(JsonObject args) {
+        RemoteMteGuiProbe probe = RemoteMteGuiProbe.get();
+        String action = getString(args, "action", "results").trim().toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "scan":
+                return probe.startScan(getString(args, "query", ""),
+                        getBool(args, "includeMachines", false),
+                        clamp(getInt(args, "limit", 128), 1, 512)).toString();
+            case "status":
+                return probe.statusJson().toString();
+            case "results":
+                return probe.resultsJson().toString();
+            case "stop":
+                probe.stop();
+                return probe.statusJson().toString();
+            default:
+                return errJson(RtsI18n.zhEn(
+                        "gt_remote_gui_probe 的 action 支持 scan、status、results、stop",
+                        "gt_remote_gui_probe action must be scan, status, results, or stop"));
+        }
     }
 
     private static String errJson(String msg) {

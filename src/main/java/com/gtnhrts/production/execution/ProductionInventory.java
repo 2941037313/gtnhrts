@@ -85,6 +85,13 @@ public final class ProductionInventory {
         return backpackOnly ? freeBackpackSlots(inventory) : countFree(inventory, 0);
     }
 
+    /** 取料计划可借用随身背包，窗口点击和拆堆仍只认玩家当前空格。 */
+    public static int carrySlots(Minecraft mc) {
+        int free = freeSlots(mc);
+        if (mc == null || mc.thePlayer == null) return free;
+        return free + com.gtnhrts.world.StationRegistry.get().freeCraftingBagSlots();
+    }
+
     /** 蓄水仓拆分空单元时不能借用快捷栏。 */
     static int freeBackpackSlots(ItemStack[] inventory) {
         return countFree(inventory, 9);

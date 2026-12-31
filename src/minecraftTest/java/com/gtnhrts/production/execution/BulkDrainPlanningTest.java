@@ -2,7 +2,7 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.RtsConfig;
-import com.gtnhrts.production.recipe.FluidCarrierOrder;
+import com.gtnhrts.production.recipe.ItemModelOrder;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -60,7 +60,7 @@ class BulkDrainPlanningTest {
             fills.when(() -> TankContainerFill.bulkFillAmount(bottle, fluid, 64000, false)).thenReturn(64000);
             gui.when(() -> FluidGuiHelper.simulatedFillMb(small, fluid)).thenReturn(1000);
             String id = flask.canonicalKey() + "~64000";
-            var ordered = new FluidCarrierOrder(cell.canonicalKey(), id).move(id, cell.canonicalKey());
+            var ordered = new ItemModelOrder(cell.canonicalKey(), id).move(id, cell.canonicalKey());
             var deficits = new LinkedHashMap<ItemKey, Integer>();
             RtsConfig.fluidCarrierOrder = ordered;
             assertTrue(FluidContainers.planLargeDrain(mc, stage, 0, deficits, reservations));

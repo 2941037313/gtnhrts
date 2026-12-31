@@ -495,6 +495,8 @@ public final class OreMiningController {
     private final Map<BlockPos3, Set<BlockPos3>> obscuredStands = new HashMap<>();
     private int dropCollectTicks;
     private int minedCount;
+    private int packCooldown;
+    private boolean triedFullPack;
     private String statusText = "";
 
     public OreMiningController(MiningManager manager) {
@@ -578,6 +580,8 @@ public final class OreMiningController {
         TaskManager.get().stopAll(false);
         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
         this.minedCount = 0;
+        packCooldown = 0;
+        triedFullPack = false;
         this.activeVein = vein;
         swim = null;
         miningDimension = mc.theWorld.provider.dimensionId;
@@ -607,6 +611,7 @@ public final class OreMiningController {
 
     public void stop(boolean notify) {
         boolean wasActive = (state != State.IDLE);
+        if (wasActive) TaskManager.get().cancelPacking(Minecraft.getMinecraft());
         NavigationEngine.get().input().setMiningFreeLook(false);
         state = State.IDLE;
         approach = null;
@@ -654,6 +659,11 @@ public final class OreMiningController {
 
         if (dimId != miningDimension) {
             stop(false);
+            return;
+        }
+        if (TaskManager.get().packingOres()) {
+            statusText = TaskManager.get().getLastNotice();
+            NavigationEngine.get().input().stopAll(mc);
             return;
         }
         if (activeVein == null) {
@@ -708,6 +718,11 @@ public final class OreMiningController {
 
         NavigationEngine engine = NavigationEngine.get();
         boolean noEmptySlot = isInventoryFull(player);
+        if (packCooldown > 0) packCooldown--;
+        if (!noEmptySlot) triedFullPack = false;
+        if (state != State.COLLECTING_DROPS && (packCooldown == 0 || noEmptySlot && !triedFullPack)
+                && com.gtnhrts.production.execution.ProductionInventory.freeSlots(mc) <= 2
+                && packOre(mc, noEmptySlot)) return;
         boolean stopForInventory = noEmptySlot && !RtsConfig.continueMiningWhenFull;
         if (layers != null && layers.current() != null && state != State.COLLECTING_DROPS
                 && (stopForInventory || (!engine.isBusy() && state != State.MINING_BLOCK
@@ -949,6 +964,10 @@ public final class OreMiningController {
         NavigationEngine.get().cancel();
         TaskManager.sendChat(reason);
         visitedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
+        if (cycle.mined(minedCount) > 0 && packOre(mc, isInventoryFull(mc.thePlayer))) {
+            activeVein = null;
+            return;
+        }
         if (!advanceToNextVein(mc)) {
             TaskManager.sendChat(RtsI18n.zhEnf("附近已无待检查的匹配矿点，共采到 %d 块目标矿。",
                     "No matching sites left nearby. Mined %d target ores.", minedCount));
@@ -1485,6 +1504,19 @@ public final class OreMiningController {
 
     private static boolean hasAdjacentLava(World world, BlockPos3 pos) {
         return LavaSafetyPlugger.hasAdjacentLava(world, pos);
+    }
+
+    private boolean packOre(Minecraft mc, boolean full) {
+        if (mc.currentScreen != null || mc.thePlayer.inventory.getItemStack() != null) return false;
+        packCooldown = 40;
+        triedFullPack = full;
+        var bags = com.gtnhrts.compat.BackpackStorageBridge.available(mc.thePlayer, com.gtnhrts.world.BackpackRules.MINE);
+        if (bags.isEmpty() || com.gtnhrts.production.execution.ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)
+                .stream().noneMatch(com.gtnhrts.production.execution.actions.BackpackTask::ore)
+                || !TaskManager.get().startOrePacking(bags)) return false;
+        NavigationEngine.get().input().stopAll(mc);
+        statusText = RtsI18n.zhEn("正在把矿物装入随身背包", "Packing ore into backpacks");
+        return true;
     }
 
     private static boolean isInventoryFull(EntityPlayerSP player) {

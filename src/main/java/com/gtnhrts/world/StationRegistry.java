@@ -229,6 +229,7 @@ public final class StationRegistry {
     }
 
     public void clear() {
+        BackpackStorageBridge.index(List.of());
         playerCache = null;
         locations = new MaterialLocations();
         networks = new StorageCacheStore.Networks(observedAe2Grids, ae2Fluids);
@@ -2805,7 +2806,7 @@ public final class StationRegistry {
                                  long nowMs, Source source, String tile, Map<ItemKey, ItemStack> samples,
                                  boolean complete, int tankAmount) {
         if (StorageTilePolicy.excluded(tile)) return false;
-        if (source == Source.HOLO && (!acceptsPassive(pos, source) || !acceptsPassive(paired, source))) return false;
+        if ((source == Source.HOLO || source == Source.WAILA) && (!acceptsPassive(pos, source) || !acceptsPassive(paired, source))) return false;
         StorageObservation old = observations.get(pos);
         if (old != null && !Objects.equals(old.partner(), paired)) invalidateStorageSnapshot(pos);
         if (paired != null) {
@@ -2871,6 +2872,23 @@ public final class StationRegistry {
                 && (paired == null || access.isStorageReadable(paired, feet) && !access.hasRestrictedOutput(paired))
                 && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, paired, null)
                 && !skipChestInspection(world, pos);
+    }
+
+    /** Waila 只提供找货线索。缺项、空列表都不覆盖库存，开窗确认始终优先。 */
+    void acceptWailaStorage(BlockPos3 pos, TileEntity tile, List<ItemStack> items,
+                            List<MachineReading.Content> tanks, long observed) {
+        var counts = new LinkedHashMap<ItemKey, Integer>();
+        var samples = new LinkedHashMap<ItemKey, ItemStack>();
+        for (var stack : items) {
+            addStackAndContainedFluid(counts, stack, stack.stackSize);
+            rememberPartial(samples, stack);
+        }
+        if (tanks.size() == 1) {
+            var tank = tanks.get(0);
+            counts.put(tank.key(), Math.min(tank.amount(), UnifiedStorageBridge.MAX_SAFE_READ_COUNT));
+        }
+        if (!counts.isEmpty() && observed >= storageLastUpdatedMs.getOrDefault(pos, 0L))
+            cacheStorageSnapshot(pos, null, counts, -1, observed, Source.WAILA, storageTileKey(tile), samples, false);
     }
 
     void acceptLocalStorage(TileEntity tile, LocalWorkshop.Result result, long observed) {
@@ -3120,6 +3138,7 @@ public final class StationRegistry {
 
     private boolean recordWindow(BlockPos3 pos, Container container, boolean allowEmptyAe2) {
         if (pos == null || container == null) return false;
+        if (WorldStation.isVirtualBackpackPos(pos) && !BackpackStorageBridge.crafting(pos)) return false;
         if (StorageAccessConfig.get().isManuallyBlocked(pos)) return false;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null) {
@@ -3583,14 +3602,20 @@ public final class StationRegistry {
         if (player == null) return;
         portableGrids = BackpackStorageBridge.portableGrids(player);
         java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
-        java.util.List<BackpackStorageBridge.CarriedBackpack> bags =
-                BackpackStorageBridge.scanPlayerBackpacks(player);
+        var carried = BackpackStorageBridge.scanPlayerBackpacks(player);
+        var bags = BackpackStorageBridge.available(carried, BackpackRules.CRAFT);
+        for (var bag : carried) {
+            if (!bag.model.equals(BackpackStorageBridge.at(bag.virtualPos))) invalidateBackpack(bag.virtualPos);
+        }
+        BackpackStorageBridge.index(carried);
         long nowMs = System.currentTimeMillis();
         for (BackpackStorageBridge.CarriedBackpack bag : bags) {
             activeVirtual.add(bag.virtualPos);
             WorldStation st = WorldStation.storage(bag.virtualPos, bag.displayName);
             allDiscoveredStations.put(bag.virtualPos, st);
             stations.put(bag.virtualPos, st);
+            int free = BackpackStorageBridge.freeSlots(bag);
+            if (free >= 0 && !Objects.equals(storageFreeSlots.put(bag.virtualPos, free), free)) bumpStorageRevision();
             if (bag.clientNbtReadable && bag.liveContents != null) {
                 if (!ItemKey.sameObservedStock(bag.liveContents, storageContents.get(bag.virtualPos))) {
                     partialCells.remove(bag.virtualPos);
@@ -3620,6 +3645,18 @@ public final class StationRegistry {
         stations.remove(pos);
         allDiscoveredStations.remove(pos);
         invalidateStorageSnapshot(pos);
+    }
+
+    public int freeCraftingBagSlots() {
+        int slots = 0;
+        for (var pos : BackpackStorageBridge.positions()) {
+            int free = storageFreeSlots.getOrDefault(pos, 0);
+            if (free <= 0 || !BackpackStorageBridge.crafting(pos) || readOnlyForDeposit(pos)) continue;
+            var access = StorageAccessConfig.get();
+            if (access.isStorageReadable(pos, null) && access.isStorageWritable(pos, null))
+                slots += free;
+        }
+        return slots;
     }
 
     public Map<ItemKey, Integer> collectPlayerInventoryStock(EntityPlayerSP player) {
@@ -3754,6 +3791,11 @@ public final class StationRegistry {
                 }
                 boolean cIsAe2 = WorldStation.AE2_WIRELESS_POS.equals(c.pos);
                 boolean bestIsAe2 = WorldStation.AE2_WIRELESS_POS.equals(bestZeroWalk.pos);
+                if (WorldStation.isVirtualBackpackPos(c.pos) && WorldStation.isVirtualBackpackPos(bestZeroWalk.pos)) {
+                    int order = BackpackStorageBridge.compare(c.pos, bestZeroWalk.pos);
+                    if (order < 0) bestZeroWalk = c;
+                    if (order != 0) continue;
+                }
                 boolean better = (c.mandatoryMatches > bestZeroWalk.mandatoryMatches)
                         || (c.mandatoryMatches == bestZeroWalk.mandatoryMatches
                                 && c.satisfiesFullCount && !bestZeroWalk.satisfiesFullCount)

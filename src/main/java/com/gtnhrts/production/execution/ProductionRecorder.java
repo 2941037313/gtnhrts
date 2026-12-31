@@ -267,7 +267,8 @@ public final class ProductionRecorder {
         if (!state.equals(observationReasons.put(index, state))) {
             send(File.MACHINES, "PROGRESS", fields("index", index, "source", source, "reason", reason,
                     "observedMs", reading.observedMs(), "progress", reading.work().progress(),
-                    "total", reading.work().total(), "estimatedTicks", ticks, "received", run.collectedOutput));
+                    "total", reading.work().total(), "estimatedTicks", ticks, "received", run.collectedOutput,
+                    "observation", observation(run)));
         }
     }
 

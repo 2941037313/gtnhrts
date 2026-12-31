@@ -1231,6 +1231,7 @@ public final class ChestIndexAction implements IExecutionStep {
             if (!actual.equals(vpos)) {
                 StationRegistry.get().invalidateBackpack(vpos);
                 openedBag = actual;
+                StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
                 wirelessCooldownTicks = 3;
                 return;
             }

@@ -43,6 +43,9 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
         if (loadedMods.contains("gregtech")) {
             mixins.add("gt.MixinControllerStatus");
         }
+        if (loadedMods.contains("Waila") || loadedMods.contains("waila")) {
+            mixins.add("waila.MixinDataAccessorCommon");
+        }
         if (loadedMods.contains("appliedenergistics2")) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");
             mixins.add("ae2.MixinPacketMonitorableTypeFilter");

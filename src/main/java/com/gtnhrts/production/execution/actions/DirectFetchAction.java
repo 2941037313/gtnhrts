@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.FailureLog;
+import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.interaction.click.ClickReceipts;
@@ -30,6 +32,9 @@ public final class DirectFetchAction implements IExecutionStep {
     private final Set<BlockPos3> attempted = new HashSet<>();
     private Object world, player;
     private StorageFetchAction visit;
+    private StorageDepositAction makeRoom;
+    private final Set<BlockPos3> triedPacks = new HashSet<>();
+    private int freeBefore;
     private int visits, stalledTicks, inventoryBefore;
     private boolean scanned;
     private String failure = "";
@@ -59,6 +64,7 @@ public final class DirectFetchAction implements IExecutionStep {
     // Each visit receives exactly the previous visit's remainder. This is measured in items or mB,
     // never in stacks, physical fluid carriers, cached stock, or the player's pre-existing inventory.
     public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        if (makeRoom != null) return makeRoom.tryAcceptBeforeWindowLoss(mc);
         return visit != null && visit.tryAcceptBeforeWindowLoss(mc);
     }
 
@@ -154,6 +160,7 @@ public final class DirectFetchAction implements IExecutionStep {
         if (state != Status.RUNNING) return state;
         if (mc.theWorld != world || mc.thePlayer != player || visit == null)
             return fail(zhEn("世界或玩家已改变，停止取物", "World or player changed"));
+        if (makeRoom != null) return tickMakeRoom(mc);
         if (++stalledTicks > MAX_STALLED_TICKS)
             throw new ClickReceipts.Hold(zhEn("取物长时间无进展，请核对背包和来源", "Withdrawal stalled. Check inventory and source"));
         int before = remaining();
@@ -163,12 +170,48 @@ public final class DirectFetchAction implements IExecutionStep {
         // A manual transfer or a late second slot update must not be counted as a new withdrawal.
         if (!visit.hasPendingTransfer() && !inventoryMatches(inventoryBefore, StorageFetchAction.countInPlayerMainInv(mc, target)))
             throw new ClickReceipts.Hold(zhEn("背包净增量与取物回执不符，请核对物品", "Inventory change differs from withdrawal receipts"));
-        Status settled = finishVisit(result, mc.thePlayer.inventory.getItemStack() != null, visit.stoppedByInventorySpace());
+        boolean held = mc.thePlayer.inventory.getItemStack() != null;
+        if (visit.stoppedByInventorySpace() && !held && canSwitch() && startMakeRoom(mc))
+            return Status.RUNNING;
+        Status settled = finishVisit(result, held, visit.stoppedByInventorySpace());
         if (settled != Status.RUNNING) return settled;
         // The partner may have been in an unloaded chunk at selection time.
         BlockPos3 partner = partner(mc, getChestPos());
         if (partner != null) attempted.add(partner);
         return advance(mc);
+    }
+
+    /** A terminal withdrawal promises an increase in the main inventory. Only move other items. */
+    private boolean startMakeRoom(Minecraft mc) {
+        var registry = StationRegistry.get();
+        registry.refreshVirtualCarriedBackpacks(mc.thePlayer);
+        var pack = BackpackStorageBridge.positions().stream()
+                .filter(BackpackStorageBridge::crafting)
+                .filter(p -> registry.getStationAt(p) != null)
+                .filter(p -> !triedPacks.contains(p) && registry.getKnownFreeSlots(p) != 0)
+                .filter(p -> StorageAccessConfig.get().isStorageReadable(p, null))
+                .min(BackpackStorageBridge::compare).orElse(null);
+        if (pack == null) return false;
+        freeBefore = ProductionInventory.freeSlots(mc);
+        int slots = Math.min(4, Math.max(1, (remaining() - 1) / 64 + 1));
+        triedPacks.add(pack);
+        makeRoom = new StorageDepositAction(pack, Set.of(target), freeBefore + slots);
+        return true;
+    }
+
+    private Status tickMakeRoom(Minecraft mc) {
+        Status result = makeRoom.tick(mc);
+        if (result == Status.RUNNING) return result;
+        if (result == Status.FAILED) return fail(makeRoom.getFailureReason());
+        triedPacks.add(makeRoom.getChestPos());
+        makeRoom = null;
+        if (ProductionInventory.freeSlots(mc) <= freeBefore)
+            return startMakeRoom(mc) ? Status.RUNNING : fail(zhEn("背包空间不足", "Insufficient inventory space"));
+        // Resume the same source for its outstanding units only.
+        var source = getChestPos();
+        attempted.remove(source);
+        beginVisit(source, partner(mc, source));
+        return Status.RUNNING;
     }
 
     Status finishVisit(Status result, boolean cursorHeld, boolean full) {
@@ -194,6 +237,7 @@ public final class DirectFetchAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (makeRoom != null) return zhEn("正在用随身背包腾位置", "Making room in a backpack") + " · " + progress();
         return visit == null ? progress() : visit.getStatusText() + " · " + progress();
     }
 
@@ -207,6 +251,10 @@ public final class DirectFetchAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (makeRoom != null) {
+            makeRoom.cancel(mc);
+            makeRoom = null;
+        }
         boolean pending = visit != null && visit.hasPendingTransfer();
         if (state == Status.RUNNING) fail(pending
                 ? zhEn("已取消，仍有回执待核对", "Cancelled with a withdrawal awaiting verification")

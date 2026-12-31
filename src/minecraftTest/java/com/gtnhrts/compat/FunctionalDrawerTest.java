@@ -34,7 +34,7 @@ import java.util.List;
 import static com.gtnhrts.production.recipe.FluidCarrierChoice.score;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.production.recipe.FluidCarrierChoice;
-import com.gtnhrts.production.recipe.FluidCarrierOrder;
+import com.gtnhrts.production.recipe.ItemModelOrder;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -155,7 +155,7 @@ class FunctionalDrawerTest {
             var flaskId = FluidCarrierChoice.model(empty);
             assertTrue(flaskId.endsWith("~64000"));
             assertTrue(score(small, 1000, 64000) > score(empty, 64000, 64000));
-            var ordered = new FluidCarrierOrder(cellId, flaskId).move(flaskId, cellId);
+            var ordered = new ItemModelOrder(cellId, flaskId).move(flaskId, cellId);
             RtsConfig.fluidCarrierOrder = ordered;
             assertTrue(score(empty, 64000, 64000) > score(small, 1000, 64000));
             var filled = empty.copy();

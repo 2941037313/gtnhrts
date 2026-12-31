@@ -12,7 +12,10 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.world.World;
@@ -44,6 +47,10 @@ public final class WorkshopObservations {
                            StorageObservation before, StorageObservation partnerBefore) {}
     private record Reply(LocalWorkshop.Query query, List<LocalWorkshop.Result> results) {}
 
+    record Inquiry(BlockPos3 pos, java.util.function.Consumer<NBTTagCompound> receive) {}
+    private final WorkshopQueue remote = new WorkshopQueue();
+    private boolean multiplayer;
+    private long windowRevision;
     private final Map<BlockPos3, Machine> machines = new HashMap<>();
     private final Map<BlockPos3, Machine> hudClocks = new HashMap<>();
     private final Map<BlockPos3, Port> ports = new HashMap<>();
@@ -67,6 +74,8 @@ public final class WorkshopObservations {
         connected = false;
         origin = null;
         active.clear();
+        remote.clear();
+        multiplayer = false;
         nearby.clear();
         machines.clear();
         hudClocks.clear();
@@ -140,6 +149,7 @@ public final class WorkshopObservations {
             player = mc.thePlayer;
             dimension = dim;
             accessRevision = rev;
+            multiplayer = !mc.isIntegratedServerRunning();
         }
         if (!connected) {
             connected = true;
@@ -149,21 +159,11 @@ public final class WorkshopObservations {
             var packet = waila.poll(mc, now, reset);
             if (packet != null) {
                 var station = registry.getStationAt(packet.pos());
-                if (matches(station, packet.tile())) {
-                    var reading = GtObservation.read(packet.data(), station.type == StationType.GT_MULTIBLOCK,
-                            MachineReading.Source.WAILA, now);
-                    if (reading != null) remember(packet.pos(), packet.tile(), station.metaTileId, reading);
-                    var clock = GtObservation.hudClock(packet.data(), station.type == StationType.GT_MULTIBLOCK, reading, now);
-                    if (clock == null) hudClocks.remove(packet.pos());
-                    else {
-                        var prior = hudClocks.get(packet.pos());
-                        var previous = prior != null && prior.tile == packet.tile() && prior.meta == station.metaTileId
-                                ? prior.reading : null;
-                        hudClocks.put(packet.pos(), new Machine(packet.tile(), station.metaTileId, clock, previous));
-                    }
-                }
+                if (matches(station, packet.tile())) readMachine(packet.pos(), packet.tile(), station,
+                        packet.data(), now);
             }
         }
+        if (player.openContainer != player.inventoryContainer) windowRevision++;
         int tick = player.ticksExisted;
         if (tick % 10 == 0) {
             machines.values().removeIf(entry -> !entry.reading.recent(now));
@@ -232,6 +232,58 @@ public final class WorkshopObservations {
         }
     }
 
+    private void readMachine(BlockPos3 pos, TileEntity tile, WorldStation station, NBTTagCompound data, long now) {
+        boolean multi = station.type == StationType.GT_MULTIBLOCK;
+        var reading = GtObservation.read(data, multi, MachineReading.Source.WAILA, now);
+        if (reading != null) remember(pos, tile, station.metaTileId, reading);
+        var prior = hudClocks.get(pos);
+        if (prior != null && prior.reading.observedMs() >= now) return;
+        var clock = GtObservation.hudClock(data, multi, reading, now);
+        if (clock == null) hudClocks.remove(pos);
+        else {
+            var previous = prior != null && prior.tile == tile && prior.meta == station.metaTileId
+                    ? prior.reading : null;
+            hudClocks.put(pos, new Machine(tile, station.metaTileId, clock, previous));
+        }
+    }
+
+    boolean hasRequests() { return multiplayer && !remote.empty(); }
+
+    Inquiry nextInquiry(long now) {
+        if (!hasRequests() || !inSession()) return null;
+        for (int i = 0; i < 8; i++) {
+            var pos = remote.poll(now);
+            if (pos == null) break;
+            var prior = candidate(pos);
+            if (prior == null || prior.paired != null) continue;
+            var kind = prior.target.kind();
+            boolean machine = kind == Kind.MULTI || kind == Kind.SINGLE;
+            if (!machine && player.openContainer != player.inventoryContainer) continue;
+            if ((kind == Kind.CHEST || kind == Kind.TANK) && prior.before != null
+                    && !prior.before.acceptsPassive(StorageObservation.Source.WAILA)) continue;
+            long revision = windowRevision;
+            return new Inquiry(pos, data -> {
+                if (!inSession() || !multiplayer || !machine
+                        && (player.openContainer != player.inventoryContainer || revision != windowRevision)) return;
+                var check = candidate(pos);
+                if (check == null || check.tile != prior.tile || check.before != prior.before
+                        || !check.target.equals(prior.target)) return;
+                var registry = StationRegistry.get();
+                switch (kind) {
+                    case MULTI, SINGLE -> readMachine(pos, prior.tile, registry.getStationAt(pos), data, now);
+                    case BUS -> store(pos, prior.tile, "WAILA", now, items(GtObservation.inventory(data)), false);
+                    case HATCH, TANK -> {
+                        var tanks = GtObservation.storedFluids(data);
+                        store(pos, prior.tile, "WAILA", now, tanks, false);
+                        if (kind == Kind.TANK) registry.acceptWailaStorage(pos, prior.tile, List.of(), tanks, now);
+                    }
+                    case CHEST -> registry.acceptWailaStorage(pos, prior.tile, GtObservation.inventory(data), List.of(), now);
+                }
+            });
+        }
+        return null;
+    }
+
     private void take(Set<BlockPos3> source, int limit) {
         var it = source.iterator();
         int checks = 0;
@@ -270,7 +322,11 @@ public final class WorkshopObservations {
                     partner = tile(pair);
                     if (partner == null) return null;
                 }
-            } else if (UnifiedStorageBridge.isGtDigitalTank(tile)) kind = Kind.TANK;
+            } else if (UnifiedStorageBridge.isGtDigitalTank(tile)
+                    || multiplayer && UnifiedStorageBridge.isStandaloneFluidTank(tile)) kind = Kind.TANK;
+            else if (multiplayer && (tile instanceof net.minecraft.tileentity.TileEntityHopper
+                    || tile instanceof net.minecraft.inventory.IInventory
+                    && tile.getClass().getName().contains(".ironchest."))) kind = Kind.CHEST;
             else return null;
             if (!registry.allowsLocalStorage(world, pos, pair)) return null;
         } else return null;
@@ -331,7 +387,8 @@ public final class WorkshopObservations {
     public void watch(WorldStation station) {
         if (world == null || station == null || station.metaTileId <= 0) return;
         var pos = station.getTelemetryPos();
-        active.add(pos);
+        if (multiplayer) remote.offer(pos, true, System.currentTimeMillis());
+        else active.add(pos);
         if (station.type != StationType.GT_MULTIBLOCK) return;
         long until = System.currentTimeMillis() + 2000;
         for (var bays : List.of(station.inputBuses, station.outputBuses))
@@ -344,8 +401,21 @@ public final class WorkshopObservations {
         var old = ports.get(p);
         if (old == null || old.until < until - 1000 || !pos.equals(old.controller)) {
             ports.put(p, new Port(pos, kind, until));
-            active.add(p);
+            if (multiplayer) remote.offer(p, false, until - 2000);
+            else active.add(p);
         }
+    }
+
+    /** 只接受订单指定的取料点。登记附近方块时的 checkStorage 不触发主动请求。 */
+    public void watchStorage(BlockPos3 pos) {
+        checkStorage(pos);
+        if (multiplayer && pos != null && !WorldStation.isZeroWalkVirtualStorage(pos))
+            remote.offer(pos, false, System.currentTimeMillis());
+    }
+
+    public void approach(WorldStation station, BlockPos3 port) {
+        watch(station);
+        if (multiplayer && port != null && ports.containsKey(port)) remote.focus(port, System.currentTimeMillis());
     }
 
     public void checkStorage(BlockPos3 pos) {
@@ -368,6 +438,42 @@ public final class WorkshopObservations {
             if (key != null) result.add(new MachineReading.Content(key, stack.stackSize, null));
         }
         return List.copyOf(result);
+    }
+
+    /** 复用已经打开并匹配过的 GT 仓口。窗口里看见的实物不代替点击回执。 */
+    public void window(BlockPos3 pos, Container open, List<Slot> slots) {
+        var port = ports.get(pos);
+        if (port == null || !inSession() || !permitted(pos, port) || open != player.openContainer) return;
+        try {
+            windowRevision++;
+            long now = System.currentTimeMillis();
+            if (port.kind == Kind.HATCH) {
+                var tanks = windowTanks(open);
+                if (!tanks.isEmpty()) {
+                    var visible = GtObservation.tanks(tanks);
+                    if (visible.isEmpty()) contents.remove(pos);
+                    else store(pos, tile(pos), "WINDOW", now, visible, false);
+                }
+            } else if (!slots.isEmpty()) {
+                var visible = items(slots.stream().map(Slot::getStack).toList());
+                if (visible.isEmpty()) contents.remove(pos);
+                else store(pos, tile(pos), "WINDOW", now, visible, false);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (!warned) GtnhRtsMod.LOG.debug("Unavailable GT port reading", error);
+            warned = true;
+        }
+    }
+
+    static List<net.minecraftforge.fluids.FluidTankInfo> windowTanks(Container open) {
+        var tanks = new ArrayList<net.minecraftforge.fluids.FluidTankInfo>();
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        for (var handler : com.gtnhrts.production.execution.gui.FluidGuiHelper.findFluidHandlers(open)) {
+            var tank = handler.getFluidTank();
+            if (tank != null && seen.add(tank))
+                tanks.add(new net.minecraftforge.fluids.FluidTankInfo(handler.getValue(), tank.getCapacity()));
+        }
+        return tanks;
     }
 
     boolean portItems(World current, BlockPos3 pos, ItemStack[] stacks) {
@@ -398,7 +504,8 @@ public final class WorkshopObservations {
                        boolean complete, Integer emptyCapacity) {
         if (world == null || tile == null || entries.isEmpty() && !complete) return;
         var old = contents.get(pos);
-        if (old != null && old.tile == tile && "LOCAL".equals(old.contents.source) && !"LOCAL".equals(source)
+        if (old != null && old.tile == tile && old.contents.observedMs > now) return;
+        if (old != null && old.tile == tile && "LOCAL".equals(old.contents.source) && !"LOCAL".equals(source) && !"WINDOW".equals(source)
                 && !StorageObservation.stale(old.contents.observedMs, now, 5000)) return;
         contents.put(pos, new Held(tile, new Contents(source, now, List.copyOf(entries), complete, emptyCapacity)));
     }
@@ -423,6 +530,19 @@ public final class WorkshopObservations {
         if ("LOCAL".equals(item.contents.source) && (evidence.confidence() != StationRegistry.Confidence.CONFIRMED
                 || evidence.observedMs() != item.contents.observedMs)) return null;
         return item.contents;
+    }
+
+    /** 物理仓口去重，供展示和收货选路。未观察的仓口不补零。 */
+    public List<MachineReading.Content> portStock(WorldStation station, boolean output, long since) {
+        if (station == null || station.type != StationType.GT_MULTIBLOCK || contents.isEmpty()) return List.of();
+        var unique = new LinkedHashSet<>(output ? station.outputBuses : station.inputBuses);
+        unique.addAll(output ? station.outputHatches : station.inputHatches);
+        var result = new ArrayList<MachineReading.Content>();
+        for (var p : unique) {
+            var current = contents(p);
+            if (current != null && current.observedMs >= since) result.addAll(current.entries);
+        }
+        return result;
     }
 
     private boolean inSession() {

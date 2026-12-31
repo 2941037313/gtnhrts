@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.ui.screen.ItemPriorityPage.Model;
 import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -17,7 +18,6 @@ import java.util.Map;
 
 /** Collect once on entering the page. Never enumerate the pack from the render or production tick. */
 final class FluidCarrierCatalog {
-    record Model(String key, ItemStack icon, String name, int capacity) {}
 
     private final Map<String, Model> models = new LinkedHashMap<>();
 

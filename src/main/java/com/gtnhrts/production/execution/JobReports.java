@@ -94,6 +94,26 @@ final class JobReports {
                 ? zhEn("检查输出总线、流体仓、管道抽取和剩余空间", "Check output buses, hatches, extraction and space")
                 : zhEn("检查配方、电路、结构和能源供应，客户端信号也可能延迟",
                         "Check recipe, circuit, structure and power. Client signals can lag");
+        var sample = run.reading();
+        if (sample != null && !sample.conflict()) {
+            var work = sample.current().work();
+            if (Boolean.TRUE.equals(sample.current().structure().incomplete())) {
+                symptom = zhEn("控制器报告结构未成型", "Controller reports an incomplete structure");
+                check = zhEn("检查机壳、线圈和仓口", "Check casings, coils and hatches");
+            } else if (Boolean.FALSE.equals(work.allowed())) {
+                symptom = zhEn("机器已禁止工作", "Machine disabled");
+                check = zhEn("检查工作开关和红石控制", "Check the work switch and redstone control");
+            } else if (Boolean.TRUE.equals(work.outputBlocked())) {
+                symptom = zhEn("机器报告输出受阻", "Machine output blocked");
+                check = zhEn("检查输出槽和下游空间", "Check output slots and downstream capacity");
+            } else if (Boolean.TRUE.equals(work.ventBlocked())) {
+                symptom = zhEn("蒸汽排气口被挡住了", "Steam vent obstructed");
+                check = zhEn("清空排气口前方", "Clear the space in front of the vent");
+            } else if (Boolean.TRUE.equals(work.stuttering())) {
+                symptom = zhEn("机器供能断续", "Machine stuttering");
+                check = zhEn("检查供能能否持续跟上消耗", "Check sustained power supply");
+            }
+        }
         return new TaskReport(WAITING, task, stage, symptom, check, progress);
     }
 

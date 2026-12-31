@@ -418,6 +418,27 @@ public final class AiToolSchema {
                 paramsObj(prop("max_width", "integer", RtsI18n.zhEn("可选：缩放到指定最大宽度，0 或省略为原尺寸",
                         "Optional max width in pixels; 0 or omitted keeps native size")))));
 
+        tools.add(fnTool("waila_telemetry",
+                RtsI18n.zhEn("手动诊断已加载的方块和实体，机器与仓储遵守工作范围。库存未知时不报零，stale 标记旧读数。includeNbt=true 附带原始 NBT 和通用字段。action=start/stop/status/snapshot/clear。",
+                        "Manual WAILA diagnostics of loaded blocks and entities. Machines and storage follow access rules. Unknown stock has no total. Check stale before using a sample. Set includeNbt for raw NBT and generic fields. action=start/stop/status/snapshot/clear."),
+                paramsObj(
+                        prop("action", "string", RtsI18n.zhEn("start 开始采集，stop 停止，status 查看统计，snapshot 读取快照（默认），clear 清空缓存", "start, stop, status, snapshot (default), or clear")),
+                        prop("ratePerSecond", "integer", RtsI18n.zhEn("start 时的每秒请求数，默认 4，范围 1-10；公共服务器建议 1-2", "Requests per second for start; default 4, range 1-10")),
+                        prop("category", "string", RtsI18n.zhEn("snapshot 过滤：all（默认）、machine、storage、crop 或 entity", "snapshot filter: all (default), machine, storage, crop, or entity")),
+                        prop("query", "string", RtsI18n.zhEn("snapshot 可选关键词：按方块名、tile 类名、物品 ID 或流体名过滤", "Optional snapshot filter on block name, tile class, item ID, or fluid name")),
+                        prop("includeNbt", "boolean", RtsI18n.zhEn("包含物品、流体和原始 NBT 详情，默认关闭", "Include full NBT and generic fields (default false)")),
+                        prop("limit", "integer", RtsI18n.zhEn("snapshot 每页条数，默认 100，最大 1000", "snapshot page size, default 100, max 1000")),
+                        prop("offset", "integer", RtsI18n.zhEn("snapshot 分页偏移，默认 0", "snapshot offset, default 0")))));
+
+        tools.add(fnTool("gt_remote_gui_probe",
+                RtsI18n.zhEn("通过 GT 观察会话与远程 MUI2 GUI 读取输入/输出总线和仓口的实际物品槽位（进度、异步完成）；action=scan 开始扫描已加载的 MUI2 仓口/总线，status 查进度，results 取带 ID/数量/damage/NBT 的槽位结果，stop 停止并清理观察会话。只读，不点击物品。",
+                        "Read actual item stacks from GT input/output buses and hatches through GT observation session plus remote MUI2 GUI (asynchronous); action=scan starts probing loaded MUI2 hatches/buses, status reports progress, results returns slots with ID/count/damage/NBT, stop closes and clears the session. Read-only; no slot clicks."),
+                paramsObj(
+                        prop("action", "string", RtsI18n.zhEn("scan 开始扫描，status 查进度，results 读取结果（默认），stop 停止清理", "scan, status, results (default), or stop")),
+                        prop("query", "string", RtsI18n.zhEn("scan 可选过滤：按 MTE 类名包含匹配", "Optional scan filter on MTE class name")),
+                        prop("includeMachines", "boolean", RtsI18n.zhEn("scan 是否同时扫描非仓口/总线的 MUI2 机器，默认 false", "Also probe non-hatch MUI2 machines during scan (default false)")),
+                        prop("limit", "integer", RtsI18n.zhEn("scan 最多目标数，默认 128，最大 512", "Max scan targets, default 128, max 512")))));
+
         return tools;
     }
 

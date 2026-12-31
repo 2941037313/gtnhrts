@@ -275,6 +275,7 @@ public final class ActiveMachineRun {
     public boolean sawActive;
     private int activeControllers;
     final WorkshopTiming.Cycle cycle = new WorkshopTiming.Cycle();
+    final BatchPickup pickup = new BatchPickup();
     private long observedSince;
     long observedSince() { return observedSince; }
 
@@ -299,6 +300,9 @@ public final class ActiveMachineRun {
     private MachineReading.Sample reading;
     private MachineReading.Sample advancingMember;
     private int observedOutput;
+    private int visibleInPorts;
+    private List<MachineReading.Content> inputPorts = List.of();
+    private long portsObservedAt;
 
     int observedActiveControllers() { return activeControllers; }
     boolean hudStopped() { return controllerStoppedAt >= 0 && activeControllers == 0; }
@@ -1291,7 +1295,18 @@ public final class ActiveMachineRun {
                 }
             } else {
                 observations.watch(assignedStation);
-                observeReading(observations.sample(assignedStation), System.currentTimeMillis());
+                long now = System.currentTimeMillis();
+                observeReading(observations.sample(assignedStation), now);
+                if (loadedOnce && isMultiblock() && now - portsObservedAt >= 250) {
+                    portsObservedAt = now;
+                    visibleInPorts = 0;
+                    long since = Math.max(observedSince, now - MachineReading.VALID_MS);
+                    inputPorts = observations.portStock(assignedStation, false, since);
+                    for (var item : observations.portStock(assignedStation, true, since)) {
+                        if (stage.recipe.primaryOutput.equals(item.key()))
+                            visibleInPorts = StageSupplies.add(visibleInPorts, item.amount());
+                    }
+                }
             }
         }
         observeActivity(count, nowTick);
@@ -1359,7 +1374,7 @@ public final class ActiveMachineRun {
         }
         if (count < activeControllers) controllerStoppedAt = nowTick;
         // 相邻两批之间可能短暂熄灯，重新启动后旧的停机时间不能触发整批验货。
-        if (steamWaveEnd >= 0 && count == controllerCount()) controllerStoppedAt = -1;
+        if ((steamWaveEnd >= 0 || pickup.tracking()) && count == controllerCount()) controllerStoppedAt = -1;
         activeControllers = count;
         // 大单首批就能开工。首批固体、液体和工具到齐后开始计时，开关窗口和后续补料不能续期。
         if (firstOutputDue < 0 && loadedOnce && boundLine == null && assignedStation != null
@@ -1432,6 +1447,13 @@ public final class ActiveMachineRun {
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
     void finishVisit(long now) {
         lastVisitTick = now;
+        pickup.visit(this, now);
+        if (pickup.tracking()) {
+            // 刚才窗口中、取走之前的存量不能催促下一趟收货。
+            observedSince = System.currentTimeMillis();
+            observedOutput = visibleInPorts = 0;
+            inputPorts = List.of();
+        }
         long scheduled = solidRefillAt;
         long previousEnd = solidWaveEnd;
         solidRefillAt = solidWaveEnd = -1;
@@ -1525,7 +1547,30 @@ public final class ActiveMachineRun {
                 && now < controllerStoppedAt + 5;
     }
 
+    int visibleInput(ItemKey key, long now) {
+        var sample = reading();
+        int inSlots = sample != null && !sample.conflict() ? amount(sample.current().inputs(), key) : 0;
+        return now - portsObservedAt < 500 ? Math.max(inSlots, amount(inputPorts, key)) : inSlots;
+    }
+
+    private static int amount(List<MachineReading.Content> contents, ItemKey key) {
+        int total = 0;
+        for (var content : contents) if (key.equals(content.key())) total = StageSupplies.add(total, content.amount());
+        return total;
+    }
+
+    int visibleOutput(long now) {
+        int slot = reading != null && !reading.conflict() && reading.current().recent(now) ? observedOutput : 0;
+        return now - portsObservedAt < 500 ? Math.max(slot, visibleInPorts) : slot;
+    }
+
+    private boolean pickupStopPending(long now) {
+        return pickup.tracking() && activeControllers == 0 && controllerStoppedAt > lastVisitTick
+                && now < controllerStoppedAt + 5 && !progressing();
+    }
+
     private long outputCheckAt() {
+        if (pickup.due() >= 0) return pickup.due();
         // 蒸汽机在连续加工中无需每 5～15 秒重开窗口；输出槽将满 64 时提前 12 tick 预掏空，末波按停机信号或兜底死线收取。
         if (steamWaveEnd >= 0 && activeControllers > 0 && controllerStoppedAt <= lastVisitTick) {
             return steamWaveDeadline >= 0
@@ -1535,7 +1580,7 @@ public final class ActiveMachineRun {
         return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
     }
 
-    private boolean checksMachineOutput() {
+    boolean checksMachineOutput() {
         return loadedOnce && boundLine == null && assignedStation != null
                 && (assignedStation.type == StationType.GT_SINGLEBLOCK || isMultiblock()
                     || assignedStation.type == StationType.RAILCRAFT_COKE_OVEN || assignedStation.type == StationType.ENDER_IO);
@@ -1545,10 +1590,10 @@ public final class ActiveMachineRun {
     long ticksToOutputCheck(long now) {
         if (!checksMachineOutput()) return -1;
         if (isComplete()) return 0;
-        if (steamStopPending(now)) return controllerStoppedAt + 5 - now;
+        if (steamStopPending(now) || pickupStopPending(now)) return controllerStoppedAt + 5 - now;
         int estimate = estimatedAssignedDurationTicks();
         long due = outputCheckAt();
-        if (activeControllers == 0) {
+        if (activeControllers == 0 && pickup.due() < 0) {
             long idleWait = sawActive ? 5L : Math.max(25L, Math.min(80L, (long) estimate + 10));
             due = Math.min(due, lastVisitTick + idleWait);
         }
@@ -1632,7 +1677,8 @@ public final class ActiveMachineRun {
         if (boundLine != null) {
             return isProductionLineReadyForVisit(mc, nowTick);
         }
-        boolean active = sampledOutput == null ? isWorkingInWorld(mc) : activeControllers > 0;
+        boolean active = (sampledOutput == null ? isWorkingInWorld(mc) : activeControllers > 0)
+                || pickup.due() >= 0 && progressing();
         if (active) {
             sawActive = true;
             everSawActivity = true;
@@ -1640,10 +1686,19 @@ public final class ActiveMachineRun {
         if (steamStopPending(nowTick)) return false;
         long sinceVisit = nowTick - lastVisitTick;
         // 只提前安排开窗核对。保留开窗后的旧货、实收和重试判定。
+        if (sinceVisit >= 40 && loadedOnce && parallel == null && !checkingOldOutputs && emptyCollectVisits == 0
+                && !outputBlockedByInventory && visibleInPorts > 0 && !hasRemainingInputsToLoad()
+                && System.currentTimeMillis() - portsObservedAt < 500
+                && (visibleInPorts >= expectedHarvest() - collectedOutput
+                || !stage.recipe.primaryOutput.isFluid() && visibleInPorts >= 64)) return true;
         if (sinceVisit >= 40 && observedOutput > 0 && reading() != null && !outputBlockedByInventory
                 && !hasRemainingInputsToLoad() && (observedOutput >= expectedHarvest() - collectedOutput
                 || Boolean.TRUE.equals(reading.current().work().outputBlocked())
                 || !stage.recipe.primaryOutput.isFluid() && observedOutput >= 64)) return true;
+        boolean paced = pickup.due() >= 0;
+        if (sinceVisit >= 10 && reading() != null && !reading.conflict()
+                && Boolean.TRUE.equals(reading.current().work().outputBlocked())) return true;
+        if (pickupStopPending(nowTick)) return false;
         if (checksMachineOutput() && nowTick >= outputCheckAt()) return true;
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
@@ -1674,7 +1729,7 @@ public final class ActiveMachineRun {
             }
             // [FIX-034]：若上次因机器流体槽已满而停倒，则等待 300 tick（15 秒）供机器消耗；
             // 若仅因单波次随身携带的不可堆叠流体桶倒空（lastFluidLoadStoppedByTankFull == false），则仅隔 10 tick 立即触发下一波提取续倒！
-            if (hasFluidRem && sinceVisit >= (lastFluidLoadStoppedByTankFull ? 300 : 10)) {
+            if (hasFluidRem && (!paced || !lastFluidLoadStoppedByTankFull) && sinceVisit >= (lastFluidLoadStoppedByTankFull ? 300 : 10)) {
                 return true;
             }
         }
@@ -1709,12 +1764,11 @@ public final class ActiveMachineRun {
         }
         // 5. 仅针对超大流体批次（>16kL）启用溢出保护，防止输出流体槽满溢却不暂停
         if (stage != null && stage.recipe.primaryFluidInTank()
-                && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
+                && !paced && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
             return true;
         }
-        // 6. [FIX-047 / BUG-047]：多方块长耗时大批量流式工序（仍有待补投输入、总产量 > 64 件或持续产出副产流体）每 300 tick（15 秒）
-        //    主动巡检一次，在机器持续运转期间提前补满输入总线、收走 Output Bus 已成型的金属锭并排空 Output Hatch 二氧化碳/副产流体！
-        if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_MULTIBLOCK
+        // 6. 没有可用的实投批次或加工节拍时，多方块大单沿用原来的定时巡查。
+        if (!paced && stage != null && assignedStation != null && assignedStation.type == StationType.GT_MULTIBLOCK
                 && sinceVisit >= 300
                 && (hasRemainingInputsToLoad()
                         || stage.expectedOutputCount > 64
@@ -1776,6 +1830,8 @@ public final class ActiveMachineRun {
             VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);
             boolean predictedReady = sh != null && sh.getPredictedOutputCount(stage.recipe.primaryOutput) >= neededRem;
+            if (pickup.due() >= 0 && !predictedReady && !hasRemainingInputsToLoad())
+                return nowTick >= pickup.due() && sinceVisit >= 20;
             return machineIo().shouldVisit(sinceVisit, emptyCollectVisits, hasRemainingInputsToLoad(), predictedReady);
         }
 

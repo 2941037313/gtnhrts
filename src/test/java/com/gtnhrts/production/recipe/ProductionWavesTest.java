@@ -103,6 +103,11 @@ class ProductionWavesTest {
                     k -> k.equals(COLD) ? List.of(COOL) : k.equals(HOT) ? List.of(HEAT) : List.of(),
                     queue.getEffectivePinnedRecipes(row), EMPTY);
             assertTrue(plan.success, () -> plan.missing.toString());
+            var execution = new com.gtnhrts.production.execution.ProductionJob(plan).getPlan();
+            var cooling = execution.stages.stream().filter(s -> s.recipe.primaryOutput.equals(COLD)).toList();
+            assertEquals(640, cooling.stream().mapToInt(s -> s.batches).sum());
+            assertEquals(use ? 128 : 0, cooling.stream().filter(s -> s.dependsOn.isEmpty()).mapToInt(s -> s.batches).sum());
+            assertEquals(10, cooling.stream().filter(s -> !s.dependsOn.isEmpty()).findFirst().orElseThrow().batches);
             var hot = plan.stages.stream().filter(s -> s.recipe.primaryOutput.equals(HOT)).toList();
             var cold = plan.stages.stream().filter(s -> s.recipe.primaryOutput.equals(COLD)).toList();
             int required = use ? 512 : 640;

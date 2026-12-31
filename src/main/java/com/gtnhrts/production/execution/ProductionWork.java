@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.MachineReading;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.WorkshopObservations;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -148,14 +149,17 @@ public record ProductionWork(int runId, int stageIndex, int lights, int received
                 received, goal, stage.batches,
                 inputs(run, reading), outputs(run, reading), cycle, total, elapsed,
                 reading == null ? 0 : reading.observedMs(), measured, fraction, left, inputs(run, null), outputs(run, null),
-                stock(reading), false);
+                stock(station, reading), false);
     }
 
-    private static Contents stock(MachineReading reading) {
-        if (reading == null || reading.inputs().isEmpty() && reading.outputs().isEmpty()) return null;
-        var items = observed(reading.inputs(), null);
-        items.addAll(observed(reading.outputs(), null));
-        return new Contents(true, items);
+    private static Contents stock(WorldStation station, MachineReading reading) {
+        var ports = WorkshopObservations.get();
+        var output = ports.portStock(station, true, 0);
+        var input = ports.portStock(station, false, 0);
+        if (output.isEmpty() && input.isEmpty() && reading == null) return null;
+        var items = observed(input.isEmpty() && reading != null ? reading.inputs() : input, null);
+        items.addAll(observed(output.isEmpty() && reading != null ? reading.outputs() : output, null));
+        return items.isEmpty() ? null : new Contents(true, items);
     }
 
     public boolean current(long now) {

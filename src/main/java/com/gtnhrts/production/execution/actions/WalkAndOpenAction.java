@@ -855,7 +855,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (InventoryReturnSync.waiting(player) || ClickReceipts.live().unsettled()) return Status.RUNNING;
         boolean worn = grid == PortableGrid.WORN;
         if (!worn && gridHand < 0) {
-            if (BackpackStorageBridge.grid(inventory.mainInventory[targetPos.x], false) != grid)
+            if (BackpackStorageBridge.craftingGrid(inventory.mainInventory[targetPos.x], false) != grid)
                 return portableFailure("随身工作台已换位，请重新规划");
             previousHand = inventory.currentItem;
             if (targetPos.x >= 9) {
@@ -873,7 +873,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (handSettle-- > 0) return Status.RUNNING;
         ItemStack stack = worn ? BackpackStorageBridge.wornAdventure(player) : inventory.getCurrentItem();
-        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.grid(stack, worn) != grid)
+        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.craftingGrid(stack, worn) != grid)
             return portableFailure("随身工作台已变化");
         trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> window != null
                 && grid.matchesWindow(window.getClass().getName()));

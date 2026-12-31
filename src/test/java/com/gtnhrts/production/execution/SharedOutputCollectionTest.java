@@ -67,6 +67,33 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void partialPlayerHelpReducesBothPowderAndOxygenExactlyOnce() {
+        var oxygen = ItemKey.fluid("oxygen");
+        var recipe = new RecipeStep("hot", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
+                List.of(IngredientSpec.consumed(DUST, 2), IngredientSpec.consumed(oxygen, 1000)), null,
+                false, INGOT, 1, List.of());
+        var stage = new PlannedStage(0, recipe, withHatch(0, FEED), 64, 64,
+                Map.of(DUST, 128, oxygen, 64000), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.collectedOutput = 20;
+        run.remainingItemsToLoad.put(DUST, 88);
+        run.remainingFluidsToLoad.put(oxygen, 44000);
+        var receipts = new PausedReceipts();
+        var deltas = new java.util.ArrayList<Integer>();
+        PausedReceipts.Receipt add = (machine, key, n) -> deltas.add(n);
+        receipts.begin(List.of(run), key -> 20);
+        assertTrue(receipts.observe(key -> 50, add));
+        assertEquals(28, run.remainingItemsToLoad.get(DUST));
+        assertEquals(14000, run.remainingFluidsToLoad.get(oxygen));
+        assertFalse(receipts.observe(key -> 50, add));
+        receipts.begin(List.of(run), key -> 50);
+        assertFalse(receipts.observe(key -> 50, add));
+        assertTrue(receipts.observe(key -> 64, add));
+        assertEquals(List.of(30, 14), deltas);
+        assertTrue(run.canReleaseStation());
+        assertTrue(run.getRemainingTopUpDeficits().isEmpty());
+    }
+
     @Test void pauseAcceptsThePlayersRemainingHotIngotsWithoutFetchingOldFluidShortage() {
         var fluid = ItemKey.fluid("titaniumtetrachloride");
         var powder = ItemKey.of("test:magnesium_chloride");

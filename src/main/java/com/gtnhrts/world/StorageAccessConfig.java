@@ -1272,6 +1272,9 @@ public final class StorageAccessConfig {
     }
 
     private boolean transferBlocked(BlockPos3 pos, boolean fetch) {
+        if (WorldStation.isVirtualBackpackPos(pos)
+                && com.gtnhrts.compat.BackpackStorageBridge.at(pos) != null
+                && !com.gtnhrts.compat.BackpackStorageBridge.crafting(pos)) return true;
         var restrictions = fetch ? noFetch : noDeposit;
         return (!restrictions.isEmpty() && (restrictions.contains(pos) || restrictions.contains(chestPartners.get(pos))))
                 || areaDenied(pos, fetch);

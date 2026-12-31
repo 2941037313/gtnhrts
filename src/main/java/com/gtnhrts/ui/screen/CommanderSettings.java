@@ -31,7 +31,7 @@ final class CommanderSettings {
     private int page, revision;
     private boolean sliderDirty, orderPicker, flightZones;
     private ToolMaterialPicker picker;
-    private FluidCarrierPage carriers;
+    private ItemPriorityPage carriers;
     private LiquidWidgets.TextInput search;
     private LiquidWidgets ui;
     private long savedUntil;
@@ -83,7 +83,13 @@ final class CommanderSettings {
 
     void openCarriers() {
         if (ui != null) ui.setFocusedInputId(null);
-        carriers = new FluidCarrierPage();
+        carriers = new ItemPriorityPage(false);
+        revision++;
+    }
+
+    void openBackpacks() {
+        if (ui != null) ui.setFocusedInputId(null);
+        carriers = new ItemPriorityPage(true);
         revision++;
     }
 
@@ -239,7 +245,11 @@ final class CommanderSettings {
         }
         if (picker != null) { if (orderPicker) close.run(); else closePicker(); return; }
         if (flightZones) { flightZones = false; revision++; return; }
-        if (carriers != null) { carriers = null; revision++; return; }
+        if (carriers != null) {
+            if (!carriers.back()) carriers = null;
+            revision++;
+            return;
+        }
         if (!query().isEmpty()) { clearSearch(); return; }
         close.run();
     }
@@ -283,7 +293,7 @@ final class CommanderSettings {
         }
         if (confirmation != null || editor != null) { dialog(k, close); return; }
         if (carriers != null) {
-            carriers.build(this, k, () -> back(close));
+            carriers.build(this, k, () -> back(close), toast);
             return;
         }
         if (flightZones) {

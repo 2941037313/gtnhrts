@@ -213,7 +213,7 @@ final class SettingsOptions {
     private static void containers(SettingsRows r) {
         r.link(PREFERRED_FLUID_CONTAINER, zhEn("管理", "Manage"), r.owner::openCarriers);
         if (r.query.isEmpty() && (RtsConfig.fluidCarrierOrder.customized()
-                || !"AUTO".equals(RtsConfig.preferredFluidContainer))) r.defaults.add(FluidCarrierPage::reset);
+                || !"AUTO".equals(RtsConfig.preferredFluidContainer))) r.defaults.add(ItemPriorityPage::reset);
     }
 
     private static void crafting(SettingsRows r, Consumer<String> toast) {
@@ -231,6 +231,8 @@ final class SettingsOptions {
                     com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
                 });
         containers(r);
+        r.link(BACKPACKS, zhEn("管理", "Manage"), r.owner::openBackpacks);
+        if (r.query.isEmpty() && RtsConfig.backpacks.order.customized()) r.defaults.add(ItemPriorityPage::resetBackpacks);
         r.heading(zhEn("生产记录", "Production logs"));
         r.toggle(PRODUCTION_RECORDER, true,
                 () -> RtsConfig.productionRecorderEnabled,

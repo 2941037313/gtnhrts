@@ -24,7 +24,7 @@ class FluidCarrierOrderTest {
             Object[] injected = new Object[7];
             injected[6] = dir.toFile();
             forge.when(FMLInjectionData::data).thenReturn(injected);
-            var order = new FluidCarrierOrder().including(List.of(CELL, TANK, FLASK, CELL));
+            var order = new ItemModelOrder().including(List.of(CELL, TANK, FLASK, CELL));
             var moved = order.move(FLASK, CELL).toggle(CELL);
             assertEquals(List.of(FLASK, CELL, TANK), moved.models());
             assertEquals(-1, moved.priority(CELL, 99));
@@ -34,7 +34,7 @@ class FluidCarrierOrderTest {
             RtsConfig.fluidCarrierOrder = moved;
             RtsConfig.writeSchedulingAndRecorderConfig(cfg);
             cfg.save();
-            RtsConfig.fluidCarrierOrder = new FluidCarrierOrder();
+            RtsConfig.fluidCarrierOrder = new ItemModelOrder();
             var reloaded = new Configuration(file);
             reloaded.load();
             RtsConfig.readSchedulingAndRecorderConfig(reloaded);
@@ -52,7 +52,7 @@ class FluidCarrierOrderTest {
 
     @Test void allDisabledStaysDisabledAndFlaskSizesDoNotOverrideEachOther() {
         var other = FLASK.replace("64000", "8000");
-        var order = new FluidCarrierOrder(CELL, TANK, FLASK, other).toggle(FLASK);
+        var order = new ItemModelOrder(CELL, TANK, FLASK, other).toggle(FLASK);
         assertTrue(order.enabled(other));
         for (var key : List.of(other, CELL, TANK)) order = order.toggle(key);
         assertTrue(order.customized());

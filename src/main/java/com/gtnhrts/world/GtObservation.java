@@ -87,15 +87,66 @@ final class GtObservation {
     private static void item(List<Content> result, NBTTagCompound tag, String name, Integer count) {
         if (!tag.hasKey(name, 10)) return;
         NBTTagCompound item = tag.getCompoundTag(name);
-        if (!item.hasKey("id", 99)) return;
-        // GTUtility.saveItem 把大堆栈的 Count 写成 int。多方块另有完整数量字段。
-        int amount = count != null ? count : item.getInteger("Count");
-        if (amount <= 0) return;
-        var stack = ItemStack.loadItemStackFromNBT((NBTTagCompound) item.copy());
-        if (stack == null || stack.getItem() == null) return;
-        stack.stackSize = amount;
+        var stack = decodeItem(item, count);
+        if (stack == null) return;
+        int amount = stack.stackSize;
         var key = ItemKeyAdapter.fromStack(stack);
         if (key != null) result.add(new Content(key, amount, null));
+    }
+
+    // 1.7.10 保存的是数字 id，部分提供者给注册名。GT 的完整堆叠数可能超过 byte。
+    static ItemStack decodeItem(NBTTagCompound item, Integer count) {
+        int amount = count != null ? count : item.getInteger("Count");
+        if (amount <= 0) return null;
+        var data = (NBTTagCompound) item.copy();
+        if (item.hasKey("id", 8)) {
+            var type = cpw.mods.fml.common.registry.GameData.getItemRegistry().getObject(item.getString("id"));
+            if (type == null) return null;
+            data.setShort("id", (short) net.minecraft.item.Item.getIdFromItem(type));
+        } else if (!item.hasKey("id", 99)) return null;
+        var stack = ItemStack.loadItemStackFromNBT(data);
+        if (stack == null || stack.getItem() == null) return null;
+        stack.stackSize = amount;
+        return stack;
+    }
+
+    // 只用物理库存列表，不能把控制器的 outputItemStack 或配方需求算进总线。
+    static List<ItemStack> inventory(NBTTagCompound data) {
+        for (var name : List.of("Items", "Inventory", "list")) {
+            if (!data.hasKey(name, 9)) continue;
+            var list = data.getTagList(name, 10);
+            var stacks = new ArrayList<ItemStack>();
+            for (int i = 0; i < list.tagCount(); i++) {
+                var value = list.getCompoundTagAt(i);
+                var stack = decodeItem(value, null);
+                if (stack != null) stacks.add(stack);
+            }
+            return stacks;
+        }
+        return List.of();
+    }
+
+    static List<Content> storedFluids(NBTTagCompound data) {
+        var contents = new ArrayList<Content>();
+        for (var key : List.of("Tanks", "tanks", "mTanks", "mFluids")) {
+            if (!data.hasKey(key, 9)) continue;
+            var list = data.getTagList(key, 10);
+            for (int i = 0; i < list.tagCount(); i++) readTank(contents, list.getCompoundTagAt(i));
+            return List.copyOf(contents);
+        }
+        for (var key : List.of("mFluid", "Tank", "tank", "Fluid", "fluid")) {
+            if (!data.hasKey(key, 10)) continue;
+            readTank(contents, data.getCompoundTag(key));
+            if (!contents.isEmpty()) return List.copyOf(contents);
+        }
+        readTank(contents, data);
+        return List.copyOf(contents);
+    }
+
+    private static void readTank(List<Content> contents, NBTTagCompound data) {
+        var fluid = data.hasKey("Fluid", 10) ? data.getCompoundTag("Fluid") : data;
+        if (fluid.hasKey("FluidName", 8))
+            fluid(contents, FluidStack.loadFluidStackFromNBT(fluid), data.getInteger("Capacity"));
     }
 
     static List<Content> tanks(List<?> tanks) {

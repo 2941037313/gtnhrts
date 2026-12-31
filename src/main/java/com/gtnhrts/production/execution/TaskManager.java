@@ -34,6 +34,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.Ae2PickBlockFetchAction;
+import com.gtnhrts.production.execution.actions.BackpackTask;
 import com.gtnhrts.production.execution.actions.Ae2WindowCache;
 import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.BlueprintAssemblyAction;
@@ -101,6 +102,7 @@ public final class TaskManager {
     private DirectFetchAction activeDirectFetch;
     private StorageDepositAction activeDirectDeposit;
     private PutItemAction activeDirectPut;
+    private BackpackTask backpackTask;
     private WrenchConnectAction activeDirectConnect;
     private MineBlockAction activeDirectMine;
     private UseItemOnBlockAction activeDirectUse;
@@ -834,7 +836,7 @@ public final class TaskManager {
 
     public boolean hasActiveWorkspaceOperation() {
         return activeJob != null || pendingPlan != null || activeCleanupOrRecovery != null || activeChestIndex != null
-                || activeDirectFetch != null || activeDirectDeposit != null || activeDirectPut != null
+                || activeDirectFetch != null || activeDirectDeposit != null || activeDirectPut != null || backpackTask != null
                 || pendingResumeSnapshot != null;
     }
 
@@ -846,7 +848,7 @@ public final class TaskManager {
 
     boolean isContainerAutomationActive() {
         return MachinePower.visiting() || isProductionControlActive() || isBlueprintConfigActive() || activeDirectFetch != null
-                || activeDirectDeposit != null || activeCleanupOrRecovery != null || activeDirectPut != null
+                || activeDirectDeposit != null || activeCleanupOrRecovery != null || activeDirectPut != null || backpackTask != null
                 || BotaniaAutoController.get().isActive()
                 || BloodMagicAutoController.get().isActive()
                 || Tc4CrucibleAutoController.get().isActive()
@@ -873,6 +875,7 @@ public final class TaskManager {
                 || activeCleanupOrRecovery != null
                 || activeDirectFetch != null
                 || activeDirectDeposit != null
+                || backpackTask != null
                 || activeDirectPut != null
                 || activeDirectConnect != null
                 || activeDirectMine != null
@@ -1149,7 +1152,12 @@ public final class TaskManager {
         var saved = activeOrder == null ? null : pendingDelivery(activeOrder.entryId);
         if (saved != null && saved.pendingDeliveries.stream().allMatch(d -> missingDelivery(mc, d) == 0)
                 && (confirmManualDelivery(saved) || activeJob == null)) return true;
-        if (activeJob.hasManualCompletion() || !activeJob.canRefreshPausedPlan()) return false;
+        if (activeJob.hasManualCompletion()) return false;
+        if (!activeJob.canRefreshPausedPlan()) {
+            var supplied = activeJob.suppliedIntermediate(mc);
+            if (supplied == null || activeJobIsForProjection || activeOrder == null) return false;
+            GtnhRtsMod.LOG.info("[Resume] Player supplied {}, recalculating remaining stages", supplied);
+        }
         resetOrderRetries();
         retryFromInventory(mc);
         return true; // 旧任务已经交给恢复流程，即使仍需手动核对也不能恢复原动作。
@@ -1358,6 +1366,28 @@ public final class TaskManager {
         return isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition();
     }
 
+    public boolean unloadBackpack(BackpackStorageBridge.CarriedBackpack bag) {
+        if (terminalBusy() || !RtsConfig.backpacks.allows(bag.model, 0)) return false;
+        StationRegistry.get().scanAroundPlayer();
+        backpackTask = new BackpackTask(List.of(bag), true);
+        return true;
+    }
+
+    public boolean startOrePacking(List<BackpackStorageBridge.CarriedBackpack> bags) {
+        if (bags.isEmpty() || isContainerAutomationActive() || !MiningManager.get().getMiner().isActive()) return false;
+        backpackTask = new BackpackTask(bags, false);
+        return true;
+    }
+
+    public boolean packingOres() { return backpackTask != null && backpackTask.mining(); }
+
+    public void cancelPacking(Minecraft mc) {
+        if (packingOres()) {
+            backpackTask.cancel(mc);
+            backpackTask = null;
+        }
+    }
+
     /** 终端只投递玩家点中的那一格，留给执行动作再次核对物品与仓储权限。 */
     public boolean depositTerminalSlot(int slot, ItemStack expected) {
         return depositTerminalSlot(slot, expected, false);
@@ -1376,11 +1406,23 @@ public final class TaskManager {
                 || expected == null || !ItemStack.areItemStacksEqual(expected, mc.thePlayer.inventory.mainInventory[slot])) {
             return false;
         }
+        activeDirectPut = planDeposit(mc, slot, expected, drain);
+        if (activeDirectPut == null) return false;
+        setNotice(drain ? activeDirectPut.getStatusText()
+                : RtsI18n.zhEn("正在存入 ", "Storing ") + expected.getDisplayName() + " ×" + expected.stackSize);
+        return true;
+    }
+
+    public PutItemAction oreDestination(Minecraft mc, int slot, ItemStack stack) {
+        return BackpackTask.ore(stack) ? planDeposit(mc, slot, stack, false) : null;
+    }
+
+    private PutItemAction planDeposit(Minecraft mc, int slot, ItemStack expected, boolean drain) {
         ItemKey item = ItemKeyAdapter.fromStack(expected);
-        if (item == null) return false;
+        if (item == null) return null;
         var exchange = drain ? UnifiedStorageBridge.ae2FluidExchange(expected, null) : null;
         var drawerExchange = drain ? FunctionalDrawer.exchange(expected, null) : null;
-        if (drain && exchange == null && drawerExchange == null) return false;
+        if (drain && exchange == null && drawerExchange == null) return null;
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         registry.refreshWireless(mc.thePlayer, feet);
@@ -1426,18 +1468,14 @@ public final class TaskManager {
         if (dest == null) {
             String blocked = ServerUtilitiesClaims.blockedReason();
             if (!blocked.isEmpty()) setNotice(blocked);
-            return false;
+            return null;
         }
         if (drain) {
             var host = StationRegistry.AE2_WIRELESS_POS.equals(dest) ? null : mc.theWorld.getTileEntity(dest.x, dest.y, dest.z);
             boolean drawer = FunctionalDrawer.isFluidDrawer(host);
-            activeDirectPut = PutItemAction.drainContainer(dest, expected, slot, drawer ? drawerExchange : exchange, drawer);
-            setNotice(activeDirectPut.getStatusText());
-            return true;
+            return PutItemAction.drainContainer(dest, expected, slot, drawer ? drawerExchange : exchange, drawer);
         }
-        activeDirectPut = new PutItemAction(dest, item, expected, slot, choices);
-        setNotice(RtsI18n.zhEn("正在存入 ", "Storing ") + expected.getDisplayName() + " ×" + expected.stackSize);
-        return true;
+        return new PutItemAction(dest, item, expected, slot, choices);
     }
 
     /** 终端、AI 和开发桥共用同一条取物路径。流体按 mB 计量，固体按件。 */
@@ -2660,6 +2698,10 @@ public final class TaskManager {
             if (notify) sendChat(EnumChatFormatting.YELLOW + activeDirectFetch.getFailureReason());
             activeDirectFetch = null;
         }
+        if (backpackTask != null) {
+            backpackTask.cancel(mc);
+            backpackTask = null;
+        }
         if (activeDirectDeposit != null) {
             activeDirectDeposit.cancel(mc);
             activeDirectDeposit = null;
@@ -3089,6 +3131,18 @@ public final class TaskManager {
         if (MachinePower.recoverNearby(mc, (pausedProduction() || activeJob == null && !schedule.hasWorkers() && !runningQueue)
                 && pendingPlan == null && pendingResumeSnapshot == null && activeChestIndex == null
                 && !hasNonProductionAutomationActive() && (MachinePower.visiting() || !isAutoControlActive()))) {
+            NavigationEngine.get().onClientTick();
+            return;
+        }
+        if (backpackTask != null) {
+            var step = backpackTask;
+            var state = tickAction(mc, step, "随身背包");
+            setNotice(state == IExecutionStep.Status.FAILED ? step.getFailureReason() : step.getStatusText());
+            if (state != IExecutionStep.Status.RUNNING) {
+                if (state == IExecutionStep.Status.FAILED) step.cancel(mc);
+                if (!step.mining()) sendChat(getLastNotice());
+                backpackTask = null;
+            }
             NavigationEngine.get().onClientTick();
             return;
         }
@@ -4396,7 +4450,7 @@ public final class TaskManager {
         } else if ((activeJob == null || activeJob.isUserPaused() && HeadlessContainerHelper.isPlayerOwnedWindow(mc))
                 && activeChestIndex == null && activeCleanupOrRecovery == null
                 && activeProjectionStep == null && activeDemolitionStep == null
-                && activeDirectFetch == null && activeDirectDeposit == null && activeDirectPut == null
+                && activeDirectFetch == null && activeDirectDeposit == null && activeDirectPut == null && backpackTask == null
                 && mc.thePlayer.openContainer.windowId != 0) {
             net.minecraft.inventory.Container open = mc.thePlayer.openContainer;
             if (StationRegistry.get().recordOpenItemHolder(open)) return;
@@ -4422,6 +4476,10 @@ public final class TaskManager {
                 // Bug #14：同步被动缓存玩家手动打开的随身/穿戴背包（Eydamos Backpack、末影袋、金袋等）！
                 BlockPos3 backpackPos = BackpackStorageBridge.identifyOpenBackpackContainer(mc, open);
                 if (backpackPos != null) {
+                    if (manualWindow != open) {
+                        manualWindow = open;
+                        StationRegistry.get().refreshVirtualCarriedBackpacks(mc.thePlayer);
+                    }
                     StationRegistry.get().recordOpenStorageContainer(backpackPos, open);
                     wasManualStorageOpen = true;
                 } else if (lastLookedStoragePos != null) {

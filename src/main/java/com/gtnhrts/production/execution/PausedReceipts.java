@@ -23,7 +23,22 @@ final class PausedReceipts {
     }
 
     private final List<Product> products = new ArrayList<>();
-    private final Map<ItemKey, Integer> baseline = new LinkedHashMap<>();
+    private final Map<ItemKey, Long> baseline = new LinkedHashMap<>();
+    private final Map<ItemKey, Integer> planned = new LinkedHashMap<>();
+
+    // 尚未派工的中间品没有机器回执。只提示规划器用最新库存重算，不给不存在的机器记收货。
+    void watchPlanned(ItemKey key, ToIntFunction<ItemKey> inventory) {
+        if (!key.isSmelteryFluid() && !baseline.containsKey(key))
+            planned.computeIfAbsent(key, inventory::applyAsInt);
+    }
+
+    ItemKey supplied(ToIntFunction<ItemKey> inventory) {
+        for (var entry : planned.entrySet())
+            if (inventory.applyAsInt(entry.getKey()) > entry.getValue()) return entry.getKey();
+        return null;
+    }
+
+    boolean watchingRuns() { return !products.isEmpty(); }
 
     void begin(Collection<ActiveMachineRun> runs, ToIntFunction<ItemKey> inventory) {
         clear();
@@ -39,33 +54,33 @@ final class PausedReceipts {
                     products.add(new Product(main.run, key, false, goal)));
         }
         for (var product : products) {
-            baseline.computeIfAbsent(product.item, inventory::applyAsInt);
-            baseline.merge(product.item, -product.received(), Integer::sum);
+            baseline.computeIfAbsent(product.item, key -> (long) inventory.applyAsInt(key));
+            baseline.merge(product.item, -(long) product.received(), Long::sum);
         }
     }
 
     void excludePriorPickup(ActiveMachineRun run, ItemKey item, int amount, int bag, boolean prior) {
-        Integer start = baseline.get(item);
+        Long start = baseline.get(item);
         if (start == null) return;
         // The player may have completed the whole batch despite an unobserved pour.
         if (!prior && bag - start >= run.expectedHarvest()) return;
-        baseline.put(item, StageSupplies.add(start, amount));
+        baseline.put(item, start + amount);
     }
 
     boolean observe(ToIntFunction<ItemKey> inventory, Receipt receipt) {
         if (products.isEmpty()) return false;
-        var delta = new LinkedHashMap<ItemKey, Integer>();
+        var delta = new LinkedHashMap<ItemKey, Long>();
         baseline.forEach((key, count) -> delta.put(key, inventory.applyAsInt(key) - count));
         // 同窗精确核对先执行，已经记过的收货在这里扣掉。
-        for (var p : products) delta.merge(p.item, -p.received(), Integer::sum);
+        for (var p : products) delta.merge(p.item, -(long) p.received(), Long::sum);
         boolean changed = false;
         for (var p : products) {
-            int amount = Math.min(delta.get(p.item), p.goal - p.received());
+            int amount = (int) Math.min(Math.max(0L, delta.get(p.item)), p.goal - p.received());
             if (amount <= 0) continue;
             var run = p.run;
             if (p.primary) run.collectedOutput += amount;
             else run.receivedByproducts.merge(p.item, amount, Integer::sum);
-            delta.merge(p.item, -amount, Integer::sum);
+            delta.merge(p.item, -(long) amount, Long::sum);
             run.reconcilePlayerOutput();
             receipt.record(run, p.item, amount);
             changed = true;
@@ -76,5 +91,6 @@ final class PausedReceipts {
     void clear() {
         baseline.clear();
         products.clear();
+        planned.clear();
     }
 }

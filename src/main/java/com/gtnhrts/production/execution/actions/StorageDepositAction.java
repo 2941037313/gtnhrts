@@ -151,7 +151,8 @@ public final class StorageDepositAction implements IExecutionStep {
         }
     }
 
-    private final BlockPos3 chestPos;
+    private BlockPos3 chestPos;
+    private BackpackOpener bag;
     private final Set<ItemKey> keepForNextStage;
     private java.util.function.Predicate<ItemStack> protectedLoan;
     private java.util.function.Function<Minecraft, Set<Integer>> drainSlots;
@@ -293,6 +294,14 @@ public final class StorageDepositAction implements IExecutionStep {
         this.keepForNextStage = keepForNextStage;
         this.targetFreeSlots = targetFreeSlots;
         this.nextTargetHint = nextTargetHint;
+        if (WorldStation.isVirtualBackpackPos(chestPos)) {
+            bag = new BackpackOpener(chestPos, com.gtnhrts.compat.BackpackStorageBridge.at(chestPos),
+                    com.gtnhrts.world.BackpackRules.CRAFT);
+            walkAction = null;
+            opener = null;
+            session = new ContainerInteractionSession(chestPos, bag, new DepositScript());
+            return;
+        }
         this.walkAction = WalkAndOpenAction.storage(chestPos,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"),
                 nextTargetHint);
@@ -454,6 +463,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (bag != null) chestPos = bag.pos;
         if (!StorageAccessConfig.get().isStorageWritable(chestPos, null)
                 || ((waterFill || recovery) && !StorageAccessConfig.get().isStorageReadable(chestPos, null))) {
             failureReason = "禁止向受保护的容器归仓 @" + chestPos;
@@ -469,7 +479,12 @@ public final class StorageDepositAction implements IExecutionStep {
         if (session.tick(mc) != IInteractionSession.State.FINISHED) {
             return Status.RUNNING;
         }
+        if (bag != null) bag.restore(mc);
         InteractionResult res = session.result();
+        if (bag != null && depositAttempts == 0 && res != null && res.failure() == InteractionFailure.OPEN_TIMEOUT) {
+            hadItemWithNoStorageSpace = true;
+            return Status.DONE;
+        }
         if (res != null && res.isOk()) {
             return Status.DONE;
         }
@@ -574,10 +589,11 @@ public final class StorageDepositAction implements IExecutionStep {
                 syncWaitTicks++;
                 return StepState.CONTINUE;
             }
-            TileEntity te = StationRegistry.AE2_WIRELESS_POS.equals(chestPos) ? null
+            TileEntity te = WorldStation.isZeroWalkVirtualStorage(chestPos) ? null
                     : mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
             WorldStation station = StationRegistry.get().getStationAt(chestPos);
             ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+            if (bag != null) slots.storageSlots.removeIf(slot -> !ContainerSlotAdapter.isCountableStorageSlot(slot));
             lastContainerDesc = open.getClass().getSimpleName() + "#" + open.windowId;
             lastTileDesc = te == null ? "null" : te.getClass().getSimpleName();
             lastStorageSlots = slots.storageSlots.size();
@@ -751,10 +767,10 @@ public final class StorageDepositAction implements IExecutionStep {
                 if (isAe2Term && !network.prepareDeposit(mc, open, chestPos, st)) return StepState.CONTINUE;
                 Slot directDest = isAe2Term ? null : findStorageDest(slots, st);
                 boolean useDirectMove = !isAe2Term && directDest != null
-                        && TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
+                        && (bag != null || TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
                                 open.getClass().getName(),
                                 isBinnieTabbed || rejectedPlayerSlots.contains(bestSlot.slotNumber),
-                                true);
+                        true));
                 movingOutput = isOrderOutput(st);
                 lastClickedPlayerSlot = bestSlot.slotNumber;
                 lastClickedInventoryIndex = bestSlot.getSlotIndex();
@@ -821,7 +837,7 @@ public final class StorageDepositAction implements IExecutionStep {
             } else if (syncedContainer) {
                 StationRegistry.get().recordOpenStorageContainer(chestPos, open);
             }
-            if (depositedCount == 0 && !TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
+            if (bag == null && depositedCount == 0 && !TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
                     && ((aeWindow == null && directMoveRejectedPlayerSlots.size() >= 3) || rejectedPlayerSlots.size() >= 3)) {
                 StationRegistry.get().markStorageReadOnlyForDeposit(chestPos);
                 GtnhRtsMod.LOG.info("[StorageDeposit] Marked storage@{} read-only/full for deposits (rejections={}, noSpace={})",
@@ -872,6 +888,7 @@ public final class StorageDepositAction implements IExecutionStep {
     }
 
     private boolean refreshDepositHost(Minecraft mc, Container window) {
+        if (bag != null) return bag.permitted();
         TileEntity live = liveHost(mc);
         if (depositInventory == null) return live == depositHost && (live == null || !live.isInvalid())
                 && !CompartmentProxyHelper.isBinnieContainer(window);
@@ -1042,7 +1059,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private boolean sameDirectMove(Minecraft mc, DirectMove move) {
         var open = HeadlessContainerHelper.getOpenServerContainer(mc);
         return pendingMove == move && move.window() == open && open == depositWindow && open.windowId == depositWindowId
-                && depositHost != null && refreshDepositHost(mc, open)
+                && (bag != null || depositHost != null) && refreshDepositHost(mc, open)
                 && StorageAccessConfig.get().isStorageWritable(chestPos, null)
                 && (!(waterFill || recovery) || StorageAccessConfig.get().isStorageReadable(chestPos, null))
                 && open.getSlot(move.source().slotNumber) == move.source()
@@ -1187,6 +1204,7 @@ public final class StorageDepositAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (bag != null) bag.restore(mc);
         if (barrelItem != null) {
             NavigationEngine.get().cancel();
             if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);

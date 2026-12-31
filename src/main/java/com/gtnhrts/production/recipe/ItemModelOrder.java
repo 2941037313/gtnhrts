@@ -7,13 +7,13 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /** A single list, including disabled rows. New compatible models join at the end. */
-public final class FluidCarrierOrder {
+public final class ItemModelOrder {
     private static final Pattern MODEL = Pattern.compile("[^\\s!:@~]+:[^\\r\\n@~]+@[0-9]{1,5}(~[0-9]{1,10})?");
     private final List<String> models;
     private final Map<String, Integer> ranks;
     private final boolean disabled;
 
-    public FluidCarrierOrder(String... saved) {
+    public ItemModelOrder(String... saved) {
         var values = new LinkedHashMap<String, Integer>();
         for (var line : saved) {
             boolean off = line.startsWith("!");
@@ -52,27 +52,27 @@ public final class FluidCarrierOrder {
         return value < 0 ? -1 : 1_000_000 + models.size() - value;
     }
 
-    public FluidCarrierOrder including(List<String> discovered) {
+    public ItemModelOrder including(List<String> discovered) {
         var all = new ArrayList<>(List.of(save()));
         for (var id : discovered) {
             if (!ranks.containsKey(id)) all.add(enabled(id) ? id : "!" + id);
         }
-        return new FluidCarrierOrder(all.toArray(String[]::new));
+        return new ItemModelOrder(all.toArray(String[]::new));
     }
 
-    public FluidCarrierOrder toggle(String id) {
+    public ItemModelOrder toggle(String id) {
         var values = save();
         int i = models.indexOf(id);
         if (i < 0) return this;
         values[i] = enabled(id) ? "!" + id : id;
-        return new FluidCarrierOrder(values);
+        return new ItemModelOrder(values);
     }
 
-    public FluidCarrierOrder move(String id, String to) {
+    public ItemModelOrder move(String id, String to) {
         int from = models.indexOf(id), target = models.indexOf(to);
         if (from < 0 || target < 0 || from == target || !enabled(id) || !enabled(to)) return this;
         var rows = new ArrayList<>(List.of(save()));
         rows.add(target, rows.remove(from));
-        return new FluidCarrierOrder(rows.toArray(String[]::new));
+        return new ItemModelOrder(rows.toArray(String[]::new));
     }
 }

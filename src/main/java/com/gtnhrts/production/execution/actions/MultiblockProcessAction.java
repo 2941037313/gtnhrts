@@ -1211,7 +1211,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 if (++busSyncWait < 8 && !com.gtnhrts.interaction.window.ChestWindowSync.received(open))
                     return Status.RUNNING;
                 if (slots.machineInputSlots.isEmpty()) return missingPortSlots(mc, "输入总线槽位已变化");
-                if (pendingBus == null) run.lastInputBusContents.put(activeHatchPos, busSummary(slots.machineInputSlots));
+                if (pendingBus == null) {
+                    run.lastInputBusContents.put(activeHatchPos, busSummary(slots.machineInputSlots));
+                    com.gtnhrts.world.WorkshopObservations.get().window(activeHatchPos, open, slots.machineInputSlots);
+                }
                 if (pendingBus != null || catalystMove != null) {
                     if (!stage.recipe.isTreeFarm() && circuitState(open, te, slots) != MultiblockTransfers.Circuit.READY)
                         throw hold("投料过程中编程电路已改变");
@@ -1425,6 +1428,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
+                com.gtnhrts.world.WorkshopObservations.get().window(activeHatchPos, open, List.of());
                 Map.Entry<ItemKey, Integer> req = fluidLoadQueue.get(fluidLoadIdx);
                 ItemKey fluidKey = req.getKey();
                 int needMb = req.getValue();
@@ -1808,6 +1812,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                             activeHatchPos, slots.machineOutputSlots.size(), nonEmptyOut, slots.playerSlots.size());
                 }
                 if (pendingBus != null) return confirmBusTransfer(mc, slots);
+                com.gtnhrts.world.WorkshopObservations.get().window(activeHatchPos, open, slots.machineOutputSlots);
                 // 先腾出被无关物品占住的真实输出槽，不能把它们记成目标或副产物。
                 if (run.boundLine == null && !run.sharedFurnaceBuses.containsKey(activeHatchPos)) {
                     var cleanup = adjacentOutput.oldOutputs;
@@ -1913,6 +1918,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     return Status.RUNNING;
                 }
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, portOwner(activeHatchPos), window.tile());
+                com.gtnhrts.world.WorkshopObservations.get().window(activeHatchPos, open, List.of());
                 String targetFluidName = stage.recipe.primaryOutput.isFluid() ? stage.recipe.primaryOutput.getFluidName() : null;
                 FluidSlotSyncHandler tank = FluidGuiHelper.findOutputTankWith(open, targetFluidName);
                 if (tank == null) tank = FluidGuiHelper.findOutputTankWith(open, null);
@@ -2904,6 +2910,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     private void startWalkTo(BlockPos3 pos, String label, Phase nextPhase, BlockPos3 nextTargetHint) {
         bindingWait = 0;
+        com.gtnhrts.world.WorkshopObservations.get().approach(station, pos);
         activeHatchPos = pos;
         activeWalk = nextPhase == Phase.VERIFY_CONTROLLER ? WalkAndOpenAction.controller(pos, label, nextTargetHint)
                 : new WalkAndOpenAction(pos, label, nextTargetHint);

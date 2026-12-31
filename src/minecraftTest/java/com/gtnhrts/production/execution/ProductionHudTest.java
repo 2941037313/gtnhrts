@@ -562,6 +562,33 @@ class ProductionHudTest {
         }
     }
 
+    @Test void suppliedIntermediateDuringFetchIsReplannedOnlyWhileStillInTheBag() throws Exception {
+        var hot = ItemKey.of("test:hot_titanium");
+        var job = job(METAL, 64, stage(0, hot, 64, RecipeStep.Kind.GT_MACHINE, Set.of()),
+                stage(1, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of(0)));
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new net.minecraft.entity.player.InventoryPlayer(mc.thePlayer);
+        var fetch = mock(StorageFetchAction.class);
+        when(fetch.getRequestingStage()).thenReturn(0);
+        set(job, "activeStep", fetch);
+        var held = new net.minecraft.item.ItemStack(new net.minecraft.item.Item(), 20);
+        mc.thePlayer.inventory.mainInventory[9] = held;
+        try (var game = mockStatic(Minecraft.class); var keys = mockStatic(ItemKeyAdapter.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            keys.when(() -> ItemKeyAdapter.stackMatches(held, hot)).thenReturn(true);
+            job.pauseByUser(mc);
+            assertNull(job.suppliedIntermediate(mc));
+            held.stackSize = 50;
+            assertEquals(hot, job.suppliedIntermediate(mc));
+            assertTrue(job.getRunningRunsSnapshot().isEmpty());
+            held.stackSize = 20;
+            assertNull(job.suppliedIntermediate(mc));
+            verify(fetch, never()).tick(mc);
+        }
+    }
+
     @Test void pausedFetchUsesTheLatestBagAndDoesNotTickTheOldVisit() throws Exception {
         var stage = stage(0, METAL, 192, RecipeStep.Kind.GT_MACHINE, Set.of());
         var job = job(METAL, 192, stage);
@@ -669,7 +696,7 @@ class ProductionHudTest {
         }
     }
 
-    @Test void firstManualWaveAfterPauseUsesPassiveClockAndStopsOnLocalOff() throws Exception {
+    @Test void firstManualWaveAfterPauseKeepsReadingAndStopsOnLocalOff() throws Exception {
         var stage = plates();
         var job = job(METAL, 20, stage);
         var run = new ActiveMachineRun(stage, 0);
@@ -709,7 +736,7 @@ class ProductionHudTest {
             assertEquals(stage.station.displayName, idle.machine());
             assertNull(run.lastSample());
             assertEquals(0, run.observedSince());
-            verify(observations, never()).watch(any());
+            verify(observations, times(2)).watch(stage.station);
             assertFalse(job.started());
         }
     }
