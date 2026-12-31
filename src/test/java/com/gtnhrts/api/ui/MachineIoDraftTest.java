@@ -45,10 +45,10 @@ class MachineIoDraftTest {
             assertFalse(line.blocksPublicMachineAt(MACHINE));
             assertFalse(line.blocksPublicMachineAt(new BlockPos3(12, 64, 14)));
             assertNull(line.region);
-            for (BlockPos3 pos : List.of(IN, OUT)) {
-                assertTrue(line.blocksPublicDepositAt(pos));
-                assertTrue(line.blocksPublicStorageFetchAt(pos));
-            }
+            assertFalse(line.blocksPublicDepositAt(IN));
+            assertFalse(line.blocksPublicStorageFetchAt(IN));
+            assertFalse(line.blocksPublicDepositAt(OUT));
+            assertFalse(line.blocksPublicStorageFetchAt(OUT));
         }
     }
 
@@ -147,7 +147,7 @@ class MachineIoDraftTest {
         assertFalse(io.ready());
         ProductionLine fixed = pickAll(StationType.GT_MULTIBLOCK).build(old.id, old.name, old);
         assertFalse(fixed.blocksPublicMachineAt(new BlockPos3(3, 3, 3)));
-        assertTrue(fixed.blocksPublicStorageFetchAt(IN));
+        assertFalse(fixed.blocksPublicStorageFetchAt(IN));
     }
 
     @Test

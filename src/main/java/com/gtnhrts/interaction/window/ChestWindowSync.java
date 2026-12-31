@@ -22,7 +22,8 @@ public final class ChestWindowSync {
 
     private static boolean requiresFullSync(Container open) {
         if (open == null) return false;
-        if (open.getClass() == ContainerChest.class) return true;
+        if (open.getClass() == ContainerChest.class || open.getClass() == net.minecraft.inventory.ContainerHopper.class)
+            return true;
         String name = open.getClass().getName();
         return name.equals("ganymedes01.etfuturum.inventory.ContainerChestGeneric")
                 || BinnieSyncPolicy.isBinnieContainerClass(name)

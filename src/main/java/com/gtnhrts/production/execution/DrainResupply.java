@@ -128,6 +128,16 @@ public final class DrainResupply {
         return true;
     }
 
+    /** 已确认背包有空格，当前携带和可取的容器均不能接收这笔余液。 */
+    public String missingContainerMessage() {
+        if (!pending() || quotaMb < sample.amount || displaced) return message();
+        return sample.amount + " mB " + sample.getFluid().getName() + " @" + port
+                + (sample.amount % 1000 == 0
+                ? RtsI18n.zhEn("，未找到可用容器，请带上能装这种液体的空罐", ". Bring a compatible empty container")
+                : RtsI18n.zhEn("，未找到能装零头的容器，请带上空通用流体单元或空储罐",
+                        ". Bring an empty Universal Fluid Cell or tank that accepts partial fills"));
+    }
+
     public String message() {
         if (!pending()) return "";
         if (displaced && supply == null && unsafe != null) return unsafe + " @" + port;

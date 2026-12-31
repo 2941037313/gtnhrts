@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -22,6 +23,45 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BulkDrainPlanningTest {
+    @Test void keepOnlyTheSevenEmptyCellsStillNeededForSixteenDirectFills() {
+        var empty = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+        var full = ItemKey.of("gregtech:gt.metaitem.01#fluid=sulfurdioxide", 30651, "SO2");
+        var recipe = new RecipeStep("gt_tank_fill:1:1:so2:1", RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 1, 3, 60, List.of(IngredientSpec.consumed(empty, 1)),
+                List.of(), false, full, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 16, 16, Map.of(empty, 16), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.remainingItemsToLoad.clear();
+        run.loadedOnce = true;
+        run.collectedOutput = 9;
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        var item = new Item();
+        bag[1] = new ItemStack(item, 7);
+        bag[16] = new ItemStack(item, 12);
+        var reservations = spy(new JobReservations(null, new boolean[1], Map.of(0, run)));
+        doReturn(Map.of()).when(reservations).playerReservationsForStage(any());
+        try (var adapter = mockStatic(ItemKeyAdapter.class)) {
+            adapter.when(() -> ItemKeyAdapter.toStack(empty)).thenReturn(bag[1]);
+            adapter.when(() -> ItemKeyAdapter.isEmptyFluidContainer(bag[1])).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.fromStack(bag[1])).thenReturn(empty);
+            adapter.when(() -> ItemKeyAdapter.fromStack(bag[16])).thenReturn(empty);
+            var supplies = new StageSupplies(reservations);
+            assertEquals(1, ProductionJob.pickupSpace(run, 4, 0));
+            assertEquals(2, ProductionJob.pickupSpace(run, 4, 2));
+            assertEquals(7, ProductionJob.pickupSpace(run, 4, 7));
+            assertEquals(Map.of(empty, 7), supplies.forCollection(mc, run, Map.of()));
+            assertTrue(supplies.forCollection(mc, run, Map.of(empty, 7)).isEmpty());
+            assertEquals(java.util.Set.of(1), reservations.drainSlots(mc, stage));
+            bag[1].stackSize = 3;
+            assertEquals(java.util.Set.of(1, 16), reservations.drainSlots(mc, null));
+            run.collectedOutput = 16;
+            assertTrue(reservations.drainSlots(mc, stage).isEmpty());
+        }
+    }
+
     private static final class AluminiumCell extends Item implements net.minecraftforge.fluids.IFluidContainerItem {
         private final FluidStack steel = mock(FluidStack.class);
 

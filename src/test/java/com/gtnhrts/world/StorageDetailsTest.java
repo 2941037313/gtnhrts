@@ -235,16 +235,17 @@ class StorageDetailsTest {
     }
 
     @Test
-    void passiveOutputsNeverExposeHiddenItemsOrClaimFilteredEmpty() {
+    void passiveTanksNeverExposeHiddenItemsOrClaimFilteredEmpty() {
         long now = System.currentTimeMillis();
-        var port = ProductionLine.PortBinding.filtered(a, ProductionLine.PortRole.OUTPUT_PORT,
-                Set.of(iron.canonicalKey()), "铁");
-        lines.putLine(ProductionLine.passive("restricted", "输出", null, List.of(port), List.of(iron)));
+        var port = new ProductionLine.PortBinding(a, ProductionLine.PortRole.OUTPUT_PORT,
+                Set.of(water.canonicalKey()), "水", true);
+        lines.putLine(ProductionLine.passive("restricted", "输出", null, List.of(port), List.of(water)));
+        assertFalse(access.isStorageWritable(a, a));
         registry.cacheStorageSnapshot(a, null, Map.of(water, 8000, iron, 8), 3, now);
         var some = registry.storageDetails(a, a);
         assertTrue(some.partial());
-        assertEquals(Map.of(iron, 8), some.contents());
-        registry.cacheStorageSnapshot(a, null, Map.of(water, 8000), 4, now);
+        assertEquals(Map.of(water, 8000), some.contents());
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 8), 4, now);
         var none = registry.storageDetails(a, a);
         assertTrue(none.partial());
         assertTrue(none.contents().isEmpty());

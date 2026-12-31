@@ -694,6 +694,9 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         if (!previous && run.boundLine == null && stage.recipe.primaryFluidInTank() && !run.isComplete()) {
             com.gtnhrts.FailureLog.event(com.gtnhrts.FailureLog.describe(
                     () -> AdjacentOutput.fluidTrace(Minecraft.getMinecraft(), run, open)));
+        } else if (!previous && run.boundLine == null && !stage.recipe.primaryOutput.isFluid() && !run.isComplete()) {
+            com.gtnhrts.FailureLog.event(com.gtnhrts.FailureLog.describe(
+                    () -> AdjacentOutput.itemTrace(Minecraft.getMinecraft(), run, open)));
         }
         return GtWindowStatus.single(walkAction.readings(), open, run, previous, ownsStop);
     }
@@ -1684,6 +1687,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 : RtsI18n.zhEn("机内剩余 ", "Still in machine ") + left.entrySet().stream()
                 .map(entry -> entry.getKey().displayName + " ×" + entry.getValue())
                 .collect(java.util.stream.Collectors.joining(", "));
+        for (ItemKey tool : stage.requiredTools) {
+            var installed = findLoadedCatalystSlot(slots, tool);
+            contents += " · " + tool.displayName + (installed != null ? RtsI18n.zhEn("已装入", " installed")
+                    : findMatchingPlayerSlot(slots, tool) != null ? RtsI18n.zhEn("仍在背包", " still in inventory")
+                    : RtsI18n.zhEn("未在机器或背包找到", " missing from machine and inventory"));
+        }
         if (sample != null && sample.power() != null && sample.power().stored() != null)
             contents += RtsI18n.zhEn(" · 储能 ", " · Stored energy ") + sample.power().stored()
                     + (sample.power().capacity() == null ? "" : "/" + sample.power().capacity()) + " EU";
@@ -1893,6 +1902,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+                if (initialVisit() && !mayHaveInputsInMachine() && adjacentOutput.sampleOnArrival(mc, run, open)) {
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    reopenMachine();
+                    return Status.RUNNING;
+                }
                 if (RockBreakerRecipes.MACHINE.equals(stage.recipe.machineId)
                         && !RockBreakerRecipes.matchesWorld(mc.theWorld, tpos, stage.recipe)) {
                     failureReason = "岩破机周围方块不符合配方 @" + tpos + " " + stage.recipe.recipeId;
@@ -2133,6 +2147,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     Slot existing = findLoadedCatalystSlot(slots, cat);
                     if (existing != null) {
+                        com.gtnhrts.FailureLog.event("复用机内工具 @" + station.pos + " " + cat + " slot=" + existing.slotNumber);
                         run.catalystsToLoad.remove(cat);
                         // Leave installed tooling alone unless a whole cell actually needs metering.
                         if (isInstalledTool(existing.getStack())) {
@@ -2151,6 +2166,8 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         beginLoad(mc, open, src, dst, Kind.TOOL_IN, cat, 1, 0);
                         return Status.RUNNING;
                     }
+                    if (station.type == StationType.GT_SINGLEBLOCK && !run.loadedOnce && !isStationWorking(te)
+                            && src != null && recheckInputWindow(mc)) return Status.RUNNING;
                 }
 
                 if (isExtruder()) {
@@ -3219,6 +3236,20 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return true;
     }
 
+    // 已投的晶圆等还在原机时，按刚读到的槽位补装工具，不重投原料。
+    private boolean restoreIdleTool(ContainerSlotAdapter slots) {
+        if (station.type != StationType.GT_SINGLEBLOCK || stage.requiredTools.isEmpty()
+                || run.isDirectSolidifier() || run.usesMachineIo() || liveInputs(slots).isEmpty()) return false;
+        for (ItemKey tool : stage.requiredTools) {
+            if (findLoadedCatalystSlot(slots, tool) != null || stage.consumedInputs.containsKey(tool)) continue;
+            Slot source = findMatchingPlayerSlot(slots, tool);
+            if (source == null || findCatalystDestinationSlot(slots, tool, source.getStack()) == null) continue;
+            if (!run.catalystsToLoad.contains(tool)) run.catalystsToLoad.add(tool);
+            return true;
+        }
+        return false;
+    }
+
     /** Only idle visits need a second look. Give configured outputs and active machines priority.
      * A normal asynchronous return already has a new window. Never reopen on every poll. */
     private boolean checkIdleMachine(Minecraft mc, Container open, ContainerSlotAdapter slots, boolean active) {
@@ -3244,11 +3275,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             if (localRefresh != null) return true;
         }
         int missing = run.inputCheck.reconcile(run, mc.thePlayer.inventory, open, slots, machineConnection, machineTile);
-        if (missing > 0) {
+        boolean toolMissing = (refreshed || ChestWindowSync.received(open)) && restoreIdleTool(slots);
+        if (missing > 0 || toolMissing) {
             com.gtnhrts.FailureLog.event("核对机器短投 @" + station.pos + " 补投=" + missing
-                    + " 待投=" + run.remainingItemsToLoad);
-            GtnhRtsMod.LOG.info("[MachineProcess] Confirmed short input on {} at {}. Restoring {} item(s) to demand",
-                    station.displayName, station.pos, missing);
+                    + " 待投=" + run.remainingItemsToLoad + " 待装工具=" + run.catalystsToLoad);
             run.emptyCollectVisits = 0;
             ticksSinceProgress = idleGraceTicks = blockedInputTicks = missingInputSyncTicks = 0;
             triedTopUpThisVisit = false;
@@ -4287,6 +4317,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
             }
             var tank = fluid.reopen(open);
             int amount = fluid.received(mc, tank, false);
+            if (amount == 0 && station.type == StationType.GT_SINGLEBLOCK && ChestWindowSync.received(open)
+                    && !ClickReceipts.live().unsettled()) {
+                amount = fluid.reopenedPour(mc, tank);
+                if (amount > 0) com.gtnhrts.FailureLog.event("重开按换罐确认投料 " + fluid.name + " " + amount + "L");
+            }
             if (amount == 0) return false;
             settleFluid(mc, amount);
         }

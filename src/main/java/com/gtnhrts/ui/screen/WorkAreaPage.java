@@ -319,8 +319,11 @@ final class WorkAreaPage {
             if (line.machinePos != null) proxyByMachine.put(line.machinePos, line);
             for (var peer : line.setup.peers()) proxyByMachine.put(peer, line);
             String title = lineTitle(line);
-            for (var port : line.inputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos, zhEn("进料口 · ", "Input · ") + title);
-            for (var port : line.outputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos, zhEn("出料口 · ", "Output · ") + title);
+            for (var port : line.inputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos,
+                    (port.tank ? zhEn("进料罐 · ", "Input tank · ") : zhEn("进料箱 · ", "Input chest · ")) + title);
+            for (var port : line.outputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos,
+                    (port.tank ? zhEn("出料罐 · ", "Output tank · ") : zhEn("出料箱 · ", "Output chest · ")) + title);
+            for (var pos : line.bufferChests) ioPortOwner.put(pos, zhEn("缓冲箱 · ", "Buffer · ") + title);
         }
 
         if (view == View.BLOCKED_AREAS) blockedCounts = blockedAreas.stream().map(area -> {
@@ -796,9 +799,10 @@ final class WorkAreaPage {
                 new LiquidWidgets.MenuOption(zhEn("其他设备 · 自定义样板", "Other devices · Custom pattern"),
                         zhEn("选好进出料的容器，再填入原料和产物", "Choose input and output containers, then enter the recipe"),
                         Icon.PATTERN, false, false, false, inThisWorld(editor::startCustom)),
-                action(zhEn("持续生产 · 选择输出箱或储罐", "Continuous output · Chest or tank"),
+                action(zhEn("持续生产 · 选择出料口", "Continuous production · Output"),
                         Icon.LINE_CONTINUOUS, () -> editor.startAtOutput(null)),
                 action(zhEn("框选生产区域", "Select production area"), Icon.LINE_AREA, editor::startArea),
+                action(zhEn("单独保护缓冲箱", "Protect buffer chests"), Icon.LOCK, editor::startBuffers),
                 LiquidWidgets.MenuOption.action(zhEn("维护 ›", "Maintenance ›"),
                         Icon.WRENCH, true, inThisWorld(this::maintenanceMenu))));
     }
@@ -1778,7 +1782,8 @@ final class WorkAreaPage {
 
     static String lineMode(ProductionLine line) {
         if (line.machinePos != null) return formatExternalIoBrief(line);
-        if (line.outputPorts.isEmpty()) return zhEn("区域保护", "Protected area");
+        if (line.outputPorts.isEmpty()) return line.region == null && !line.bufferChests.isEmpty()
+                ? zhEn("缓冲箱 × ", "Buffers × ") + line.bufferChests.size() : zhEn("区域保护", "Protected area");
         return line.blackBoxRecipes.isEmpty() ? zhEn("持续生产", "Continuous production") : zhEn("按批加工", "Batch production");
     }
 
@@ -1874,7 +1879,7 @@ final class WorkAreaPage {
         }
         var center = b.below(38).above(41);
         var graph = center.above(center.h() > 185 ? 53 : 0);
-        var anchor = center.h() > 185 && (line.machinePos != null || line.region != null
+        var anchor = center.h() > 185 && (line.machinePos != null || line.region != null || !line.bufferChests.isEmpty()
                 || line.inputPorts.stream().anyMatch(port -> !port.isAe2())
                 || line.outputPorts.stream().anyMatch(port -> !port.isAe2())) ? line.getAnchorPos() : null;
         if (graph.h() >= 74) LineDiagram.build(k, graph, line, node -> {
@@ -1978,6 +1983,7 @@ final class WorkAreaPage {
         var parts = new ArrayList<String>();
         if (!pl.setup.peers().isEmpty()) parts.add((1 + pl.setup.peers().size()) + zhEn(" 台", " machines"));
         if (inN + outN > 0) parts.add(inText + "/" + outText);
+        if (!pl.bufferChests.isEmpty()) parts.add(zhEn("缓冲箱 ×", "Buffers ×") + pl.bufferChests.size());
         if (!pl.setup.supplies().isEmpty()) parts.add(zhEn("保留物品 ×", "Supplies ×") + pl.setup.supplies().size());
         if (pl.setup.circuit() >= 0) parts.add(zhEn("电路 #", "Circuit #") + pl.setup.circuit());
         if (!pl.setup.outputs().isEmpty()) parts.add(zhEn("指定产物", "Dedicated"));

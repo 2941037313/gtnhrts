@@ -65,6 +65,47 @@ class SharedMachineOutputTest {
         return run;
     }
 
+    @Test void unboundOutputKeepsDepositsAndPriorByproductsSeparateFromNewProduction() {
+        var station = machine(1, CHEST);
+        lines.clearAllInMemory();
+        var run = new ActiveMachineRun(stage(0, station, IRON, new RecipeStep.ItemAmount(TIN, 1)), 0);
+        run.outputBoxes.put(CHEST, new ActiveMachineRun.OutputBox(station.pos, null, 6));
+        run.priorByproducts.put(CHEST, new HashMap<>(Map.of(TIN, 3)));
+        run.outputChestTransfer(CHEST, null, IRON, 5);
+        run.outputChestTransfer(CHEST, null, TIN, -2);
+        assertEquals(11, run.outputBoxes.get(CHEST).initialCount());
+        assertEquals(1, run.priorByproducts.get(CHEST).get(TIN));
+        assertEquals(0, run.collectedOutput);
+    }
+
+    @Test void normalTransfersChangeOldStockWithoutBeingCreditedAsProduction() {
+        var a = machine(1, CHEST);
+        var run = new ActiveMachineRun(stage(0, a, IRON, new RecipeStep.ItemAmount(TIN, 1)), 0);
+        run.boundLine = lines.findSingleMachineProxy(a.pos);
+        var side = CHEST.offset(1, 0, 0);
+        run.baselineChestPartners.put(CHEST, side);
+        run.baselineOutputSnapshot.put(CHEST, 8);
+        run.lineBaselines.put(TIN, new HashMap<>(Map.of(CHEST, 2)));
+        var schedule = new QueueSchedule();
+        schedule.pause("one", List.of(run));
+        var tracked = new java.util.LinkedHashSet<ActiveMachineRun>();
+        schedule.addMachineRunsTo(tracked);
+        assertEquals(java.util.Set.of(run), tracked);
+        run.outputChestTransfer(side, CHEST, IRON, 16);
+        assertEquals(24, run.baselineOutputSnapshot.get(CHEST));
+        assertEquals(0, com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy
+                .computeClampableHarvest(run.boundLine.mode, 1, 24, run.baselineOutputSnapshot.get(CHEST)));
+        run.outputChestTransfer(CHEST, side, IRON, -10);
+        run.outputChestTransfer(CHEST, side, TIN, 1);
+        run.outputChestTransfer(CHEST, side, RAW, 100);
+        run.outputChestTransfer(CHEST, null, IRON, 4);
+        assertEquals(14, run.baselineOutputSnapshot.get(CHEST));
+        assertEquals(3, run.lineBaselines.get(TIN).get(CHEST));
+        assertEquals(1, com.gtnhrts.production.lines.ProductionLineRecipeBridge.LineExecutionPolicy
+                .computeClampableHarvest(run.boundLine.mode, 1, 15, run.baselineOutputSnapshot.get(CHEST)));
+        assertEquals(0, run.collectedOutput);
+    }
+
     @Test void differentProductsStayCompatibleWhenBindingAfterDispatch() {
         var a = machine(1, CHEST);
         var b = machine(2, CHEST);
@@ -75,7 +116,8 @@ class SharedMachineOutputTest {
         assertTrue(second.reservedDestinations.contains(CHEST));
         assertTrue(second.otherRunPorts.contains(CHEST), "不能把共用箱子当作无主的相邻输出");
         assertTrue(access.isPublicStationPermitted(b, CHEST));
-        assertTrue(lines.isBlockedFromPublicDeposit(CHEST));
+        assertFalse(lines.isBlockedFromPublicDeposit(CHEST));
+        assertTrue(access.isStorageWritable(CHEST, CHEST));
     }
 
     @Test void aPermissionChangeBetweenSelectionAndBindingStopsTheSecondFeed() {
@@ -86,7 +128,8 @@ class SharedMachineOutputTest {
         assertSame(b, dispatch.findMachine(tin, CHEST, null, List.of(b), access));
         access.setTransferMode(CHEST, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
         assertThrows(ClickReceipts.Hold.class, () -> bind(dispatch, tin));
-        assertTrue(lines.isBlockedFromPublicDeposit(CHEST));
+        assertFalse(lines.isBlockedFromPublicDeposit(CHEST));
+        assertFalse(access.isStorageReadable(CHEST, CHEST));
     }
 
     @Test void aPreviousTankCannotBeReusedAsASharedItemOutput() {

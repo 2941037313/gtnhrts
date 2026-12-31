@@ -1,4 +1,4 @@
-# v0.2.10 玩家指南
+# v0.2.11 玩家指南
 
 [返回首页](../README.md) · [工作区和产线](workspace.md) · [库存和流体](storage.md) · [物品保护与恢复](item-safety.md) · [进阶用法](advanced.md)
 

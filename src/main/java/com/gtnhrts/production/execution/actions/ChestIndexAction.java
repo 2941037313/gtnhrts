@@ -389,7 +389,7 @@ public final class ChestIndexAction implements IExecutionStep {
 
     private static boolean publicSource(BlockPos3 pos, BlockPos3 partner) {
         var lines = com.gtnhrts.production.lines.ProductionLineStore.get();
-        return !lines.isBlockedFromPublicStorageFetch(pos) && (partner == null || !lines.isBlockedFromPublicStorageFetch(partner));
+        return !lines.isBlockedFromPublicStorageFetch(pos, partner, null);
     }
 
     private boolean optionalOutput;

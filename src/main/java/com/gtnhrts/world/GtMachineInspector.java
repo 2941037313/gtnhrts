@@ -1345,6 +1345,7 @@ public final class GtMachineInspector {
         }
 
         static boolean box(String type) {
+            if (StationRegistry.StorageTilePolicy.excluded(type)) return false;
             String id = type.toLowerCase(java.util.Locale.ROOT);
             if (id.startsWith("appeng.") || id.contains("enderchest") || id.contains("enderstorage")
                     || id.contains("patternchest") || id.contains("decayableschest")) return false;
@@ -1352,6 +1353,59 @@ public final class GtMachineInspector {
                     || id.contains("chest") || id.contains("crate") || id.contains("strongbox")
                     || id.contains("cabinet") || id.contains("locker");
         }
+    }
+
+    /** 出口朝空气或普通实心方块时，货留在漏斗自己的五格里。未加载不能当作空气。 */
+    private static BlockPos3 hopperOutlet(World world, BlockPos3 pos) {
+        var face = ForgeDirection.getOrientation(world.getBlockMetadata(pos.x, pos.y, pos.z) & 7);
+        if (face == ForgeDirection.UNKNOWN || face == ForgeDirection.UP) return null;
+        var next = pos.offset(face.offsetX, face.offsetY, face.offsetZ);
+        if (next.y < 0) return pos;
+        if (!world.blockExists(next.x, next.y, next.z)) return null;
+        var tile = world.getTileEntity(next.x, next.y, next.z);
+        if (tile != null) return tile.isInvalid() ? null : next;
+        var block = world.getBlock(next.x, next.y, next.z);
+        return block != null && block.hasTileEntity(world.getBlockMetadata(next.x, next.y, next.z)) ? null : pos;
+    }
+
+    public static boolean transitHopper(World world, BlockPos3 pos, TileEntity tile) {
+        return tile != null && tile.getClass() == net.minecraft.tileentity.TileEntityHopper.class
+                && !pos.equals(hopperOutlet(world, pos));
+    }
+
+    /** 只沿实际出口走。中途的漏斗不作库存，循环或区块未加载时不猜终点。 */
+    static BlockPos3 outputDestination(World world, BlockPos3 pos) {
+        var visited = new java.util.HashSet<BlockPos3>();
+        while (pos != null && visited.add(pos) && world.blockExists(pos.x, pos.y, pos.z)) {
+            var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (tile == null || tile.isInvalid()) return null;
+            if (tile.getClass() != net.minecraft.tileentity.TileEntityHopper.class) return pos;
+            var next = hopperOutlet(world, pos);
+            if (pos.equals(next)) return pos;
+            pos = next;
+        }
+        return null;
+    }
+
+    static BlockPos3 itemOutputBox(World world, BlockPos3 source, ForgeDirection side, boolean exports) {
+        if (!exports && side != ForgeDirection.DOWN) return null;
+        var start = source.offset(side.offsetX, side.offsetY, side.offsetZ);
+        // 正下方漏斗会自己抽货，不要求机器开启自动弹出。侧面的漏斗仍须对准出料面。
+        if (!exports && (!world.blockExists(start.x, start.y, start.z)
+                || !(world.getTileEntity(start.x, start.y, start.z) instanceof net.minecraft.tileentity.TileEntityHopper)))
+            return null;
+        var pos = outputDestination(world, start);
+        if (pos == null || pos.equals(source)) return null;
+        var target = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (!(target instanceof net.minecraft.inventory.IInventory) || target.isInvalid()
+                || target instanceof IGregTechTileEntity || target instanceof net.minecraft.tileentity.TileEntityFurnace)
+            return null;
+        if (target instanceof net.minecraft.tileentity.TileEntityChest
+                || target.getClass() == net.minecraft.tileentity.TileEntityHopper.class
+                || target instanceof net.minecraft.tileentity.TileEntityDropper
+                && world.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.dropper
+                || OutputFaces.box(target.getClass().getName())) return pos;
+        return null;
     }
 
     /** 尚未打开机器时的候选输出面。只用于预留端口和判断是否需要读取机器开关。 */
@@ -1386,69 +1440,14 @@ public final class GtMachineInspector {
                     if (cover instanceof CoverConveyor belt) coverExport = belt.getIOMode() == TransferMode.EXPORT;
                     else if (cover instanceof CoverArm arm) coverExport = arm.isExport();
                 }
-                if (!OutputFaces.exports(side, front, panel, enabled, candidate, coverExport)) continue;
-                var pos = machinePos.offset(side.offsetX, side.offsetY, side.offsetZ);
-                if (!world.blockExists(pos.x, pos.y, pos.z)) continue;
-                var target = world.getTileEntity(pos.x, pos.y, pos.z);
-                if (!(target instanceof net.minecraft.inventory.IInventory) || target.isInvalid()
-                        || target instanceof IGregTechTileEntity
-                        || target instanceof net.minecraft.tileentity.TileEntityHopper
-                        || target instanceof net.minecraft.tileentity.TileEntityFurnace) continue;
-                // 投掷器可在实体方块下侧开。仅作机器明确指向的输出缓存，不纳入普通仓储扫描。
-                if (target instanceof net.minecraft.tileentity.TileEntityChest
-                        || target instanceof net.minecraft.tileentity.TileEntityDropper
-                            && world.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.dropper
-                        || OutputFaces.box(target.getClass().getName())) boxes.add(pos);
+                var pos = itemOutputBox(world, machinePos, side,
+                        OutputFaces.exports(side, front, panel, enabled, candidate, coverExport));
+                if (pos != null && !boxes.contains(pos)) boxes.add(pos);
             }
             return boxes;
         } catch (RuntimeException | LinkageError ignored) {
             return List.of();
         }
-    }
-
-    /**
-     * [FIX-074]：检查紧邻存储箱 {@code chestPos} 的 GT TileEntity {@code neighborPos} 是否通过机器自动输出面、
-     * 覆盖板（传送带/机械臂）、多方块输入输出总线或 GT 物品管道与该存储箱构成自动化物流缓存绑定。
-     */
-    public static boolean isGtAutomatedNeighborForChest(World world, BlockPos3 neighborPos, BlockPos3 chestPos) {
-        if (!GT_LOADED || world == null || neighborPos == null || chestPos == null) return false;
-        try {
-            TileEntity te = world.getTileEntity(neighborPos.x, neighborPos.y, neighborPos.z);
-            if (!(te instanceof IGregTechTileEntity)) return false;
-            IGregTechTileEntity gte = (IGregTechTileEntity) te;
-            IMetaTileEntity mte = gte.getMetaTileEntity();
-            if (mte == null) return false;
-            if (mte instanceof MTEHatchInputBus || mte instanceof MTEHatchOutputBus) {
-                return true;
-            }
-            String cls = mte.getClass().getName();
-            if (cls.contains("MTEPipeEntityItem") || cls.contains("Pipe_Item")) {
-                return true;
-            }
-            int dx = chestPos.x - neighborPos.x;
-            int dy = chestPos.y - neighborPos.y;
-            int dz = chestPos.z - neighborPos.z;
-            net.minecraftforge.common.util.ForgeDirection sideToChest = net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
-            for (net.minecraftforge.common.util.ForgeDirection dir : net.minecraftforge.common.util.ForgeDirection.VALID_DIRECTIONS) {
-                if (dir.offsetX == dx && dir.offsetY == dy && dir.offsetZ == dz) {
-                    sideToChest = dir;
-                    break;
-                }
-            }
-            if (sideToChest != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
-                if (gte.hasCoverAtSide(sideToChest)) {
-                    return true;
-                }
-                if (mte instanceof MTEBasicMachine) {
-                    MTEBasicMachine bm = (MTEBasicMachine) mte;
-                    if (gte.getFrontFacing() == sideToChest && (bm.doesAutoOutput()
-                            || candidateOutputBoxes(world, neighborPos).contains(chestPos))) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
     }
 
     private static void collectSteamBuses(Object controller, String name, Set<BlockPos3> dest) {

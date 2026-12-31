@@ -1437,11 +1437,11 @@ public final class StorageAccessConfig {
         return needsMark && !listed ? Access.NOT_LISTED : Access.OUT_OF_RANGE;
     }
 
-    /** 可读但禁止归仓的产线输出箱，统计库存时须按实际物品逐项核对。 */
+    /** 产线内部不允许归仓。对只读出料罐还须按流体逐项核对。 */
     synchronized boolean hasRestrictedOutput(BlockPos3 pos) {
         if (isolatedTestFile != null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
         ProductionLineStore lines = ProductionLineStore.get();
-        return lines.isBlockedFromPublicDeposit(pos) || lines.isBlockedFromPublicDeposit(chestPartners.get(pos));
+        return lines.isBlockedFromPublicDeposit(pos, chestPartners.get(pos));
     }
 
     /** 手动指定的目标仍受领地和禁存限制。锅炉、机器等非仓储目标不套用箱子扫描半径。 */

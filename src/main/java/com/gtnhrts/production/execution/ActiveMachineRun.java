@@ -440,6 +440,32 @@ public final class ActiveMachineRun {
     /** 投料前的双箱关系决定库存基线的范围，拆分或合并后不可沿用旧数量。 */
     public final Map<BlockPos3, BlockPos3> baselineChestPartners = new LinkedHashMap<>();
 
+    /** 普通任务存入的同类货不算新产物，取走旧货也不应让下一批少收。 */
+    void outputChestTransfer(BlockPos3 pos, BlockPos3 partner, ItemKey item, int moved) {
+        var box = outputBoxes.containsKey(pos) ? pos : partner;
+        var before = box == null ? null : outputBoxes.get(box);
+        if (before != null && before.initialCount() >= 0 && !box.equals(before.source())
+                && java.util.Objects.equals(before.partner(), box.equals(pos) ? partner : pos)) {
+            if (item.matches(stage.recipe.primaryOutput))
+                outputBoxes.put(box, new OutputBox(before.source(), before.partner(), shifted(before.initialCount(), moved)));
+            var extras = priorByproducts.get(box);
+            if (extras != null) extras.replaceAll((key, count) -> item.matches(key) ? shifted(count, moved) : count);
+        }
+        if (boundLine == null || boundLine.mode == ProductionLine.Mode.PASSIVE) return;
+        var port = boundLine.isOutputPort(pos) ? pos : partner;
+        if (port == null || !boundLine.isOutputPort(port)) return;
+        var other = port.equals(pos) ? partner : pos;
+        if (!java.util.Objects.equals(baselineChestPartners.get(port), other)) return;
+        if (item.matches(stage.recipe.primaryOutput)) baselineOutputSnapshot.computeIfPresent(port, (p, old) -> shifted(old, moved));
+        lineBaselines.forEach((key, counts) -> {
+            if (item.matches(key)) counts.computeIfPresent(port, (p, old) -> shifted(old, moved));
+        });
+    }
+
+    private static int shifted(int old, int moved) {
+        return (int) Math.max(0L, Math.min(Integer.MAX_VALUE, (long) old + moved));
+    }
+
     // 机器装料与收货可能是多次访问，基线只在首次装料前记录。
     public record OutputBox(BlockPos3 source, BlockPos3 partner, int initialCount) {}
     public final Map<BlockPos3, OutputBox> outputBoxes = new LinkedHashMap<>();

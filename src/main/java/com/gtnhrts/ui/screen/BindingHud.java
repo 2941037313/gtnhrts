@@ -144,6 +144,7 @@ final class BindingHud {
             case RESTORE -> Icon.RESUME;
             case IO_INPUT -> Icon.DOWNLOAD;
             case IO_OUTPUT -> Icon.SEND;
+            case IO_BUFFER -> Icon.LOCK;
             default -> switch (draft.context()) {
                 case MACHINES -> Icon.CUBE_3D;
                 case STORAGE -> Icon.STORAGE;

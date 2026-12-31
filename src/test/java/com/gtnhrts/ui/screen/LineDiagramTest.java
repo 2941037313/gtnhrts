@@ -35,6 +35,19 @@ class LineDiagramTest {
         assertTrue(graph.inputs().get(0).offerLocate(BASE));
     }
 
+    @Test void bufferHasItsOwnLocationWithoutBecomingAnInputOrOutput() {
+        var line = new ProductionLine("line", "一号线", ProductionLine.Mode.SINGLE_MACHINE_PROXY,
+                null, BASE, List.of(), List.of(PortBinding.generic(BASE.up(), PortRole.OUTPUT_PORT)),
+                List.of(), List.of(), true, ProductionLine.Setup.AUTO, List.of(BASE.up(2)));
+        var graph = LineDiagram.describe(line, pos -> null);
+        assertTrue(graph.inputs().isEmpty());
+        assertEquals(List.of(BASE.up()), graph.outputs().stream().map(LineDiagram.Node::pos).toList());
+        var buffer = graph.attachments().get(0);
+        assertEquals(LineDiagram.Kind.BUFFER, buffer.kind());
+        assertEquals(BASE.up(2), buffer.pos());
+        assertTrue(buffer.offerLocate(BASE));
+    }
+
     @Test void pauseDoesNotRepeatInTheModeLabelAndWirelessNodesCannotBeLocated() {
         var wireless = List.of(PortBinding.ae2Output());
         var paused = new ProductionLine("line", "一号线", ProductionLine.Mode.SINGLE_MACHINE_PROXY,

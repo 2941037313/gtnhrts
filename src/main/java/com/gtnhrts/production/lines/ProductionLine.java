@@ -20,7 +20,7 @@ import java.util.Set;
  *       自动继承该机器的全部原生配方，并在客户端运行 {@link VirtualMachineShadow} 数字孪生模拟器。</li>
  *   <li>{@link Mode#BLACK_BOX}：保护一个 3D 多机器区域（内部 100% 锁定），暴露显式输入/输出端口
  *       （通用或带过滤白名单，支持 AE2），并通过四级自适应收割实现零手动定时器的外边界多输入 -> 多输出配方映射。</li>
- *   <li>{@link Mode#PASSIVE}：保护一个 3D 被动产线区域（内部 100% 锁定），暴露只读输出端口（或 AE2）及所产出的物品/流体，
+ *   <li>{@link Mode#PASSIVE}：保护产线内部区域或独立缓冲箱，指定可收取的物品和流体及其出口，
  *       使规划器直接收割/等待产物，而不再重复规划整条上游合成链。</li>
  * </ol>
  */
@@ -213,6 +213,8 @@ public final class ProductionLine {
     public final BlockPos3 machinePos;
     public final List<PortBinding> inputPorts;
     public final List<PortBinding> outputPorts;
+    /** 产线内部暂存，既不是投料目标也不是收货来源。 */
+    public final List<BlockPos3> bufferChests;
     public final List<LineRecipe> blackBoxRecipes;
     public final List<ItemKey> passiveOutputs;
     public final boolean enabled;
@@ -233,6 +235,14 @@ public final class ProductionLine {
     public ProductionLine(String id, String name, Mode mode, PassiveBlacklistStore.Region region,
                           BlockPos3 machinePos, List<PortBinding> inputPorts, List<PortBinding> outputPorts,
                           List<LineRecipe> blackBoxRecipes, List<ItemKey> passiveOutputs, boolean enabled, Setup setup) {
+        this(id, name, mode, region, machinePos, inputPorts, outputPorts, blackBoxRecipes, passiveOutputs,
+                enabled, setup, List.of());
+    }
+
+    public ProductionLine(String id, String name, Mode mode, PassiveBlacklistStore.Region region,
+                          BlockPos3 machinePos, List<PortBinding> inputPorts, List<PortBinding> outputPorts,
+                          List<LineRecipe> blackBoxRecipes, List<ItemKey> passiveOutputs, boolean enabled, Setup setup,
+                          List<BlockPos3> bufferChests) {
         Objects.requireNonNull(setup);
         this.id = Objects.requireNonNull(id, "id").trim();
         this.name = (name == null || name.trim().isEmpty()) ? this.id : name.trim();
@@ -241,6 +251,7 @@ public final class ProductionLine {
         this.machinePos = machinePos;
         this.inputPorts = inputPorts == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(inputPorts));
         this.outputPorts = outputPorts == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputPorts));
+        this.bufferChests = List.copyOf(bufferChests);
         this.blackBoxRecipes = blackBoxRecipes == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(blackBoxRecipes));
         this.passiveOutputs = passiveOutputs == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(passiveOutputs));
         this.enabled = enabled;
@@ -292,6 +303,7 @@ public final class ProductionLine {
         if (region != null) {
             return new BlockPos3((region.minX + region.maxX) / 2, region.minY, (region.minZ + region.maxZ) / 2);
         }
+        if (!bufferChests.isEmpty()) return bufferChests.get(0);
         return new BlockPos3(0, 64, 0);
     }
 
@@ -303,7 +315,8 @@ public final class ProductionLine {
 
     /** 只修正控制器仓室时继续走普通设备路径，不创建空的代理产线。 */
     public boolean automaticMachine() {
-        return machinePos != null && region == null && inputPorts.isEmpty() && outputPorts.isEmpty() && setup.equals(Setup.AUTO);
+        return machinePos != null && region == null && inputPorts.isEmpty() && outputPorts.isEmpty()
+                && bufferChests.isEmpty() && setup.equals(Setup.AUTO);
     }
 
     public boolean ownsMachine(BlockPos3 pos) {
@@ -312,6 +325,10 @@ public final class ProductionLine {
 
     public boolean isWastePort(BlockPos3 pos) {
         return setup.waste != null && setup.waste.destination.equals(pos);
+    }
+
+    public boolean isBufferChest(BlockPos3 pos) {
+        return pos != null && bufferChests.contains(pos);
     }
 
     public boolean isInputPort(BlockPos3 pos) {
@@ -332,7 +349,7 @@ public final class ProductionLine {
 
     /** 仅允许两条单机代理共用实体出料箱。机器、保护区、进料口和其他产线仍独占两半。 */
     public boolean conflictsWithBinding(BlockPos3 pos, BlockPos3 partner, boolean proxyOutput) {
-        if (isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner)
+        if (isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner) || isBufferChest(pos) || isBufferChest(partner)
                 || isInputPort(pos) || isInputPort(partner) || isWastePort(pos) || isWastePort(partner)) return true;
         for (PortBinding output : outputPorts) {
             if (!output.pos.equals(pos) && !output.pos.equals(partner)) continue;
@@ -348,7 +365,7 @@ public final class ProductionLine {
     public boolean blocksPublicMachineAt(BlockPos3 pos) {
         if (pos == null) return false;
         // 单独标在选区外的端口也不能作为普通机器借用。
-        if (isInputPort(pos) || isOutputPort(pos) || isWastePort(pos)) return true;
+        if (isInputPort(pos) || isOutputPort(pos) || isWastePort(pos) || isBufferChest(pos)) return true;
         if (mode == Mode.SINGLE_MACHINE_PROXY) {
             if (ownsMachine(pos)) return !enabled; // 暂停仍保留专属机器，不能绕过端口直接投料。
             return region != null && region.contains(pos);
@@ -356,36 +373,35 @@ public final class ProductionLine {
         return isInsideProtectedRegion(pos);
     }
 
-    /**
-     * 铁律 #2：公共存储取物绝不允许从任何 INPUT_PORT（专供产线投料）或保护区域内的非端口内部箱子/抽屉中拿取物品。
-     * PASSIVE 产线的 OUTPUT_PORT 保持公开可读；BLACK_BOX/PROXY 产线的 OUTPUT_PORT 除非显式执行产线收割，否则保持隔离。
-     */
     public boolean blocksPublicStorageFetchAt(BlockPos3 pos) {
         return blocksPublicStorageFetchAt(pos, null);
     }
 
-    /** null 只检查容器是否可见。实际取料还要核对该端口和产线声明的产物。 */
     public boolean blocksPublicStorageFetchAt(BlockPos3 pos, ItemKey key) {
-        if (pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
-        if (isInputPort(pos) || isWastePort(pos)) return true;
-        if (isOutputPort(pos)) {
-            if (!enabled || mode != Mode.PASSIVE) return true;
-            if (key == null) return false;
-            if (!passiveOutputs.isEmpty() && !producesPassiveItem(key)) return true;
-            for (PortBinding port : outputPorts) {
-                if (pos.equals(port.pos) && port.accepts(key)) return false;
-            }
-            return true;
-        }
-        return isInsideProtectedRegion(pos);
+        return blocksStorage(pos, null, key, false);
     }
 
-    /**
-     * 铁律 #3：公共背包溢出清仓绝不允许将杂物倾倒进任何受保护区域、INPUT_PORT 或 OUTPUT_PORT！
-     */
     public boolean blocksPublicDepositAt(BlockPos3 pos) {
+        return blocksStorage(pos, null, null, true);
+    }
+
+    // 大箱两半共用一个库存。进出料箱都可作普通仓库，物料筛选只约束产线投料和收货。
+    // 缓冲箱和废液设施专用，不能借另一半绕过。独立流体罐仍沿用原来的规则。
+    boolean blocksStorage(BlockPos3 pos, BlockPos3 partner, ItemKey key, boolean deposit) {
         if (pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
-        return isInsideProtectedRegion(pos) || isInputPort(pos) || isOutputPort(pos) || isWastePort(pos);
+        if (isBufferChest(pos) || isBufferChest(partner)
+                || isWastePort(pos) || isWastePort(partner) || ownsMachine(pos) || ownsMachine(partner)) return true;
+        for (var port : inputPorts) {
+            if (port.pos.equals(pos) || port.pos.equals(partner)) return !enabled || port.tank;
+        }
+        for (var port : outputPorts) {
+            if (!port.pos.equals(pos) && !port.pos.equals(partner)) continue;
+            if (!enabled) return true;
+            if (!port.tank) return false;
+            return deposit || mode != Mode.PASSIVE || key != null
+                    && (!port.accepts(key) || !passiveOutputs.isEmpty() && !producesPassiveItem(key));
+        }
+        return isInsideProtectedRegion(pos) || isInsideProtectedRegion(partner);
     }
 
     public boolean routesInput(ItemKey key) {
@@ -447,6 +463,6 @@ public final class ProductionLine {
 
     public ProductionLine withEnabled(boolean newEnabled) {
         return new ProductionLine(id, name, mode, region, machinePos,
-                inputPorts, outputPorts, blackBoxRecipes, passiveOutputs, newEnabled, setup);
+                inputPorts, outputPorts, blackBoxRecipes, passiveOutputs, newEnabled, setup, bufferChests);
     }
 }

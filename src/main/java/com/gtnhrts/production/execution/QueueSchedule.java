@@ -55,6 +55,12 @@ final class QueueSchedule {
     String reason(String id) { return blocked.containsKey(id) ? java.util.Objects.toString(blocked.get(id).reason, "") : ""; }
     List<Worker> workers() { return List.copyOf(parked.values()); }
 
+    void addMachineRunsTo(Set<ActiveMachineRun> runs) {
+        for (var worker : parked.values()) runs.addAll(worker.job.recoveryRuns());
+        for (var machines : heldMachines.values()) runs.addAll(machines);
+        for (var hold : blocked.values()) runs.addAll(hold.machines);
+    }
+
     void hold(String id, String reason, Map<ItemKey, Integer> stock, List<ActiveMachineRun> machines) {
         remove(id);
         blocked.put(id, new Held(reason, Map.copyOf(stock), List.copyOf(machines)));

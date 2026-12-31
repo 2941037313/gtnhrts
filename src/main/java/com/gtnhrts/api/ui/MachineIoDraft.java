@@ -78,7 +78,7 @@ public final class MachineIoDraft {
         return switch (next) {
             case MACHINE -> RtsI18n.zhEn("点机器或多方块控制器", "Pick a machine or multiblock controller");
             case INPUT -> RtsI18n.zhEn("点向机器送料的输入箱", "Pick the chest feeding the machine");
-            case OUTPUT -> RtsI18n.zhEn("点接收成品的输出箱", "Pick the chest receiving products");
+            case OUTPUT -> RtsI18n.zhEn("点最终收货的箱子或漏斗", "Pick the final chest or hopper");
         };
     }
 
@@ -93,7 +93,7 @@ public final class MachineIoDraft {
                 return UiActionResult.fail(RtsI18n.zhEn("请选择 GT 机器、控制器或普通熔炉", "Pick a GT machine, controller or furnace"));
             }
         } else if (hit.type != StationType.STORAGE) {
-            return UiActionResult.fail(RtsI18n.zhEn("请选择物品箱，管道和漏斗无需点选", "Pick an item chest, skip pipes and hoppers"));
+            return UiActionResult.fail(RtsI18n.zhEn("请选择物品箱或末端漏斗，跳过中途转运的漏斗", "Pick a chest or a hopper at the end of the route"));
         }
         for (Point point : Point.values()) {
             if (point != next && hit.overlaps(endpoints[point.ordinal()])) {
@@ -103,6 +103,8 @@ public final class MachineIoDraft {
         }
         for (ProductionLine line : lines) {
             if (line.id.equals(editingId)) {
+                if (line.isBufferChest(hit.pos) || line.isBufferChest(hit.partner))
+                    return UiActionResult.fail(RtsI18n.zhEn("此箱已用作内部缓冲箱", "Chest already used as a buffer"));
                 if (usesExtraPort(line.inputPorts, hit) || usesExtraPort(line.outputPorts, hit)) {
                     return UiActionResult.fail(RtsI18n.zhEn("此箱已用作附加端口", "Chest already used by an extra port"));
                 }
@@ -142,12 +144,12 @@ public final class MachineIoDraft {
                     List.of(PortBinding.generic(pos(Point.OUTPUT), PortRole.OUTPUT_PORT)), null);
         }
         // 旧版只框了范围、没有任何端口的空记录不能用。重新点选后只隔离两个箱子。
-        boolean emptyLegacy = previous.inputPorts.isEmpty() && previous.outputPorts.isEmpty();
+        boolean emptyLegacy = previous.inputPorts.isEmpty() && previous.outputPorts.isEmpty() && previous.bufferChests.isEmpty();
         return new ProductionLine(previous.id, previous.name, ProductionLine.Mode.SINGLE_MACHINE_PROXY,
                 emptyLegacy ? null : previous.region, pos(Point.MACHINE),
                 moveFirst(previous.inputPorts, pos(Point.INPUT), PortRole.INPUT_PORT),
                 moveFirst(previous.outputPorts, pos(Point.OUTPUT), PortRole.OUTPUT_PORT),
-                previous.blackBoxRecipes, previous.passiveOutputs, previous.enabled, previous.setup);
+                previous.blackBoxRecipes, previous.passiveOutputs, previous.enabled, previous.setup, previous.bufferChests);
     }
 
     private static List<PortBinding> moveFirst(List<PortBinding> ports, BlockPos3 pos, PortRole role) {

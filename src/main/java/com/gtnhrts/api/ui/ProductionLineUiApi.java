@@ -164,7 +164,7 @@ public final class ProductionLineUiApi {
         }
         for (var other : store.getAllLines()) {
             if (!other.id.equals(line.id) && (other.isInsideProtectedRegion(pos)
-                    || other.isInputPort(pos) || other.isOutputPort(pos))) {
+                    || other.isInputPort(pos) || other.isOutputPort(pos) || other.isBufferChest(pos))) {
                 return UiActionResult.fail(RtsI18n.zhEn("输出箱属于另一条产线", "Chest belongs to another line."));
             }
         }
@@ -174,7 +174,7 @@ public final class ProductionLineUiApi {
         var port = ProductionLine.PortBinding.filtered(pos, ProductionLine.PortRole.OUTPUT_PORT,
                 java.util.Set.of(sample.canonicalKey()), sample.displayName);
         return putLine(new ProductionLine(line.id, line.name, line.mode, line.region, line.machinePos,
-                line.inputPorts, List.of(port), line.blackBoxRecipes, List.of(sample), line.enabled, line.setup));
+                line.inputPorts, List.of(port), line.blackBoxRecipes, List.of(sample), line.enabled, line.setup, line.bufferChests));
     }
 
     UiActionResult saveMachineIo(RegionDrawDraft draft) {
@@ -274,7 +274,7 @@ public final class ProductionLineUiApi {
                 existing.outputPorts,
                 existing.blackBoxRecipes,
                 existing.passiveOutputs,
-                existing.enabled, existing.setup);
+                existing.enabled, existing.setup, existing.bufferChests);
         return putLine(updated);
     }
 

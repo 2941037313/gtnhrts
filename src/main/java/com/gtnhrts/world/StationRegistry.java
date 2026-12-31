@@ -93,6 +93,10 @@ public final class StationRegistry {
         var station = machine ? getStationAt(pos) : null;
         String id = station == null || station.type == StationType.STORAGE ? "" : MaterialLocations.identity(station);
         cacheDirty |= locations.note(pos, key, id, moved);
+        if (!machine && pos != null && key != null && !key.isFluid() && moved != 0 && !WorldStation.isZeroWalkVirtualStorage(pos)) {
+            var partner = StorageAccessConfig.get().chestPartner(pos);
+            com.gtnhrts.production.execution.TaskManager.get().outputChestTransfer(pos, partner, key, moved);
+        }
     }
 
     public void rememberMachine(WorldStation station, Set<ItemKey> keys) {
@@ -714,7 +718,8 @@ public final class StationRegistry {
         if (world == null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
         if (loadedStorageChunk(world, pos.x, pos.y, pos.z) == null) return true;
         var tile = world.getTileEntity(pos.x, pos.y, pos.z);
-        if (tile != null && StorageTilePolicy.excluded(tile.getClass().getName())) return true;
+        if (tile != null && StorageTilePolicy.excluded(tile.getClass().getName())
+                || GtMachineInspector.transitHopper(world, pos, tile)) return true;
         Block block = world.getBlock(pos.x, pos.y, pos.z);
         if (block == null || block != Blocks.chest && block != Blocks.trapped_chest) return false;
         StorageAccessConfig access = StorageAccessConfig.get();
@@ -1776,6 +1781,9 @@ public final class StationRegistry {
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
         reconcileStorageTile(world, pos, te);
+        if (te != null && te.getClass() == net.minecraft.tileentity.TileEntityHopper.class)
+            return GtMachineInspector.transitHopper(world, pos, te) ? null
+                    : WorldStation.storage(pos, RtsI18n.zhEn("漏斗", "Hopper"));
         // 1. GregTech 超级箱/量子箱与超级缸/量子缸（第 3 项：大容量 GT 数字存储！）
         if (UnifiedStorageBridge.isGtDigitalChest(te)
                 || UnifiedStorageBridge.isGtDigitalTank(te)) {
@@ -2563,6 +2571,7 @@ public final class StationRegistry {
 
     private void reconcileStorageTile(World world, BlockPos3 pos, TileEntity te) {
         if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)
+                || GtMachineInspector.transitHopper(world, pos, te)
                 || te != null && StorageTilePolicy.excluded(te.getClass().getName())) {
             if (observations.containsKey(pos) || stations.containsKey(pos)) forgetRemovedStation(pos);
             return;
@@ -2982,7 +2991,8 @@ public final class StationRegistry {
             if (world != null) {
                 if (!world.blockExists(pos.x, pos.y, pos.z)) return;
                 te = world.getTileEntity(pos.x, pos.y, pos.z);
-                if (te == null || te.isInvalid() || UnifiedStorageBridge.isAe2TerminalOrChest(te)
+                if (te == null || te.isInvalid() || GtMachineInspector.transitHopper(world, pos, te)
+                        || UnifiedStorageBridge.isAe2TerminalOrChest(te)
                         || UnifiedStorageBridge.isDrawerControllerOrSlave(te)
                         || UnifiedStorageBridge.isStandaloneFluidTank(te) || UnifiedStorageBridge.isGtDigitalTank(te)) return;
                 if (StorageDrawerBridge.isClientSyncedStorage(te) && (!UnifiedStorageBridge.isGtDigitalChest(te)
@@ -2993,11 +3003,12 @@ public final class StationRegistry {
                     || !access.isStorageReadable(paired, feet))) return;
             if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos, paired, null)) return;
 
-            boolean vanilla = te != null && te.getClass() == net.minecraft.tileentity.TileEntityChest.class;
-            int size = paired == null ? 27 : 54;
+            boolean hopper = te != null && te.getClass() == net.minecraft.tileentity.TileEntityHopper.class;
+            boolean vanilla = hopper || te != null && te.getClass() == net.minecraft.tileentity.TileEntityChest.class;
+            int size = hopper ? 5 : paired == null ? 27 : 54;
             boolean padded = false;
             for (var stack : stacks) if (stack == null) { padded = true; break; }
-            // GTNH 会合并同物品并去掉空槽。只放宽普通箱。分页容器保持原来的全页要求。
+            // GTNH 会合并同物品并去掉空槽。只放宽普通箱和末端漏斗，分页容器仍要求全页。
             if (vanilla) {
                 if (stacks.length > size || padded && stacks.length != size) return;
             } else if (te instanceof IInventory inventory && !UnifiedStorageBridge.isGtDigitalChest(te)
@@ -3126,7 +3137,8 @@ public final class StationRegistry {
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
         if (UnifiedStorageBridge.isDrawerControllerOrSlave(liveStorageTe)
-                || liveStorageTe != null && StorageTilePolicy.excluded(liveStorageTe.getClass().getName())) return false;
+                || liveStorageTe != null && (StorageTilePolicy.excluded(liveStorageTe.getClass().getName())
+                || GtMachineInspector.transitHopper(mc.theWorld, pos, liveStorageTe))) return false;
         if (UnifiedStorageBridge.isGtDigitalTank(liveStorageTe)) {
             if (!com.gtnhrts.compat.GtStorageTank.matchesWindow(container, liveStorageTe)) return false;
             UnifiedStorageBridge.TankReading reading = UnifiedStorageBridge.readTank(liveStorageTe);
@@ -3926,86 +3938,13 @@ public final class StationRegistry {
         }
     }
 
-    /**
-     * 纯无头可测的自动化输入/输出缓存箱识别策略（零 Minecraft 类依赖，FIX-074）：
-     * 排除连接了漏斗、紧邻熔炉/机器自动输出面或连接了物品管道/导管的工序缓存箱，防止通用杂物卸载污染机器输入/输出箱。
-     */
-    public static final class AutomationBufferChestPolicy {
-        private AutomationBufferChestPolicy() {}
-
-        /** 判断紧邻存储箱的 TileEntity 类名是否属于自动化加工熔炉或物流传输管道/导管/节点。 */
-        public static boolean isAutomatedMachineOrPipeNeighborClass(String neighborTeClassName) {
-            if (neighborTeClassName == null || neighborTeClassName.isEmpty()) return false;
-            String n = neighborTeClassName.toLowerCase(Locale.ROOT);
-            if (n.contains("craftingstation") || n.contains("partbuilder")
-                    || n.contains("stenciltable") || n.contains("toolstation")
-                    || n.contains("toolforge") || n.contains("patternchest")) {
-                return false; // 匠魂手工台允许紧贴普通材料箱，不属于自动化机器缓存箱
-            }
-            return n.contains("tileentityfurnace")
-                    || n.contains("ironfurnace")
-                    || n.contains("conduitbundle")
-                    || n.contains("transfernode")
-                    || n.contains("tilegenericpipe")
-                    || n.contains("itemduct")
-                    || n.contains("logisticspipe");
-        }
-
-        /**
-         * 判断位于 {@code (hx, hy, hz)} 的漏斗（底端朝向元数据 {@code hopperFacingMeta}）是否正在从存储箱抽物或向存储箱推物。
-         */
-        public static boolean isHopperBoundToChest(int chestX, int chestY, int chestZ,
-                                                   int hx, int hy, int hz,
-                                                   int hopperFacingMeta) {
-            // 漏斗位于箱子正下方：无条件从上方箱子抽物
-            if (hx == chestX && hz == chestZ && hy == chestY - 1) {
-                return true;
-            }
-            int dir = hopperFacingMeta & 7;
-            int outX = hx + (dir == 4 ? -1 : (dir == 5 ? 1 : 0));
-            int outY = hy + (dir == 0 ? -1 : 0);
-            int outZ = hz + (dir == 2 ? -1 : (dir == 3 ? 1 : 0));
-            return outX == chestX && outY == chestY && outZ == chestZ;
-        }
-    }
-
-    /** 判断 {@code pos}（或其配对大箱子另一半）是否为绑定了漏斗、熔炉、GT 自动输出/总线/管道或物流导管的自动化缓存箱（FIX-074）。 */
+    /** 仅保护明确绑定的缓冲箱和仍在转运的漏斗。邻接管道或机器不影响普通箱的取存。 */
     public boolean isAutomationBufferStorage(World world, BlockPos3 pos) {
-        if (world == null || pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
-        if (isSingleBlockPosAutomationBuffer(world, pos)) return true;
-        BlockPos3 paired = findPairedDoubleChestPos(world, pos);
-        return paired != null && isSingleBlockPosAutomationBuffer(world, paired);
-    }
-
-    private static boolean isSingleBlockPosAutomationBuffer(World world, BlockPos3 pos) {
-        int[][] dirs = {{0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
-        for (int[] d : dirs) {
-            int nx = pos.x + d[0], ny = pos.y + d[1], nz = pos.z + d[2];
-            TileEntity nte = world.getTileEntity(nx, ny, nz);
-            if (nte == null || nte.isInvalid()) continue;
-            if (nte instanceof net.minecraft.tileentity.TileEntityHopper) {
-                int hMeta = world.getBlockMetadata(nx, ny, nz);
-                if (AutomationBufferChestPolicy.isHopperBoundToChest(pos.x, pos.y, pos.z, nx, ny, nz, hMeta)) {
-                    return true;
-                }
-                continue;
-            }
-            BlockPos3 nPos = new BlockPos3(nx, ny, nz);
-            if (GtMachineInspector.isGtAutomatedNeighborForChest(world, nPos, pos)) {
-                return true;
-            }
-            String cls = nte.getClass().getName();
-            if (AutomationBufferChestPolicy.isAutomatedMachineOrPipeNeighborClass(cls)) {
-                return true;
-            }
-            if (cls.startsWith("appeng.") && cls.contains("TileCableBus")) {
-                // AE2 总线簇：若贴箱一侧装有输入/输出/存储总线（而非玩家交互终端），归为自动化物流箱
-                if (!UnifiedStorageBridge.isAe2TerminalOrChest(nte)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return false;
+        var paired = world == null ? StorageAccessConfig.get().chestPartner(pos) : findPairedDoubleChestPos(world, pos);
+        return ProductionLineStore.get().isBufferChest(pos, paired)
+                || world != null && world.blockExists(pos.x, pos.y, pos.z)
+                && GtMachineInspector.transitHopper(world, pos, world.getTileEntity(pos.x, pos.y, pos.z));
     }
 
     /** 统计给定存储快照中已包含多少种玩家当前待卸载的非保护背包物品，供自动归类存箱优先匹配（FIX-074）。 */

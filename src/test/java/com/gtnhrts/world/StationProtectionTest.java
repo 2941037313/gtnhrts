@@ -1,6 +1,7 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.FacilityDraft;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -149,7 +150,38 @@ class StationProtectionTest {
     }
 
     @Test
-    void passiveOutputIsItemFilteredAndReadOnlyAndManualBanWins() throws ReflectiveOperationException {
+    void inputChestIsPublicButInputTankAndBufferStayPrivate() throws ReflectiveOperationException {
+        var tank = inside.up();
+        var buffer = inside.up(2);
+        var draft = new FacilityDraft("feed", "进料", outside, null);
+        draft.region = region;
+        draft.addPort(inside, true, false, "矿石");
+        draft.addPort(tank, true, true, "供液");
+        draft.buffers.add(buffer);
+        var line = draft.build();
+        lines.putLine(line);
+        cacheInside(Map.of(iron, 18));
+        assertTrue(access.isLinePortPermitted(line, inside));
+        assertEquals(18, registry.collectAvailableStock(null).get(iron));
+        assertFalse(registry.findStoragesContaining(iron).isEmpty());
+        assertTrue(registry.acceptsTerminalDeposit(inside, outside, true));
+        assertTrue(access.isLinePortPermitted(line, tank));
+        for (var reserved : java.util.List.of(tank, buffer)) {
+            assertFalse(access.isStorageReadable(reserved, outside));
+            assertFalse(access.isStorageWritable(reserved, outside));
+        }
+        access.setTransferMode(inside, StorageAccessConfig.TransferMode.DEPOSIT_ONLY);
+        assertTrue(access.isLinePortPermitted(line, inside));
+        assertTrue(access.isStorageWritable(inside, outside));
+        assertFalse(access.isStorageReadable(inside, outside));
+        access.setTransferMode(inside, StorageAccessConfig.TransferMode.DEFAULT);
+        lines.putLine(line.withEnabled(false));
+        assertFalse(access.isStorageReadable(inside, outside));
+        assertFalse(access.isStorageWritable(inside, outside));
+    }
+
+    @Test
+    void outputFilterRoutesProductionWithoutHidingStoredItemsAndManualBanWins() throws ReflectiveOperationException {
         ProductionLine line = ProductionLine.passive("test", "出料", region,
                 singletonList(ProductionLine.PortBinding.filtered(inside, ProductionLine.PortRole.OUTPUT_PORT,
                         singleton(iron.canonicalKey()), "铁")), java.util.Arrays.asList(iron, coal));
@@ -165,12 +197,12 @@ class StationProtectionTest {
         assertTrue(access.isLinePortPermitted(line, inside));
         assertTrue(access.isPublicStationPermitted(WorldStation.productionLine(line), outside));
         assertTrue(access.isStorageReadable(inside, outside, iron));
-        assertFalse(access.isStorageReadable(inside, outside, coal));
-        assertFalse(access.isStorageWritable(inside, outside));
-        assertEquals(singleton(iron), registry.collectAvailableStock(null).keySet());
-        assertEquals(singleton(iron), registry.getStorageContentsSnapshot().get(inside).keySet());
+        assertTrue(access.isStorageReadable(inside, outside, coal));
+        assertTrue(access.isStorageWritable(inside, outside));
+        assertEquals(stock, registry.collectAvailableStock(null));
+        assertEquals(stock, registry.getStorageContentsSnapshot().get(inside));
         assertEquals(8, registry.getStoredCountIn(inside, iron));
-        assertTrue(registry.findStoragesContaining(coal).isEmpty());
+        assertFalse(registry.findStoragesContaining(coal).isEmpty());
         assertTrue(ProductionLineRecipeBridge.findRecipesProducing(coal).isEmpty());
         assertFalse(ProductionLineRecipeBridge.findRecipesProducing(iron).isEmpty());
         before = access.getRevision();
@@ -266,7 +298,7 @@ class StationProtectionTest {
             assertEquals(linked, registry.getPlanningStations(null, far.offset(400,0,0)).stream()
                     .anyMatch(s -> s.machineId.equals(line.virtualStationMachineId())));
             assertSame(line, lines.getLine(line.id));
-            assertFalse(access.isStorageWritable(far, null));
+            assertEquals(linked, access.isStorageWritable(far, null));
         }
     }
 
@@ -292,11 +324,13 @@ class StationProtectionTest {
             assertFalse(access.isStorageWritable(far, outside));
             access.setWorkRange(WorkRange.FIVE);
             assertTrue(access.isPublicStationPermitted(station, outside));
+            assertTrue(access.isStorageWritable(far, outside));
             assertTrue(registry.getPlanningStations(null, outside).stream().anyMatch(s -> s.machineId.equals(station.machineId)));
             access.setWorkRange(WorkRange.THREE);
             assertSame(line, lines.getLine(line.id));
             assertTrue(access.isLinePortPermitted(line, edge));
-            assertFalse(access.isStorageWritable(far, null));
+            assertTrue(access.isStorageWritable(far, null));
+            assertFalse(access.isStorageWritable(far, outside));
             lines.clearAllInMemory();
         }
     }
@@ -313,7 +347,7 @@ class StationProtectionTest {
     }
 
     @Test
-    void sharedMachineOutputIsPrivateAndRechecksBothHalvesAndOtherBindings() {
+    void sharedMachineOutputIsPublicAndRechecksBothHalvesAndOtherBindings() {
         var a = inside.offset(0, 0, 4);
         var b = a.offset(1, 0, 0);
         var first = ProductionLine.singleMachineProxy("one", "一", inside, emptyList(),
@@ -326,8 +360,8 @@ class StationProtectionTest {
         assertTrue(access.isLinePermitted(first));
         assertTrue(access.isLinePermitted(second));
         for (var side : java.util.List.of(a, b)) {
-            assertFalse(access.isStorageReadable(side, null));
-            assertFalse(access.isStorageWritable(side, null));
+            assertTrue(access.isStorageReadable(side, null));
+            assertTrue(access.isStorageWritable(side, null));
         }
         manual.addBlock(a);
         assertFalse(access.isLinePermitted(first));
@@ -360,8 +394,11 @@ class StationProtectionTest {
         access.rememberChestPartner(input, extra);
         assertTrue(access.isLinePermitted(line));
         assertTrue(lines.isBlockedFromPublicMachine(input));
-        assertFalse(access.isStorageWritable(extra, null));
+        assertTrue(access.isStorageReadable(extra, null));
+        assertTrue(access.isStorageWritable(extra, null));
         manual.addBlock(extra);
+        assertFalse(access.isStorageReadable(input, null));
+        assertFalse(access.isStorageWritable(input, null));
         assertFalse(access.isLinePermitted(line));
         manual.removeBlock(extra);
         assertTrue(access.isLinePermitted(line));
@@ -379,7 +416,8 @@ class StationProtectionTest {
         assertTrue(access.isPublicStationPermitted(machine, outside));
         assertTrue(access.isLinePortPermitted(proxy, input));
         assertFalse(access.canOperateDirectly(machine));
-        assertFalse(access.isStorageReadable(output, outside));
+        assertTrue(access.isStorageReadable(output, outside));
+        assertTrue(access.isStorageWritable(output, outside));
         lines.putLine(ProductionLine.passive("test", "保护", region, emptyList(), emptyList()));
         assertFalse(access.isPublicStationPermitted(machine, outside));
         assertFalse(access.isLinePermitted(proxy));
@@ -401,6 +439,57 @@ class StationProtectionTest {
     }
 
     @Test
+    void privateBuffersHideCachedStockAndBothHalvesEvenOutsideTheRegion() throws ReflectiveOperationException {
+        cacheInside(Map.of(iron, 27));
+        var draft = new FacilityDraft("buffer", "缓冲", null, null);
+        draft.buffers.add(outside);
+        var line = draft.build();
+        lines.putLine(line);
+        access.rememberChestPartner(inside, outside);
+        for (var side : java.util.List.of(inside, outside)) {
+            assertFalse(access.isStorageReadable(side, outside, iron));
+            assertFalse(access.isStorageWritable(side, outside));
+            assertFalse(access.canPutDirectly(side));
+            assertTrue(registry.isAutomationBufferStorage(null, side));
+            assertFalse(registry.acceptsTerminalDeposit(side, outside, true));
+            assertFalse(access.isLinePortPermitted(line, side));
+        }
+        assertTrue(registry.collectAvailableStock(null).isEmpty());
+        assertTrue(registry.findStoragesContaining(iron).isEmpty());
+        assertTrue(registry.getStorageContentsSnapshot().isEmpty());
+        assertTrue(access.isStorageWritable(outside.up(), outside));
+        lines.putLine(line.withEnabled(false));
+        assertFalse(access.isStorageReadable(inside, outside));
+        lines.removeLine(line.id);
+        assertTrue(access.isStorageReadable(inside, outside));
+        assertTrue(access.isStorageWritable(inside, outside));
+    }
+
+    @Test
+    void chestRolesFollowBothHalvesAndRespectPlayerTransferSettings() {
+        var draft = new FacilityDraft("site", "单机", outside.up(), null);
+        draft.addPort(inside, false, false, "出料");
+        var line = draft.build();
+        lines.putLine(line);
+        access.rememberChestPartner(inside, outside);
+        access.setTransferMode(outside, StorageAccessConfig.TransferMode.FETCH_ONLY);
+        assertTrue(access.isStorageReadable(inside, outside));
+        assertFalse(access.isStorageWritable(inside, outside));
+        access.setTransferMode(outside, StorageAccessConfig.TransferMode.DEFAULT);
+        assertTrue(access.isStorageWritable(inside, outside));
+        draft.buffers.add(outside);
+        var merged = draft.build();
+        lines.putLine(merged);
+        assertFalse(access.isLinePortPermitted(merged, inside));
+        assertFalse(access.isStorageReadable(inside, outside));
+        assertFalse(access.isStorageWritable(inside, outside));
+        access.rememberChestPartner(inside, null);
+        assertTrue(access.isLinePortPermitted(merged, inside));
+        assertTrue(access.isStorageWritable(inside, outside));
+        assertFalse(access.isStorageWritable(outside, outside));
+    }
+
+    @Test
     void aDoubleChestCannotBypassTheProtectedHalf() {
         access.rememberChestPartner(inside, outside);
         ProductionLine line = ProductionLine.passive("test", "保护", region, emptyList(), emptyList());
@@ -411,8 +500,8 @@ class StationProtectionTest {
                 singletonList(ProductionLine.PortBinding.generic(inside, ProductionLine.PortRole.OUTPUT_PORT)),
                 singletonList(iron)));
         assertTrue(access.isStorageReadable(outside, outside, iron));
-        assertFalse(access.isStorageReadable(outside, outside, coal));
-        assertFalse(access.isStorageWritable(outside, outside));
+        assertTrue(access.isStorageReadable(outside, outside, coal));
+        assertTrue(access.isStorageWritable(outside, outside));
         manual.addBlock(outside);
         assertFalse(access.isStorageReadable(inside, outside));
         access.rememberChestPartner(inside, null);

@@ -39,6 +39,7 @@ public final class UnifiedBindDraft {
         RESTORE("解除拉黑", "Unblock", 0x37E39F),
         IO_INPUT("进料口", "Input", 0x4BB5FF),
         IO_OUTPUT("出料口", "Output", 0x37E39F),
+        IO_BUFFER("缓冲箱", "Buffer", 0xEEAF55),
         MB_CONTROLLERS("1. 选控制器", "1. Controllers", 0xBC93FF),
         MB_PORTS("2. 选仓室", "2. Buses/Hatches", 0x4BB5FF);
 
@@ -301,7 +302,7 @@ public final class UnifiedBindDraft {
             return UiActionResult.fail(zhEn("请选择实体物品箱", "Pick a physical chest"));
         }
         if (type != StationType.STORAGE) {
-            return UiActionResult.fail(zhEn("请选择物品箱（管道和漏斗无需点选）", "Pick a chest (skip pipes and hoppers)"));
+            return UiActionResult.fail(zhEn("请选择物品箱或末端漏斗，跳过中途转运的漏斗", "Pick a chest or a hopper at the end of the route"));
         }
         if (pos.equals(machinePos) || (partner != null && partner.equals(machinePos))) {
             return UiActionResult.fail(zhEn("进/出料口不能与机器本身重叠", "Port cannot overlap the machine"));
@@ -325,7 +326,11 @@ public final class UnifiedBindDraft {
             }
         }
         for (ProductionLine line : lines) {
-            if (line.id.equals(existingLineId)) continue;
+            if (line.id.equals(existingLineId)) {
+                if (line.isBufferChest(pos) || line.isBufferChest(partner))
+                    return UiActionResult.fail(zhEn("此箱已用作内部缓冲箱", "Chest already used as a buffer"));
+                continue;
+            }
             if (line.conflictsWithBinding(pos, partner, !isInput)) {
                 return UiActionResult.fail(zhEn("此处已被产线占用 · ", "Already used by ") + line.name);
             }
@@ -518,7 +523,8 @@ public final class UnifiedBindDraft {
                 old == null ? null : old.region, machinePos, inPorts, outPorts,
                 old == null ? Collections.emptyList() : old.blackBoxRecipes,
                 old == null ? Collections.emptyList() : old.passiveOutputs,
-                old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup);
+                old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup,
+                old == null ? List.of() : old.bufferChests);
         return ProductionLineUiApi.get().putLine(line);
     }
 
@@ -589,7 +595,7 @@ public final class UnifiedBindDraft {
             case MB_CONTROLLERS -> zhEn("选择控制器，再用滚轮切换到仓室", "Pick controllers, then scroll to buses and hatches");
             case MB_PORTS -> zhEn("选择总线和流体仓，所有控制器就绪后保存", "Pick buses and hatches, then save when all controllers are ready");
             case IO_INPUT -> zhEn("选择一个或多个进料箱", "Pick one or more input chests");
-            case IO_OUTPUT -> zhEn("选择一个或多个出料箱", "Pick one or more output chests");
+            case IO_OUTPUT -> zhEn("选择最终收货的箱子或漏斗", "Pick the final chests or hoppers");
             default -> label;
         };
     }

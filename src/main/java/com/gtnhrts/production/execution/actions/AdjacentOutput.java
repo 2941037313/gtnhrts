@@ -67,6 +67,7 @@ final class AdjacentOutput {
     private int tankWanted, bagBefore;
     private Pickup pending;
     private boolean started;
+    private boolean checkedAtMachine;
     private boolean retriedSample;
     private Pickup pendingExtra;
     private int extraWait;
@@ -312,21 +313,7 @@ final class AdjacentOutput {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
                         if (!preflightBuses.containsKey(source)) queue.add(source);
                     }
-                    for (var box : GtMachineInspector.autoOutputBoxes(mc.theWorld, source, itemTransfer)) {
-                        if (run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
-                        var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
-                        if (partner != null && run.outputBoxes.containsKey(partner)) continue;
-                        if (run.otherRunPorts.contains(box) || (partner != null && run.otherRunPorts.contains(partner))) {
-                            if (singleBlockCells(run)) continue;
-                            return fail(mc, "输出箱仍由其他工序使用 @" + box);
-                        }
-                        if (!readable(mc, run, box, partner)) {
-                            if (!singleBlockCells(run)) run.inaccessibleOutputBox = box;
-                            continue;
-                        }
-                        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(source, partner, -1));
-                        queue.add(box);
-                    }
+                    if (queueBoxes(mc, run, source) == Status.FAILED) return Status.FAILED;
                 }
             }
         }
@@ -338,6 +325,57 @@ final class AdjacentOutput {
     void collect(ActiveMachineRun run) {
         queue.clear();
         queue.addAll(run.outputBoxes.keySet());
+    }
+
+    // 远处派工时区块可能还没同步。到达后用已经打开的本机界面检查一次，仍在投料前取基线。
+    boolean sampleOnArrival(Minecraft mc, ActiveMachineRun run, Container open) {
+        if (checkedAtMachine || run.loadedOnce || run.boundLine != null || run.stage.recipe.primaryOutput.isFluid()
+                || run.assignedStation.type != StationType.GT_SINGLEBLOCK) return false;
+        checkedAtMachine = true;
+        var source = run.assignedStation.getTelemetryPos();
+        itemTransfer = exports(mc, source, open, "itemAutoOutput");
+        queueBoxes(mc, run, source);
+        if (queue.isEmpty()) return false;
+        started = true;
+        run.outputBoxesChecked = false;
+        return true;
+    }
+
+    private Status queueBoxes(Minecraft mc, ActiveMachineRun run, BlockPos3 source) {
+        for (var box : GtMachineInspector.autoOutputBoxes(mc.theWorld, source, itemTransfer)) {
+            if (run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
+            var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
+            if (partner != null && run.outputBoxes.containsKey(partner)) continue;
+            if (run.otherRunPorts.contains(box) || partner != null && run.otherRunPorts.contains(partner)) {
+                if (run.assignedStation.type == StationType.GT_SINGLEBLOCK) continue;
+                return fail(mc, "输出箱仍由其他工序使用 @" + box);
+            }
+            if (!readable(mc, run, box, partner)) {
+                if (!singleBlockCells(run)) run.inaccessibleOutputBox = box;
+                continue;
+            }
+            run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(source, partner, -1));
+            queue.add(box);
+        }
+        return Status.DONE;
+    }
+
+    static String itemTrace(Minecraft mc, ActiveMachineRun run, Container open) {
+        var pos = run.assignedStation.getTelemetryPos();
+        var product = run.stage.recipe.primaryOutput;
+        var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        String direction = "未读到输出面";
+        if (tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt) {
+            var face = gt.getFrontFacing();
+            if (face != null && face != ForgeDirection.UNKNOWN) {
+                var next = pos.offset(face.offsetX, face.offsetY, face.offsetZ);
+                var dest = mc.theWorld.getTileEntity(next.x, next.y, next.z);
+                direction = face + " " + next + " " + (dest == null ? "无方块实体" : dest.getClass().getSimpleName());
+            }
+        }
+        return "核对 " + product.displayName + " 本单实收=" + run.collectedOutput + "/" + run.expectedHarvest()
+                + " 背包=" + JobRecoveryManager.countTargetInInventory(mc, product) + " 输出面=" + direction
+                + " 已读到开启自动输出=" + exports(mc, pos, open, "itemAutoOutput") + " 输出箱=" + run.outputBoxes;
     }
 
     // 只看当前机器启用自动排液的输出面，管道、邻机和读不到原液位的罐子不作为收货凭据。
@@ -414,7 +452,12 @@ final class AdjacentOutput {
 
     // 满单元仍可从机器直接收。取物前无法核实的箱子不参与本次收货，不能沿用无效基线。
     private Status unavailable(Minecraft mc, ActiveMachineRun run, String reason) {
-        if (!singleBlockCells(run) || hasPendingTransfer()) return fail(mc, reason);
+        // A read-only visit has not moved anything. A missed baseline must not become zero stock.
+        var box = queue.isEmpty() ? null : run.outputBoxes.get(queue.peek());
+        boolean sampling = run.assignedStation.type == StationType.GT_SINGLEBLOCK && !run.loadedOnce
+                && box != null && box.initialCount() < 0;
+        if (hasPendingTransfer() || !sampling && !singleBlockCells(run)) return fail(mc, reason);
+        com.gtnhrts.FailureLog.event("未取得输出箱库存，仅从原机收货 " + reason);
         cancel(mc);
         run.outputBoxes.remove(queue.remove());
         return queue.isEmpty() ? Status.DONE : Status.RUNNING;
@@ -516,6 +559,7 @@ final class AdjacentOutput {
         List<Slot> outputs = bus ? slots.machineOutputSlots : slots.storageSlots;
         if (outputs.isEmpty() || slots.craftResultSlot != null
                 || dropper && (!(window instanceof ContainerDispenser) || outputs.size() != 9)
+                || !bus && tile instanceof net.minecraft.tileentity.TileEntityHopper && outputs.size() != 5
                 || (!bus && tile instanceof TileEntityChest && outputs.size() != (info.partner() == null ? 27 : 54)))
             return unavailable(mc, run, "无法核对输出槽位 @" + box);
         if (finishing) {
@@ -572,6 +616,8 @@ final class AdjacentOutput {
         if (sampling) {
             if (count == 0 && wait < 10) return Status.RUNNING;
             if (info != null) run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(info.source(), info.partner(), count));
+            if (info != null) com.gtnhrts.FailureLog.event("投料前输出箱 " + info.source() + " → " + box
+                    + " " + run.stage.recipe.primaryOutput.displayName + " ×" + count);
         } else if (cell != null || !run.stage.recipe.primaryOutput.isFluid()) {
             int remaining = Math.max(0, run.expectedHarvest() - run.collectedOutput);
             if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
@@ -602,6 +648,9 @@ final class AdjacentOutput {
                 }
             }
         }
+        if (!sampling && info != null && !bus)
+            com.gtnhrts.FailureLog.event("核对输出箱 " + info.source() + " → " + box + " 原有=" + info.initialCount()
+                    + " 现存=" + count + " 本单实收=" + run.collectedOutput + "/" + run.expectedHarvest());
         if (!bus) StationRegistry.get().recordOpenStorageContainer(box, window);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         window = null;

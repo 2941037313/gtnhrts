@@ -5986,25 +5986,7 @@ class CraftReliabilityFixesTest {
         assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 332, 4, -275),
                 "控制器正前方外部坐标 (Z=-275) 不属于高炉结构包络");
 
-        // 6. [FIX-074]：漏斗/熔炉/导管自动化缓存箱识别与同仓房同类物品自动归箱亲和度优先
-        // 箱子在 (10, 65, 10)：正下方 (10, 64, 10) 的漏斗抽箱子，上方 (10, 66, 10) 朝下 (meta=0) 的漏斗灌箱子，西侧 (9, 65, 10) 朝东 (meta=5) 的漏斗灌箱子
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 10, 64, 10, 0));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 10, 66, 10, 0));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 5));
-        // 西侧 (9, 65, 10) 但朝北 (meta=2) 指向别处的漏斗未与该箱绑定
-        assertFalse(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 2));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("net.minecraft.tileentity.TileEntityFurnace"));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("crazypants.enderio.conduit.TileConduitBundle"));
-        assertFalse(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("tconstruct.tools.logic.CraftingStationLogic"),
-                "匠魂工作站旁紧贴的普通材料箱必须允许正常存入，不得误判为自动化机器缓存箱");
-
+        // 6. 同仓房归仓优先级。漏斗去向和缓冲箱独立绑定由 LineChestRoleTest 覆盖。
         // 同仓房（距离差 <= 6 格）内：距离稍远 3 格但已存有 2 种待归仓同类物品的箱子，必须优先于脚边空杂物箱被选中
         BlockPos3 nearEmptyChest = new BlockPos3(2, 64, 0);
         BlockPos3 sortedRoomChest = new BlockPos3(5, 64, 0);

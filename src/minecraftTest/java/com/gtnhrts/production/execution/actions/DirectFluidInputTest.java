@@ -600,6 +600,37 @@ class DirectFluidInputTest {
         assertFalse(run.canKeepInput("water"));
     }
 
+    @Test void reopenedMachineConsumedPartOfTheFirstOfFourPours() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(bag, new InventoryBasic("chest", false, 27));
+        var cell = new Cell() { @Override public int getCapacity(ItemStack s) { return 8000; } };
+        var full = new ItemStack(cell, 5);
+        cell.fill(full, fluid(8000), true);
+        var empty = new ItemStack(cell);
+        bag.setInventorySlotContents(9, full);
+        bag.setInventorySlotContents(10, empty);
+        var tank = new FluidSlotSyncHandler(new FluidTank(32000)).canDrainSlot(true).canFillSlot(true);
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var move = new MachineTransfer.Fluid(mc, window, tank, full, fluid(8000), ItemKey.fluid("water"),
+                    empty, 8000, 4, false, false, false);
+            move.sent = 1;
+            tank.setValue(fluid(7000), false, false);
+            assertEquals(0, move.reopenedPour(mc, tank));
+            full.stackSize--;
+            assertEquals(0, move.reopenedPour(mc, tank));
+            empty.stackSize++;
+            assertEquals(0, move.received(mc, tank, false));
+            assertEquals(8000, move.reopenedPour(mc, tank));
+            tank.setValue(null, false, false);
+            assertEquals(8000, move.reopenedPour(mc, tank));
+            move.restoring = true;
+            assertEquals(0, move.reopenedPour(mc, tank));
+        }
+    }
+
     @Test void onlyTheVerifiedRemainderOnTheSameLiveTankCanBeReusedOrMoved() {
         var mc = org.mockito.Mockito.mock(net.minecraft.client.Minecraft.class);
         mc.thePlayer = org.mockito.Mockito.mock(net.minecraft.client.entity.EntityClientPlayerMP.class);

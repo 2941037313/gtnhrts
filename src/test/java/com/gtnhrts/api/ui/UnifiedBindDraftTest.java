@@ -48,7 +48,7 @@ class UnifiedBindDraftTest {
     @Test
     void bindingOffersOnlyCurrentActionsAndDrafts() {
         assertEquals(java.util.Set.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE, Mode.IO_INPUT, Mode.IO_OUTPUT,
-                Mode.MB_CONTROLLERS, Mode.MB_PORTS), java.util.EnumSet.allOf(Mode.class));
+                Mode.IO_BUFFER, Mode.MB_CONTROLLERS, Mode.MB_PORTS), java.util.EnumSet.allOf(Mode.class));
         assertEquals(java.util.Set.of(RegionDrawDraft.TargetKind.WORK_AREA, RegionDrawDraft.TargetKind.PRODUCTION_LINE,
                 RegionDrawDraft.TargetKind.CROP_FARM), java.util.EnumSet.allOf(RegionDrawDraft.TargetKind.class));
         var ports = UnifiedBindDraft.multiblock();
@@ -64,7 +64,7 @@ class UnifiedBindDraftTest {
         var a = new BlockPos3(10, 64, 10);
         var b = new BlockPos3(11, 64, 10);
         for (var context : List.of(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Context.STORAGE)) {
-            for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE)) {
+            for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE, Mode.IO_BUFFER)) {
                 var selected = new java.util.ArrayList<BlockPos3>();
                 var draft = UnifiedBindDraft.select(context, mode, "Choose", points -> {
                     selected.addAll(points);

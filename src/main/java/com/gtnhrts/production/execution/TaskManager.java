@@ -750,6 +750,14 @@ public final class TaskManager {
         return activeJob;
     }
 
+    /** 只有已经核实的普通仓储取存改变旧库存，产线收货由各自工序结算。 */
+    public void outputChestTransfer(BlockPos3 pos, BlockPos3 partner, ItemKey item, int moved) {
+        var runs = new java.util.LinkedHashSet<ActiveMachineRun>();
+        if (activeJob != null) runs.addAll(activeJob.recoveryRuns());
+        schedule.addMachineRunsTo(runs);
+        for (var run : runs) run.outputChestTransfer(pos, partner, item, moved);
+    }
+
     public ProductionJob jobFor(ProductionQueue.QueueEntry row) {
         if (row == null) return null;
         if (row.entryId.equals(activeQueueEntryId)) return activeJob;

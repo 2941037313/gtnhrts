@@ -12,7 +12,6 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.StorageDepositAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
-import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -1522,7 +1521,7 @@ public final class CropsNhAutoController {
             for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sortStoragesByDistance(
                     StationRegistry.get().getStorageContentsSnapshot())) {
                 if (WorldStation.AE2_WIRELESS_POS.equals(e.getKey())) continue;
-                if (ProductionLineStore.get().isBlockedFromPublicDeposit(e.getKey())) continue;
+                if (!StationRegistry.get().acceptsTerminalDeposit(e.getKey(), InputOverrideHandler.getPlayerFeet(mc.thePlayer))) continue;
                 target = e.getKey();
                 break;
             }

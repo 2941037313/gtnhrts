@@ -1,6 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.production.execution.JobRecoveryManager.FluidBalance;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -23,6 +26,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.fluids.FluidTank;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,6 +36,7 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
 import static com.gtnhrts.interaction.click.ClickReceipts.Outcome.*;
+import static com.gtnhrts.production.execution.actions.DirectFluidInputTest.fluid;
 import static com.gtnhrts.production.execution.actions.IExecutionStep.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -203,6 +208,71 @@ class MachineRecoveryHarvestReceiptTest {
         checkCredit(0);
     }
 
+    @Test void temporarilyUnregisteredReturnGetsOneMoreVisitWithTheOriginalPermissions() {
+        action.withBalances(List.of(new FluidBalance(pos, pos, 0, "water", 0, 600, 600)));
+        var stations = StationRegistry.get();
+        var station = stations.getRecoveryStation(pos);
+        when(stations.getRecoveryStation(pos)).thenReturn(null, station);
+        running();
+        player.openContainer = null;
+        running();
+        assertEquals(2, walks.constructed().size());
+        assertTrue(action.skippedMachines().isEmpty());
+        open(58);
+        collect(4);
+        assertEquals(1, transaction);
+    }
+
+    @Test void recoverSixHundredWithAPartialTankCountsOnlyTheNetGain() {
+        action.withBalances(List.of(new FluidBalance(pos, pos, 0, "water", 0, 600, 600)));
+        var item = new DirectFluidInputTest.PortableTank() {
+            @Override public int getCapacity(ItemStack stack) { return 8000; }
+        };
+        var carrier = new ItemStack(item);
+        item.fill(carrier, fluid(7000), true);
+        bag.setInventorySlotContents(10, carrier);
+        var backing = new FluidTank(8000);
+        backing.setFluid(fluid(600));
+        var tank = new FluidSlotSyncHandler(backing).canFillSlot(true).canDrainSlot(true);
+        tank.setValue(backing.getFluid(), false, false);
+        try (var gui = mockStatic(FluidGuiHelper.class, CALLS_REAL_METHODS);
+             var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.isBulkFluidCarrier(any(ItemStack.class))).thenReturn(true);
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            when(mc.playerController.windowClick(eq(57), anyInt(), eq(0), eq(0), same(player))).thenAnswer(call -> {
+                int slot = call.getArgument(1);
+                var result = window.slotClick(slot, 0, 0, player);
+                receipts.sent(link, window.windowId, slot, 0, 0, ++transaction);
+                return result;
+            });
+            gui.when(() -> FluidGuiHelper.clickFluidSlot(tank, false)).thenAnswer(call -> {
+                var cursor = bag.getItemStack();
+                if (item.getFluid(cursor) != null) {
+                    item.drain(cursor, 7000, true);
+                    backing.setFluid(fluid(7600));
+                } else {
+                    item.fill(cursor, backing.getFluid(), true);
+                    backing.setFluid(null);
+                }
+                tank.setValue(backing.getFluid(), false, false);
+                return true;
+            });
+            List<FluidBalance> updated = null;
+            for (int i = 0; i < 60 && updated == null; i++) {
+                int before = transaction;
+                running();
+                if (transaction > before) accept();
+                updated = action.takeBalanceUpdate();
+            }
+            assertNotNull(updated);
+            assertFalse(updated.get(0).pending());
+            gui.verify(() -> FluidGuiHelper.clickFluidSlot(tank, false), times(2));
+            assertEquals(7600, item.getFluid(bag.getStackInSlot(10)).amount);
+            assertNull(bag.getItemStack());
+            checkCredit(0);
+        }
+    }
+
     @Test void registeredMachineOutsideTheLoadedChunkIsVisitedBeforeDeclaringItMissing() {
         player.openContainer = null;
         when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(null);
@@ -240,6 +310,45 @@ class MachineRecoveryHarvestReceiptTest {
         checkCredit(0);
         assertEquals(7, transaction);
         assertEquals(3, walks.constructed().size());
+    }
+
+    @Test void confirmedGoodsResetOnlyTheConsecutiveWindowLosses() {
+        for (int i = 0; i < 3; i++) {
+            collect(4);
+            player.openContainer = null;
+            running();
+            open(60 + i);
+        }
+        assertEquals(12, action.getItemsExtracted());
+        assertEquals(3, transaction);
+        player.openContainer = null;
+        running();
+        var retry = walks.constructed().get(walks.constructed().size() - 1);
+        when(retry.tick(mc)).thenReturn(FAILED);
+        when(retry.recoveryProblem()).thenReturn("Reactor · window timeout");
+        assertEquals(FAILED, action.tick(mc));
+        assertTrue(action.getFailureReason().contains("Reactor · window timeout"));
+        assertTrue(action.getFailureReason().contains("×12"));
+        checkCredit(0);
+    }
+
+    @Test void closingBeforeDeferredShiftDiscardsTheOldSlot() {
+        try (var pickup = mockStatic(OutputPickup.class)) {
+            pickup.when(() -> OutputPickup.shiftPrivate(any(), same(window), same(window.getSlot(1))))
+                    .thenAnswer(call -> {
+                        call.getArgument(0, GuiClickDriver.class).setCooldown(3);
+                        return call.callRealMethod();
+                    });
+            machine.setInventorySlotContents(1, cells(8));
+            for (int i = 0; i < 5; i++) running();
+            assertEquals(0, transaction);
+            player.openContainer = null;
+            running();
+        }
+        open(58);
+        collect(3);
+        assertEquals(3, action.getItemsExtracted());
+        assertEquals(1, transaction);
     }
 
     @Test void sameTickWindowLossStillConsumesTheAcceptedBatchOnlyOnce() {
@@ -349,6 +458,19 @@ class MachineRecoveryHarvestReceiptTest {
         assertEquals(1, walks.constructed().size());
     }
 
+    @Test void lateInventoryAfterCloseIsCreditedWithoutAnotherClick() {
+        shift(1, 4);
+        accept();
+        bag.setInventorySlotContents(8, null);
+        player.openContainer = null;
+        running();
+        checkCredit(0);
+        bag.setInventorySlotContents(8, cells(4));
+        running();
+        checkCredit(4);
+        assertEquals(1, transaction);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"partial", "zero", "oversize", "meta", "nbt", "cursor", "link", "tile", "window"})
     void acceptanceAloneCannotProveAnIntactTransfer(String scenario) {
@@ -370,6 +492,9 @@ class MachineRecoveryHarvestReceiptTest {
                 player.openContainer = new ContainerChest(bag, machine);
                 player.openContainer.windowId = 57;
             }
+        }
+        if (scenario.equals("zero")) {
+            for (int i = 1; i < 40; i++) running();
         }
         assertEquals(FAILED, action.tick(mc));
         assertEquals(0, action.getItemsExtracted());
@@ -415,12 +540,14 @@ class MachineRecoveryHarvestReceiptTest {
             running();
             assertEquals(n, action.getItemsExtracted());
             checkCredit(1);
-            if (n < 4) open(59 + n);
+            open(59 + n);
         }
+        exhaustReinspections();
+        player.openContainer = null;
         assertEquals(FAILED, action.tick(mc));
         checkCredit(0);
         assertEquals(4, action.getItemsExtracted());
         assertEquals(4, transaction);
-        assertEquals(6, walks.constructed().size());
+        assertEquals(9, walks.constructed().size());
     }
 }

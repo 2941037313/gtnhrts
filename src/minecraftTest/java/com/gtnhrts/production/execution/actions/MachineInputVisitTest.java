@@ -975,6 +975,25 @@ class MachineInputVisitTest {
         }
     }
 
+    @Test void onlyAnUnloadedRunCanSampleAnOutputDiscoveredOnArrival() {
+        var run = run(1);
+        var box = pos.up();
+        gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, false)).thenReturn(List.of(box));
+        when(rules.isStorageReadable(eq(box), any(BlockPos3.class), eq(run.stage.recipe.primaryOutput))).thenReturn(true);
+        var output = new AdjacentOutput();
+        assertTrue(output.sampleOnArrival(mc, run, window));
+        assertFalse(run.outputBoxesChecked);
+        assertEquals(-1, run.outputBoxes.get(box).initialCount());
+        assertFalse(output.sampleOnArrival(mc, run, window));
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(pos, null, 17));
+        assertFalse(new AdjacentOutput().sampleOnArrival(mc, run, window));
+        assertEquals(17, run.outputBoxes.get(box).initialCount());
+        run.outputBoxes.clear();
+        run.loadedOnce = true;
+        assertFalse(new AdjacentOutput().sampleOnArrival(mc, run, window));
+        assertTrue(run.outputBoxes.isEmpty());
+    }
+
     private ActiveMachineRun run(int perBatch) {
         return run(IngredientSpec.consumed(key, perBatch), Map.of(key, 44), 44 / perBatch);
     }
@@ -1153,6 +1172,39 @@ class MachineInputVisitTest {
             if (result != RUNNING) return result;
         }
         return fail("visit did not finish: " + action.diagnosticDetail());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"returned", "installed", "unsynced", "noWafers"})
+    void idleLaserRestoresOnlyTheMissingLensWithoutReloadingFourWafers(String state) throws Exception {
+        gt.when(() -> GtMachineInspector.inspectSlotLayout(host))
+                .thenReturn(new GtMachineInspector.SlotLayout(0, 2, 2, 0, -1, -1));
+        var lens = new Item() {{ setHasSubtypes(true); }};
+        try (var adapter = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            adapter.when(() -> ItemKeyAdapter.getCachedRegistryId(lens)).thenReturn("gregtech:gt.metaitem.01");
+            var sample = new ItemStack(lens, 1, 24500);
+            var required = ItemKeyAdapter.fromStack(sample);
+            var recipe = new RecipeStep("engrave", RecipeStep.Kind.GT_MACHINE, "gt.recipe.laserengraver", 1, -1, 20,
+                    List.of(IngredientSpec.consumed(key, 1), IngredientSpec.nonConsumedCatalyst(required)),
+                    List.of(), false, ItemKey.of("demo:wafer"), 1, List.of());
+            var stage = new ProductionPlan.PlannedStage(0, recipe, station, 4, 4, Map.of(key, 4), List.of(required));
+            var run = new ActiveMachineRun(stage, station, 0);
+            run.outputBoxesChecked = run.loadedOnce = true;
+            run.remainingItemsToLoad.put(key, 0);
+            run.catalystsToLoad.clear();
+            run.catalystsLoaded.add(required);
+            allowed = true;
+            if (!state.equals("noWafers")) machine.setInventorySlotContents(0, new ItemStack(ingots.getItem(), 4));
+            if (state.equals("installed")) machine.setInventorySlotContents(1, sample.copy());
+            bag.setInventorySlotContents(35, sample.copy());
+            if (!state.equals("unsynced")) ChestWindowSync.applied(window, 5, window.inventorySlots.size());
+            var action = visit(run, Mode.COLLECT_OR_TOPUP);
+            assertEquals(DONE, finish(action), action.getFailureReason());
+            assertEquals(state.equals("returned") ? 0 : 1, MachineTransfer.carried(bag, sample));
+            assertEquals(state.equals("returned") || state.equals("installed") ? 1 : 0,
+                    MachineTransfer.count(machine.getStackInSlot(1), sample));
+            assertEquals(44, ingots.stackSize);
+            assertEquals(List.of(required), run.catalystsLoaded);
+        }
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

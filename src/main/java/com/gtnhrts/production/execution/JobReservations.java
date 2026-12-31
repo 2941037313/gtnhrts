@@ -433,10 +433,21 @@ final class JobReservations {
 
     /** Whole stacks are moved on deposit, so exclude every slot with a positive allocation. */
     Set<Integer> drainSlots(Minecraft mc, ProductionPlan.PlannedStage target) {
-        if (staged.isEmpty() && (target == null || !target.recipe.hasTankOutput())
+        var empties = new LinkedHashMap<ItemKey, Integer>();
+        for (var run : runningStages.values())
+            StageSupplies.fillContainers(run).forEach((key, count) -> empties.merge(key, count, StageSupplies::add));
+        if (empties.isEmpty() && staged.isEmpty() && (target == null || !target.recipe.hasTankOutput())
                 && runningStages.values().stream().noneMatch(run -> run.drainSupply.pending()
                         || run.stage.recipe.hasTankOutput() || run.hasFluidReturns())) return Set.of();
         var cargo = FluidContainers.cargo(mc, playerReservationsForStage(target));
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; !empties.isEmpty() && slot < ProductionInventory.limit(inventory); slot++) {
+            var stack = inventory[slot];
+            if (stack == null || stack.stackSize <= 0) continue;
+            int taken = FluidContainerReservationPolicy.consumeMatchingReservation(
+                    empties, ItemKeyAdapter.fromStack(stack), ProductionInventory.usable(stack));
+            if (taken > 0) cargo.reserve(slot, taken);
+        }
         for (var run : runningStages.values()) {
             var demand = FluidContainers.drainDemand(run.stage, run.collectedOutput);
             if (run.borrowedMb > 0 && run.borrowedFluid != null)

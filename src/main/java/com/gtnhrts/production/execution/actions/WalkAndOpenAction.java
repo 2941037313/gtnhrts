@@ -130,6 +130,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private int vantageIndex = 0;
     private String lastTileName = "";
     private String lastOpenContainer = "";
+    private String lastUse = "";
+    private boolean windowTimedOut;
     private ApproachCandidates approaches;
     private String failureReason = "";
     private boolean approachFailed;
@@ -248,6 +250,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (requestedTile instanceof TileEntityChest) {
             return window instanceof net.minecraft.inventory.ContainerChest;
         }
+        if (requestedTile.getClass() == net.minecraft.tileentity.TileEntityHopper.class)
+            return window instanceof net.minecraft.inventory.ContainerHopper;
         if (CompartmentProxyHelper.isCraftingStationTile(requestedTile)
                 || CompartmentProxyHelper.isCraftingStationContainer(window)) {
             return CompartmentProxyHelper.matchesCraftingStationTile(window, requestedTile);
@@ -538,7 +542,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     lastOpenFeet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     Runnable open = () -> {
                         if (coverSide == null) {
-                            NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                            ItemStack held = mc.thePlayer.getCurrentEquippedItem();
+                            boolean handled = NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                            lastUse = " hand=" + (held == null ? "empty" : net.minecraft.item.Item.getIdFromItem(held.getItem())
+                                    + "@" + held.getItemDamage()) + " side=" + aim.hit.sideHit
+                                    + " sneak=" + mc.thePlayer.isSneaking() + " clientHandled=" + handled;
                         } else {
                             NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
                             InputOverrideHandler.syncPlayerPosAndLookPacket(mc, aim.rotation);
@@ -626,8 +634,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     boolean waitForFirst = retry && trackedOpen != null && !trackedOpen.canRepeatBlockUse(mc.getNetHandler());
                     com.gtnhrts.FailureLog.event((waitForFirst ? "继续等待原开窗 #" : retry ? "打开超时重试 #" : "打开超时停止 #")
                             + openRetries + " " + label + "@" + targetPos
-                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer);
+                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer + lastUse);
                     if (!retry) {
+                        windowTimedOut = true;
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos
                                 + (storage == null ? "" : " (" + openRetries + RtsI18n.zhEn(" 次尝试)", " attempts)"));
                         return Status.FAILED;
@@ -791,6 +800,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
     @Override
     public String getFailureReason() {
         return failureReason;
+    }
+
+    String recoveryProblem() {
+        if (!windowTimedOut) return failureReason;
+        return label + RtsI18n.zhEn(" · 已到达，未收到机器界面", " · In reach, no machine window received")
+                + " @" + targetPos;
     }
 
     /** 作为会话开窗器时只撤销导航、请求和临时借位。由持有原窗口的会话决定是否关窗。 */
@@ -1031,9 +1046,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         int cur = mc.thePlayer.inventory.currentItem;
         ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
-        // GT 主控会解释手持物的配置。检查时优先空手，不额外要求腾出背包格。
-        if (held != null && GtMachineInspector.usesSeparatePorts(
-                mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
+        // 重试开窗时也优先用现有空手，避免手持物截走右键，不要求额外腾格。
+        if (held != null && (openRetries > 0 || GtMachineInspector.usesSeparatePorts(
+                mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z)))) {
             for (int i = 0; i < 9; i++) {
                 if (mc.thePlayer.inventory.mainInventory[i] == null) {
                     mc.thePlayer.inventory.currentItem = i;

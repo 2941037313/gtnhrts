@@ -88,15 +88,16 @@ class ProductionLineAndShadowTest {
             assertTrue(store.isBlockedFromPublicMachine(passInternal));
             assertTrue(store.isBlockedFromPublicDeposit(passInternal));
 
-            // 2. 输入端口（INPUT_PORT）：同时禁止公共取料与公共存物归仓
-            assertTrue(store.isBlockedFromPublicStorageFetch(inGeneric));
-            assertTrue(store.isBlockedFromPublicDeposit(inGeneric));
-            assertTrue(store.isBlockedFromPublicStorageFetch(inCoal));
-            assertTrue(store.isBlockedFromPublicDeposit(inCoal));
+            // 2. 通用进料箱和指定物料的进料箱都允许公共取存。
+            assertFalse(store.isBlockedFromPublicStorageFetch(inGeneric));
+            assertFalse(store.isBlockedFromPublicDeposit(inGeneric));
+            assertFalse(store.isBlockedFromPublicStorageFetch(inCoal, null, ironIngot));
+            assertFalse(store.isBlockedFromPublicDeposit(inCoal));
 
-            // 3. 输出端口（OUTPUT_PORT）：始终禁止公共存物归仓；被动产线的输出口保持对公共取料可读
-            assertTrue(store.isBlockedFromPublicDeposit(outIron));
-            assertTrue(store.isBlockedFromPublicDeposit(passOut));
+            // 3. 保护区内显式指定的出料箱也可作为普通仓储取存。
+            assertFalse(store.isBlockedFromPublicStorageFetch(outIron));
+            assertFalse(store.isBlockedFromPublicDeposit(outIron));
+            assertFalse(store.isBlockedFromPublicDeposit(passOut));
             assertFalse(store.isBlockedFromPublicStorageFetch(passOut), "Passive OUTPUT_PORT must remain readable!");
 
             // 4. 路由投料时，带专用物品过滤的端口优先于通用无过滤端口

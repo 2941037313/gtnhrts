@@ -56,6 +56,53 @@ class RemovedLinesTest {
         assertTrue(store.getRemovedLines().isEmpty());
     }
 
+    @Test void bufferOnlyBindingsSurviveEditingArchiveAndRestore(@TempDir Path dir) {
+        var draft = new FacilityDraft("buffers", "内部", null, null);
+        var first = chest.up();
+        var second = chest.up(3);
+        draft.buffers.addAll(List.of(first, second));
+        assertTrue(draft.validate(store.forEditing(), p -> null, port -> false).ok);
+        var saved = draft.build().withEnabled(false);
+        draft.buffers.clear();
+        assertEquals(first, saved.getAnchorPos());
+        var file = dir.resolve("lines.properties").toFile();
+        var archive = new LinkedHashMap<String, ProductionLine>();
+        assertTrue(ProductionLineStore.saveToFile(file, Map.of(), Map.of(), Map.of(saved.id, saved)));
+        ProductionLineStore.loadFromFile(file, new LinkedHashMap<>(), new LinkedHashMap<>(), archive);
+        var restored = new FacilityDraft("", "", null, archive.get(saved.id)).build();
+        assertEquals(List.of(first, second), restored.bufferChests);
+        assertTrue(restored.outputPorts.isEmpty());
+        assertFalse(restored.enabled);
+        store.putLine(restored);
+        assertTrue(store.isBlockedFromPublicDeposit(first));
+        assertTrue(store.setLinesRemoved(List.of(restored), true, store.getRevision()));
+        assertFalse(store.isBlockedFromPublicDeposit(first));
+        assertTrue(store.setLinesRemoved(List.of(restored), false, store.getRevision()));
+        assertTrue(store.isBlockedFromPublicStorageFetch(second));
+    }
+
+    @Test void inputOutputAreaAndOtherLinesCannotReuseABufferPartner() {
+        var first = chest.up();
+        var second = first.offset(1, 0, 0);
+        java.util.function.Function<BlockPos3, BlockPos3> pair =
+                p -> p.equals(first) ? second : p.equals(second) ? first : null;
+        var draft = new FacilityDraft("", "", null, proxy);
+        draft.buffers.add(first);
+        assertTrue(draft.validate(store.forEditing(), pair, port -> true).ok);
+        var bound = draft.build();
+        for (boolean input : new boolean[]{true, false}) {
+            var edit = new FacilityDraft("", "", null, bound);
+            edit.addPort(second, input, false, "");
+            assertFalse(edit.validate(List.of(bound), pair, port -> true).ok);
+        }
+        var other = new FacilityDraft("other", "另一条线", machine.up(), null);
+        other.addPort(second, false, false, "");
+        assertFalse(other.validate(List.of(bound), pair, port -> true).ok);
+        var area = new FacilityDraft("area", "保护", null, null);
+        area.region = new PassiveBlacklistStore.Region("区域", second.x, second.y, second.z, second.x, second.y, second.z);
+        assertFalse(area.validate(List.of(bound), pair, port -> true).ok);
+    }
+
     @Test void staleObjectOrPendingEditCannotCausePartialMove() {
         long old = store.getRevision();
         store.putLine(paused.withEnabled(true));
@@ -76,6 +123,7 @@ class RemovedLinesTest {
         java.nio.file.Files.writeString(file.toPath(), "lineCount=1\nline.0.id=original\nline.0.mode=PASSIVE\n");
         ProductionLineStore.loadFromFile(file, active, cycles, archive);
         assertEquals("original", active.get("original").name);
+        assertTrue(active.get("original").bufferChests.isEmpty());
         assertTrue(archive.isEmpty());
 
         assertTrue(ProductionLineStore.saveToFile(file, active, Map.of("proxy_1:recipe", 42.0),

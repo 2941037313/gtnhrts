@@ -5,7 +5,6 @@ import com.gtnhrts.production.execution.actions.CauldronWashAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
-import com.gtnhrts.production.recipe.InGameRecipeSource.CokeOvenBucketPolicy;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -170,6 +169,22 @@ final class StageSupplies {
                 ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
     }
 
+    // 空单元不投进反应釜。投齐原料后，取料和腾格仍要按尚未灌装的数量共用同一份需求。
+    static Map<ItemKey, Integer> fillContainers(ActiveMachineRun run) {
+        int left = run.stage.expectedOutputCount - run.collectedOutput;
+        if (left <= 0 || !run.stage.recipe.drainsOutputTank()) return Map.of();
+        var required = run.stage.recipe.inventoryOnlyContainer();
+        var containers = new LinkedHashMap<ItemKey, Integer>();
+        for (var key : run.stage.consumedInputs.keySet()) {
+            if (key.isFluid() || key.isSmelteryFluid()) continue;
+            if (required != null && !required.accepts(key)) continue;
+            var probe = ItemKeyAdapter.toStack(key);
+            if (probe != null && ItemKeyAdapter.isEmptyFluidContainer(probe))
+                containers.put(key, Math.min(16, left));
+        }
+        return containers;
+    }
+
     Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
         var pending = carriedTopUp(run);
         var deficits = topUpGaps(run, inventory, pending);
@@ -180,22 +195,10 @@ final class StageSupplies {
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null
                 && !run.assignedStation.outputHatches.isEmpty();
-        // 若为焦炉桶装杂酚油配方，在前往收取焦炭/杂酚油前自动按剩余桶数补取空铁桶或粘土桶
-        if (CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(run.stage.recipe.recipeId)) {
-            int remBuckets = Math.max(0, run.stage.expectedOutputCount - run.collectedOutput);
-            if (remBuckets > 0) {
-                for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
-                    ItemStack probe = ItemKeyAdapter.toStack(e.getKey());
-                    if (probe != null && ItemKeyAdapter.isEmptyFluidContainer(probe)) {
-                        int wantEmpty = Math.min(16, remBuckets);
-                        int haveEmpty = StorageCapacity.countMatching(inventory, e.getKey());
-                        if (haveEmpty < wantEmpty) {
-                            deficits.putIfAbsent(e.getKey(), wantEmpty - haveEmpty);
-                        }
-                    }
-                }
-            }
-        }
+        fillContainers(run).forEach((key, count) -> {
+            int missing = count - StorageCapacity.countMatching(inventory, key);
+            if (missing > 0) deficits.merge(key, missing, Math::max);
+        });
         if (run.stage.recipe.hasTankOutput() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
             int wantCells = run.stage.recipe.hasTankOutput()
                     ? FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true) : 1;

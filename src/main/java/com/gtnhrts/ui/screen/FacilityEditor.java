@@ -51,11 +51,12 @@ final class FacilityEditor {
     private String world;
     private LiquidWidgets.TextInput name, query, amount;
     private int mx, my;
-    private record Row(String title, String detail, Runnable click, Runnable remove) {}
+    private record Row(String title, String detail, Runnable click, Runnable remove, Icon icon) {}
     private final List<Row> rows = new ArrayList<>();
     private String prompt, lastQuery;
     private Consumer<ItemKey> onItem;
-    private boolean fluidsOnly, quantity, advanced;
+    private boolean fluidsOnly, quantity;
+    private int section;
     private List<ItemKey> samples = List.of();
     private List<ItemKey> fluidChoices;
     private List<ItemKey> candidates = List.of();
@@ -102,7 +103,7 @@ final class FacilityEditor {
         selectedMachine = null;
         onItem = null;
         recipe = -1;
-        diagram = false;
+        section = 0;
         candidates = samples = List.of();
         fluidChoices = null;
         suggested = List.of();
@@ -114,7 +115,6 @@ final class FacilityEditor {
         world = rules.worldId();
         draft = new FacilityDraft(store.nextUniqueId("line"), label, machine, previous);
         name.value = draft.name;
-        advanced = draft.circuit >= 0 || draft.wastePos != null || !draft.products.isEmpty() || draft.region != null;
         selectedMachine = draft.machine == null ? null : registry.discoveredAt(draft.machine);
         suggested = selectedMachine == null || selectedMachine.type != StationType.GT_MULTIBLOCK ? List.of()
                 : registry.getStationsOfType(StationType.GT_MULTIBLOCK).stream()
@@ -187,7 +187,13 @@ final class FacilityEditor {
 
     void startArea() {
         start(null, zhEn("生产区 ", "Area ") + (store.size() + 1), null);
+        section = 2;
         pickArea();
+    }
+
+    void startBuffers() {
+        start(null, zhEn("缓冲区 ", "Buffers ") + (store.size() + 1), null);
+        pickBuffers();
     }
 
     private void pickArea() {
@@ -203,7 +209,7 @@ final class FacilityEditor {
     private void pickPorts(boolean input) {
         pick.accept(UnifiedBindDraft.select(UnifiedBindDraft.Context.STORAGE,
                 input ? UnifiedBindDraft.Mode.IO_INPUT : UnifiedBindDraft.Mode.IO_OUTPUT,
-                input ? zhEn("选择进料箱或储罐", "Select inputs") : zhEn("选择出料箱或储罐", "Select outputs"),
+                input ? zhEn("选择进料箱或储罐", "Select inputs") : zhEn("选择末端箱子、漏斗或储罐", "Select the final chest, hopper or tank"),
                 points -> addPorts(points, input)));
     }
 
@@ -215,9 +221,36 @@ final class FacilityEditor {
         var level = Minecraft.getMinecraft().theWorld;
         if (level == null || !level.blockExists(p.x,p.y,p.z) || !rules.isAvailableForPort(p, input)) return false;
         if (fluid) return tank(p);
-        if (!input && com.gtnhrts.compat.StorageDrawerBridge.isDrawerTile(level.getTileEntity(p.x,p.y,p.z))) return true;
+        return itemStorage(p, !input);
+    }
+
+    private boolean itemStorage(BlockPos3 p, boolean allowDrawer) {
+        var level = Minecraft.getMinecraft().theWorld;
+        if (allowDrawer && com.gtnhrts.compat.StorageDrawerBridge.isDrawerTile(level.getTileEntity(p.x,p.y,p.z))) return true;
         var station = registry.inspectMachineIo(level, p);
         return station != null && station.type == StationType.STORAGE;
+    }
+
+    private void pickBuffers() {
+        pick.accept(UnifiedBindDraft.select(UnifiedBindDraft.Context.STORAGE, UnifiedBindDraft.Mode.IO_BUFFER,
+                zhEn("选择内部缓冲箱，普通任务不取不存", "Select buffers for internal use only"), points -> {
+            var level = Minecraft.getMinecraft().theWorld;
+            var selected = new LinkedHashSet<>(draft.buffers);
+            for (var pos : points) {
+                if (level == null || !level.blockExists(pos.x, pos.y, pos.z) || !rules.isAvailableForLine(pos)
+                        || tank(pos) || !itemStorage(pos, true))
+                    return UiActionResult.fail(zhEn("请选择工作范围内的物品箱 · ", "Choose an item chest in range · ") + pos);
+                var pair = StationRegistry.findPairedDoubleChestPos(level, pos);
+                if (selected.contains(pos) || selected.contains(pair)) continue;
+                for (var ports : List.of(draft.inputs, draft.outputs)) for (var port : ports)
+                    if (port.pos.equals(pos) || port.pos.equals(pair))
+                        return UiActionResult.fail(zhEn("请先移除此箱的进出料绑定 · ", "Remove this input/output first · ") + pos);
+                selected.add(pos);
+            }
+            draft.buffers.clear();
+            draft.buffers.addAll(selected);
+            return UiActionResult.ok(zhEn("已选择缓冲箱，保存后生效", "Buffers selected. Save to apply."));
+        }));
     }
 
     private UiActionResult addPorts(List<BlockPos3> positions, boolean input) {
@@ -311,20 +344,44 @@ final class FacilityEditor {
     }
 
     private void add(String title, String detail, Runnable select, Runnable remove) {
-        rows.add(new Row(title, detail, select, remove));
+        rows.add(new Row(title, detail, select, remove, null));
+    }
+
+    private void binding(Icon icon, String label, int count, String detail, Runnable pick) {
+        rows.add(new Row(label + (count == 0 ? "" : " × " + count), detail, pick, null, icon));
+    }
+
+    private void logistics() {
+        boolean machine = draft.machine != null;
+        boolean batch = draft.mode() == ProductionLine.Mode.BLACK_BOX;
+        binding(Icon.DOWNLOAD, zhEn("进料口", "Input"), draft.inputs.size(),
+                machine && draft.inputs.isEmpty() ? zhEn("选填 · 留空直接投进机器", "Optional · Load the machine directly")
+                        : batch ? zhEn("按批必填 · 进料箱默认可取可存", "Required for batches · Public chests")
+                        : machine ? zhEn("进料箱默认可取可存，储罐供液", "Public chests or input tanks")
+                        : zhEn("仅按批加工需要，持续生产可留空", "Only for batch production"), () -> pickPorts(true));
+        binding(Icon.SEND, zhEn("出料口", "Output"), draft.outputs.size(),
+                machine && draft.outputs.isEmpty() ? zhEn("选填 · 自动从机器或末端容器收货", "Auto · Machine or final container")
+                        : zhEn("出料箱默认可取可存，储罐收液", "Public chests or output tanks"), () -> pickPorts(false));
+        binding(Icon.LOCK, zhEn("缓冲箱", "Buffer"), draft.buffers.size(),
+                zhEn("选填 · 仅内部周转，普通任务不取不存", "Optional · No public transfers"), this::pickBuffers);
+        ports(true);
+        ports(false);
+        for (var pos : draft.buffers) {
+            var st = registry.discoveredAt(pos);
+            add(zhEn("缓冲箱", "Buffer") + (st == null ? "" : " · " + st.displayName), pos.toString(),
+                    () -> highlight(pos, zhEn("缓冲箱", "Buffer")), () -> draft.buffers.remove(pos));
+        }
     }
 
     private void ports(boolean input) {
         var ports = input ? draft.inputs : draft.outputs;
         String label = input ? zhEn("进料", "Input") : zhEn("出料", "Output");
-        String auto = input ? zhEn("放入机器", "Direct loading") : zhEn("从机器取出", "Direct collection");
-        add(input ? zhEn("添加进料口", "Add input") : zhEn("添加出料口", "Add output"),
-                ports.isEmpty() && draft.machine != null ? auto
-                : zhEn("选择物品箱或流体储罐", "Select chest or tank"), () -> pickPorts(input), null);
         for (var port : ports) {
             String filter = port.isGeneric() ? (port.tank ? zhEn("流体", "Fluid") : port.itemsOnly ? zhEn("物品", "Items") : zhEn("通用", "Any"))
                     : String.join("、", port.filterKeys.stream().map(this::materialName).toList());
-            add(port.label + " · " + port.pos, label + " · " + filter,
+            String name = port.label.equals(port.pos.toString()) ? port.pos.toString() : port.label + " · " + port.pos;
+            add(label + " · " + name, filter + (!port.tank && !port.isAe2()
+                    ? zhEn(" · 默认可取可存", " · Public by default") : ""),
                     () -> portFilter(ports, port), () -> ports.remove(port));
         }
     }
@@ -409,6 +466,17 @@ final class FacilityEditor {
     private void configure() {
         var mode = draft.mode();
         boolean machine = draft.machine != null;
+        if (section == 0) {
+            logistics();
+            return;
+        }
+        if (section == 2) {
+            add(zhEn("保护范围", "Protected area"), draft.region == null
+                    ? zhEn("选填 · 进料箱和出料箱仍可取存", "Optional · Input and output chests stay public")
+                    : StorageListRow.bounds(draft.region), this::pickArea, draft.region == null ? null : () -> draft.region = null);
+            if (machine) limits();
+            return;
+        }
         if (machine) {
             var st = registry.discoveredAt(draft.machine);
             String usage = st == null ? zhEn("未识别，请重新点选", "Not detected. Select again")
@@ -432,32 +500,12 @@ final class FacilityEditor {
             for (var peer : draft.peers) add(zhEn("同组控制器", "Controller") + " · " + peer,
                     portLabel(peer) + zhEn(" · 点击检查仓室", " · Review ports"), () -> editPorts.accept(peer),
                     () -> { draft.peers.remove(peer); draft.corrections.remove(peer); });
-        }
-        if (!machine && mode == ProductionLine.Mode.BLACK_BOX)
-            add(zhEn("自定义产线", "Custom line"), zhEn("设备自行加工。指定进出料箱或储罐，再添加每批配方",
-                    "The machine processes on its own. Set both ports and add a batch recipe"), null, null);
-        ports(true);
-        ports(false);
-        if (machine) {
-            var device = registry.discoveredAt(draft.machine);
-            boolean gt = device != null && device.type != StationType.VANILLA_FURNACE;
-            if (gt) keys(draft.supplies, zhEn("管道供液和保留物品", "Pipes and installed tools"),
-                    zhEn("流体由管道供应，模具和催化剂留在机内", "External supply or preinstalled mold"), false);
-            add(advanced ? zhEn("收起设置", "Show less") : zhEn("更多设置", "More settings"),
-                    gt ? zhEn("电路、废液处理、指定产物与保护范围", "Circuit, waste, products and area")
-                            : zhEn("指定产物与保护范围", "Products and area"), () -> advanced = !advanced, null);
-            if (!advanced) return;
-            if (gt) {
+            if (st != null && st.type != StationType.VANILLA_FURNACE) {
                 add(zhEn("编程电路", "Circuit"), draft.circuit < 0 ? zhEn("自动", "Auto") : "#" + draft.circuit,
                         this::chooseCircuit, null);
-                add(zhEn("废液处理", "Waste handling"), draft.wastePos == null ? zhEn("保留全部副产物", "Keep byproducts")
-                        : (draft.trash ? zhEn("销毁 · ", "Void · ") : zhEn("送往 · ", "Send to · ")) + draft.wastePos,
-                        this::pickWaste, draft.wastePos == null ? null : () -> { draft.wastePos = null; draft.wasteFluids.clear(); });
-                if (draft.wastePos != null) keys(draft.wasteFluids, draft.trash ? zhEn("允许销毁的副产液体", "Allowed to void")
-                        : zhEn("允许排放的副产液体", "Waste fluids"), zhEn("只处理这台机器多余的副产物", "Only verified surplus from this machine"), true);
+                keys(draft.supplies, zhEn("管道供液和保留物品", "Pipes and installed tools"),
+                        zhEn("流体由管道供应，模具和催化剂留在机内", "External supply or preinstalled mold"), false);
             }
-            keys(draft.products, zhEn("指定产物", "Limit products"),
-                    zhEn("留空时允许所有可用配方", "Empty allows all recipes"), false);
         } else if (mode == ProductionLine.Mode.PASSIVE) {
             keys(draft.products, zhEn("添加持续产物", "Add continuous output"),
                     zhEn("有库存就取出，没有就等产线生产", "Collect existing stock or wait for more"), false);
@@ -471,8 +519,19 @@ final class FacilityEditor {
             add(zhEn("添加配方", "Add recipe"), zhEn("设置每批用料和产出", "Specify inputs and outputs per batch"),
                     this::addRecipe, null);
         }
-        add(zhEn("保护范围", "Protected area"), draft.region == null ? zhEn("范围内的设备只供这条产线使用", "Optional. Reserve internal devices")
-                : StorageListRow.bounds(draft.region), this::pickArea, draft.region == null ? null : () -> draft.region = null);
+    }
+
+    private void limits() {
+        var device = registry.discoveredAt(draft.machine);
+        if (device != null && device.type != StationType.VANILLA_FURNACE) {
+            add(zhEn("废液处理", "Waste handling"), draft.wastePos == null ? zhEn("保留全部副产物", "Keep byproducts")
+                    : (draft.trash ? zhEn("销毁 · ", "Void · ") : zhEn("送往 · ", "Send to · ")) + draft.wastePos,
+                    this::pickWaste, draft.wastePos == null ? null : () -> { draft.wastePos = null; draft.wasteFluids.clear(); });
+            if (draft.wastePos != null) keys(draft.wasteFluids, draft.trash ? zhEn("允许销毁的副产液体", "Allowed to void")
+                    : zhEn("允许排放的副产液体", "Waste fluids"), zhEn("只处理这台机器多余的副产物", "Only verified surplus from this machine"), true);
+        }
+        keys(draft.products, zhEn("指定产物", "Limit products"),
+                zhEn("留空时允许所有可用配方", "Empty allows all recipes"), false);
     }
 
     private static String amounts(List<ItemAmount> items) {
@@ -651,6 +710,7 @@ final class FacilityEditor {
         var waste = setup.waste();
         return !java.util.Objects.equals(draft.region, original.region) || !draft.peers.equals(setup.peers())
                 || !draft.inputs.equals(original.inputPorts) || !draft.outputs.equals(original.outputPorts)
+                || !draft.buffers.equals(original.bufferChests)
                 || !draft.recipes.equals(original.blackBoxRecipes) || !draft.supplies.equals(setup.supplies())
                 || !draft.products.equals(draft.machine == null ? original.passiveOutputs : setup.outputs())
                 || draft.circuit != setup.circuit()
@@ -658,30 +718,27 @@ final class FacilityEditor {
                         || draft.trash != waste.trash() || !draft.wasteFluids.equals(waste.fluids()));
     }
 
-    private record EditView(FacilityDraft draft, int recipe, boolean advanced, Object picker, String query,
+    private record EditView(FacilityDraft draft, int recipe, int section, Object picker, String query,
                             List<?> inputs, List<?> outputs, List<?> products, List<?> supplies, List<?> peers,
                             List<?> recipes, Object region, int circuit, Object waste, boolean trash, List<?> fluids, Object changes,
-                            boolean map, boolean pending) {}
-
-    private boolean diagram;
+            List<?> buffers, boolean pending) {}
 
     Object prepare(int mouseX, int mouseY) {
         this.mx = mouseX;
         this.my = mouseY;
         if (onItem != null) findItems();
-        return new EditView(draft, recipe, advanced, onItem, onItem != null ? query.value : "",
+        return new EditView(draft, recipe, section, onItem, onItem != null ? query.value : "",
                 List.copyOf(draft.inputs), List.copyOf(draft.outputs), List.copyOf(draft.products),
                 List.copyOf(draft.supplies), List.copyOf(draft.peers), List.copyOf(draft.recipes), draft.region,
                 draft.circuit, draft.wastePos, draft.trash, List.copyOf(draft.wasteFluids), java.util.Map.copyOf(draft.corrections),
-                diagram, com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations());
+                List.copyOf(draft.buffers), com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations());
     }
 
     void build(CommanderWidgets k) {
         boolean picking = onItem != null;
         boolean detail = !picking && recipe < 0;
         rows.clear();
-        if (detail) configure();
-        else if (!picking) { recipeRows(true); recipeRows(false); }
+        if (!detail && !picking) { recipeRows(true); recipeRows(false); }
         var b = k.body;
         var bar = b.top(34);
         k.icon(bar.left(31), Icon.CHEVRON_LEFT, zhEn("返回", "Back"), this::back);
@@ -699,17 +756,33 @@ final class FacilityEditor {
             pickList(k, b);
             return;
         }
-        if (detail && b.w() >= 630) {
+        boolean split = b.w() >= 630;
+        if (detail && split) {
             int side = Math.min(430, Math.max(298, b.w() * 40 / 100));
             var graph = b.before(side + k.pad);
             k.surface(graph);
             diagram(k, graph.inset(k.pad));
             b = b.right(side);
-        } else if (detail) {
-            k.tabs(b.top(29), new String[]{zhEn("进出料", "Ports"), zhEn("关系图", "Connections")}, diagram ? 1 : 0,
-                    index -> diagram = index == 1);
+        }
+        if (detail) {
+            if (split && section == 3) section = 0;
+            String production = draft.machine != null ? zhEn("机器", "Machine")
+                    : draft.mode() == ProductionLine.Mode.BLACK_BOX ? zhEn("配方", "Recipes") : zhEn("产物", "Products");
+            String ports = zhEn("进出料", "Ports");
+            String protection = draft.machine != null ? zhEn("保护与限制", "Limits") : zhEn("保护范围", "Area");
+            k.tabs(b.top(29), split ? new String[]{ports, production, protection}
+                    : new String[]{ports, production, protection, zhEn("关系图", "Map")}, section, index -> {
+                section = index;
+                ui.setScrollOffset("line_config", 0);
+            });
             b = b.below(35);
-            if (diagram) { diagram(k,b); return; }
+            if (section == 3) { diagram(k,b); return; }
+            configure();
+            String hint = nextBinding();
+            if (!hint.isEmpty()) {
+                k.paint(b.top(24), (w,h,over) -> text(hint, 6, 0, w - 12, h, 12, k.colors.trmWarn()));
+                b = b.below(26);
+            }
         }
         if (detail && com.gtnhrts.production.execution.TaskManager.get().hasWorkspaceOperations()) {
             k.paint(b.bottom(28), (w,h,over) -> text(zhEn("当前任务结束后生效", "Changes apply after this order"),
@@ -727,10 +800,14 @@ final class FacilityEditor {
                 var p = k.colors;
                 if (over && r.click != null) rect(0, 1, w, h - 2, 4, p.hover);
                 rect(0,h - 1,w,1,0,p.trmHairline());
-                int max = w - (r.click == null ? 14 : 30);
-                strong(r.title, 6, 2, max, 22, 13, p.ink);
-                text(r.detail, 6, 23, max, 20, 11, p.muted);
-                if (r.click != null) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.CHEVRON_RIGHT, w - 12, h / 2d, 13, p.accent);
+                int x = r.icon == null ? 6 : 33;
+                int max = w - x - (r.click == null ? 8 : 24);
+                if (r.icon != null) com.gtnhrts.ui.glass.RtsIcons.draw(r.icon, 16, h / 2d, 17,
+                        r.icon == Icon.LOCK ? p.trmWarn() : r.icon == Icon.SEND ? p.trmOk() : p.accent);
+                strong(r.title, x, 2, max, 22, 13, p.ink);
+                text(r.detail, x, 23, max, 20, 11, p.muted);
+                if (r.click != null) com.gtnhrts.ui.glass.RtsIcons.draw(r.icon == null ? Icon.CHEVRON_RIGHT : Icon.PLUS,
+                        w - 12, h / 2d, 13, p.accent);
                 if (over) ui.deferTooltip(r.title, r.detail, mx, my);
             }, r.click == null ? null : button -> { if (button == 0) r.click.run(); }));
             if (r.remove != null) flow.child(k.action(33,48,(w,h,over) -> {
@@ -741,6 +818,26 @@ final class FacilityEditor {
         });
     }
 
+    private String nextBinding() {
+        if (draft.machine != null) return "";
+        if (draft.mode() == ProductionLine.Mode.BLACK_BOX) {
+            if (draft.inputs.isEmpty()) return zhEn("按批加工 · 请添加进料口", "Batch · Add an input");
+            if (draft.outputs.isEmpty()) return zhEn("按批加工 · 请添加出料口", "Batch · Add an output");
+            if (draft.recipes.isEmpty()) return zhEn("按批加工 · 在「配方」设置每批用量", "Batch · Add a recipe under Recipes");
+        } else if (!draft.outputs.isEmpty() && draft.products.isEmpty()) {
+            return zhEn("持续生产 · 在「产物」选择收取的物料", "Select materials under Products");
+        } else if (draft.outputs.isEmpty() && !draft.products.isEmpty()) {
+            return zhEn("持续生产 · 请添加出料口", "Continuous · Add an output");
+        }
+        return "";
+    }
+
+    private void highlight(BlockPos3 point, String title) {
+        com.gtnhrts.building.projection.ProjectionRenderer.locate(Minecraft.getMinecraft(),
+                "line" + point, new Region(title, point.x,point.y,point.z,point.x,point.y,point.z),true);
+        toast.accept(zhEn("已高亮，请在世界中查看", "Highlighted in the world"));
+    }
+
     private void diagram(CommanderWidgets k, CommanderBounds area) {
         k.title(area.top(30), zhEn("产线关系", "Connections"));
         if (area.h() < 102) return;
@@ -749,12 +846,8 @@ final class FacilityEditor {
             options.add(LiquidWidgets.MenuOption.item(node.detail(), false, null));
             if (node.pos() != null && !WorldStation.isZeroWalkVirtualStorage(node.pos())) {
                 // Highlighting a draft must not close it or perform a real inventory operation.
-                options.add(LiquidWidgets.MenuOption.item(zhEn("高亮位置 ", "Highlight ") + node.pos(), false, () -> {
-                    var point = node.pos();
-                    com.gtnhrts.building.projection.ProjectionRenderer.locate(Minecraft.getMinecraft(),
-                            "line" + point, new Region(node.title(), point.x,point.y,point.z,point.x,point.y,point.z),true);
-                    toast.accept(zhEn("已高亮，请在世界中查看", "Highlighted in the world"));
-                }));
+                options.add(LiquidWidgets.MenuOption.item(zhEn("高亮位置 ", "Highlight ") + node.pos(),
+                        false, () -> highlight(node.pos(), node.title())));
                 for (var ports : List.of(draft.inputs,draft.outputs)) for (var port : ports) {
                     if (port.pos.equals(node.pos())) options.add(LiquidWidgets.MenuOption.item(zhEn("筛选物料", "Choose materials"),
                             false, () -> portFilter(ports,port)));

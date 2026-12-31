@@ -288,7 +288,8 @@ public final class ProductionLineStore {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
             if (controller != null && l.enabled && l.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
-                    && l.ownsMachine(controller) && !l.isInputPort(pos) && !l.isOutputPort(pos) && !l.isWastePort(pos))
+                    && l.ownsMachine(controller) && !l.isInputPort(pos) && !l.isOutputPort(pos)
+                    && !l.isWastePort(pos) && !l.isBufferChest(pos))
                 continue;
             if (l.blocksPublicMachineAt(pos)) return true;
         }
@@ -306,7 +307,12 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** 若 {@code pos} 被禁止公共存储取物（包括 INPUT_PORT、区域内非端口存储以及非被动产线的 OUTPUT_PORT），则返回 true。 */
+    public synchronized boolean isBufferChest(BlockPos3 pos, BlockPos3 partner) {
+        for (var line : linesById.values())
+            if (line.isBufferChest(pos) || line.isBufferChest(partner)) return true;
+        return false;
+    }
+
     public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos) {
         return isBlockedFromPublicStorageFetch(pos, null, null);
     }
@@ -314,12 +320,7 @@ public final class ProductionLineStore {
     public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos, BlockPos3 partner, ItemKey item) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
-            if (partner != null && (l.isOutputPort(pos) || l.isOutputPort(partner))) {
-                if (l.isInputPort(pos) || l.isInputPort(partner)
-                        || (l.isOutputPort(pos) && l.blocksPublicStorageFetchAt(pos, item))
-                        || (l.isOutputPort(partner) && l.blocksPublicStorageFetchAt(partner, item))) return true;
-            } else if (l.blocksPublicStorageFetchAt(pos, item)
-                    || (partner != null && l.blocksPublicStorageFetchAt(partner, item))) return true;
+            if (l.blocksStorage(pos, partner, item, false)) return true;
         }
         return false;
     }
@@ -330,7 +331,7 @@ public final class ProductionLineStore {
                 || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
         // 保存后拼成大箱时，同一条线也不能把两半当两个端口或既投又取。
-        if (line.isInputPort(pos) && line.isOutputPort(pos)
+        if (line.isBufferChest(pos) || line.isBufferChest(partner) || line.isInputPort(pos) && line.isOutputPort(pos)
                 || partner != null && (line.isInputPort(partner) || line.isOutputPort(partner))) return false;
         boolean proxyOutput = line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.outputPorts.stream()
                 .anyMatch(port -> port.pos.equals(pos) && !port.tank);
@@ -340,11 +341,14 @@ public final class ProductionLineStore {
         return true;
     }
 
-    /** 若 {@code pos} 被禁止公共溢出清仓存入（包括所有保护区域、INPUT_PORT 与 OUTPUT_PORT），则返回 true。 */
     public synchronized boolean isBlockedFromPublicDeposit(BlockPos3 pos) {
+        return isBlockedFromPublicDeposit(pos, null);
+    }
+
+    public synchronized boolean isBlockedFromPublicDeposit(BlockPos3 pos, BlockPos3 partner) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
-            if (l.blocksPublicDepositAt(pos)) return true;
+            if (l.blocksStorage(pos, partner, null, true)) return true;
         }
         return false;
     }
@@ -438,6 +442,8 @@ public final class ProductionLineStore {
             p.setProperty(pre + "mode", l.mode.name());
             p.setProperty(pre + "enabled", Boolean.toString(l.enabled));
             p.setProperty(pre + "peers", String.join(";", l.setup.peers().stream().map(ProductionLineStore::encodePos).toList()));
+            if (!l.bufferChests.isEmpty())
+                p.setProperty(pre + "buffers", String.join(";", l.bufferChests.stream().map(ProductionLineStore::encodePos).toList()));
             p.setProperty(pre + "supplies", encodeItemKeys(l.setup.supplies()));
             p.setProperty(pre + "outputs", encodeItemKeys(l.setup.outputs()));
             p.setProperty(pre + "circuit", Integer.toString(l.setup.circuit()));
@@ -554,6 +560,8 @@ public final class ProductionLineStore {
             List<ItemKey> passiveOuts = decodeItemKeys(p.getProperty(pre + "passiveOutputs", ""));
             var peers = java.util.Arrays.stream(p.getProperty(pre + "peers", "").split(";"))
                     .map(ProductionLineStore::decodePos).filter(java.util.Objects::nonNull).distinct().toList();
+            var buffers = java.util.Arrays.stream(p.getProperty(pre + "buffers", "").split(";"))
+                    .map(ProductionLineStore::decodePos).filter(java.util.Objects::nonNull).distinct().toList();
             var waste = decodePos(p.getProperty(pre + "waste"));
             var sink = waste == null ? null : new ProductionLine.Waste(waste,
                     Boolean.parseBoolean(p.getProperty(pre + "trash")), decodeItemKeys(p.getProperty(pre + "wasteFluids")));
@@ -561,7 +569,7 @@ public final class ProductionLineStore {
                     inPorts, outPorts, recipes, passiveOuts, enabled,
                     new ProductionLine.Setup(decodeItemKeys(p.getProperty(pre + "supplies", "")),
                             decodeItemKeys(p.getProperty(pre + "outputs", "")),
-                            Integer.parseInt(p.getProperty(pre + "circuit", "-1")), sink, peers)));
+                    Integer.parseInt(p.getProperty(pre + "circuit", "-1")), sink, peers), buffers));
         }
     }
 

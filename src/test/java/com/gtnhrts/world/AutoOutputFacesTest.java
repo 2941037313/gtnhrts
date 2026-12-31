@@ -46,5 +46,6 @@ class AutoOutputFacesTest {
         assertFalse(OutputFaces.box("example.TileEntityEnderChest"));
         assertFalse(OutputFaces.box("example.TilePatternChest"));
         assertFalse(OutputFaces.box("example.TileMachine"));
+        assertFalse(OutputFaces.box("mods.railcraft.common.blocks.machine.beta.TileChestVoid"));
     }
 }

@@ -33,6 +33,7 @@ public final class FacilityDraft {
     public String name;
     public Region region;
     public final List<PortBinding> inputs = new ArrayList<>(), outputs = new ArrayList<>();
+    public final List<BlockPos3> buffers = new ArrayList<>();
     public final List<ItemKey> supplies = new ArrayList<>(), products = new ArrayList<>();
     public final List<LineRecipe> recipes = new ArrayList<>();
     public int circuit = -1;
@@ -50,6 +51,7 @@ public final class FacilityDraft {
         peers.addAll(previous.setup.peers());
         inputs.addAll(previous.inputPorts);
         outputs.addAll(previous.outputPorts);
+        buffers.addAll(previous.bufferChests);
         recipes.addAll(previous.blackBoxRecipes);
         products.addAll(this.machine == null ? previous.passiveOutputs : previous.setup.outputs());
         supplies.addAll(previous.setup.supplies());
@@ -78,7 +80,7 @@ public final class FacilityDraft {
         return new ProductionLine(id, name, mode(), region, machine, inputs, outputs, recipes,
                 mode() == Mode.PASSIVE ? products : List.of(), previous == null || previous.enabled,
                 machine == null ? ProductionLine.Setup.AUTO : new ProductionLine.Setup(supplies, products, circuit,
-                        wastePos == null ? null : new ProductionLine.Waste(wastePos, trash, wasteFluids), peers));
+                        wastePos == null ? null : new ProductionLine.Waste(wastePos, trash, wasteFluids), peers), buffers);
     }
 
     public void addPort(BlockPos3 pos, boolean input, boolean tank, String label) {
@@ -107,8 +109,8 @@ public final class FacilityDraft {
                                    Predicate<PortBinding> usable) {
         if (id == null || id.isBlank()) return UiActionResult.fail(zhEn("产线编号无效", "Invalid line id"));
         ProductionLine line = build();
-        if (machine == null && region == null && outputs.isEmpty())
-            return UiActionResult.fail(zhEn("请选择输出设备或保护区域", "Choose an output or area"));
+        if (machine == null && region == null && outputs.isEmpty() && buffers.isEmpty())
+            return UiActionResult.fail(zhEn("请选择出料口、缓冲箱或保护范围", "Choose an output, buffer or area"));
         if (line.automaticMachine() && (previous != null || corrections.isEmpty()))
             return UiActionResult.fail(previous == null
                     ? zhEn("设备已自动使用，无需保存空配置", "No custom logistics to save")
@@ -166,8 +168,18 @@ public final class FacilityDraft {
                     || overlaps(region, other.region)
                     || other.setup.waste() != null && region.contains(other.setup.waste().destination())
                     || other.inputPorts.stream().anyMatch(p -> inside(region, p, partner))
-                    || other.outputPorts.stream().anyMatch(p -> inside(region, p, partner))))
+                    || other.outputPorts.stream().anyMatch(p -> inside(region, p, partner))
+                    || other.bufferChests.stream().anyMatch(p -> region.contains(p) || region.contains(partner.apply(p)))))
                 return UiActionResult.fail(zhEn("区域覆盖了另一条产线 · ", "Overlaps another line · ") + other.name);
+        }
+        for (var buffer : line.bufferChests) {
+            var pair = partner.apply(buffer);
+            if (WorldStation.isZeroWalkVirtualStorage(buffer) || !used.add(buffer) || pair != null && !used.add(pair))
+                return UiActionResult.fail(zhEn("缓冲箱重复或与其他设备重叠 · ", "Duplicate or overlapping buffer · ") + buffer);
+            for (var other : others) {
+                if (other != previous && other.conflictsWithBinding(buffer, pair, false))
+                    return UiActionResult.fail(zhEn("缓冲箱已属于 ", "Buffer already assigned to ") + other.name);
+            }
         }
         for (var ports : List.of(line.inputPorts, line.outputPorts)) for (var port : ports) {
             var pos = port.pos;
@@ -177,6 +189,8 @@ public final class FacilityDraft {
                 continue;
             }
             var pair = partner.apply(pos);
+            if (line.isBufferChest(pos) || line.isBufferChest(pair))
+                return UiActionResult.fail(zhEn("缓冲箱不能同时用作进出料口 · ", "A buffer cannot be an input or output · ") + pos);
             if (WorldStation.isZeroWalkVirtualStorage(pos) || !used.add(pos) || pair != null && !used.add(pair))
                 return UiActionResult.fail(zhEn("同一个设备不能重复使用 · ", "Duplicate device · ") + pos);
             if (!usable.test(port)) return UiActionResult.fail(zhEn("设备不可用或类型已变化 · ", "Unavailable or changed device · ") + pos);

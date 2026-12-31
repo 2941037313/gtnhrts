@@ -22,6 +22,10 @@ final class DrainCargo {
 
     Map<Integer, Integer> reserved() { return Map.copyOf(reserved); }
 
+    void reserve(int slot, int count) {
+        reserved.merge(slot, count, Integer::sum);
+    }
+
     // One GUI transfer needs at most one split slot. Recheck subsequent waves after receipt.
     int allocate(Map<ItemKey, Integer> demand) {
         return allocate(demand, slot -> true);

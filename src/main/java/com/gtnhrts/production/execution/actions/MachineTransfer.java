@@ -786,6 +786,14 @@ final class MachineTransfer {
             return witnessed == 0 || witnessed == amount ? amount : 0;
         }
 
+        // 关窗时可能错过了光标换罐，重开时机器又已经用掉了部分投料。
+        // 只补认已同步背包中的实际换罐量，不用这条规则推算收液或归还暂存液。
+        int reopenedPour(Minecraft mc, FluidSlotSyncHandler tank) {
+            if (input == null || restoring || displaced || strict || !sameCapacity(tank) || !sameFluid(tank)) return 0;
+            int amount = afterClose(mc);
+            return FluidGuiHelper.getFluidAmountInTank(tank, name) - tankBefore < amount ? amount : 0;
+        }
+
         int received(Minecraft mc, FluidSlotSyncHandler tank, boolean observeCursor) {
             if (sent <= 0 || tank == null || !sameFluid(tank)) return 0;
             Containers now = read(mc);

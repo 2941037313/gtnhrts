@@ -7,14 +7,17 @@ import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.ContainerHopper;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityHopper;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -58,9 +61,16 @@ public final class ManualDelivery {
         if (clicked == null || snapshot == null || snapshot.pendingDeliveries.isEmpty()
                 || window == null || mc.theWorld == null || !mc.theWorld.blockExists(clicked.x, clicked.y, clicked.z)) return;
         var host = mc.theWorld.getTileEntity(clicked.x, clicked.y, clicked.z);
-        if (!storageTile(host)) return;
+        if (!storageTile(mc, clicked, host)) return;
         BlockPos3 partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, clicked);
-        if (window instanceof ContainerChest box) {
+        if (host.getClass() == TileEntityHopper.class) {
+            // 联机窗口使用独立的客户端库存，读取窗口里的五格才能看见玩家手动拿放。
+            if (!(window instanceof ContainerHopper) || window.inventorySlots.size() < 5) return;
+            var inventory = window.getSlot(0).inventory;
+            if (inventory == null || inventory.getSizeInventory() != 5) return;
+            for (int i = 1; i < 5; i++) if (window.getSlot(i).inventory != inventory) return;
+            storage = inventory;
+        } else if (window instanceof ContainerChest box) {
             storage = box.getLowerChestInventory();
             int expected = partner == null ? ((IInventory) host).getSizeInventory() : 54;
             if (storage == null || expected <= 0 || storage.getSizeInventory() != expected) return;
@@ -85,14 +95,15 @@ public final class ManualDelivery {
         order = snapshot;
     }
 
-    private static boolean storageTile(TileEntity tile) {
+    private static boolean storageTile(Minecraft mc, BlockPos3 pos, TileEntity tile) {
         return tile instanceof IInventory && !tile.isInvalid() && (tile instanceof TileEntityChest
+                || tile.getClass() == TileEntityHopper.class && !GtMachineInspector.transitHopper(mc.theWorld, pos, tile)
                 || StationRegistry.StorageTilePolicy.isGenericStorageClassName(tile.getClass().getName()));
     }
 
     static boolean permitted(Minecraft mc, BlockPos3 pos, ItemKey item) {
         if (!mc.theWorld.blockExists(pos.x, pos.y, pos.z)
-                || !storageTile(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) return false;
+                || !storageTile(mc, pos, mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) return false;
         var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
         var access = StorageAccessConfig.get();
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);

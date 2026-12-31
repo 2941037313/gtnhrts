@@ -29,7 +29,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Display only declared endpoints and observed shared machine ports. No inferred pipe routes. */
 final class LineDiagram {
-    enum Kind { INPUT, OUTPUT, MACHINE, PIPE, TOOL, WASTE, SHARED }
+    enum Kind { INPUT, OUTPUT, MACHINE, PIPE, TOOL, WASTE, SHARED, BUFFER }
     record Node(Kind kind, BlockPos3 pos, ItemKey material, String title, String detail) {
         boolean offerLocate(BlockPos3 visibleAnchor) {
             return pos != null && !pos.equals(visibleAnchor) && !WorldStation.isZeroWalkVirtualStorage(pos);
@@ -43,6 +43,8 @@ final class LineDiagram {
         var extra = new ArrayList<Node>();
         for (var port : line.inputPorts) in.add(port(port, true, in.size() + 1));
         for (var port : line.outputPorts) out.add(port(port, false, out.size() + 1));
+        for (var pos : line.bufferChests) extra.add(new Node(Kind.BUFFER, pos, null,
+                zhEn("缓冲箱 #", "Buffer #") + (extra.size() + 1), zhEn("普通任务不取不存", "No public transfers")));
         for (var key : line.setup.supplies()) {
             boolean liquid = key.isFluid();
             var node = new Node(liquid ? Kind.PIPE : Kind.TOOL, null, key, key.displayName,
@@ -58,6 +60,7 @@ final class LineDiagram {
         String title = machine != null ? machine.displayName : line.machinePos != null ? zhEn("机器", "Machine")
                 : !line.blackBoxRecipes.isEmpty() ? zhEn("按批加工", "Batch process")
                 : !line.passiveOutputs.isEmpty() ? zhEn("持续生产", "Continuous")
+                : line.region == null && !line.bufferChests.isEmpty() ? zhEn("缓冲箱保护", "Protected buffers")
                 : zhEn("保护区域", "Protected area");
         if (!line.setup.peers().isEmpty()) title += " × " + (1 + line.setup.peers().size());
         if (machine != null) {
@@ -102,7 +105,7 @@ final class LineDiagram {
     static String status(ProductionLine line) {
         if (ProductionLineStore.get().pending(line.id)) return zhEn("等待生效", "Pending");
         if (!line.enabled) return zhEn("已暂停", "Paused");
-        if (line.machinePos == null && line.outputPorts.isEmpty()) return zhEn("区域保护", "Protected");
+        if (line.machinePos == null && line.outputPorts.isEmpty()) return zhEn("已保护", "Protected");
         if (!StorageAccessConfig.get().isLinePermitted(line)) {
             String claims = ServerUtilitiesClaims.workspaceStatus();
             return claims.isEmpty() ? zhEn("设备不可用", "Unavailable") : claims;
@@ -161,10 +164,10 @@ final class LineDiagram {
         if (!footer) return;
         var bar = area.bottom(25);
         if (extras) {
-            boolean shared = model.attachments.stream().anyMatch(node -> node.kind == Kind.SHARED);
-            boolean tools = model.attachments.stream().anyMatch(node -> node.kind == Kind.TOOL);
-            String title = shared && tools ? zhEn("更多", "More") : shared ? zhEn("共用仓室", "Shared ports")
-                    : zhEn("保留物品", "Kept items");
+            var first = model.attachments.get(0).kind;
+            String title = model.attachments.stream().anyMatch(node -> node.kind != first) ? zhEn("更多", "More")
+                    : first == Kind.BUFFER ? zhEn("缓冲箱", "Buffers")
+                    : first == Kind.SHARED ? zhEn("共用仓室", "Shared ports") : zhEn("保留物品", "Kept items");
             k.button(bar.inset(nodeWidth + gap, 0), title, Style.TEXT, () -> choose(k, model.attachments, select));
         }
         if (incoming.size() < model.inputs.size()) more(k, bar.left(nodeWidth), model.inputs, select);

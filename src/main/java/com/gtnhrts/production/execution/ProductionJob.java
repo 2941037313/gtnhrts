@@ -3210,7 +3210,8 @@ public final class ProductionJob {
             pickup.expect(s, TripCapacity.fed(readyToCollect), readyToCollect);
             // A very large bus can be drained in several visits. Never demand more than a whole bag.
             int limit = ProductionInventory.limit(mc.thePlayer.inventory.mainInventory);
-            minFreeForCollect = Math.max(minFreeForCollect, Math.min(limit, pickup.slots(null)));
+            int slots = Math.min(limit, pickup.slots(null));
+            minFreeForCollect = pickupSpace(readyToCollect, minFreeForCollect, slots);
         }
         boolean directDrain = DrainCargo.canCollect(ProductionInventory.freeSlots(mc), drainSpace);
         StorageFetchAction topUpFetch = drainSpace >= 0 ? null : createStorageFetchForCollect(mc, readyToCollect);
@@ -5876,7 +5877,7 @@ public final class ProductionJob {
             if (isWireless) {
                 if (!StationRegistry.get().acceptsTerminalDeposit(s.pos, feet)) continue;
             } else {
-                // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器以及漏斗/熔炉/机器自动化缓存箱。
+                // 背包满溢归仓时跳过受限容器、指定的缓冲箱和转运中的漏斗。进出料箱允许普通取存。
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
                 if (UnifiedStorageBridge.isJabbaBarrel(te)) {
                     int rank = access.compareDepositPriority(s.pos, barrel == null ? null : barrel.getChestPos());
@@ -8071,6 +8072,13 @@ public final class ProductionJob {
         int safeTopUp = Math.max(0, topUpInputSlotsNeeded);
         int safeCatalysts = Math.max(0, catalystsLoadedCount);
         return Math.max(4 + safeCatalysts, safeTopUp + safeCatalysts + 2);
+    }
+
+    static int pickupSpace(ActiveMachineRun run, int minimum, int outputSlots) {
+        // 直灌的空单元已经随身携带。按实际产物占格计算，至少留一格拆分空罐。
+        if (!run.hasRemainingInputsToLoad() && !StageSupplies.fillContainers(run).isEmpty())
+            return Math.max(1, outputSlots);
+        return Math.max(minimum, outputSlots);
     }
 
     public static int computeNeededCauldronWaterLevels(int batches) {
