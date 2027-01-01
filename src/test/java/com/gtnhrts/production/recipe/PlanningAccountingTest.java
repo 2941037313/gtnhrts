@@ -123,6 +123,18 @@ class PlanningAccountingTest {
         assertTrue(result.stages.isEmpty());
     }
 
+    @Test void oneUsableGtToolDoesNotNeedItsOwnRecipeOnReplan() {
+        for (int meta : new int[]{12, 18, 24}) {
+            var tool = ItemKey.of("gregtech:gt.metatool.01", meta);
+            var step = craft(IngredientSpec.tool(List.of(tool), "tool"), consumed(INGOT, 1));
+            var result = ProductionPlanner.plan(PLATE, 1, true, Map.of(INGOT, 1, tool.withCraftUses(1), 1),
+                    List.of(), item -> PLATE.equals(item) ? List.of(step) : List.of());
+            assertTrue(result.success, result.summary);
+            assertEquals(1, result.stages.size());
+            assertTrue(result.stages.get(0).requiredTools.contains(tool));
+        }
+    }
+
     @Test void queueSharesToolUsesAcrossSuccessfulOrdersOnly() {
         var step = craft(IngredientSpec.tool(List.of(HAMMER), "hammer"), consumed(INGOT, 1));
         IRecipeSource source = item -> PLATE.equals(item) ? List.of(step) : List.of();

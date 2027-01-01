@@ -110,6 +110,23 @@ public final class ActiveMachineRun {
     }
 
     public int collectedOutput;
+    private int outputBagBefore = -1;
+    private long receivedBefore;
+
+    /** A fallback for auto-output machines. Only a gain since this load can satisfy the order. */
+    public void rememberOutputBag(int count) {
+        if (outputBagBefore >= 0 || loadedOnce || collectedOutput != 0 || boundLine != null || parallel != null) return;
+        outputBagBefore = count;
+        receivedBefore = ItemMovements.receivedTotal(stage.recipe.primaryOutput);
+    }
+
+    public int unrecordedOutput(int count) {
+        if (outputBagBefore < 0 || !loadedOnce || !(everSawActivity || sawActive) || hasRemainingInputsToLoad()) return 0;
+        long known = ItemMovements.receivedTotal(stage.recipe.primaryOutput) - receivedBefore;
+        if (known < 0) return 0;
+        long gain = count - outputBagBefore - Math.max(known, collectedOutput);
+        return (int) Math.max(0, Math.min(gain, expectedHarvest() - collectedOutput));
+    }
     /** 暂停会销毁当前动作，已经排出但未到包的主产物继续由原工序核账。 */
     public MachineProcessAction.OutputDrainReceipt outputDrainReceipt;
     public MachineProcessAction.InterruptedTransfer interruptedTransfer;
@@ -894,6 +911,18 @@ public final class ActiveMachineRun {
 
     public boolean matchesReturnLevel(int measured) {
         return measured >= borrowedMb && measured <= returnLimit();
+    }
+
+    /** A verified empty private tank has nothing left to collect. This is not a receipt. */
+    public boolean retireEmptyInputRemainder() {
+        if (borrowedMb <= 0 || borrowedFluid == null || assignedStation == null
+                || assignedStation.type != StationType.GT_SINGLEBLOCK || boundLine != null || parallel != null
+                || !isComplete() || hasRemainingInputsToLoad() || isDirectSolidifier() || castingSwitch != null
+                || stage.recipe.piped(borrowedFluid) || getPouredInputFluidMb(borrowedFluid) < borrowedMb
+                || getInitialStandingInputFluidMb(borrowedFluid) != 0) return false;
+        reduceOutstandingFluid(borrowedMb);
+        returnedInputMb = 0;
+        return true;
     }
 
     public void confirmReturn(int amount) {

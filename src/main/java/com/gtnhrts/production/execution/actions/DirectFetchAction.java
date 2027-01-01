@@ -135,16 +135,19 @@ public final class DirectFetchAction implements IExecutionStep {
         if (next == null && !scanned) {
             scanned = true;
             registry.scanAroundPlayer();
+            registry.refreshNearbyClientSyncedStorages(mc.theWorld, feet);
             next = select(registry.getFetchSnapshot(exhausted()), feet, readable);
         }
         if (next == null) {
-            String why = zhEn("未找到可继续取物的来源", "No readable source remaining");
+            String why = received() > 0
+                    ? zhEn("已保留取到的部分，没有找到可补齐余量的库存", "Partial delivery retained. No source for the remainder")
+                    : zhEn("未找到可继续取物的来源", "No readable source remaining");
             if (visit != null && visit.atPacketLimit()) why = zhEn("本次访问已达操作上限", "Withdrawal limit reached");
-            if (visit != null && !visit.getFailureReason().isEmpty()) why += " · " + visit.getFailureReason();
+            else if (visit != null && (received() == 0 || !visit.getFailureReason().isEmpty())) why += " · " + visit.skipReason();
             return fail(why);
         }
         if (visit != null) {
-            FailureLog.event("取物换源 @" + getChestPos() + " -> " + next + " " + progress() + " " + visit.getFailureReason());
+            FailureLog.event("取物换源 @" + getChestPos() + " -> " + next + " " + progress() + " " + visit.skipReason());
             if (visit.canTryOtherStorage()) visit.cancel(mc);
         }
         beginVisit(next, partner(mc, next));

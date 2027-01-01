@@ -6,6 +6,8 @@ import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnewhorizon.gtnhlib.util.CoordinatePacker;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -67,19 +69,61 @@ public final class RemoteMteGuiProbe {
     private int failed;
     private String lastError = "";
     private Read foreground;
+    // A read-only inspection may keep the panel until the caller finishes reading it.
+    private Container handed;
+    private TileEntity handedTile;
+    private InitialSync handedSync;
     private int idleTicks;
 
-    /** One read, advanced only by the step that owns the production turn. Never used to transfer items. */
+    /** 一次前台请求。普通遥测读完关闭，盘点时可接手只读面板。 */
     public static final class Read {
         private final BlockPos3 pos;
-        private final InitialSync sync;
+        private InitialSync sync;
+        private final boolean inspectPanel;
+        private Container opened;
+        private String outcome = "unavailable";
+        private TileEntity requested;
         private boolean attempted;
+        private boolean inventoryOnly;
         private java.util.function.BiConsumer<InitialSync, Container> receiver;
 
         public Read(BlockPos3 pos, String... fields) {
-            this.pos = pos;
-            sync = fields.length == 0 ? null : InitialSync.remote(pos, fields);
+            this(pos, false, fields.length == 0 ? null : InitialSync.remote(pos, fields));
         }
+
+        private Read(BlockPos3 pos, boolean inspectPanel, InitialSync sync) {
+            this.pos = pos;
+            this.inspectPanel = inspectPanel;
+            this.sync = sync;
+        }
+
+        public static Read forInspection(BlockPos3 pos, InitialSync controls) {
+            return new Read(pos, true, controls == null ? null : controls.remoteCopy());
+        }
+
+        /** 一次只读刷新。复用已授权的远程窗口，不发物品点击，也不为核对背包启动寻路。 */
+        public static Read forInventory(Minecraft mc) {
+            if (!HeadlessContainerHelper.canReadDuringStep(mc, null) || mc.theWorld == null) return null;
+            synchronized (INSTANCE) {
+                if (INSTANCE.scanning) return null;
+                for (var target : collectTargets(mc, "", true, 128)) {
+                    if (INSTANCE.retryAt.getOrDefault(target.pos, 0L) > System.currentTimeMillis()) continue;
+                    var read = new Read(target.pos);
+                    read.inventoryOnly = true;
+                    return read;
+                }
+            }
+            return null;
+        }
+
+        public Container opened() { return opened; }
+        public String outcome() { return outcome; }
+        private boolean unavailable(String reason) {
+            outcome = reason;
+            return false;
+        }
+        public boolean inventorySynced() { return inventoryOnly && "inventory".equals(outcome); }
+        public InitialSync controls() { return sync; }
 
         public boolean pending(Minecraft mc, java.util.function.BiConsumer<InitialSync, Container> receive) {
             return INSTANCE.advance(mc, this, receive);
@@ -97,21 +141,29 @@ public final class RemoteMteGuiProbe {
         try {
             if (!read.attempted) {
                 read.attempted = true;
-                if (scanning || !HeadlessContainerHelper.canReadDuringStep(mc, null)
-                        || mc.theWorld == null || mc.theWorld.provider == null) return false;
+                releaseClosedWindow(mc);
+                if (scanning || !HeadlessContainerHelper.canReadDuringStep(mc, null))
+                    return read.unavailable("window busy");
+                if (mc.theWorld == null || mc.theWorld.provider == null) return read.unavailable("no world");
                 var p = read.pos;
-                if (StationRegistry.loadedStorageChunk(mc.theWorld, p.x, p.y, p.z) == null) return false;
-                var target = targetOf(mc.theWorld.getTileEntity(p.x, p.y, p.z), "", true);
-                if (target == null || !target.pos.equals(p) || !permitted(mc, target)) return false;
+                if (StationRegistry.loadedStorageChunk(mc.theWorld, p.x, p.y, p.z) == null)
+                    return read.unavailable("chunk not loaded");
+                read.requested = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+                var target = targetOf(read.requested, "", true);
+                if (target == null || !target.pos.equals(p)) return read.unavailable("no GT MUI2 panel");
+                if (!permitted(mc, target)) return read.unavailable("outside work area");
+                if (read.sync == null && UnifiedStorageBridge.isGtDigitalChest(read.requested))
+                    read.sync = InitialSync.remote(p, "storedCount");
                 if (!inSession(mc)) {
                     results.clear();
                     retryAt.clear();
                 }
                 long now = System.currentTimeMillis();
                 retryAt.values().removeIf(at -> at <= now);
-                if (retryAt.containsKey(p)) return false;
+                if (retryAt.containsKey(p)) return read.unavailable("window cooldown");
                 begin(mc, List.of(target));
                 foreground = read;
+                read.outcome = "requested";
                 read.receiver = receive;
             }
             if (foreground != read) return false;
@@ -127,6 +179,25 @@ public final class RemoteMteGuiProbe {
     }
 
     private RemoteMteGuiProbe() {}
+
+    /** 仅认本次成功交接、尚未关闭的同一窗口，不能凭准星或同型机器猜测。 */
+    public static TileEntity actionTile(Container open) {
+        if (open == null || INSTANCE.handed != open) return null;
+        var mc = Minecraft.getMinecraft();
+        if (!INSTANCE.inSession(mc) || mc.thePlayer.openContainer != open) return null;
+        var tile = INSTANCE.handedTile;
+        return tile != null && !tile.isInvalid()
+                && mc.theWorld.getTileEntity(tile.xCoord, tile.yCoord, tile.zCoord) == tile ? tile : null;
+    }
+
+    private void releaseClosedWindow(Minecraft mc) {
+        if (handed != null && (!inSession(mc) || mc.thePlayer.openContainer != handed)) stop();
+    }
+
+    static List<ItemStack> digitalStock(Container open) {
+        if (actionTile(open) == null || INSTANCE.handedSync == null) return null;
+        return GtObservation.digitalChest(open, INSTANCE.handedSync.received(open, "storedCount"));
+    }
 
     public static RemoteMteGuiProbe get() {
         return INSTANCE;
@@ -234,6 +305,9 @@ public final class RemoteMteGuiProbe {
 
     public synchronized void stop() {
         Minecraft mc = Minecraft.getMinecraft();
+        handed = null;
+        handedTile = null;
+        handedSync = null;
         closeProbeContainer(mc);
         endSynthetic();
         if (sessionOpen && sameWorld(mc)) {
@@ -259,6 +333,10 @@ public final class RemoteMteGuiProbe {
         if (event.phase != TickEvent.Phase.END) return;
         synchronized (this) {
             try {
+                if (handed != null) {
+                    releaseClosedWindow(Minecraft.getMinecraft());
+                    return;
+                }
                 if (foreground != null) {
                     if (!inSession(Minecraft.getMinecraft()) || ++idleTicks > 2) stop();
                     return;
@@ -367,8 +445,18 @@ public final class RemoteMteGuiProbe {
             ModularSyncManager sync = mui.getSyncManager();
             boolean ready = sync != null && isSyncOpen(sync) && stageTicks >= MIN_SETTLE_TICKS;
             if (ready) {
-                if (!permitted(mc, current)) {
+                if (!permitted(mc, current) || foreground != null && foreground.requested !=
+                        mc.theWorld.getTileEntity(current.pos.x, current.pos.y, current.pos.z)) {
                     failCurrent("target no longer available");
+                    return;
+                }
+                if (foreground != null && foreground.inventoryOnly) {
+                    boolean full = ChestWindowSync.received(open)
+                            && includesMainInventory(open);
+                    if (!full && stageTicks < 15) return;
+                    foreground.outcome = full ? "inventory" : "incomplete";
+                    com.gtnhrts.FailureLog.event("MTEGUI 核对背包 @" + current.pos + " " + foreground.outcome);
+                    stop();
                     return;
                 }
                 var tanks = WorkshopObservations.windowTanks(open);
@@ -378,9 +466,29 @@ public final class RemoteMteGuiProbe {
                     failCurrent("no accessible slots or tanks");
                     return;
                 }
-                WorkshopObservations.get().remoteWindow(current.pos, open, tanks);
+                WorkshopObservations.get().remoteWindow(current.pos, open, tanks, foreground == null ? null : foreground.sync);
                 if (foreground != null) {
                     WorkshopObservations.get().remoteMachine(current.pos, open, foreground.sync);
+                    foreground.outcome = "opened";
+                    if (foreground.inspectPanel) {
+                    if (open.windowId <= 0 || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                                || UnifiedStorageBridge.isGtDigitalTank(foreground.requested) && tanks.size() != 1
+                                || !inspectionReady(open, foreground.sync, scanned, tanks.size())) {
+                    if (stageTicks < 12) return;
+                            failCurrent("remote controls unavailable");
+                            return;
+                        }
+                    com.gtnhrts.FailureLog.event("MTEGUI @" + current.pos
+                            + " 交接只读面板=" + open.windowId
+                                + " 槽数=" + scanned + " 液仓=" + tanks.size());
+                        handedTile = foreground.requested;
+                        handedSync = foreground.sync;
+                        handed = foreground.opened = open;
+                        owned = null;
+                        foreground = null;
+                        completed++;
+                        return;
+                    }
                     if (foreground.receiver != null) foreground.receiver.accept(foreground.sync, open);
                     com.gtnhrts.FailureLog.event("MTEGUI @" + current.pos + " 已读取 槽数=" + scanned + " 液仓=" + tanks.size());
                     completed++;
@@ -403,10 +511,22 @@ public final class RemoteMteGuiProbe {
         }
     }
 
+    private static boolean inspectionReady(Container open, InitialSync sync, int slots, int tanks) {
+        if (sync != null && (!sync.attempt.accepted(open)
+                || !sync.ready() && !sync.recognizes(open, "storedCount"))) return false;
+        if (slots == 0 && tanks == 0) return sync != null && sync.powerSynced(open);
+        for (Object value : open.inventorySlots) {
+            if (value instanceof Slot slot && ContainerSlotAdapter.isPlayerInventorySlot(slot)) return true;
+        }
+        return false;
+    }
+
     private void failCurrent(String message) {
         if (foreground != null) {
+            foreground.outcome = message;
             lastError = message;
-            if (message.endsWith("timeout")) retryAt.put(foreground.pos, System.currentTimeMillis() + 10000L);
+            if (message.endsWith("timeout"))
+                retryAt.put(foreground.pos, System.currentTimeMillis() + 10000L);
             com.gtnhrts.FailureLog.event("MTEGUI @" + foreground.pos + " " + message);
             stop();
             return;
@@ -435,16 +555,20 @@ public final class RemoteMteGuiProbe {
     private void closeProbeContainer(Minecraft mc) {
         var window = owned;
         owned = null;
-        if (window != null && sameWorld(mc) && window == mc.thePlayer.openContainer
-                && !HeadlessContainerHelper.isPlayerOwnedWindow(mc) && mc.thePlayer.inventory.getItemStack() == null)
-            HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (window == null || !sameWorld(mc) || window != mc.thePlayer.openContainer
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return;
+        if (mc.thePlayer.inventory.getItemStack() == null) HeadlessContainerHelper.closeServerContainerSafely(mc);
+        else HeadlessContainerHelper.requestPlayerHandoff(mc);
     }
 
     private static boolean permitted(Minecraft mc, Target target) {
         var p = target.pos;
-        return StationRegistry.loadedStorageChunk(mc.theWorld, p.x, p.y, p.z) != null
-                && target.equals(targetOf(mc.theWorld.getTileEntity(p.x, p.y, p.z), "", true))
-                && ObservationAccess.allowed(mc, false).contains(p);
+        if (StationRegistry.loadedStorageChunk(mc.theWorld, p.x, p.y, p.z) == null) return false;
+        var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+        if (!target.equals(targetOf(tile, "", true))) return false;
+        if (UnifiedStorageBridge.isGtDigitalTank(tile) || UnifiedStorageBridge.isGtDigitalChest(tile))
+            return StationRegistry.get().allowsLocalStorage(mc.theWorld, p, null);
+        return ObservationAccess.allowed(mc, false).contains(p);
     }
 
     private static boolean isRemoteGuiData(Object data) {
@@ -504,6 +628,16 @@ public final class RemoteMteGuiProbe {
         return count;
     }
 
+    public static boolean includesMainInventory(Container open) {
+        long positions = 0;
+        for (Object value : open.inventorySlots) {
+            if (!(value instanceof Slot slot) || !ContainerSlotAdapter.isPlayerInventorySlot(slot)) continue;
+            int index = slot.getSlotIndex();
+            if (index >= 0 && index < 36) positions |= 1L << index;
+        }
+        return positions == (1L << 36) - 1;
+    }
+
     private static List<Target> collectTargets(Minecraft mc, String query, boolean includeMachines, int limit) {
         World world = mc.theWorld;
         EntityPlayerSP player = mc.thePlayer;
@@ -548,6 +682,7 @@ public final class RemoteMteGuiProbe {
         out.addProperty("error", message == null ? "error" : message);
         return out;
     }
+
 
     private record Target(BlockPos3 pos, String tileClass, int metaId) {}
 

@@ -36,6 +36,8 @@ public final class GtStorageTank {
 
     /** MUI2 用面板坐标标识储罐，不能用上一次准星指向的位置认领窗口。 */
     public static TileEntity openedTank(Container window) {
+        var remote = com.gtnhrts.world.RemoteMteGuiProbe.actionTile(window);
+        if (remote != null) return UnifiedStorageBridge.isGtDigitalTank(remote) ? remote : null;
         if (!(window instanceof ModularContainer gui) || !(gui.getGuiData() instanceof PosGuiData data)
                 || data instanceof CoverGuiData) return null;
         TileEntity tile = data.getTileEntity();

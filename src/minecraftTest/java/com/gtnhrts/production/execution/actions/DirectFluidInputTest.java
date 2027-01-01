@@ -163,6 +163,24 @@ class DirectFluidInputTest {
         assertFalse(insulated.hasTagCompound());
     }
 
+    @Test void finishedCablesDoNotRequireRecoveringLiquidFromAnEmptyPrivateAssembler() {
+        var key = ItemKey.fluid("molten.rubber");
+        var machine = WorldStation.gtMachine(new BlockPos3(1, 2, 3), "gt.recipe.assembler", "test", 1, 1, -1);
+        var recipe = new RecipeStep("wire", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(IngredientSpec.consumed(key, 144)), List.of(), false, ItemKey.of("test:cable"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, machine, 4, 4, Map.of(key, 576), List.of()), 0);
+        run.remainingFluidsToLoad.clear();
+        run.borrowedFluid = "molten.rubber";
+        run.borrowedMb = 2448;
+        run.recordPouredInputFluid(run.borrowedFluid, 3024);
+        assertFalse(run.retireEmptyInputRemainder());
+        run.collectedOutput = 4;
+        assertTrue(run.retireEmptyInputRemainder());
+        assertFalse(run.hasFluidReturns());
+        assertEquals(4, run.collectedOutput);
+        assertFalse(run.retireEmptyInputRemainder());
+    }
+
     private static ActiveMachineRun runWithEighteen() {
         var key = ItemKey.fluid("water");
         var machine = WorldStation.gtMachine(new BlockPos3(1, 2, 3), "gt.recipe.fluidsolidifier", "test", 1, 1, -1);
@@ -374,6 +392,7 @@ class DirectFluidInputTest {
             assertEquals(interrupt, replaced);
             assertEquals(IExecutionStep.Status.DONE, status, action::getFailureReason);
             assertEquals(2, walks.constructed().size());
+            walks.constructed().forEach(walk -> verify(walk).requireReachableStand());
             assertEquals(11716, run.baselineOutputSnapshot.get(pos));
             assertEquals(0, run.collectedOutput);
         }
@@ -598,6 +617,42 @@ class DirectFluidInputTest {
         assertEquals(144, run.confirmFluidInput(machine.pos, key, 144, null, true));
         assertFalse(run.hasFluidReturns());
         assertFalse(run.canKeepInput("water"));
+    }
+
+    @Test void settledCellsSurviveAnIgnoredClickAndALateThirdPour() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(bag, new InventoryBasic("chest", false, 27));
+        var cell = new Cell();
+        var full = new ItemStack(cell, 10);
+        cell.fill(full, fluid(144), true);
+        var empty = new ItemStack(cell);
+        bag.setInventorySlotContents(9, full);
+        bag.setInventorySlotContents(10, empty);
+        var tank = new FluidSlotSyncHandler(new FluidTank(32000)).canDrainSlot(true).canFillSlot(true);
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var move = new MachineTransfer.Fluid(mc, window, tank, full, fluid(144), ItemKey.fluid("water"),
+                    empty, 144, 9, false, false, false);
+            move.sent = 1;
+            assertTrue(move.unchangedClick(mc, tank));
+            move.sent = 3;
+            move.witnessed = 288;
+            full.stackSize -= 2;
+            empty.stackSize += 2;
+            assertFalse(move.unchangedClick(mc, tank));
+            assertEquals(0, move.received(mc, tank, true));
+            assertEquals(288, move.afterClose(mc));
+            move.finishingClicks = true;
+            assertEquals(288, move.received(mc, tank, false));
+            full.stackSize--;
+            assertEquals(0, move.afterClose(mc));
+            empty.stackSize++;
+            assertEquals(432, move.reopenedPour(mc, tank));
+            assertEquals(432, move.received(mc, tank, false));
+            assertEquals(432, move.witnessed);
+        }
     }
 
     @Test void reopenedMachineConsumedPartOfTheFirstOfFourPours() {

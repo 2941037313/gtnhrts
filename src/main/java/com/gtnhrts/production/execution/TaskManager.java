@@ -40,6 +40,7 @@ import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.BlueprintAssemblyAction;
 import com.gtnhrts.production.execution.actions.BlueprintReadAction;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.execution.actions.StockCheckReport;
 import com.gtnhrts.production.execution.actions.DirectFetchAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachinePower;
@@ -98,6 +99,11 @@ public final class TaskManager {
 
     private ProductionJob activeJob;
     private ChestIndexAction activeChestIndex;
+    private StockCheckReport lastStockCheck;
+
+    public StockCheckReport lastStockCheck() {
+        return lastStockCheck != null && lastStockCheck.current(Minecraft.getMinecraft()) ? lastStockCheck : null;
+    }
     private MachineRecoveryHarvestAction activeCleanupOrRecovery;
     private DirectFetchAction activeDirectFetch;
     private StorageDepositAction activeDirectDeposit;
@@ -356,6 +362,8 @@ public final class TaskManager {
     private int activeQueueEntryIndex = -1;
     private String activeQueueEntryId;
     private String nextRequestedEntryId;
+    // 点名启动的任务独立等待，不应顺带启动列表里从未点过开始的任务。
+    private final java.util.LinkedHashSet<String> requestedOrders = new java.util.LinkedHashSet<>();
 
     /** 可无头测试的纯 Java 并发队列派发策略（零 Minecraft 运行时依赖）。 */
     public static final class QueueDispatchLogic {
@@ -401,8 +409,7 @@ public final class TaskManager {
 
         /**
          * [FIX-030 / BUG-030]：当投影建造（{@code PROJECT}）、精准拆除（{@code MINE}）或直接取存动作运行期间收到 {@code CRAFT} 请求时，
-         * {@code startQueueEntry} / {@code enqueueOrStart} 会置 {@code runningQueue = true} 排队等待；
-         * 一旦前置非生产自动化（如机器投影放置）执行完毕归于空闲，下一客户端 tick 必须自动唤醒启动队列首项生产任务！
+         * 空闲后唤醒待启动的任务。点名启动和全部开始分别选择下一项。
          */
         public static boolean shouldAutoLaunchIdleRunningQueue(boolean runningQueue,
                                                                boolean hasActiveJob,
@@ -1712,6 +1719,7 @@ public final class TaskManager {
         if (!canResumeOrder()) return false;
         if (preparationPaused) return resumeInterruptedJob();
         if (!pausedProduction() && (activeJob != null || pendingPlan != null || pendingResumeSnapshot != null)) {
+            requestedOrders.clear();
             runningQueue = true;
             return activeJob == null || !activeJob.isPausedOrSuspended() || resumeInterruptedJob();
         }
@@ -1752,7 +1760,7 @@ public final class TaskManager {
 
     /**
      * 启动 {@link ProductionQueue} 中单个指定条目的生产流程。
-     * 若当前已有其他任务正在运行，则保留当前运行任务并开启自动顺延，绝不强行掐断在途任务。
+     * 忙时等当前工作交接，只有已经选择全部开始时才顺延整张列表。
      */
     public boolean startQueueEntry(int index) {
         if (index < 0 || index >= ProductionQueue.get().size()) {
@@ -1769,13 +1777,13 @@ public final class TaskManager {
         wakeSuspendedFurnaceForQueue();
         // FIX-030：若当前有活动控制或已有备妥材料的待放置投影/待拆除方块，则将生产订单排入运行队列等待其收尾后自动接续
         if (willQueueEntryWait()) {
-            runningQueue = true;
-            if (!queued.entryId.equals(activeQueueEntryId)) nextRequestedEntryId = queued.entryId;
+            if (!queued.entryId.equals(activeQueueEntryId) && (pendingPlan == null || queued != pendingPlan.entry)) {
+                if (runningQueue) nextRequestedEntryId = queued.entryId;
+                else requestedOrders.add(queued.entryId);
+            }
             String qmsg = RtsI18n.zhEn(
-                    "已加入队列，共 " + ProductionQueue.get().size() + " 项 · "
-                            + queued.target.displayName + " ×" + queued.getCount(),
-                    "Task running; enabled queue auto-advance (" + ProductionQueue.get().size() + " queued, incl. "
-                            + queued.target.displayName + " ×" + queued.getCount() + ")");
+                    "已安排接续合成 · " + queued.target.displayName + " ×" + queued.getCount(),
+                    "Scheduled to craft · " + queued.target.displayName + " ×" + queued.getCount());
             setNotice(qmsg);
             MuoniumIslandBridge.publishNotice(
                     RtsI18n.zhEn("已加入队列", "Queued"),
@@ -1804,12 +1812,15 @@ public final class TaskManager {
         return dispatchNewOrder(idx, append);
     }
 
-    /** 保留整棵合成树的本单选择，与普通下单共用同一套派工顺序。 */
+    /** “开始”将当前预览原样转为正式任务，不能改为从队首派工。 */
     public boolean enqueueDraftOrStart(ProductionQueue.QueueEntry draft) {
         if (draft == null || draft.target == null || draft.getCount() <= 0) return false;
         if (pausedProduction() && !canResumeOrder()) return false;
-        boolean append = willAppendOrder();
-        return dispatchNewOrder(ProductionQueue.get().enqueueDraft(draft), append);
+        var queue = ProductionQueue.get();
+        int index = queue.enqueueDraft(draft);
+        if (index < 0) return false;
+        queue.flushQueue();
+        return startQueueEntry(index);
     }
 
     private boolean dispatchNewOrder(int idx, boolean append) {
@@ -1819,6 +1830,7 @@ public final class TaskManager {
         if (append) {
             // 空闲时由 tick 从队首启动。已有任务时保留当前任务及玩家点名的下一单。
             wakeSuspendedFurnaceForQueue();
+            requestedOrders.clear();
             runningQueue = true;
             var draft = queue.getEntries().get(idx);
             String qmsg = RtsI18n.zhEn(
@@ -1960,6 +1972,14 @@ public final class TaskManager {
             activate(next);
         } else if (activeJob.yieldedDispatch()) {
             // 启动后追加的订单也参与并行。已投料的工序不重新合批。
+            int requested = nextRequestedEntryId == null ? -1 : ids.indexOf(nextRequestedEntryId);
+            if (requested >= 0 && !schedule.scheduled(nextRequestedEntryId)
+                    && !nextRequestedEntryId.equals(activeQueueEntryId)) {
+                nextRequestedEntryId = null;
+                parkForeground(mc);
+                launchQueueEntry(requested);
+                return false;
+            }
             for (int i = 0; i < ids.size(); i++) {
                 String id = ids.get(i);
                 if (id.equals(activeQueueEntryId) || schedule.scheduled(id)) continue;
@@ -1973,6 +1993,11 @@ public final class TaskManager {
     }
 
     private void advanceQueue(int removed) {
+        if (!runningQueue) {
+            int index = takeRequestedOrder(ProductionQueue.get(), requestedOrders);
+            if (index >= 0) launchQueueEntry(index);
+            return;
+        }
         var ids = queueIds();
         int requested = nextRequestedEntryId == null ? -1 : ids.indexOf(nextRequestedEntryId);
         int preferred = nextQueuedIndex(removed);
@@ -1991,6 +2016,16 @@ public final class TaskManager {
         runningQueue = false;
     }
 
+    static int takeRequestedOrder(ProductionQueue queue, java.util.LinkedHashSet<String> requests) {
+        var it = requests.iterator();
+        while (it.hasNext()) {
+            int index = queue.indexOfEntryId(it.next());
+            it.remove();
+            if (index >= 0) return index;
+        }
+        return -1;
+    }
+
     private int nextQueuedIndex(int removedIndex) {
         var queue = ProductionQueue.get();
         int requested = nextRequestedEntryId == null ? -1 : queue.indexOfEntryId(nextRequestedEntryId);
@@ -1999,6 +2034,7 @@ public final class TaskManager {
     }
 
     public void discardProductionEntry(String entryId) {
+        requestedOrders.remove(entryId);
         ProductionQueue queue = ProductionQueue.get();
         ProductionQueue.QueueEntry entry = queue.findByEntryId(entryId);
         if (entry == null) return;
@@ -2014,6 +2050,7 @@ public final class TaskManager {
     }
 
     public void clearProductionQueue() {
+        requestedOrders.clear();
         nextRequestedEntryId = null;
         var queue = ProductionQueue.get();
         for (var row : queue.getEntries()) queue.history().record(row, ProductionHistory.Result.CANCELLED);
@@ -2601,6 +2638,7 @@ public final class TaskManager {
     }
 
     public void stopAll(boolean notify) {
+        requestedOrders.clear();
         preparationPaused = false;
         lastOrderHud = null;
         shortageOrder = null;
@@ -2944,7 +2982,7 @@ public final class TaskManager {
                 return;
             }
             if (status == ClickReceipts.Outcome.UNKNOWN && activeJob != null && activeJob.reopenLostOutput(mc)) {
-                FailureLog.event("机器收货回执丢失，重开原机核对背包 " + receipts.detail());
+                FailureLog.event("收货时关窗，重开原工作站核对背包 " + receipts.detail());
                 receipts.reset();
                 return;
             }
@@ -3044,7 +3082,7 @@ public final class TaskManager {
         if (activeDirectFetch != null) reason = activeDirectFetch.progress() + " · " + reason;
         NavigationEngine.get().input().stopAll(mc);
         HeadlessContainerHelper.requestPlayerHandoff(mc);
-        FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().detail(), reason);
+        FailureLog.record(mc, "物品操作待核对", ClickReceipts.live().reviewDetail(), reason);
         ClickReceipts.live().reset();
         if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
             activeJob.holdForReview(mc, reason);
@@ -3141,6 +3179,7 @@ public final class TaskManager {
             if (state != IExecutionStep.Status.RUNNING) {
                 if (state == IExecutionStep.Status.FAILED) step.cancel(mc);
                 if (!step.mining()) sendChat(getLastNotice());
+                else MiningManager.get().getMiner().packingFinished(step.packingResult());
                 backpackTask = null;
             }
             NavigationEngine.get().onClientTick();
@@ -3171,6 +3210,7 @@ public final class TaskManager {
             activeChestIndex.tick(mc);
             setNotice(activeChestIndex.getStatusText());
             if (activeChestIndex.isDone()) {
+                if (activeChestIndex.stockReport() != null) lastStockCheck = activeChestIndex.stockReport();
                 if (pendingPlan != null) {
                     pendingPlan.checkedBoxes.addAll(activeChestIndex.checkedSources());
                     pendingPlan.checkedBoxes.addAll(activeChestIndex.unreadSources());
@@ -3829,7 +3869,7 @@ public final class TaskManager {
 
         // 6c. [FIX-030]：当投影放置 / 拆除 / 直接动作刚结束归于空闲，且排队队列（runningQueue）已有待启动订单时，立即自动唤醒生产！
         if (QueueDispatchLogic.shouldAutoLaunchIdleRunningQueue(
-                runningQueue,
+                runningQueue || !requestedOrders.isEmpty(),
                 activeJob != null,
                 pendingPlan != null,
                 activeChestIndex != null,
@@ -4383,13 +4423,16 @@ public final class TaskManager {
         }
         if (targets.isEmpty()) {
             if (inspection.hasSyncedStorage()) {
-                setNotice(RtsI18n.zhEn("库存已同步，无需开箱", "Stock synced. No containers need opening."));
+                lastStockCheck = new StockCheckReport(mc);
+                inspection.current().forEach(lastStockCheck::currentStock);
+                setNotice(lastStockCheck.summary());
                 return StockCheck.SYNCED;
             }
             setNotice(RtsI18n.zhEn("附近没有需要开箱检查的容器", "No nearby containers need opening"));
             return StockCheck.UNAVAILABLE;
         }
         activeChestIndex = ChestIndexAction.inspect(mc, targets);
+        inspection.current().forEach(activeChestIndex.stockReport()::currentStock);
         setNotice(activeChestIndex.getStatusText());
         return StockCheck.STARTED;
     }
@@ -4407,10 +4450,14 @@ public final class TaskManager {
             setNotice(RtsI18n.zhEn("无法检查所选仓储，请核对范围和权限 ", "Check storage range and access at ") + pos);
             return StockCheck.UNAVAILABLE;
         }
-        if (!WorldStation.isZeroWalkVirtualStorage(pos) && StorageDrawerBridge.isClientSyncedStorage(
+        if (!WorldStation.isZeroWalkVirtualStorage(pos)
+                && !UnifiedStorageBridge.isGtDigitalChest(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))
+                && StorageDrawerBridge.isClientSyncedStorage(
                 mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) {
             registry.refreshClientSyncedStorageAt(mc.theWorld, pos);
-            setNotice(RtsI18n.zhEn("已原地刷新 ", "Refreshed ") + target.displayName);
+            lastStockCheck = new StockCheckReport(mc);
+            lastStockCheck.currentStock(target);
+            setNotice(lastStockCheck.summary() + " · " + target.displayName);
             return StockCheck.SYNCED;
         }
         activeChestIndex = ChestIndexAction.inspect(mc, List.of(target));

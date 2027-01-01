@@ -80,6 +80,43 @@ class CraftStationReceiptTest {
         return action.beginPickup(slots, CraftGridBatch.inspect(slots.craftGridSlots, pattern, true), output);
     }
 
+    @Test void afterWindowLossOnlySynchronizedGridAndActualBagGainCanSettleTheShift() {
+        var action = stage(table, 1, 1);
+        var move = begin(action);
+        assertFalse(move.direct);
+        fill(0);
+        first.putStack(output.copy());
+        move.recordShift();
+        var fresh = new InventoryBasic("reopened", false, 9);
+        var cells = java.util.stream.IntStream.range(0, 9).mapToObj(i -> new Slot(fresh, i, 0, 0)).toList();
+        assertTrue(move.rebindShift(cells, new java.util.IdentityHashMap<>()));
+        assertEquals(1, move.received(null, false));
+        assertFalse(move.shiftRolledBack());
+        first.putStack(null);
+        move.rebindShift(cells, new java.util.IdentityHashMap<>());
+        assertEquals(0, move.received(null, false));
+        assertFalse(move.shiftRolledBack());
+        cells.get(0).putStack(input(1, 1));
+        cells.get(1).putStack(input(1, 2));
+        assertTrue(move.shiftRolledBack());
+    }
+
+    @Test void newlyCraftedEquipmentCanInitializeItsOwnTagWhenPickedUp() {
+        stage(null, 1, 1);
+        var preview = new ItemStack(new Item() {{ setMaxStackSize(1); }});
+        var made = preview.copy();
+        made.setTagCompound(new NBTTagCompound());
+        made.getTagCompound().setInteger("energy", 0);
+        var batch = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+        var move = new CraftResultPickup(List.of(first, second), preview, slots.craftGridSlots, batch, 1, true, false);
+        assertSame(first, move.nextDestination(made));
+        first.putStack(made.copy());
+        assertEquals(0, move.received(null, false));
+        fill(0);
+        assertEquals(1, move.received(null, false));
+        assertFalse(preview.hasTagCompound());
+    }
+
     @Test void onlyUnreceivedPartOfAResultIsOnTheCursorAndInputsMustHaveBeenConsumed() {
         stage(null, 1, 1);
         first.putStack(input(63, 3));

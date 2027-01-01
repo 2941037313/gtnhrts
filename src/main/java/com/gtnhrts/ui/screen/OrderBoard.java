@@ -275,11 +275,27 @@ final class OrderBoard {
         return true;
     }
 
+    private boolean mayStart(QueueEntrySnapshot item) {
+        var row = ProductionQueue.get().findByEntryId(item.entryId);
+        return row != null && (!tasks.isExecutingEntry(row) || tasks.userPaused(item.entryId));
+    }
+
+    private void playButton(CommanderWidgets k, QueueEntrySnapshot item, int x, int size, int h, boolean hover) {
+        boolean enabled = mayStart(item);
+        var p = k.colors;
+        if (enabled) rect(x + 1, h / 2 - 12, size - 2, 24, 5, hover ? p.accent : p.accentSoft());
+        RtsIcons.draw(Icon.PLAY, x + size / 2d, h / 2d, 14,
+                !enabled ? RtsTheme.withAlpha(p.muted, .35f) : hover ? p.surface : p.accent);
+        if (hover) k.tooltip((!enabled ? zhEn("执行中", "In progress") : tasks.userPaused(item.entryId)
+                ? zhEn("继续", "Resume") : zhEn("开始", "Start")) + " · " + product(item));
+    }
+
     private void orderRows(CommanderWidgets k, String id, CommanderBounds area, List<QueueEntrySnapshot> items) {
         var p = k.colors;
         int width = area.w() - VIRTUAL_GUTTER;
         int arrow = width >= 240 ? 26 : 21;
-        int right = width - 3 * arrow;
+        int play = width - arrow;
+        int right = play - 3 * arrow;
         int origin = k.window.x() + area.x();
         int pitch = HomeLayout.pendingPitch();
         if (revealOrder != null) {
@@ -306,8 +322,9 @@ final class OrderBoard {
             plus(k, machine, amount, h, over && x >= end && x < amount);
             boolean editable = at >= 0 && !q.getEntries().get(at).isToolUpgrade();
             quantity(k, item, amount, right - amount, h, editable, over && x >= amount && x < right);
-            RtsIcons.draw(Icon.TRASH, width - arrow / 2d, h / 2d, 15, p.trmDanger());
-            if (over && x >= width - arrow) k.tooltip(zhEn("取消任务", "Cancel order"));
+            RtsIcons.draw(Icon.TRASH, play - arrow / 2d, h / 2d, 15, p.trmDanger());
+            if (over && x >= play - arrow && x < play) k.tooltip(zhEn("取消任务", "Cancel order"));
+            playButton(k, item, play, arrow, h, over && x >= play);
             for (int side = 0; side < 2; side++) {
                 int start = right + arrow * side;
                 boolean hover = over && x >= start && x < start + arrow;
@@ -323,7 +340,11 @@ final class OrderBoard {
             int x = host.pointerX() - origin;
             int amount = right - quantityWidth(item, right);
             var machine = machine(item);
-            if (cancelAt(x, width, arrow, mouse, () -> host.cancelOrder(item))) return;
+            if (x >= play && mouse == 0) {
+                if (x < width && mayStart(item)) host.startEntry(item);
+                return;
+            }
+            if (cancelAt(x, play, arrow, mouse, () -> host.cancelOrder(item))) return;
             if (mouse == 0 && machine != null && x >= amount - 24 && x < amount) host.openMachine(machine);
             else if (mouse != 0 || x < amount) orderClick(k.ui, item, mouse);
             else if (x < right) host.editQueueEntryQuantity(item);
@@ -590,7 +611,7 @@ final class OrderBoard {
                 }));
     }
 
-    private static String historyMethod(ProductionHistory.Row row) {
+    static String historyMethod(ProductionHistory.Row row) {
         String id = row.machineId();
         String machine = id.isBlank() ? "" : com.gtnhrts.client.RtsI18n.machineName(id);
         if (machine.equals(id)) machine = "";
@@ -756,6 +777,10 @@ final class OrderBoard {
             else host.refreshView();
             return;
         }
+        if (row.result() == ProductionHistory.Result.COMPLETED) {
+            host.openCompletedOrder(row);
+            return;
+        }
         host.openPatternTree(row.draft());
         host.returnToHistory = true;
     }
@@ -782,7 +807,7 @@ final class OrderBoard {
                         LiquidWidgets.MenuOption.action(zhEn("存回多余物品", "Store spare items"), Icon.STORAGE, false,
                                 () -> host.depositFromHome(host.pointerX(), host.pointerY())),
                         new LiquidWidgets.MenuOption(zhEn("清空队列", "Clear queue"), "", Icon.TRASH, false, true, true, host::clearOrders));
-                k.ui.openPointerMenu("home_queue_actions", zhEn("合成队列", "Craft queue"), options);
+                k.ui.openPointerMenu("home_queue_actions", zhEn("合成任务列表", "Crafting tasks"), options);
             });
             bar = bar.before(unit + 2);
             if (!tasks.isRunningQueue() && pending.stream().anyMatch(row -> !tasks.userPaused(row.entryId))) {
@@ -799,7 +824,7 @@ final class OrderBoard {
         }
         k.paint(bar, (w, h, over) -> {
             RtsIcons.draw(issuesOnly ? Icon.WARNING : Icon.LIST, 9, h / 2d, 16, issuesOnly ? p.trmDanger() : p.accent);
-            String title = issuesOnly ? zhEn("异常任务", "Issues") : zhEn("合成队列", "Craft queue");
+            String title = issuesOnly ? zhEn("异常任务", "Issues") : zhEn("合成任务列表", "Crafting tasks");
             if (!shown.isEmpty()) title += "  " + shown.size();
             strong(title, 22, 0, w - 24, h, 13, issuesOnly ? p.trmDanger() : p.ink);
             if (over && !orders.isEmpty()) k.tooltip(zhEn("点数量修改总量 · 箭头调整顺序 · 右键置顶、置底或删除",
@@ -856,7 +881,7 @@ final class OrderBoard {
 
     void queuePanel(CommanderWidgets k, Runnable close) {
         var header = k.header.inset(k.pad, 0);
-        k.title(header.before(32), zhEn("合成队列 · ", "Crafting queue · ") + orders.size(), Icon.LIST);
+        k.title(header.before(32), zhEn("合成任务列表 · ", "Crafting tasks · ") + orders.size(), Icon.LIST);
         k.icon(header.right(28), Icon.CLOSE, zhEn("关闭", "Close"), close);
         if (orders.isEmpty()) {
             k.paint(k.body, (w,h,over) -> center(zhEn("队列为空", "Queue empty"), 0,0,w,h,12,k.colors.muted));
@@ -869,7 +894,7 @@ final class OrderBoard {
                 zhEn("下移", "Move down"), zhEn("取消任务", "Cancel order")};
         int width = k.body.w() - VIRTUAL_GUTTER;
         int cell = Math.max(1, Math.min(28, width / 8));
-        int actionsX = width - actions.length * cell;
+        int actionsX = width - (actions.length + 1) * cell;
         int origin = k.window.x() + k.body.x() + actionsX;
         var p = k.colors;
         k.virtualList(QueuePanel.SCROLL, k.body, items.size(), QueuePanel.PITCH, 22,
@@ -885,6 +910,7 @@ final class OrderBoard {
             text(detail,34,21,end - 36,21,11,state.ink(p));
             if (over && x < end - actionsX) k.tooltip(product(item) + " · " + detail + QueuePanel.kitDetail(item.kitTargets, item.count));
             plus(k, machine, actionsX, h, over && x >= -24 && x < 0);
+            playButton(k, item, width - cell, cell, h, over && x >= actions.length * cell);
             for (int a = 0; a < actions.length; a++) {
                 boolean hover = over && x >= 0 && x / cell == a;
                 // Top and up share the same first step. Only search for the edge on click.
@@ -902,8 +928,16 @@ final class OrderBoard {
             if (button == 0 && x >= -24 && x < 0 && machine(items.get(i)) != null) {
                 close.run();
                 host.openMachine(machine(items.get(i)));
-            } else if (button == 0 && x >= 0 && x < actions.length * cell)
+            } else if (button == 0 && x < 0) {
+                close.run();
+                host.showEntry(items.get(i));
+            } else if (button == 0 && x >= 0 && x < actions.length * cell) {
                 queueAction(k, items.get(i), actions[x / cell]);
+            } else if (button == 0 && x >= actions.length * cell && x < (actions.length + 1) * cell
+                    && mayStart(items.get(i))) {
+                close.run();
+                host.startEntry(items.get(i));
+            }
         });
     }
 

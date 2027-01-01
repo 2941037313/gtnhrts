@@ -200,8 +200,8 @@ final class CraftTerminal {
                     k.root.getContext().getAbsMouseX(), k.root.getContext().getAbsMouseY());
         }, mouse -> search.cycle(mouse == 1 ? -1 : 1, ui));
         var filters = layout.filters();
-        k.icon(filters.right(unit), RtsIcons.Icon.SCAN_STORAGE, zhEn("检查全部库存 · 已同步的抽屉无需开箱",
-                "Check all stock · Synced drawers need no visit"), host::checkStock);
+        k.icon(filters.right(unit), RtsIcons.Icon.SCAN_STORAGE, zhEn("原地检查库存 · 查看上次结果并定位",
+                "Check stock in place · View results and locate storage"), host::checkStock);
         var bar = filters.before(unit + 4);
         boolean compact = bar.w() < 405;
         int menuWidth = Math.min(92, Math.max(56, bar.w() / 5));

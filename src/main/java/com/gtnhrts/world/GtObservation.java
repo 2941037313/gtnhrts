@@ -110,6 +110,42 @@ final class GtObservation {
         return stack;
     }
 
+    /** GT 的 itemCount 和 storedCount 已包含同种输出，不能再把输出槽加一次。null 表示未同步。 */
+    static List<ItemStack> digitalChest(NBTTagCompound data) {
+        if (!data.hasKey("itemCount", 99)) return null;
+        long count = data.getLong("itemCount");
+        if (count == 0) return List.of();
+        if (count < 0 || !data.hasKey("itemType", 10)) return null;
+        var item = decodeItem(data.getCompoundTag("itemType"), (int) Math.min(count,
+                com.gtnhrts.compat.UnifiedStorageBridge.MAX_SAFE_READ_COUNT));
+        return item == null ? null : List.of(item);
+    }
+
+    static List<ItemStack> digitalChest(net.minecraft.inventory.Container open, Object count) {
+        if (!(count instanceof Number n) || n.longValue() < 0) return null;
+        if (n.longValue() == 0) return List.of();
+        if (!(open instanceof com.cleanroommc.modularui.screen.ModularContainer gui)
+                || gui.getScreen() == null || gui.getScreen().getMainPanel() == null) return null;
+        // 只用数字箱的存货展示控件。锁定物品的筛选格和实际输出槽都不能代替它。
+        var widgets = new java.util.ArrayDeque<com.cleanroommc.modularui.api.widget.IWidget>();
+        widgets.add(gui.getScreen().getMainPanel());
+        ItemStack type = null;
+        while (!widgets.isEmpty()) {
+            var widget = widgets.removeFirst();
+            if (widget instanceof com.cleanroommc.modularui.widgets.ItemDisplayWidget display) {
+                var item = display.getStackForRecipeViewer();
+                if (item == null || item.getItem() == null) continue;
+                if (type != null && !type.isItemEqual(item)) return null;
+                type = item;
+            }
+            widgets.addAll(widget.getChildren());
+        }
+        if (type == null) return null;
+        var stock = type.copy();
+        stock.stackSize = (int) Math.min(n.longValue(), com.gtnhrts.compat.UnifiedStorageBridge.MAX_SAFE_READ_COUNT);
+        return List.of(stock);
+    }
+
     // 只用物理库存列表，不能把控制器的 outputItemStack 或配方需求算进总线。
     static List<ItemStack> inventory(NBTTagCompound data) {
         for (var name : List.of("Items", "Inventory", "list")) {
@@ -124,6 +160,23 @@ final class GtObservation {
             return stacks;
         }
         return List.of();
+    }
+
+    // 带槽号的物理库存列表可以确认空格。摘要、截断或解码失败只能补充已读到的物品。
+    static boolean completeInventory(NBTTagCompound data, int decoded, int slots) {
+        for (String name : List.of("Items", "Inventory")) {
+            if (!(data.getTag(name) instanceof net.minecraft.nbt.NBTTagList list)) continue;
+            if (slots <= 0 || decoded != list.tagCount() || decoded > slots) return false;
+            var seen = new java.util.HashSet<Integer>();
+            for (int i = 0; i < decoded; i++) {
+                var row = list.getCompoundTagAt(i);
+                if (!row.hasKey("Slot", 99)) return false;
+                int index = row.getInteger("Slot");
+                if (index < 0 || index >= slots || !seen.add(index)) return false;
+            }
+            return true;
+        }
+        return false;
     }
 
     static boolean emptyBus(NBTTagCompound data) {

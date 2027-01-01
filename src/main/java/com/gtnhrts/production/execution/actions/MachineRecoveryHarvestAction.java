@@ -565,10 +565,18 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     }
 
     private boolean windowMatches(Minecraft mc, Container open) {
-        return MultiblockTransfers.sameWindow(recoveryConnection, mc.getNetHandler(), recoveryWindow, open,
-                recoveryWindowId, open.windowId, HeadlessContainerHelper.isPlayerOwnedWindow(mc))
-                && sameTarget(mc)
-                && (boundPort == null || boundPort.valid(mc))
+        if (!MultiblockTransfers.sameWindow(recoveryConnection, mc.getNetHandler(), recoveryWindow, open,
+                recoveryWindowId, open.windowId, HeadlessContainerHelper.isPlayerOwnedWindow(mc))) return false;
+        if (!sameTarget(mc)) {
+            // 原版熔炉亮灭会替换客户端方块实体，服务端的同一窗口仍在同步槽位。
+            var live = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
+            if (boundPort != null || !(open instanceof net.minecraft.inventory.ContainerFurnace)
+                    || !(recoveryTile instanceof net.minecraft.tileentity.TileEntityFurnace)
+                    || !(live instanceof net.minecraft.tileentity.TileEntityFurnace) || live.isInvalid()) return false;
+            recoveryTile = live;
+            com.gtnhrts.FailureLog.event("熔炉方块更新，沿用原窗口 " + recoveryWindowId + " @" + currentPos);
+        }
+        return (boundPort == null || boundPort.valid(mc))
                 && IdleOutputCleanup.matchesWindow(mc, open, currentPos);
     }
 
@@ -809,6 +817,13 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     // pickups and inspect only the original block. Never replay an in-flight click or drain.
                     boolean pending = unsettledMove() || clicker.hasQueuedOps() || ClickReceipts.live().unsettled()
                             || !failureReason.isEmpty() || HeadlessContainerHelper.isPlayerOwnedWindow(mc);
+                // 原版炉已同步到空输入、空输出且连续稳定，收尾时关窗无需再去开一次。
+                if (!pending && recoveryWindow instanceof net.minecraft.inventory.ContainerFurnace
+                        && settledTicks >= 2 && sameTarget(mc) && mc.thePlayer.inventory.getItemStack() == null
+                        && !recoveryWindow.getSlot(0).getHasStack() && !recoveryWindow.getSlot(2).getHasStack()) {
+                    phase = Phase.NEXT_TARGET;
+                    return Status.RUNNING;
+                }
                     boolean blastInput = boundPort != null && !sharedWithOtherOrder && owners.get(currentPos).isBlastFurnace()
                             && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
                             || boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH);
@@ -892,6 +907,10 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     working = reading != null && !reading.conflict() && reading.progressing(System.currentTimeMillis());
                 }
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
+
+                // 燃料还有余火不代表还有一炉在烧。空输入时仍照常收尾，并等待最后的槽位同步。
+                if (open instanceof net.minecraft.inventory.ContainerFurnace && !slots.machineInputSlots.isEmpty())
+                    working = FurnaceWindow.read(slots, te, working).cooking();
 
                 // 共用的输出总线和输出仓仍要收空。共用输入留在原位，不能把另一台机器的供料一同抽走。
                 if (sharedWithOtherOrder && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
@@ -1051,7 +1070,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     if (settledTicks < 12) return Status.RUNNING;
                 }
                 if (oxygen != null && MachineProcessAction.emptyMoldTank(open)) reconcileOxygen(oxygen, 0);
-                if (harvestOutputsOnlyIfWorking && boundPort == null && !balances.isEmpty()
+                if (harvestOutputsOnlyIfWorking && (boundPort == null || !sharedWithOtherOrder
+                        && boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH) && !balances.isEmpty()
                         && MachineProcessAction.emptyMoldTank(open)) {
                     for (int i = 0; i < balances.size(); i++) {
                         var balance = balances.get(i);

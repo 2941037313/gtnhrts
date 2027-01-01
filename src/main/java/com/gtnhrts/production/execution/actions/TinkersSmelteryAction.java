@@ -23,8 +23,10 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.RemoteMteGuiProbe;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.item.EntityItem;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.inventory.Slot;
@@ -187,6 +189,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private CastingPickup pendingPickup;
     private int pickupAttempts;
     private WalkAndOpenAction receiptRefresh;
+    private RemoteMteGuiProbe.Read remoteRefresh;
+    private final java.util.Set<Integer> ignoredDrops = new java.util.HashSet<>();
+    private BlockPos3 pickupFeet;
+    private BlockPos3 collectingDrop;
+    private int nextDropCheck;
     private final CastingReceipt receipt = new CastingReceipt();
     private boolean waitingForTableUpdate;
     private ItemStack tableSlot0BeforeClick;
@@ -1541,7 +1548,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (CastingSafetyPolicy.isReadyToExtractCastedOutput(
                 hasTableLiquid, faucetPouring, outInSlot1 || outInSlot0, faucetIdleSettleTicks)) {
             resetPickup();
-            // A different table may currently own the player's path.
+            // 后台冷却时别的台可能正在收同一种成品，轮到本台取件才记背包。
+            invOutputCountBeforeExtract = -1;
             if (walkGoalActive) resetWalk();
             emptyPours = 0;
             waitTicks = 0;
@@ -1573,6 +1581,20 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private Status tickCastExtractOutput(Minecraft mc) {
+        if (invOutputCountBeforeExtract < 0) {
+            invOutputCountBeforeExtract = countOutputInInventory(mc);
+            if (castSpec != null) invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
+            pickupFeet = null;
+            ignoredDrops.clear();
+        } else if (pendingPickup != null && countOutputInInventory(mc) - invOutputCountBeforeExtract
+                >= stage.recipe.primaryOutputCount) {
+            if (walkGoalActive) resetWalk();
+            // 背包可能早于台面更新。给旧画面短暂的同步时间，不能把刚收的成品再点一次。
+            var table = mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z);
+            if (table instanceof IInventory inv && pendingPickup.awaitingTableUpdate(inv)) return Status.RUNNING;
+            phase = Phase.CAST_SETTLE_PICKUP;
+            return tickCastSettlePickup(mc);
+        }
         Status ws = walkUntilReachable(mc, castingPos, station.displayName);
         if (ws == Status.FAILED) return Status.FAILED;
         if (ws != Status.DONE) return Status.RUNNING;
@@ -1590,10 +1612,6 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 && (castSpec == null || !matchesSpec(slot0, castSpec));
 
         if (!outInSlot1 && !outInSlot0) {
-            if (pendingPickup == null) {
-                failureReason = RtsI18n.zhEn("取件前浇铸成品已移走", "Casting output removed before pickup") + " @" + castingPos;
-                return Status.FAILED;
-            }
             resetPickup();
             waitTicks = 0;
             phase = Phase.CAST_SETTLE_PICKUP;
@@ -1601,16 +1619,13 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
 
         // A new pattern is in slot 0, with its returned template in slot 1. TConstruct
-        // always returns slot 1 first. Take a new baseline only for the actual product.
+        // always returns slot 1 first. Keep the original counts through both clicks.
         int nextSlot = slot1 != null ? 1 : 0;
         if (pendingExtractionSlot != nextSlot) {
             if (pendingExtractionSlot != -1 && (pendingExtractionSlot != 1 || nextSlot != 0 || !outInSlot0)) {
                 failureReason = RtsI18n.zhEn("取件时浇铸台发生变化", "Casting table changed during pickup") + " @" + castingPos;
                 return Status.FAILED;
             }
-            if (pendingExtractionSlot == -1 && castSpec != null)
-                invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
-            if (pendingExtractionSlot == -1) invOutputCountBeforeExtract = countOutputInInventory(mc);
             resetPickup();
         }
         return requestTablePickup(mc, castingTe, inv, nextSlot);
@@ -1638,9 +1653,16 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (!idle || !room || mc.thePlayer.inventory.getItemStack() != null) return Status.RUNNING;
         var hit = InputOverrideHandler.findReachableBlockHit(mc, castingPos);
         if (hit == null) return Status.RUNNING;
+        if (pickupFeet == null) {
+            pickupFeet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            for (var item : pickupDrops(mc)) ignoredDrops.add(item.getEntityId());
+        }
         pendingPickup = new CastingPickup(mc.getNetHandler(), castingPos, hit.hit.sideHit, inv, bag);
         pendingExtractionSlot = slot;
         pickupAttempts++;
+        com.gtnhrts.FailureLog.event("浇铸取件 @" + castingPos + " slot=" + slot + " attempt=" + pickupAttempts
+                + " stack=" + inv.getStackInSlot(slot) + " before=" + invOutputCountBeforeExtract
+                + " moldBefore=" + invCastCountBeforeRetrieve + " feet=" + pickupFeet);
         NavigationEngine.get().input().rightClickBlockNow(mc, hit);
         return Status.RUNNING;
     }
@@ -1664,17 +1686,67 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private void closeReceiptRefresh(Minecraft mc) {
+        if (remoteRefresh != null) remoteRefresh.cancel();
+        remoteRefresh = null;
+        if (collectingDrop != null) NavigationEngine.get().cancel();
+        collectingDrop = null;
+        nextDropCheck = 0;
         if (receiptRefresh == null) return;
         receiptRefresh.cancel(mc);
         receiptRefresh = null;
     }
 
-    // 打开同一台冶炼炉让服务器下发完整背包。这里只读，不切换液层、不再点浇铸台。
+    @SuppressWarnings("unchecked")
+    private List<EntityItem> pickupDrops(Minecraft mc) {
+        return mc.theWorld.getEntitiesWithinAABB(EntityItem.class, CastingPickup.dropArea(castingPos, pickupFeet));
+    }
+
+    // 只靠近取件后新出现的同种掉落物。实体消失不算收货，仍以背包增量结账。
+    private boolean collectTableDrop(Minecraft mc) {
+        if (pickupFeet == null) return false;
+        if (--nextDropCheck > 0) return collectingDrop != null;
+        nextDropCheck = 5;
+        for (var item : pickupDrops(mc)) {
+            if (item.isDead || ignoredDrops.contains(item.getEntityId())) continue;
+            var stack = item.getEntityItem();
+            if (phase == Phase.CAST_SETTLE_PICKUP ? !matchesExpectedOutput(stack) : !matchesSpec(stack, castSpec)) continue;
+            if (!CastingPickup.fits(mc.thePlayer.inventory.mainInventory, stack)) continue;
+            var pos = new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY), (int) Math.floor(item.posZ));
+            var engine = NavigationEngine.get();
+            if (mc.thePlayer.boundingBox.expand(1, 0.5, 1).intersectsWith(item.boundingBox)) {
+                if (collectingDrop != null && engine.isBusy()) engine.cancel();
+                collectingDrop = pos;
+                return true;
+            }
+            if (pos.equals(collectingDrop) && engine.getState() == NavigationEngine.State.FAILED) {
+                ignoredDrops.add(item.getEntityId());
+                continue;
+            }
+            if (!pos.equals(collectingDrop) || !engine.isBusy()) {
+                com.gtnhrts.FailureLog.event("浇铸取件拾取 " + stack + " @" + pos);
+                collectingDrop = pos;
+                var goal = Goals.pickup(pos, item.posX, item.posZ);
+                if (goal.isInGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) goal = Goals.block(pos);
+                engine.approach(goal, false, false);
+            }
+            return true;
+        }
+        if (collectingDrop != null) {
+            NavigationEngine.get().cancel();
+            collectingDrop = null;
+        }
+        return false;
+    }
+
+    // 只读核对，远程窗口未同步背包时才考虑冶炼炉。刷新本身不能证明收货。
     private Status verifyReceipt(Minecraft mc, String name, int before, int now, int expected) {
-        var result = receipt.tick(before, now, expected);
+        boolean collecting = now - before < expected && receiptRefresh == null && remoteRefresh == null
+                && collectTableDrop(mc);
+        var result = receipt.tick(before, now, expected, !collecting && HeadlessContainerHelper.canReadDuringStep(mc, null));
         if (result == CastingReceipt.Result.RECEIVED || result == CastingReceipt.Result.REVIEW) {
             closeReceiptRefresh(mc);
             if (result == CastingReceipt.Result.RECEIVED) {
+                com.gtnhrts.FailureLog.event("浇铸已收 " + name + " @" + castingPos + " bag=" + before + "→" + now);
                 receipt.restart();
                 resetPickup();
                 return Status.DONE;
@@ -1683,10 +1755,20 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                     + " · " + name + " (" + before + " → " + now + ", +" + expected + ") @" + castingPos;
             return Status.FAILED;
         }
-        if (result == CastingReceipt.Result.REFRESH && !HeadlessContainerHelper.isServerContainerOpen(mc)
-                && mc.thePlayer.inventory.getItemStack() == null && canRefreshReceipt(mc)) {
+        if (collecting) return Status.RUNNING;
+        boolean fallback = false;
+        if (result == CastingReceipt.Result.REFRESH) {
             com.gtnhrts.FailureLog.event("核对浇铸取件 " + name + " @" + castingPos
                     + " before=" + before + " now=" + now + " expected=" + expected);
+            remoteRefresh = RemoteMteGuiProbe.Read.forInventory(mc);
+            fallback = remoteRefresh == null;
+        }
+        if (remoteRefresh != null) {
+            if (remoteRefresh.pending(mc, null)) return Status.RUNNING;
+            fallback = !remoteRefresh.inventorySynced();
+            remoteRefresh = null;
+        }
+        if (fallback && HeadlessContainerHelper.canReadDuringStep(mc, null) && canRefreshReceipt(mc)) {
             receiptRefresh = new WalkAndOpenAction(smelteryPos,
                     RtsI18n.zhEn("核对浇铸取件", "Check casting delivery"), castingPos);
         }
@@ -1730,6 +1812,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private Status tickCastRetrieveCast(Minecraft mc) {
+        if (countSpecInInventory(mc, castSpec) > invCastCountBeforeRetrieve) {
+            if (walkGoalActive) resetWalk();
+            phase = Phase.CAST_SETTLE_CAST_PICKUP;
+            return tickCastSettleCastPickup(mc);
+        }
         Status ws = walkUntilReachable(mc, castingPos, station.displayName);
         if (ws == Status.FAILED) return Status.FAILED;
         if (ws != Status.DONE) return Status.RUNNING;
@@ -2141,6 +2228,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         if (foreground != null && foreground.awaitingCastingReceipt()) return foreground.getStatusText();
+        if (collectingDrop != null) return RtsI18n.zhEn("拾取浇铸掉落物", "Collecting a casting drop");
         if (phase == Phase.CAST_SETTLE_PICKUP || phase == Phase.CAST_SETTLE_CAST_PICKUP)
             return RtsI18n.zhEn("核对浇铸取件", "Checking casting delivery") + " · "
                     + (phase == Phase.CAST_SETTLE_PICKUP ? stage.recipe.primaryOutput.displayName : castSpec.label);

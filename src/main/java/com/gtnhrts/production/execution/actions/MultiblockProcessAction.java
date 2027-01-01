@@ -431,6 +431,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                                int busBefore, Slot destination, boolean loading, MachineTransfer.Solid receipt) {}
     private BusTransfer pendingBus;
     private int inputRetries, fluidRetries;
+    private int permissionCheckTicks;
     private Slot rejectedTarget;
 
     private void reselectPort(boolean fluid) {
@@ -731,8 +732,16 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
     @Override
     public Status tick(Minecraft mc) {
         if (station != null && !run.directOperationPermitted()) {
-            return invalidPort("工作站受保护，已停止交互");
+            var rules = StorageAccessConfig.get();
+            var access = rules.stationAccess(station, null);
+            if (!hasPendingTransfer() && (access == StorageAccessConfig.Access.UNKNOWN
+                    || access == StorageAccessConfig.Access.OUT_OF_RANGE || access == StorageAccessConfig.Access.NOT_LISTED)
+                    && ++permissionCheckTicks <= 20) return Status.RUNNING;
+            String reason = com.gtnhrts.production.recipe.StationDiagnostics.restriction(station, rules, null);
+            return invalidPort(reason.isEmpty() ? RtsI18n.zhEn("产线已接管或端口绑定已变化，请检查产线设置",
+                    "Line ownership or ports changed. Check line settings") : reason);
         }
+        permissionCheckTicks = 0;
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             return invalidPort("多方块交互时世界已变化");
         }
@@ -2002,6 +2011,17 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     var tank = FluidGuiHelper.findInputTankFor(open, due.getKey());
                     int live = tank == null ? 0 : FluidGuiHelper.getFluidAmountInTank(tank, due.getKey());
                     boolean split = run.splitOxygenReturn(activeHatchPos, due.getKey());
+                    // 本单从空仓投氧、已收齐成品，原仓也已稳定排空。只冲销余量，不虚增实收。
+                    if (live == 0 && busSyncWait >= 20 && run.isComplete() && run.boundLine == null
+                            && "oxygen".equals(due.getKey()) && station.isBlastFurnace()
+                            && run.initialHatchFluids.getOrDefault(activeHatchPos, Map.of()).getOrDefault("oxygen", -1) == 0
+                            && run.pouredHatchFluids.getOrDefault(activeHatchPos, Map.of()).getOrDefault("oxygen", 0) >= due.getValue()
+                            && tank != null && !tank.isPhantom() && MachineProcessAction.emptyMoldTank(open)) {
+                        run.hatchReturns.settle(activeHatchPos, due.getKey(), 0, due.getValue());
+                        run.partialHatchCarriers.remove(activeHatchPos);
+                        com.gtnhrts.FailureLog.event("完工氧气仓已空 @" + activeHatchPos + " 核销余量=" + due.getValue() + "L 实收=0");
+                        return Status.RUNNING;
+                    }
                     // 尚有配方用氧时留在原仓，不能用整罐把正在烧的粉断供。
                     if (!run.isComplete() && (!split || live > due.getValue())) {
                         closeAndThen(Phase.DONE_OR_FAIL);
@@ -2560,15 +2580,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         witnessed, perBatch, topUpLimit))) {
             if (busSettleTicks < MultiblockTransfers.WAIT_TICKS) return Status.RUNNING;
             // 先等完整核对期。整理把缺口移到别格时，只撤销未成交的补满，下一刻按原配额重新选槽。
-            if (move.loading() && !shared && transferred == 0 && atBus == 0
-                    && inventoryMatches && inputRetries < 3 && (sortedTopUpReturned(mc, slots)
-                    || clicker.isIdle() && mc.thePlayer.inventory.getItemStack() == null
+            if (move.loading() && !shared && transferred == 0 && atBus <= 0
+                    && inventoryMatches && inputRetries < 3 && (sortedTopUpReturned(mc, slots, atBus)
+                    || atBus == 0 && clicker.isIdle() && mc.thePlayer.inventory.getItemStack() == null
                     && window.container().getSlot(receipt.machineSlot) == move.destination()
                     && (receipt.confirmedNoOp(mc, move.destination())
                     || receipt.correctedInput(mc.thePlayer.inventory, move.destination(), 0) == 0))) {
                 rejectedTarget = move.destination();
                 ProductionRecorder.transferStep("BUS_RESELECT", activeHatchPos, move.key(),
-                        "slot=" + receipt.index + " bagDelta=0 busDelta=0 retry=" + (inputRetries + 1));
+                        "slot=" + receipt.index + " bagDelta=0 busDelta=" + atBus + " retry=" + (inputRetries + 1));
                 reselectPort(false);
                 pendingBus = null;
                 return Status.RUNNING;
@@ -2585,7 +2605,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         return Status.RUNNING;
     }
 
-    private boolean sortedTopUpReturned(Minecraft mc, ContainerSlotAdapter slots) {
+    private boolean sortedTopUpReturned(Minecraft mc, ContainerSlotAdapter slots, int busDelta) {
         var move = pendingBus;
         var receipt = move.receipt();
         Slot src = receipt.inputSource;
@@ -2595,7 +2615,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 && window.container().getSlot(receipt.machineSlot) == dst
                 && receipt.confirmedTopUpLimit(mc.thePlayer.inventory, dst) > 0
                 && slots.playerSlots.contains(src) && ItemStack.areItemStacksEqual(src.getStack(), move.sample())
-                && dst.getHasStack() && dst.getStack().stackSize == receipt.machineBefore + move.requested()
+                // 补满前机器恰好吃掉旧料时，总线会变少。原组已完整退回，保留原投料配额。
+                && (busDelta < 0 || dst.getHasStack() && dst.getStack().stackSize == receipt.machineBefore + move.requested())
                 && MultiblockTransfers.accountedFor(run.loadedBusItems.getOrDefault(activeHatchPos, Map.of()),
                         inputContents(slots));
     }

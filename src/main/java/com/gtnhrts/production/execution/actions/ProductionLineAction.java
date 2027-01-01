@@ -697,8 +697,8 @@ public final class ProductionLineAction implements IExecutionStep {
                 if (outputRead.storage(activePortPos)) return Status.RUNNING;
                 int seen = outputRead.balance(mc, harvestItem(), checkingOutputs);
                 outputRead.reset();
-                if (checkingOutputs) {
-                    if (seen >= 0 && te != null) saveBaseline(mc, seen);
+                if (checkingOutputs && (seen >= 0 || te == null)) {
+                    if (te != null) saveBaseline(mc, seen);
                     harvestPortIdx++;
                     return Status.RUNNING;
                 }
@@ -710,6 +710,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 BlockPos3 portHint = resolveNextHarvestHint(harvestPortIdx);
                 activeWalk = WalkAndOpenAction.storage(activePortPos,
                         line.name + RtsI18n.zhEn(" 输出口", " Output Port"), portHint);
+                if (checkingOutputs) activeWalk.requireReachableStand();
                 phase = Phase.HARVEST_WALK_AND_OPEN;
                 return Status.RUNNING;
             }
@@ -812,7 +813,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 Status st = activeWalk.tick(mc);
                 if (st == Status.FAILED) {
                     if (activeWalk.failedBeforeOpen() && (harvestPortIdx + 1 < harvestPorts.size()
-                            || checkingOutputs && !baseline().isEmpty() || visitCollected > 0)) {
+                            || checkingOutputs || visitCollected > 0)) {
                         com.gtnhrts.FailureLog.event("输出口不可达，改查本产线其他输出口 " + activeWalk.getFailureReason());
                         harvestPortIdx++;
                         phase = Phase.HARVEST_NEXT_PORT;
@@ -1319,6 +1320,7 @@ public final class ProductionLineAction implements IExecutionStep {
             if (tankWalk == null) {
                 if (HeadlessContainerHelper.getOpenServerContainer(mc) != null) return null;
                 tankWalk = new WalkAndOpenAction(activePortPos, line.name);
+                if (checkingOutputs) tankWalk.requireReachableStand();
                 tankWalk.delegateWindowClosingToSession();
             }
             Status status = tankWalk.tick(mc);
@@ -1447,13 +1449,19 @@ public final class ProductionLineAction implements IExecutionStep {
         var tile = tankHost(mc);
         var key = harvestItem();
         if (!key.isFluid()) throw new ClickReceipts.Hold("储罐没有可收取的物品");
-        if (outputRead.storage(activePortPos)) return Status.RUNNING;
-        int live = outputRead.balance(mc, key, checkingOutputs);
-        outputRead.reset();
+        int live = -1;
+        if (tankWalk == null && tankReadAttempts == 0) {
+            if (outputRead.storage(activePortPos)) return Status.RUNNING;
+            live = outputRead.balance(mc, key, checkingOutputs);
+            outputRead.reset();
+        }
         if (live < 0) {
-            var reading = UnifiedStorageBridge.readTank(tile);
+            boolean stationary = checkingOutputs && UnifiedStorageBridge.isGtDigitalTank(tile);
+            var reading = stationary ? readPortTank(mc, tile) : UnifiedStorageBridge.readTank(tile);
+            if (reading == null) return Status.RUNNING;
+            if (stationary) closeTankRead(mc);
             var fluid = reading.known() ? reading.contents() : null;
-            if (!reading.known() || fluid == null && UnifiedStorageBridge.isGtDigitalTank(tile)) {
+            if (!reading.known() || !stationary && fluid == null && UnifiedStorageBridge.isGtDigitalTank(tile)) {
                 harvestPortIdx++;
                 return Status.RUNNING;
             }

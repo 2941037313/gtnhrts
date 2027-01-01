@@ -1268,7 +1268,7 @@ public final class CraftingUiApi {
     public UiActionResult startStorageIndex(boolean forceRefreshWireless) {
         TaskManager tasks = TaskManager.get();
         return switch (tasks.checkStorage(forceRefreshWireless)) {
-            case STARTED -> UiActionResult.ok(RtsI18n.zhEn("正在逐个开箱检查库存", "Checking stock in each nearby container"));
+            case STARTED -> UiActionResult.ok(RtsI18n.zhEn("正在原地检查库存", "Checking stock in place"));
             case SYNCED -> UiActionResult.ok(tasks.getLastNotice());
             case UNAVAILABLE -> UiActionResult.fail("INDEX_FAILED", tasks.getLastNotice());
         };

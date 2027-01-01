@@ -24,7 +24,7 @@ final class CraftResultPickup {
     private final ItemStack output;
     private final int[] before, credited;
     private final boolean[] blocked;
-    private final List<Slot> grid;
+    private List<Slot> grid;
     private final ItemStack[] inputs;
     private final List<ToolReturn> tools = new ArrayList<>();
     private final java.util.Map<Slot, ItemStack> toolsUsed = new java.util.LinkedHashMap<>();
@@ -208,6 +208,29 @@ final class CraftResultPickup {
         shiftRecorded = true;
     }
 
+    /** 原工作台完整同步后才可调用。玩家槽仍指向同一背包，合成格必须改读新窗口。 */
+    boolean rebindShift(List<Slot> cells, java.util.Map<Slot, Slot> origins) {
+        if (direct || ae || !shiftRecorded || cells.size() != grid.size()) return false;
+        for (int i = 0; i < cells.size(); i++) {
+            var old = grid.get(i);
+            if (toolsUsed.containsKey(old)) toolsUsed.put(cells.get(i), toolsUsed.remove(old));
+            if (origins.containsKey(old)) origins.put(cells.get(i), origins.remove(old));
+        }
+        grid = List.copyOf(cells);
+        recordShift();
+        return true;
+    }
+
+    boolean shiftRolledBack() {
+        if (direct || ae || !shiftRecorded || !accountedFor()) return false;
+        for (int gained : credited) if (gained != 0) return false;
+        for (int i = 0; i < inputs.length; i++) {
+            var original = inputs[i] != null ? inputs[i] : toolsUsed.get(grid.get(i));
+            if (!ClickPrediction.same(original, grid.get(i).getStack())) return false;
+        }
+        return true;
+    }
+
     /** After a resync part of a result may already be in the bag. Do not take
      * another result. Rebuild only this receipt, then check the grid as usual. */
     int heldResult(ItemStack held) {
@@ -251,6 +274,18 @@ final class CraftResultPickup {
     /** Recheck the live cursor and destination before each placement, including split stacks. */
     Slot nextDestination(ItemStack cursor) {
         if (!direct || outstanding == 0 || cursor == null) return null;
+        // Some equipment initializes its energy/settings tag only when taken out of the grid.
+        // Bind the actual single result, leaving all pre-existing bag slots protected.
+        if (!ae && !same(cursor, output) && outstanding == 1 && output.stackSize == 1
+                && cursor.stackSize == 1 && cursor.isItemEqual(output) && cursor.getMaxStackSize() == 1
+                && cursor.hasTagCompound() && java.util.Arrays.stream(inputs).anyMatch(java.util.Objects::nonNull)
+                && accountedFor()) {
+            output.setTagCompound((net.minecraft.nbt.NBTTagCompound) cursor.getTagCompound().copy());
+            for (int i = 0; i < players.size(); i++) {
+                before[i] = count(players.get(i));
+                blocked[i] = players.get(i).getHasStack() && before[i] == 0;
+            }
+        }
         // updateHeld can arrive once per CRAFT_ITEM. Earlier updates belong to
         // this request, so wait for the final one without replaying any packet.
         if (ae && same(cursor, output) && cursor.stackSize > 0 && cursor.stackSize < outstanding

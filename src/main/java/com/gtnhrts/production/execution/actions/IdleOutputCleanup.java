@@ -58,6 +58,8 @@ final class IdleOutputCleanup {
 
     static boolean matchesWindow(Minecraft mc, Container open, BlockPos3 pos) {
         if (open == null) return false;
+        if (open instanceof ModularContainer remote && remote.getGuiData() instanceof
+                gregtech.api.modularui2.ProxiedMteGui.ProxiedMteGuiData) return false;
         if (!(open instanceof ModularContainer mui) || !(mui.getGuiData() instanceof PosGuiData data)) return true;
         return !(data instanceof gregtech.api.modularui2.CoverGuiData) && data.getTileEntity() != null
                 && data.getTileEntity() == mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);

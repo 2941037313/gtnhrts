@@ -35,6 +35,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChestIndexActionTest {
+    @Test void stockReportSeparatesARealEmptyReadingFromASilentContainer() {
+        var last = new StationRegistry.StorageEvidence(StationRegistry.Confidence.HISTORICAL, "WINDOW", 100, true);
+        var partial = new StationRegistry.StorageEvidence(StationRegistry.Confidence.RECENT, "WAILA", 200, false);
+        var empty = new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFIRMED, "MTEGUI", 250, true);
+        var none = new StationRegistry.StorageEvidence(StationRegistry.Confidence.UNKNOWN, "", 0, false);
+        assertEquals(StockCheckReport.Result.KEPT, StockCheckReport.classify(last, last, false, false));
+        assertEquals(StockCheckReport.Result.UPDATED, StockCheckReport.classify(last, empty, true, false));
+        assertEquals(StockCheckReport.Result.PARTIAL, StockCheckReport.classify(last, partial, false, false));
+        assertEquals(StockCheckReport.Result.SYNCED, StockCheckReport.classify(empty, empty, false, true));
+        assertEquals(StockCheckReport.Result.UNKNOWN, StockCheckReport.classify(none, none, false, false));
+    }
     private final BlockPos3 a = new BlockPos3(4, 64, 7);
     private final BlockPos3 b = a.offset(4, 0, 0);
     private final List<WorldStation> targets = List.of(WorldStation.storage(a, "A"), WorldStation.storage(b, "B"));

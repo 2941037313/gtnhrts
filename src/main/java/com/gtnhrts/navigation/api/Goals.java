@@ -17,6 +17,16 @@ public final class Goals {
         return new GoalBlock(pos);
     }
 
+    /** 只接受能碰到掉落物的邻格，允许物品落在台面等不能直接站立的位置。 */
+    public static Goal pickup(BlockPos3 pos, double x, double z) {
+        List<Goal> options = new java.util.ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (Math.abs(pos.x + dx + 0.5 - x) < 1.3 && Math.abs(pos.z + dz + 0.5 - z) < 1.3)
+                options.add(block(pos.offset(dx, 0, dz)));
+        }
+        return composite(options);
+    }
+
     public static Goal near(BlockPos3 pos, int range) {
         return new GoalNear(pos, range);
     }

@@ -119,6 +119,7 @@ public final class ItemMovements {
         current = null;
         entries.clear();
         lastSpent.clear();
+        received.clear();
         revision++;
     }
 
@@ -127,6 +128,10 @@ public final class ItemMovements {
 
     // Machine custody may outlive the display journal, including during large multiblock runs.
     private static final java.util.Map<ItemKey, Long> lastSpent = new java.util.HashMap<>();
+    private static final java.util.Map<ItemKey, Long> received = new java.util.HashMap<>();
+
+    /** Include other jobs, manual receipts, withdrawals and previous batches, even after the log rotates. */
+    public static long receivedTotal(ItemKey item) { return received.getOrDefault(item, 0L); }
     private static long spentRevision;
     public static long spentRevision() { return spentRevision; }
 
@@ -204,6 +209,8 @@ public final class ItemMovements {
         if (status == Status.CONFIRMED && amount > 0) {
             confirmedRevision++;
             if (spends(action)) lastSpent.put(item, ++spentRevision);
+            else if (action == Action.FETCH || action == Action.RECEIVE || action == Action.PREVIOUS
+                    || action == Action.BORROW) received.merge(item, (long) amount, Long::sum);
         }
         if (entries.size() == LIMIT) entries.removeLast();
         entries.addFirst(new Entry(LocalTime.now(), order == null ? "" : order.id,

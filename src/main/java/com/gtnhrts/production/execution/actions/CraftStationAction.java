@@ -157,6 +157,8 @@ public final class CraftStationAction implements IExecutionStep {
     private WalkAndOpenAction walkAction;
     private ContainerInteractionSession session;
     private int gridReopens;
+    private int resultSlot = -1;
+    private boolean checkingLostResult;
     private int missingToolTicks;
     private int replacementAtBatch = -1;
     private IngredientSpec missingTool;
@@ -537,6 +539,22 @@ public final class CraftStationAction implements IExecutionStep {
                 && (phase == Phase.CLEAR_GRID || phase == Phase.FILL_GRID || phase == Phase.TAKE_RESULT);
     }
 
+    /** 成品 Shift 后关窗，保留这一笔的投料和收货基准，重开只对账。 */
+    public boolean reopenLostResult(Minecraft mc) {
+        if (phase != Phase.TAKE_RESULT || pickup == null || pickup.direct || station == null || aeGrid() || portable()
+                || checkingLostResult || gridReopens >= 2 || window == null || resultSlot < 0
+                || activeContainer(mc) != null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                || mc.thePlayer.inventory.getItemStack() != null || clicker.hasQueuedOps()
+                || !ClickReceipts.live().lostShift(mc.getNetHandler(), window, windowId, resultSlot)) return false;
+        gridReopens++;
+        checkingLostResult = true;
+        pickupTicks = 0;
+        clicker.clear();
+        window = null;
+        session = createSession();
+        return true;
+    }
+
     @Override
     public Status tick(Minecraft mc) {
         if (station != null && !StorageAccessConfig.get().isPublicStationPermitted(station, null)) {
@@ -645,7 +663,7 @@ public final class CraftStationAction implements IExecutionStep {
                 immediate = true;
                 return Status.OPENED;
             }
-            if (reuseAlreadyOpen) {
+            if (reuseAlreadyOpen && !checkingLostResult) {
                 Container already = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (already != null && aeGrid() == UnifiedStorageBridge.isAe2MonitorableContainer(already)) {
                     ContainerSlotAdapter existingSlots = ContainerSlotAdapter.inspect(already, station, null);
@@ -719,6 +737,30 @@ public final class CraftStationAction implements IExecutionStep {
 
         @Override
         public ClickDispatch handlePendingClicks(Minecraft mc, Container open, GuiClickDriver clicks) {
+            if (checkingLostResult) {
+                if (mc.thePlayer.inventory.getItemStack() == null
+                        && com.gtnhrts.interaction.window.ChestWindowSync.received(open)
+                        && pickup.rebindShift(inspectActive(mc, open).craftGridSlots, toolOrigins)) {
+                    if (pickup.received(null, false) > 0) {
+                        pickupTicks = SETTLE_TICKS;
+                        observePickup(null);
+                        checkingLostResult = false;
+                        com.gtnhrts.FailureLog.event("重开工作台确认成品已入包，累计批次=" + batchesCompleted);
+                        return ClickDispatch.CONSUMED;
+                    }
+                    if (pickup.shiftRolledBack()) {
+                        checkingLostResult = false;
+                        pickup = null;
+                        shiftConfirmation = null;
+                        pickupTicks = 0;
+                        phase = Phase.TAKE_RESULT;
+                        com.gtnhrts.FailureLog.event("重开工作台确认成品未入包且材料都在，重新核对结果槽");
+                        return ClickDispatch.CONSUMED;
+                    }
+                }
+                if (++pickupTicks < RECEIPT_TIMEOUT_TICKS) return ClickDispatch.CONSUMED;
+                throw new ClickReceipts.Hold(stage.recipe.primaryOutput.displayName + " 重开后背包增量与合成格用料仍无法核对");
+            }
             if (pickup != null) {
                 Status status = confirmPickup(mc);
                 if (pickup != null || status != Status.RUNNING) {
@@ -947,7 +989,8 @@ public final class CraftStationAction implements IExecutionStep {
                 int maxOutputBatchesFit = computeMaxOutputBatchesFit(
                         slots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
                 boolean freesSlotOnFill = maxOutputBatchesFit <= 0
-                        && singleBatchFreesAnyPlayerSlot(slots, stage.recipe.inputs);
+                        && (singleBatchFreesAnyPlayerSlot(slots, stage.recipe.inputs)
+                        || slots.playerSlots.stream().anyMatch(slot -> emptiesIngredientSlot(stage, slot.getStack())));
                 int safeBatchCap = BatchSafetyPolicy.computeSafeBatchCap(
                         remainingBatches, maxSafeToolBatches, maxOutputBatchesFit, freesSlotOnFill);
 
@@ -1264,6 +1307,7 @@ public final class CraftStationAction implements IExecutionStep {
         boolean direct = single || (aeGrid() ? limit == 1 || limit < out.getMaxStackSize() / out.stackSize
                 : limit < grid.craftable());
         pickup = new CraftResultPickup(slots.playerSlots, out, slots.craftGridSlots, grid, limit, direct, aeGrid());
+        resultSlot = slots.craftResultSlot == null ? -1 : slots.craftResultSlot.slotNumber;
         if (direct) pickup.reserveToolSlots(toolOrigins.values());
         pickupTicks = 0;
         phase = Phase.TAKE_RESULT;
@@ -1507,6 +1551,14 @@ public final class CraftStationAction implements IExecutionStep {
         long capacity = 0;
         for (Slot slot : slots.playerSlots) capacity += CraftResultPickup.space(slot, slot.getStack(), sample);
         return (int) Math.min(64, capacity / primaryOutputCount);
+    }
+
+    /** 同种材料在九宫格分散为多格时，按整张配方计算本次会用空的背包格。 */
+    public static boolean emptiesIngredientSlot(ProductionPlan.PlannedStage stage, ItemStack stack) {
+        if (stage.batches != 1 || stack == null || stack.stackSize <= 0 || stack.getItem().hasContainerItem(stack))
+            return false;
+        var key = ItemKeyAdapter.fromStack(stack);
+        return key != null && stack.stackSize <= stage.consumedInputs.getOrDefault(key, 0);
     }
 
     private static boolean singleBatchFreesAnyPlayerSlot(ContainerSlotAdapter slots, List<IngredientSpec> inputs) {

@@ -15,7 +15,7 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
         this(source, tile, partner, restored, true, null);
     }
 
-    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY, LOCAL, WAILA }
+    enum Source { WINDOW, SYNCED, HOLO, TILE, LEGACY, LOCAL, WAILA, MTEGUI }
 
     /** 展示用的精确升数、完整性只影响存盘，不改变可规划的数量。 */
     boolean sameCacheSource(StorageObservation previous) {
@@ -36,7 +36,7 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
     }
 
     boolean needsInspection(long timestamp, long now) {
-        return !complete && source != Source.SYNCED || source == Source.HOLO || source == Source.TILE || source == Source.LEGACY
+        return !complete && source != Source.SYNCED || source == Source.TILE || source == Source.LEGACY
                 || expired(timestamp, now);
     }
 
@@ -54,5 +54,13 @@ record StorageObservation(Source source, String tile, BlockPos3 partner, boolean
     boolean acceptsPassive(Source incoming) {
         return source == Source.TILE || incoming == Source.HOLO && source == Source.HOLO
                 || source == Source.WAILA && (incoming == Source.HOLO || incoming == Source.WAILA);
+    }
+
+    /** 主动请求有发出时间，且回包时已核对箱子和窗口版本。渲染缓存只能刷新旧记录。 */
+    boolean acceptsReading(Source incoming, long previous, long observed) {
+        if (observed <= 0 || previous > observed && !restored) return false;
+        if (source == Source.SYNCED && !restored) return false;
+        if (incoming == Source.WAILA) return source != Source.LOCAL || expired(previous, observed);
+        return acceptsPassive(incoming) || expired(previous, observed);
     }
 }

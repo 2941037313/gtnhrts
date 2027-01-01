@@ -47,6 +47,13 @@ public final class BackpackTask implements IExecutionStep, ContainerInteractionS
     public boolean mining() { return !unloading; }
     public int moved() { return moved; }
 
+    public String packingResult() {
+        if (moved > 0) return zhEn("已装矿 ×", "Packed ore ×") + moved;
+        if (!failure.isEmpty()) return failure;
+        if (rejected) return zhEn("背包未接收矿物", "Ore transfer rejected");
+        return zhEn("挖矿背包没有能放下这些矿物的格子", "No mining pack slot accepts this ore");
+    }
+
     static boolean oreName(String name) {
         return name != null && (name.startsWith("ore") && !name.startsWith("oreDict")
                 || name.startsWith("rawOre") || name.startsWith("crushed"));
@@ -96,6 +103,8 @@ public final class BackpackTask implements IExecutionStep, ContainerInteractionS
                 failure = result.detail();
                 return Status.FAILED;
             }
+            failure = zhEn("未能打开或使用 ", "Could not use ") + name;
+            com.gtnhrts.FailureLog.event("挖矿装包 " + name + " " + result.detail());
         }
         session = null;
         if (!unloading && moved > 0 && com.gtnhrts.production.execution.ProductionInventory.slots(

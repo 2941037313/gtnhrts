@@ -417,16 +417,38 @@ class PatternTreeDraftTest {
         draft.setRoutePin(PLATE, "cut");
         queue.finishEntry(draft.entryId, ProductionHistory.Result.COMPLETED);
         assertNull(memory.liveOrder(queue));
+        assertEquals(draft.entryId, memory.completed(queue).entryId());
+        assertEquals(5, memory.completed(queue).count());
         var readyToInspect = memory.draft(queue);
         assertEquals(5, readyToInspect.getCount());
         assertEquals("cut", queue.getEffectivePinnedRecipes(readyToInspect).get(PLATE.canonicalKey()));
         assertNotEquals(draft.entryId, readyToInspect.entryId);
         assertNull(readyToInspect.getLastPlan());
         memory.remember(readyToInspect, false);
+        assertNull(memory.completed(queue));
         queue.history().forget(queue.history().rows().get(0));
         assertEquals(5, memory.draft(queue).getCount());
         assertSame(other, queue.getSelectedEntry());
         assertEquals(List.of(other), queue.getEntries());
+    }
+
+    @Test void previousAndNextUseCurrentListOrderAndExcludePreviewsAndCancelledOrders() {
+        var memory = new RecipeTreeSelection();
+        var second = new QueueEntry(FRAME, null, 3, "press");
+        queue.enqueueDraft(draft);
+        queue.enqueueDraft(second);
+        memory.remember(new QueueEntry(PLATE, null, 1), false);
+        assertNull(memory.neighbour(queue, 1));
+        memory.remember(second, true);
+        assertSame(draft, memory.neighbour(queue, -1));
+        assertNull(memory.neighbour(queue, 1));
+        queue.enqueueDraft(new QueueEntry(FRAME, null, 5), true, true);
+        assertSame(draft, memory.neighbour(queue, -1));
+        memory.remember(draft, true);
+        assertSame(second, memory.neighbour(queue, 1));
+        queue.discardEntry(draft.entryId);
+        assertNull(memory.neighbour(queue, 1));
+        assertNull(memory.completed(queue));
     }
 
     @Test void openingAnotherTreeReplacesThePreviousChoiceEvenForTheSameProduct() {

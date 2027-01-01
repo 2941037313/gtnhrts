@@ -8,6 +8,7 @@ import com.gtnhrts.building.projection.ProjectionRenderer;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.StockCheckReport;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.StationDiagnostics;
@@ -515,8 +516,8 @@ final class WorkAreaPage {
         }
         k.mouseButton(actions.left(32), "", Icon.REFRESH, Style.TEXT,
                 (scanning ? zhEn("正在查找设备 · ", "Scanning · ") : "")
-                        + zhEn("左键原地刷新设备，不开箱 · 右键检查全部库存，可能走近开箱",
-                        "Left: refresh in place · Right: check all stock, may walk and open containers"),
+                        + zhEn("左键刷新设备 · 右键原地检查库存或查看上次结果",
+                        "Left: refresh devices · Right: check stock in place or see last results"),
                 mouse -> {
                     if (mouse == 0 && claimsReady()) rescan();
                     if (mouse == 1) checkStock(mx, my);
@@ -814,6 +815,73 @@ final class WorkAreaPage {
     }
 
     void checkStock(int x, int y) {
+        var previous = TaskManager.get().lastStockCheck();
+        if (previous != null && !previous.entries().isEmpty()) {
+            // 也可从库存页直接打开，工作区可能还没绘制过。
+            refresh();
+            var options = new ArrayList<LiquidWidgets.MenuOption>();
+            options.add(action(zhEn("重新检查全部库存", "Check stock again"), Icon.REFRESH, this::confirmStockCheck));
+            var entries = previous.entries();
+            for (var group : List.of(StockCheckReport.Result.UNKNOWN, StockCheckReport.Result.KEPT,
+                    StockCheckReport.Result.PARTIAL, StockCheckReport.Result.UPDATED, StockCheckReport.Result.SYNCED)) {
+                var rows = entries.stream().filter(entry -> entry.result() == group).toList();
+                if (!rows.isEmpty()) options.add(action(group.label() + " · " + rows.size(),
+                        () -> stockDetails(previous, group, rows, 0)));
+            }
+            popup(zhEn("上次库存检查 · 点击查看详情", "Last stock check · View details"), options);
+            return;
+        }
+        confirmStockCheck();
+    }
+
+    private void stockDetails(StockCheckReport report, StockCheckReport.Result group,
+                              List<StockCheckReport.Entry> entries, int start) {
+        if (!report.current(Minecraft.getMinecraft())) return;
+        var options = new ArrayList<LiquidWidgets.MenuOption>();
+        int end = Math.min(start + 6, entries.size());
+        for (var row : entries.subList(start, end)) {
+            boolean virtual = WorldStation.isZeroWalkVirtualStorage(row.pos());
+            String label = row.name() + (virtual ? "" : " " + row.pos());
+            String detail = switch (group) {
+                case KEPT, UNKNOWN -> stockCheckReason(row);
+                case PARTIAL -> zhEn("只更新了读到的物品", "Only reported items updated");
+                default -> switch (row.source()) {
+                    case "WINDOW" -> zhEn("容器窗口", "Container window");
+                    case "LOCAL" -> zhEn("本地世界", "Local world");
+                    case "SYNCED" -> zhEn("自动同步", "Auto sync");
+                    case "HOLO" -> "HoloInventory";
+                    default -> row.source();
+                };
+            };
+            options.add(new LiquidWidgets.MenuOption(label, detail, virtual ? null : Icon.TARGET, false,
+                    false, false, virtual ? null : inThisWorld(() -> {
+                        if (report.current(Minecraft.getMinecraft())) LineDiagram.locate(row.name(), row.pos());
+                    })));
+        }
+        if (start > 0) options.add(action(zhEn("上一页", "Previous"),
+                () -> stockDetails(report, group, entries, start - 6)));
+        if (end < entries.size()) options.add(action(zhEn("下一页", "Next"),
+                () -> stockDetails(report, group, entries, end)));
+        options.add(action(zhEn("返回检查结果", "Back to results"), () -> checkStock(mx, my)));
+        popup(group.label() + " · " + (start + 1) + "–" + end + "/" + entries.size(), options);
+    }
+
+    private static String stockCheckReason(StockCheckReport.Entry row) {
+        String reason = switch (String.valueOf(row.reason())) {
+            case "unloaded-or-replaced", "chunk-unloaded", "tile-unavailable" ->
+                    zhEn("容器未加载或已更换", "Unloaded or replaced");
+            case "player-skip", "excluded" -> zhEn("手动跳过", "Skipped manually");
+            case "range-access-or-changed", "not-inspectable" -> zhEn("范围、权限或方块已变化", "Access or block changed");
+            case "visit-timeout", "MTEGUI/open timeout", "WAILA/timeout" -> zhEn("等待回复超时", "Timed out");
+            case "WAILA/no-usable-fields", "MTEGUI/opened" -> zhEn("回复里没有可用数量", "No usable count");
+            case "MTEGUI/unavailable" -> zhEn("远程窗口不可用", "Remote window unavailable");
+            default -> zhEn("没读到新数量", "No new count");
+        };
+        return reason + (row.result() == StockCheckReport.Result.KEPT
+                ? zhEn(" · 沿用记录", " · Last stock kept") : zhEn(" · 数量未知", " · Unknown stock"));
+    }
+
+    private void confirmStockCheck() {
         var mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         if (!claimsReady()) return;
@@ -826,13 +894,15 @@ final class WorkAreaPage {
         // The actual inspection repeats discovery at start. This count is a preview, never a list of authorized targets.
         var inspection = StationRegistry.get().planStorageInspection(world, feet);
         int known = inspection.targets().size();
-        String summary = known > 0 ? zhEn("需打开 " + known + " 个容器", "Containers to open · " + known)
+        String summary = known > 0 ? zhEn("待检查 " + known + " · 已同步 " + inspection.current().size(),
+                "To check " + known + " · Synced " + inspection.current().size())
                 : inspection.hasSyncedStorage() ? zhEn("已有库存同步，重新检查工作区", "Stock synced · Recheck work area")
                 : zhEn("检查工作范围内的容器", "Check containers in range");
         String key = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
         if (!(mc.currentScreen instanceof LiquidCommanderScreen screen)) return;
         screen.confirm(new ActionConfirmation(summary,
-                zhEn("按需走近开箱 · 按 " + key + " 停止", "Open as needed · " + key + " to stop"),
+                zhEn("原地检查，没读到就保留上次记录 · 按 " + key + " 停止",
+                        "Stay in place and keep previous counts on no reply · " + key + " to stop"),
                 zhEn("检查全部库存", "Check all stock"), false, () -> {
             if (world != mc.theWorld || mc.thePlayer == null || !claimsReady()) return;
             if (TaskManager.get().terminalBusy()) {

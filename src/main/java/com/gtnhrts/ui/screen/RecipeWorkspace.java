@@ -7,6 +7,7 @@ import com.gtnhrts.compat.nei.NeiPlanExport;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionHistory;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ProductionQueue.QueueEntry;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
@@ -225,6 +226,38 @@ final class RecipeWorkspace {
         return livePlan;
     }
 
+    Object page(boolean missingOnly, Set<String> collapsed) {
+        if (selection == RecipeTreeSelection.current() && !temporaryDiagnosis && host.patternTree.entry() == null) {
+            var completed = selection.completed(ProductionQueue.get());
+            if (completed != null) {
+                if (current != null) leave();
+                return completed;
+            }
+        }
+        return view(missingOnly, true, collapsed);
+    }
+
+    void completed(CommanderWidgets k, ProductionHistory.Row row) {
+        var area = k.body;
+        k.icon(area.top(34).left(32), Icon.CHEVRON_LEFT, host.backHint(), host::leaveTree);
+        k.title(area.top(34).after(38), zhEn("合成任务 · 已完成", "Crafting task · Completed"), Icon.CHECK);
+        var card = area.below(Math.max(38, (area.h() - 136) / 2)).top(136);
+        var p = k.colors;
+        k.root.child(display(row.target(), com.gtnhrts.production.recipe.ItemKeyAdapter.toStack(row.target()), 32)
+                .pos(card.x() + (card.w() - 32) / 2, card.y()));
+        k.paint(card.below(34).top(62), (w,h,over) -> {
+            center(RecipeLabels.name(row.target()) + " " + HomeStatus.count(row.target(), row.count()),
+                    0, 0, w, 24, 16, p.ink);
+            var method = OrderBoard.historyMethod(row);
+            center(zhEn("已完成", "Completed") + (method.isEmpty() ? "" : " · " + method),
+                    0, 26, w, 22, 13, p.trmOk());
+        });
+        var actions = card.bottom(32).inset(Math.max(0, card.w() - 286) / 2, 0);
+        k.button(actions.cell(0, 2, 8), host.backHint(), Style.OUTLINE, host::leaveTree);
+        k.button(actions.cell(1, 2, 8), zhEn("预览下一单", "Preview again"), Style.PRIMARY,
+                () -> host.openPatternTree(row.draft()));
+    }
+
     View view(boolean missingOnly, boolean graph, Set<String> collapsed) {
         var q = ProductionQueue.get();
         var row = resolveOrder(q);
@@ -284,7 +317,7 @@ final class RecipeWorkspace {
         boolean loading = showLoading(loadingSince, System.nanoTime());
         current = new View(row, plan, pending, stalePlan, snapshot, locked,
                 diagnostic, missingOnly, draft, row == null ? 0 : row.getCount(), q.requiresPatterns(),
-                draft ? TaskManager.get().willAppendOrder() : TaskManager.get().terminalBusy(),
+                draft ? TaskManager.get().willQueueEntryWait() : TaskManager.get().terminalBusy(),
                 showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount(),
                 Math.max(0, result), displayedSmaller(result, checking, previous), loading);
         return current;
@@ -300,6 +333,43 @@ final class RecipeWorkspace {
     void selectOrder(QueueEntry row) {
         leave();
         selection.remember(row, true);
+    }
+
+    void selectCompleted(ProductionHistory.Row row) {
+        leave();
+        selection.rememberCompleted(row);
+    }
+
+    boolean taskPage() {
+        return formalOrder() || selection == RecipeTreeSelection.current() && !temporaryDiagnosis
+                && host.patternTree.entry() == null && selection.completed(ProductionQueue.get()) != null;
+    }
+
+    boolean formalOrder() {
+        return selection == RecipeTreeSelection.current() && !temporaryDiagnosis && host.patternTree.entry() == null
+                && selection.liveOrder(ProductionQueue.get()) != null;
+    }
+
+    boolean switchOrder(int direction) {
+        if (!formalOrder()) return false;
+        var queue = ProductionQueue.get();
+        var next = selection.neighbour(queue, direction);
+        if (next == null) return false;
+        commit();
+        queue.setSelectedIndex(queue.indexOfEntryId(next.entryId));
+        host.openSelectedOrderTree();
+        return true;
+    }
+
+    private CommanderBounds orderArrows(CommanderWidgets k, CommanderBounds header) {
+        var queue = ProductionQueue.get();
+        if (!formalOrder() || queue.size() < 2) return header;
+        var arrows = header.right(50);
+        k.icon(arrows.left(24), Icon.CHEVRON_UP, zhEn("上一项 ↑", "Previous task ↑"),
+                selection.neighbour(queue, -1) == null ? null : () -> switchOrder(-1));
+        k.icon(arrows.right(24), Icon.CHEVRON_DOWN, zhEn("下一项 ↓", "Next task ↓"),
+                selection.neighbour(queue, 1) == null ? null : () -> switchOrder(1));
+        return header.before(54);
     }
 
     void diagnose() {
@@ -417,6 +487,7 @@ final class RecipeWorkspace {
 
     void empty(CommanderWidgets k, View view) {
         var body = k.body;
+        orderArrows(k, body.top(33));
         k.icon(body.top(33).left(30), Icon.CHEVRON_LEFT, host.backHint(), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
@@ -470,14 +541,15 @@ final class RecipeWorkspace {
             start = () -> startSmaller(v);
         } else if (v.draft) {
             start = v.plan.success ? host::submitPatternTree : null;
-            if (v.busy) tip += zhEn(" · 忙时排到队尾", " · Append if busy");
+            if (v.busy) tip += zhEn(" · 当前工作结束后接续", " · Start after current work");
         }
         if (v.readOnly()) tip += zhEn(" · 正在检查", " · Checking");
         else if (!v.plan.success) tip += " · " + OrderMaterials.issue(v.plan);
         String label = v.diagnostic ? zhEn("重试", "Retry") : v.locked ? zhEn("继续", "Resume") : zhEn("开始", "Start");
         k.button(layout.start, label, Icon.PLAY, Style.PRIMARY, tip, guarded(v, start));
         k.icon(layout.more, Icon.MORE, zhEn("更多", "More"), more);
-        if (layout.amount.w() > 0) quantityControls(k, layout.amount, v);
+        if (layout.amount.w() > 0)
+            quantityControls(k, layout.navigation.w() == 0 ? orderArrows(k, layout.amount) : layout.amount, v);
         if (layout.toggle.w() > 0) k.icon(layout.toggle, findMode ? Icon.CHEVRON_LEFT : Icon.SEARCH,
                 findMode ? zhEn("返回数量", "Quantity") : zhEn("查找节点、展开与缩放", "Find, expand and zoom"), () -> {
                     blurBatches();
@@ -519,7 +591,8 @@ final class RecipeWorkspace {
             }
         });
         k.content(layout.status, (x,y,w,h,mx,my) -> canvas.drawStatus(x, y, w, h, mx, my, collapsed));
-        k.content(layout.navigation, (x,y,w,h,mx,my) -> canvas.drawToolbar(x, y, w, mx, my, collapsed));
+        if (layout.navigation.w() > 0)
+            k.content(orderArrows(k, layout.navigation), (x,y,w,h,mx,my) -> canvas.drawToolbar(x, y, w, mx, my, collapsed));
     }
 
     private static int stepHeight() {

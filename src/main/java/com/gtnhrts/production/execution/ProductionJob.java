@@ -2083,18 +2083,7 @@ public final class ProductionJob {
                 ? single.getRun() : activeStep instanceof MultiblockProcessAction group && group.needsOldOutputSpace()
                 ? group.getRun() : null;
         if (st == IExecutionStep.Status.FAILED && blockedOutput != null && activeStepStageIdx >= 0) {
-            runningStages.remove(activeStepStageIdx, blockedOutput);
-            activeStep.cancel(mc);
-            offloadForFetchStage = activeStepStageIdx;
-            // The old stack must fit before loading. Future material types do not
-            // all need their own empty slot just to move this stack out of the way.
-            offloadTarget = offloadGoal(ProductionInventory.freeSlots(mc), 1, true);
-            stickyFetchStageIdx = activeStepStageIdx;
-            activeStep = null;
-            activeStepStageIdx = -1;
-            activeStepIsLoad = activeStepIsCollect = false;
-            highlightedTarget = null;
-            continueOffloadForFetch(mc);
+            makeRoomBeforeLoading(mc, blockedOutput);
             return;
         }
         if (st == IExecutionStep.Status.FAILED && activeStep instanceof MachineProcessAction furnace
@@ -2321,6 +2310,20 @@ public final class ProductionJob {
         return true;
     }
 
+    // 尚未投料，暂时释放机器。取一份燃料或清出一组旧货，只需多腾一格。
+    private void makeRoomBeforeLoading(Minecraft mc, ActiveMachineRun run) {
+        runningStages.remove(activeStepStageIdx, run);
+        activeStep.cancel(mc);
+        offloadForFetchStage = activeStepStageIdx;
+        offloadTarget = offloadGoal(ProductionInventory.freeSlots(mc), 1, true);
+        stickyFetchStageIdx = activeStepStageIdx;
+        activeStep = null;
+        activeStepStageIdx = -1;
+        activeStepIsLoad = activeStepIsCollect = false;
+        highlightedTarget = null;
+        continueOffloadForFetch(mc);
+    }
+
     private boolean tryFetchStartingFuel(Minecraft mc, MachineProcessAction furnace) {
         var snapshot = StationRegistry.get().getFetchSnapshot(fetchExclusions());
         var protectedFuel = reservations.reservedSolidItems();
@@ -2334,6 +2337,14 @@ public final class ProductionJob {
                     ? net.minecraft.tileentity.TileEntityFurnace.getItemBurnTime(stack) : 0;
         });
         if (trip == null) return false;
+        if (activeStepStageIdx >= 0 && ProductionInventory.freeSlots(mc) == 0) {
+            var sample = ItemKeyAdapter.toStack(trip.key());
+            if (sample == null || StorageCapacity.countMergeableContainerSpaceInPlayerInv(mc, trip.key(),
+                    sample, sample.getMaxStackSize()) < trip.count()) {
+                makeRoomBeforeLoading(mc, furnace.getRun());
+                return true;
+            }
+        }
         var local = FluidContainerReservationPolicy.computeLocalChestSolidReservations(snapshot, trip.chest(), reserve);
         startingFuelFetch = new StorageFetchAction(trip.chest(), Map.of(trip.key(), trip.count()), furnace.getStation().pos)
                 .forStage(activeStepStageIdx).withReservedSolidItems(local);
@@ -2357,11 +2368,15 @@ public final class ProductionJob {
         if (runningStages.containsKey(activeStepStageIdx) && !runningStages.remove(activeStepStageIdx, run)) return false;
         var failed = activeStep instanceof MultiblockProcessAction multi && multi.failedController() != null
                 ? multi.failedController() : run.assignedStation;
-        if (!dispatch.retryBeforeLoad(run, failed, kind, activeStep.getFailureReason(), jobTick,
+        boolean alternative = dispatch.retryBeforeLoad(run, failed, kind, activeStep.getFailureReason(), jobTick,
                 InputOverrideHandler.getPlayerFeet(mc.thePlayer),
-                StationRegistry.get().getStations(), com.gtnhrts.world.StorageAccessConfig.get())) {
-            return false; // 没有备选机，保留原本的具体故障位置。
-        }
+                StationRegistry.get().getStations(), com.gtnhrts.world.StorageAccessConfig.get());
+        // 已登记为这道工序不可用。没有备机时先收完其他在途批次，不能让一台关着的炉子卡住全部收货。
+        boolean finishOthers = !alternative && kind == IExecutionStep.PreLoadFailure.MACHINE && !runningStages.isEmpty();
+        com.gtnhrts.FailureLog.event("投料前 " + activeStep.getFailureReason()
+                + (alternative ? " · 重新调度" : finishOthers ? " · 无备机，先处理在途工序" : " · 无可用备机"));
+        if (!alternative && !finishOthers) return false;
+        if (stickyFetchStageIdx == activeStepStageIdx) stickyFetchStageIdx = -1;
         checkedSupply = null;
         GtnhRtsMod.LOG.info("[ParallelJob] Reassigning stage #{} before loading: {}",
                 activeStepStageIdx + 1, activeStep.getFailureReason());
@@ -2737,6 +2752,7 @@ public final class ProductionJob {
     boolean needsToolReplan() { return needsToolReplan; }
 
     boolean reopenLostOutput(Minecraft mc) {
+        if (activeStep instanceof CraftStationAction craft) return craft.reopenLostResult(mc);
         return activeStep instanceof MachineProcessAction machine && machine.reopenLostOutput(mc);
     }
 
@@ -3174,7 +3190,8 @@ public final class ProductionJob {
                         && ProductionInventory.freeSlots(mc) >= 2 && tryStoredPartialCell(mc, feet)) return;
             }
         }
-        String reason = supply.message();
+        String reason = !supply.stalled() && ProductionInventory.freeSlots(mc) > 0
+                ? supply.missingContainerMessage() : supply.message();
         if (run.loadedOnce && !run.isComplete() && supply.canUseNewCell()) {
             if (cellBootstrapPending() && !isBootstrapStage(run.stage)) {
                 run.waitingForCellsVisits = 1;
@@ -4148,6 +4165,9 @@ public final class ProductionJob {
             if (space >= stage.expectedOutputCount) return true;
             if (stack != null && stack.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(sample, stack)) {
                 space += Math.max(0, stack.getMaxStackSize() - stack.stackSize);
+            } else if (stage.batches == 1 && stage.expectedOutputCount <= sample.getMaxStackSize()
+                    && CraftStationAction.emptiesIngredientSlot(stage, stack)) {
+                return true;
             }
         }
         return space >= stage.expectedOutputCount;
@@ -4199,14 +4219,21 @@ public final class ProductionJob {
             }
             offloadBefore = available;
             int minimum = offloadTarget;
+            if (available < minimum && mergeForSpace(mc, reservations.drainSlots(mc, stage))) {
+                // 下一刻用实际空格重算，能够直接开工就不再要求腾到常规预留数。
+                stickyFetchStageIdx = offloadForFetchStage;
+                offloadTarget = 0;
+                offloadForFetchStage = -1;
+                return;
+            }
             var choice = prepareStorageDeposit(mc, stage, keep, minimum);
             StorageDepositAction deposit = choice.action();
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
                 return;
             }
-            if (available >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH && stage.recipe.isMachineRecipe()
-                    && stepToResume == null && run == null
+            if (stepToResume == null && run == null && (stage.recipe.isCraftingRecipe()
+                    || available >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH && stage.recipe.isMachineRecipe())
                     && createStorageFetchIfNeeded(mc, stage) != null) {
                 offloadTarget = 0;
                 offloadForFetchStage = -1;
@@ -4217,6 +4244,47 @@ public final class ProductionJob {
             return;
         }
         pauseForFetchSpace(mc, RtsI18n.zhEn("未找到需要腾位的工序", "No matching stage to offload for"));
+    }
+
+    record StackMerge(int from, int into) {}
+
+    /** 只合并主背包中能整摞放下的两格，物品归属和总数不变。 */
+    static StackMerge mergeForSpace(ItemStack[] bag, Set<Integer> reserved) {
+        for (int into = 9; into < ProductionInventory.limit(bag); into++) {
+            ItemStack target = bag[into];
+            if (reserved.contains(into) || TaskManager.isReservedProductionHotbarSlot(into)
+                    || target == null || !target.isStackable() || target.stackSize >= target.getMaxStackSize()) continue;
+            for (int from = into + 1; from < ProductionInventory.limit(bag); from++) {
+                ItemStack source = bag[from];
+                if (reserved.contains(from) || TaskManager.isReservedProductionHotbarSlot(from)
+                        || source == null || source.stackSize <= 0 || !target.isItemEqual(source)
+                        || !ItemStack.areItemStackTagsEqual(target, source)) continue;
+                if (source.stackSize <= Math.min(64, target.getMaxStackSize()) - target.stackSize)
+                    return new StackMerge(from, into);
+            }
+        }
+        return null;
+    }
+
+    static boolean mergeForSpace(Minecraft mc, Set<Integer> reserved) {
+        var player = mc.thePlayer;
+        var bag = player.inventory;
+        var move = mergeForSpace(bag.mainInventory, reserved);
+        if (move == null || bag.getItemStack() != null || player.inventoryContainer == null) return false;
+        // 刚关掉工作台时先等背包交接，下一刻再从实时物品中选择合并目标。
+        if (!HeadlessContainerHelper.readyForResupply(mc)) return true;
+        var slots = player.inventoryContainer;
+        var from = slots.getSlotFromInventory(bag, move.from());
+        var into = slots.getSlotFromInventory(bag, move.into());
+        if (from == null || into == null || !from.canTakeStack(player) || !into.isItemValid(from.getStack())
+                || from.getStack().stackSize + into.getStack().stackSize > into.getSlotStackLimit()) return false;
+        com.gtnhrts.FailureLog.event("背包合堆腾位 " + move + " " + from.getStack().stackSize + "+" + into.getStack().stackSize);
+        HeadlessContainerHelper.playerInventoryWindowClick(mc, from.slotNumber, 0, 0);
+        if (bag.getItemStack() == null) return true;
+        HeadlessContainerHelper.playerInventoryWindowClick(mc, into.slotNumber, 0, 0);
+        if (bag.getItemStack() != null)
+            HeadlessContainerHelper.playerInventoryWindowClick(mc, from.slotNumber, 0, 0);
+        return true;
     }
 
     private void pauseForFetchSpace(Minecraft mc, String cause) {
@@ -6354,7 +6422,14 @@ public final class ProductionJob {
                 unmetFirstBatchCount++;
             }
         }
-        if (!exactTrip && activeRun == null && primaryStage != null && freeSlots <= unmetFirstBatchCount
+        boolean tightCraft = !exactTrip && activeRun == null && primaryStage != null
+                && primaryStage.recipe.isCraftingRecipe()
+                && freeSlots < mandatoryDeficits.size() + FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+        if (tightCraft) {
+            var gaps = StageSupplies.deficits(inv, requirements(primaryStage, Scope.FETCH), primaryStage);
+            if (mandatoryDeficits.equals(gaps)) directLoadSlots = TripCapacity.live(mc).craftSlots(primaryStage, gaps);
+        }
+        if (!exactTrip && activeRun == null && primaryStage != null && freeSlots <= unmetFirstBatchCount + 1
                 && primaryStage.recipe.kind == RecipeStep.Kind.GT_MACHINE) {
             var gaps = StageSupplies.deficits(inv, requirements(primaryStage, Scope.FIRST_BATCH), primaryStage);
             if (unmetFirstBatchKeys.equals(gaps.keySet())) {
@@ -6387,6 +6462,15 @@ public final class ProductionJob {
             int effectiveFree = Math.max(0, freeSlots - estimatedUsedSlots - otherUnmetReserve);
             int take = FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                     rawWant, effectiveFree, maxStack, unit, mergeSpace, alreadyCarried, singleBatchMin);
+            if (tightCraft && fitsDirectly && rawWant <= (long) mergeSpace + (long) maxStack * (freeSlots - estimatedUsedSlots))
+                take = rawWant;
+            // 炉料已在身上时，燃料也属于首炉必需品。只补点火所需，不占用其他原料的空位。
+            if (take == 0 && primaryStage != null && primaryStage.recipe.kind == RecipeStep.Kind.SMELTING
+                    && !primaryStage.consumedInputs.containsKey(reqKey) && StartingFuel.fuelCandidate(reqKey)
+                    && (effectiveFree > 0 || mergeSpace > 0)) {
+                int burn = net.minecraft.tileentity.TileEntityFurnace.getItemBurnTime(proto);
+                take = StartingFuel.topUp(rawWant, effectiveFree, maxStack, mergeSpace, primaryStage.recipe.durationTicks, burn);
+            }
             if (primaryStage != null && primaryStage.recipe.isMachineRecipe() && selfUnmet
                     && !reqKey.isFluid() && !reqKey.isSmelteryFluid() && !reqKey.isWaterOrConcreteBucket()
                     && primaryStage.consumedInputs.containsKey(reqKey)) {
@@ -6396,6 +6480,12 @@ public final class ProductionJob {
             // A single carried tank returns to its original slot. Its liquid needs no new item slot.
             int inPlace = inPlaceFills.getOrDefault(reqKey, 0);
             if (take <= 0 && inPlace > 0) take = Math.min(rawWant, inPlace);
+            if (take == 0 && selfUnmet && reqKey.isFluid() && primaryStage != null && !exactTrip
+                    && primaryStage.recipe.kind == RecipeStep.Kind.GT_MACHINE && activeRun == null
+                    && primaryStage.consumedInputs.containsKey(reqKey)) {
+                take = TripCapacity.firstFluidTopUp(rawWant, effectiveFree, unit, proto == null ? 1 : maxStack,
+                        alreadyCarried, singleBatchMin);
+            }
             if (take <= 0) {
                 slotCappedZeroCount++;
                 continue;
@@ -6437,7 +6527,7 @@ public final class ProductionJob {
         if (exactTrip && (estimatedUsedSlots >= freeSlots || !coversCurrentDeficits(batchList, mandatoryDeficits))) {
             return null;
         }
-        if (fetchingHotFinalStep || exactTrip) {
+        if (fetchingHotFinalStep || exactTrip || tightCraft && fitsDirectly) {
             return new StorageFetchAction(chosenChest, batchList, postFetchHint).forStage(primaryStageIdx)
                     .withReservedSolidItems(localChestSolidReserve);
         }

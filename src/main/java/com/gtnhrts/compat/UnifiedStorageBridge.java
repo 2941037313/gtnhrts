@@ -401,7 +401,20 @@ public final class UnifiedStorageBridge {
     public static TankReading readTank(TileEntity te) {
         if (te == null || te.isInvalid()) return TankReading.UNKNOWN;
         try {
-            if (isGtDigitalTank(te)) return readGtContents(mGetMetaTe.invoke(te));
+            if (isGtDigitalTank(te)) {
+                // GT 在客户端为代理窗口新建一台临时机器。世界里的方块没有收到这次液量同步。
+                var mc = Minecraft.getMinecraft();
+                var open = mc == null || mc.thePlayer == null ? null : mc.thePlayer.openContainer;
+                if (te == com.gtnhrts.world.RemoteMteGuiProbe.actionTile(open)) {
+                    var handlers = com.gtnhrts.production.execution.gui.FluidGuiHelper.findFluidHandlers(open);
+                    if (handlers.size() != 1) return TankReading.UNKNOWN;
+                    var fluid = handlers.get(0).getValue();
+                    if ((fluid == null || fluid.amount == 0)
+                            && !com.gtnhrts.interaction.window.ChestWindowSync.received(open)) return TankReading.UNKNOWN;
+                    return TankReading.of(fluid);
+                }
+                return readGtContents(mGetMetaTe.invoke(te));
+            }
             if (!isStandaloneFluidTank(te)) return TankReading.UNKNOWN;
             String cls = te.getClass().getName();
             Field f = findFieldInHierarchy(te.getClass(), "tank");

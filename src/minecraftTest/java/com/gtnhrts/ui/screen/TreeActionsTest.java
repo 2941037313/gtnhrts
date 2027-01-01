@@ -16,6 +16,38 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TreeActionsTest {
+    @Test void completedPageDoesNotReplanOrSwitchToTheNextOrder() throws Exception {
+        var queue = new ProductionQueue();
+        var item = ItemKey.of("test:casing");
+        var shell = new ProductionQueue.QueueEntry(item, null, 2);
+        var board = new ProductionQueue.QueueEntry(ItemKey.of("test:board"), null, 1);
+        queue.enqueueDraft(board);
+        queue.enqueueDraft(shell);
+        var screen = mock(LiquidCommanderScreen.class);
+        var tree = new PatternTreeDraft(queue, order -> { throw new AssertionError("Unexpected preview"); });
+        var field = LiquidCommanderScreen.class.getDeclaredField("patternTree");
+        field.setAccessible(true);
+        field.set(screen, tree);
+        com.gtnhrts.api.ui.RecipeTreeSelection.newSession();
+        try (var queues = mockStatic(ProductionQueue.class, CALLS_REAL_METHODS)) {
+            queues.when(ProductionQueue::get).thenReturn(queue);
+            var workspace = new RecipeWorkspace(screen);
+            workspace.selectOrder(shell);
+            queue.finishEntry(shell.entryId, com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED);
+            var record = queue.history().rows().get(0);
+            assertSame(record, workspace.page(false, Set.of()));
+            assertTrue(workspace.taskPage());
+            assertFalse(workspace.switchOrder(-1));
+            workspace.selectOrder(board);
+            workspace.selectCompleted(record);
+            assertSame(record, workspace.page(false, Set.of()));
+            assertNull(tree.entry());
+            assertEquals(List.of(board), queue.getEntries());
+        } finally {
+            com.gtnhrts.api.ui.RecipeTreeSelection.newSession();
+        }
+    }
+
     @Test void onlyAcceptedOrdersCloseTheConsole() {
         var screen = mock(LiquidCommanderScreen.class);
         doCallRealMethod().when(screen).finishTreeStart(any());

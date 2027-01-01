@@ -22,6 +22,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WorkshopObservationTest {
+    @Test void remoteCellsMustHaveTheRequestedFillAndUnknownIsNotEmpty() {
+        var unit = new ItemStack(new net.minecraft.item.Item());
+        unit.setTagCompound(new NBTTagCompound());
+        unit.getTagCompound().setString("FluidName", "hydrogen");
+        unit.getTagCompound().setInteger("Amount", 750);
+        var large = unit.copy();
+        large.getTagCompound().setInteger("Amount", 32000);
+        var three = unit.copy();
+        three.stackSize = 3;
+        assertEquals(4, WorkshopObservations.countCells(unit, List.of(large, unit, three), true));
+        assertEquals(0, WorkshopObservations.countCells(unit, List.of(large), true));
+        assertEquals(-1, WorkshopObservations.countCells(unit, List.of(large), false));
+    }
+
     public static final class Accessor {
         public Object world, player, tileEntity, mop;
         public NBTTagCompound remoteNbt;
@@ -146,6 +160,45 @@ class WorkshopObservationTest {
             assertTrue(multi.inputs().isEmpty());
             assertEquals(1, item.stackSize);
         }
+    }
+
+    @Test void digitalChestUsesTheServerTotalOnceEvenWithAnOutputStackAndNeverGuessesTheType() {
+        var tag = new NBTTagCompound();
+        assertNull(GtObservation.digitalChest(tag));
+        tag.setLong("itemCount", 4096);
+        assertNull(GtObservation.digitalChest(tag));
+        var item = new ItemStack(new ItemFluidContainer(0, 1000), 1, 0);
+        var data = new NBTTagCompound();
+        data.setShort("id", (short) 121);
+        data.setInteger("Count", 64);
+        tag.setTag("itemType", data);
+        tag.setTag("outputItems1", data);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.loadItemStackFromNBT(any())).thenAnswer(call -> item.copy());
+            assertEquals(4096, GtObservation.digitalChest(tag).get(0).stackSize);
+            tag.setLong("itemCount", 2147483700L);
+            assertEquals(com.gtnhrts.compat.UnifiedStorageBridge.MAX_SAFE_READ_COUNT,
+                    GtObservation.digitalChest(tag).get(0).stackSize);
+            tag.setLong("itemCount", 0);
+            assertTrue(GtObservation.digitalChest(tag).isEmpty());
+        }
+        assertNull(GtObservation.digitalChest(null, 128L));
+        assertTrue(GtObservation.digitalChest(null, 0L).isEmpty());
+    }
+
+    @Test void missingOrMalformedItemListsCannotDeclareTheChestEmpty() {
+        var payload = new NBTTagCompound();
+        assertFalse(GtObservation.completeInventory(payload, 0, 27));
+        var values = new net.minecraft.nbt.NBTTagList();
+        payload.setTag("Items", values);
+        assertTrue(GtObservation.completeInventory(payload, 0, 27));
+        var item = new NBTTagCompound();
+        item.setByte("Slot", (byte) 4);
+        values.appendTag(item);
+        assertFalse(GtObservation.completeInventory(payload, 0, 27));
+        assertTrue(GtObservation.completeInventory(payload, 1, 27));
+        values.appendTag(item);
+        assertFalse(GtObservation.completeInventory(payload, 2, 27));
     }
 
     @Test void wailaPluginsFluidInfoIncludesCapacityAndDistinguishesEmptyFromMissing() {

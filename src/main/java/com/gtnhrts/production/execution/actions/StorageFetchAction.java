@@ -306,6 +306,7 @@ public final class StorageFetchAction implements IExecutionStep {
     /** 是否已执行过向储物抽屉正前方紧邻格的精准贴近重寻路。 */
     private boolean drawerRepositionedToExactFront;
     private DrawerWithdrawal pendingWithdrawal;
+    private com.gtnhrts.world.RemoteMteGuiProbe.Read drawerRefresh;
     private int drawerMisses;
     private DrawerHand borrowedHand;
     private boolean drawerNotSent, releaseHand;
@@ -326,6 +327,7 @@ public final class StorageFetchAction implements IExecutionStep {
     enum DrawerReceipt { WAIT, RECEIVED, APPROACH, UNCHANGED, UNCERTAIN }
 
     static final class DrawerWithdrawal {
+        private boolean requestedRefresh;
         final ItemKey key;
         final int inventoryBefore;
         private final int slot, storedBefore, expected;
@@ -711,6 +713,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private Status fallbackToDirectCompartment(Minecraft mc, String reason) {
+        com.gtnhrts.FailureLog.event("合成站未取到物品 @" + proxyStationPos + "，改查组合箱 @" + chestPos + " " + reason);
         GtnhRtsMod.LOG.info("[StorageFetch] Crafting Station proxy @{} unavailable for {} ({}); falling back to direct compartment open",
                 proxyStationPos, chestPos, reason);
         proxyUnavailable = true;
@@ -754,7 +757,10 @@ public final class StorageFetchAction implements IExecutionStep {
     /** 目录中的通配目标可能涵盖产线端口禁止取出的具体变体。实际发包前按候选物品复核。 */
     private boolean permittedStack(ItemKey key, ItemStack stack) {
         if (drainCarrier != null && !drainCarrier.test(stack)) return false;
-        if (ToolSet1710.isUnusableForCrafting(stack)) return false;
+        if (ToolSet1710.isUnusableForCrafting(stack)) {
+            if (ToolSet1710.hasGtWear(stack)) unusableTool = key.displayName;
+            return false;
+        }
         ItemKey actual = ItemKeyAdapter.fromStack(stack);
         if (actual == null) return false;
         if (key.equals(actual) || StorageAccessConfig.get().isStorageReadable(chestPos, null, actual)) return true;
@@ -763,6 +769,7 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private String thermalWarning = "";
+    private String unusableTool;
     private boolean readDenied;
     private int rejectedAmount, rejectedLimit;
 
@@ -778,6 +785,7 @@ public final class StorageFetchAction implements IExecutionStep {
         String where = " @" + chestPos;
         if (stoppedByInventorySpace) return RtsI18n.zhEn("背包空位不足", "Insufficient inventory space") + where;
         if (readDenied) return RtsI18n.zhEn("槽位只读或无取出权限", "Read-only slot or withdrawal not permitted") + where;
+        if (unusableTool != null) return unusableTool + RtsI18n.zhEn("耐久或电量不足一次合成", " lacks durability or charge for one craft") + where;
         if (rejectedPortion) return RtsI18n.zhEnf("容器装量 %s mB 与目标端口需求 %s mB 不兼容",
                 "Container volume %s mB is incompatible with the requested %s mB at the destination",
                 rejectedAmount, rejectedLimit) + where;
@@ -1037,6 +1045,12 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public Status tick(Minecraft mc) {
+        if (drawerRefresh != null) {
+            if (pendingWithdrawal != null && countInPlayerMainInv(mc, pendingWithdrawal.key) == pendingWithdrawal.inventoryBefore
+                    && drawerRefresh.pending(mc, null)) return Status.RUNNING;
+            drawerRefresh.cancel();
+            drawerRefresh = null;
+        }
         if (borrowedHand != null && pendingWithdrawal == null && bulk == null) {
             if (!borrowedHand.ready(mc, releaseHand)) return Status.RUNNING;
             if (releaseHand) {
@@ -1266,6 +1280,12 @@ public final class StorageFetchAction implements IExecutionStep {
                     int inventory = countInPlayerMainInv(mc, key);
                     var current = StorageDrawerBridge.findMatchingSlot(te, key);
                     DrawerReceipt receipt = pendingWithdrawal.check(mc, te, inventory, current);
+                    if (receipt == DrawerReceipt.UNCERTAIN && !pendingWithdrawal.requestedRefresh
+                            && pendingWithdrawal.mostRemoved > 0 && inventory == pendingWithdrawal.inventoryBefore) {
+                        pendingWithdrawal.requestedRefresh = true;
+                        drawerRefresh = com.gtnhrts.world.RemoteMteGuiProbe.Read.forInventory(mc);
+                        if (drawerRefresh != null) return Status.RUNNING;
+                    }
                     if (receipt == DrawerReceipt.WAIT) return Status.RUNNING;
                     if (receipt == DrawerReceipt.APPROACH) {
                         if (!drawerRepositionedToExactFront && current != null
@@ -2803,6 +2823,11 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (!queuedAny) {
                     postFetchSettleTicks++;
                     if (postFetchSettleTicks >= 2) {
+                        if (usingCraftingStationProxy && !fetchedAnything && !hasPendingTransfer()
+                                && !readDenied && !stoppedByInventorySpace
+                                && thermalWarning.isEmpty() && !rejectedPortion && unusableTool == null
+                                && remainingToTake.values().stream().anyMatch(left -> left > 0))
+                            proxyFailure = "合成站未显示可取的目标物品";
                         closeRequested = true;
                     }
                 }
@@ -3508,6 +3533,8 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (drawerRefresh != null) drawerRefresh.cancel();
+        drawerRefresh = null;
         if (bulk != null) bulk.restore(mc);
         if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (fluidDrawer != null) fluidDrawer.cancel(mc);

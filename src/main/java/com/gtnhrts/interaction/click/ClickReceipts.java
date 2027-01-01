@@ -21,6 +21,8 @@ public final class ClickReceipts {
 
     private record Click(int slot, int button, int mode) {}
     private final Map<Short, Click> sent = new LinkedHashMap<>();
+    // confirmed() clears the pending entry, but a later window change still needs the last slot.
+    private Click lastSent;
     // The last prediction for each touched slot (including cursor -1) wins in a burst.
     private final Map<Integer, BooleanSupplier> expected = new LinkedHashMap<>();
     private boolean changed, windowApplied, cursorApplied;
@@ -126,6 +128,7 @@ public final class ClickReceipts {
         else {
             specialClick |= overlay || mode != GuiClickDriver.MODE_PICKUP;
             sent.put(action, armed);
+            lastSent = armed;
         }
         armed = null;
     }
@@ -297,6 +300,13 @@ public final class ClickReceipts {
                 + (rejectedAction == null ? "" : " rejected=" + rejectedAction);
     }
 
+    /** 换窗后当前容器往往已是玩家背包。只记原窗口类型与实际发出的槽位操作。 */
+    public synchronized String reviewDetail() {
+        return detail() + " source=" + (container == null ? "-" : container.getClass().getSimpleName())
+                + " last=" + lastSent + (refused == null ? "" : " refused=" + refused)
+                + " windowApplied=" + windowApplied + " cursorApplied=" + cursorApplied;
+    }
+
     public synchronized void reset() {
         if (state != Outcome.NOT_SENT) {
             FailureLog.event("CLICK_" + (state == Outcome.PENDING ? Outcome.UNKNOWN : state) + " " + detail());
@@ -308,6 +318,7 @@ public final class ClickReceipts {
         id = 0;
         window = -1;
         sent.clear();
+        lastSent = null;
         expected.clear();
         confirmation = null;
         lostWindow = false;

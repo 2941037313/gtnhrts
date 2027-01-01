@@ -14,6 +14,7 @@ final class StationRead {
     private long since;
     private int ticks;
     private RemoteMteGuiProbe.Read remote;
+    private String channel;
 
     private void begin(BlockPos3 pos) {
         if (!pos.equals(target)) {
@@ -28,18 +29,52 @@ final class StationRead {
         if (remote != null) remote.cancel();
         remote = null;
         target = null;
+        channel = null;
         ticks = 0;
     }
 
     boolean storage(BlockPos3 pos) {
+        return storage(pos, null);
+    }
+
+    boolean storage(BlockPos3 pos, net.minecraft.item.ItemStack cell) {
         begin(pos);
         var observations = WorkshopObservations.get();
-        if (ticks == 1) observations.requestStorage(pos);
+        if (ticks == 1 && cell != null) observations.watchCells(pos, cell, since);
+        if (ticks == 1) {
+            channel = "WAILA";
+            observations.requestStorage(pos);
+        }
+        if (remote != null) return remote.pending(Minecraft.getMinecraft(), null);
         var evidence = StationRegistry.get().storageEvidence(pos);
         if (evidence == null || observations.storageReply(pos, since) != null) return false;
         if (evidence.observedMs() >= since && evidence.confidence() != StationRegistry.Confidence.CONFLICT)
             return false;
-        return ticks < 24 && !"no-usable-fields".equals(observations.response(pos, since));
+        String response = observations.response(pos, since);
+        boolean replied = "no-usable-fields".equals(response) || "timeout".equals(response);
+        if (ticks >= 10 || replied) {
+            var mc = Minecraft.getMinecraft();
+            var tile = mc == null || mc.theWorld == null || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
+                    ? null : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(tile)
+                    || com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(tile)) {
+                remote = new RemoteMteGuiProbe.Read(pos);
+                channel = "MTEGUI";
+                return remote.pending(mc, null);
+            }
+        }
+        return ticks < 24 && !replied;
+    }
+
+    int cells() {
+        return WorkshopObservations.get().cellCount(target, since);
+    }
+
+    String outcome() {
+        if (target == null || channel == null) return null;
+        var response = WorkshopObservations.get().response(target, since);
+        if (remote != null) return channel + "/" + remote.outcome();
+        return channel + "/" + (response == null ? "no-reply" : response);
     }
 
     /** -1 means this source did not tell us the balance. Never infer zero from a missing field. */
@@ -50,6 +85,8 @@ final class StationRead {
             long amount = signal.entries().stream().filter(entry -> item.matches(entry.key()))
                     .mapToLong(com.gtnhrts.world.MachineReading.Content::amount).sum();
             if (amount > 0 || signal.complete()) return (int) Math.min(Integer.MAX_VALUE, amount);
+            // 部分回包缺少本单物品，旧记录仍可找货，不能据此结算这次取放。
+            return -1;
         }
         var registry = StationRegistry.get();
         var evidence = registry.storageEvidence(target);
@@ -57,6 +94,7 @@ final class StationRead {
                 || evidence.confidence() == StationRegistry.Confidence.UNKNOWN
                 || evidence.observedMs() < since && (!starting || evidence.confidence() != StationRegistry.Confidence.CONFIRMED))
             return -1;
+        if (!evidence.complete() && !starting) return -1;
         int n = registry.getEffectiveStoredCountInOrPairedChest(mc.theWorld, target, item);
         return n > 0 || evidence.complete() ? n : -1;
     }

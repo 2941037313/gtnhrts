@@ -98,6 +98,7 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
     }
 
     private boolean matchesTile() {
+        if (tile != null && com.gtnhrts.world.RemoteMteGuiProbe.actionTile(container) == tile) return true;
         if (container instanceof ModularContainer mui) {
             return mui.getGuiData() instanceof PosGuiData data && !(data instanceof CoverGuiData)
                     && tile == data.getTileEntity();

@@ -360,7 +360,22 @@ class PausedOrderDispatchTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"queue", "nei", "tree"})
+    @Test void waitingStartsFollowIdsAndDeletingTheChosenRowDoesNotStartItsNeighbour() {
+        var queue = new ProductionQueue();
+        var board = new ProductionQueue.QueueEntry(ItemKey.of("test:board"), null, 1);
+        var casing = new ProductionQueue.QueueEntry(ItemKey.of("test:casing"), null, 4);
+        var other = new ProductionQueue.QueueEntry(casing.target, null, 2);
+        queue.enqueueDraft(board);
+        queue.enqueueDraft(casing);
+        queue.enqueueDraft(other);
+        var requests = new java.util.LinkedHashSet<>(List.of(casing.entryId, other.entryId));
+        queue.discardEntry(casing.entryId);
+        assertEquals(queue.indexOfEntryId(other.entryId), TaskManager.takeRequestedOrder(queue, requests));
+        assertEquals(-1, TaskManager.takeRequestedOrder(queue, requests));
+        assertSame(board, queue.getEntries().get(0));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"queue", "nei", "tree", "idleTree"})
     void pausedFlasksStayOnDiskAndOutOfBeltDispatchUntilExplicitResume(String entry, @TempDir Path dir)
             throws Exception {
         var mc = mock(Minecraft.class);
@@ -391,6 +406,18 @@ class PausedOrderDispatchTest {
             navigation.when(NavigationEngine::get).thenReturn(mock(NavigationEngine.class, RETURNS_DEEP_STUBS));
             scans.when(ClientWarmupManager::get).thenReturn(mock(ClientWarmupManager.class));
             var tasks = isolated(TaskManager.class);
+            if (entry.equals("idleTree")) {
+                var board = new ProductionQueue.QueueEntry(ItemKey.of("test:board"), null, 1);
+                var casing = new ProductionQueue.QueueEntry(ItemKey.of("test:casing"), null, 4, "assemble");
+                queue.enqueueDraft(board);
+                assertTrue(tasks.enqueueDraftOrStart(casing));
+                assertEquals(List.of(board, casing), queue.getEntries());
+                assertTrue(tasks.isExecutingEntry(casing));
+                assertFalse(tasks.isExecutingEntry(board));
+                assertFalse(tasks.isRunningQueue());
+                assertEquals("assemble", casing.getPinnedRecipeOverride());
+                return;
+            }
             queue.addNewEntryWithPinnedRecipe(flasks, null, 64, null);
             var first = queue.getEntries().get(0);
             var recipe = new RecipeStep("flask", RecipeStep.Kind.GT_MACHINE, "assembler", 1, -1, 20,

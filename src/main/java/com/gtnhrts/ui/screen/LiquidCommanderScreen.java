@@ -1285,7 +1285,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (!inventoryVisible) terminal.leave();
         Object page = switch (route) {
             case INVENTORY, CRAFTING -> prepareCrafting(layout);
-            case QUEUE -> recipes.view(treeMissingOnly, true, collapsedTreePaths);
+            case QUEUE -> recipes.page(treeMissingOnly, collapsedTreePaths);
             case STORAGE, LINES -> workAreaPage.prepare(mx, my, body.w(), dashboard);
             case HOME -> List.of(board.layoutKey(), cachedGlobalStatus.hasRecoverableJob,
                     java.util.Objects.toString(cachedGlobalStatus.recoverableSummary, ""));
@@ -1302,6 +1302,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             else if (route == Route.STORAGE || route == Route.LINES)
                 workAreaPage.build(k, dashboard, () -> homeQuickControls(pointerX, pointerY, true));
             else if (page instanceof RecipeWorkspace.View tree) buildRecipeWorkspace(k, tree);
+            else if (page instanceof com.gtnhrts.production.recipe.ProductionHistory.Row done) recipes.completed(k, done);
             else if (route == Route.TOOLS) tools.build(k, this::navigate, commander::invalidate);
             else k.content(k.body, this::renderStage);
         });
@@ -1380,6 +1381,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 + RecipeLabels.name(frame.resolve(queue).displayTarget());
         if (previewReturn != null) return zhEn("返回合成预览", "Back to preview");
         if (returnToHistory || originHistory) return zhEn("返回合成记录", "Back to history");
+        if (recipes.taskPage()) return zhEn("返回合成任务列表", "Back to crafting tasks");
         if (treeOrigin == Route.INVENTORY) return zhEn("返回库存", "Back to inventory");
         return treeOrigin == Route.CRAFTING || treeOrigin == null && patternTree.entry() != null
                 ? zhEn("返回样板", "Back to patterns") : zhEn("返回总览", "Back to overview");
@@ -1409,6 +1411,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         } else if (returnToHistory || originHistory) {
             focusQueue();
             board.openHistory();
+        } else if (recipes.taskPage()) {
+            board.revealSelectedOrder();
+            focusQueue();
         } else if (treeOrigin != null && treeOrigin != Route.QUEUE) {
             var preview = previewReturn;
             navigate(treeOrigin);
@@ -2127,7 +2132,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void startEntry(CraftingUiApi.QueueEntrySnapshot item) {
         int index = indexOfEntry(item);
         if (index >= 0) {
+            var row = ProductionQueue.get().getEntries().get(index);
             var result = RtsUiApi.crafting().startQueueEntry(index);
+            if (result.ok && !inTree()) {
+                com.gtnhrts.api.ui.RecipeTreeSelection.current().remember(row, true);
+                ProductionQueue.get().setSelectedIndex(index);
+            }
             if (inTree()) finishTreeStart(result);
             else showResult(result);
         }
@@ -2141,6 +2151,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ProductionQueue.get().clearLastDiagnosticPlan();
         RtsUiApi.crafting().setSelectedQueueIndex(index);
         openSelectedOrderTree();
+    }
+
+    void openCompletedOrder(com.gtnhrts.production.recipe.ProductionHistory.Row row) {
+        clearParents();
+        openCraftingSubTab("tree");
+        recipes.selectCompleted(row);
+        returnToHistory = true;
+        refreshView();
     }
 
     public void openSelectedOrderTree() {
@@ -3101,7 +3119,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (routeName == null) return false;
             switch (routeName) {
                 case "HOME":
-                    return "首页 主页 总览 合成队列 队列 仪表盘 dashboard overview base workflow queue orders".contains(q);
+                    return "首页 主页 总览 合成任务列表 合成队列 队列 仪表盘 dashboard overview base workflow queue orders".contains(q);
                 case "INVENTORY":
                     return INVENTORY_ALIASES.contains(q);
                 case "CRAFTING":
@@ -3330,6 +3348,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (handleModalKeyTyped(typedChar, keyCode)) return;
         if (ui.handleKeyTyped(typedChar, keyCode)) return;
         if (!NeiBridge.isAnyTextFieldFocused() && !ui.isPopupOpen()) {
+            if (inTree() && !ui.hasFocusedInput() && !isModalOpen()
+                    && (keyCode == Keyboard.KEY_UP || keyCode == Keyboard.KEY_DOWN)
+                    && recipes.switchOrder(keyCode == Keyboard.KEY_UP ? -1 : 1)) return;
             if (keyCode == Keyboard.KEY_ESCAPE && ToolShelf.TOOLS.contains(route)) { navigate(Route.TOOLS); return; }
             if (isCtrlKeyDown() && keyCode == Keyboard.KEY_F) {
                 if (inventoryVisible && (!recipesVisible || desk.inventory().contains(pointerX - shellX, pointerY - shellY)
@@ -3343,7 +3364,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     && workAreaPage.stepSelection(keyCode == Keyboard.KEY_LEFT ? -1 : 1)) return;
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.STORAGE && workAreaPage.back()) return;
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.HOME && board.back()) return;
-            if (keyCode == Keyboard.KEY_ESCAPE && !ui.hasFocusedInput() && hasParent()) {
+            if (keyCode == Keyboard.KEY_ESCAPE && !ui.hasFocusedInput() && (hasParent() || inTree() && recipes.taskPage())) {
                 leaveTree();
                 return;
             }

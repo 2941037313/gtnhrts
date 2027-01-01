@@ -47,12 +47,27 @@ class BlastWalkTest {
         mc.thePlayer.onGround = true;
     }
 
-    private enum Visit { OUTLET, CONTROLLER, FLIGHT, IN_REACH, NO_PATH, PERMISSION_REVOKED }
+    private enum Visit { OUTLET, CONTROLLER, FLIGHT, IN_REACH, NO_PATH, PERMISSION_REVOKED, PERMISSION_REFRESH }
+
+    @org.junit.jupiter.api.Test void onlyAnInspectionMayRequestARemoteGtWindow() throws Exception {
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        var field = net.minecraft.world.World.class.getField("provider");
+        field.setAccessible(true);
+        field.set(mc.theWorld, new net.minecraft.world.WorldProviderSurface());
+        var tile = mock(gregtech.api.metatileentity.BaseMetaTileEntity.class);
+        when(mc.theWorld.blockExists(INPUT.x, INPUT.y, INPUT.z)).thenReturn(true);
+        when(mc.theWorld.getTileEntity(INPUT.x, INPUT.y, INPUT.z)).thenReturn(tile);
+        var step = new WalkAndOpenAction(INPUT, "GT");
+        assertFalse(step.remoteCandidate(mc));
+        step.requireReachableStand();
+        assertTrue(step.remoteCandidate(mc));
+    }
 
     @ParameterizedTest
     @EnumSource(Visit.class)
     void productionCheck(Visit visit) {
-        boolean checkFluid = visit == Visit.OUTLET;
+        boolean checkFluid = visit != Visit.CONTROLLER;
         var furnace = WorldStation.gtMultiblock(CONTROL, "gt.recipe.blastfurnace", "EBF",
                 3, 1000, 2801, false, List.of(), List.of(INPUT), List.of(INPUT.offset(-1, 0, 0)),
                 List.of(), List.of(OUTLET));
@@ -62,13 +77,12 @@ class BlastWalkTest {
                 false, false, 1200, List.of(IngredientSpec.consumed(dust, 1)), null, false, output, 1, List.of());
         var run = new ActiveMachineRun(new PlannedStage(0, recipe, furnace, 1, 1, Map.of(dust, 1), List.of()), 0);
         run.outputBoxesChecked = true;
-        var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.FULL);
         var mc = mock(Minecraft.class);
         mc.theWorld = mock(WorldClient.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
         mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
         var start = checkFluid ? new BlockPos3(3543, 100, 664) : new BlockPos3(3546, 104, 669);
-        stand(mc, visit == Visit.IN_REACH ? new BlockPos3(3546, 102, 668) : start);
+        stand(mc, visit == Visit.IN_REACH ? new BlockPos3(3544, 104, 668) : start);
         var target = checkFluid ? OUTLET : CONTROL;
         var floor = mock(Block.class);
         when(floor.getMaterial()).thenReturn(Material.rock);
@@ -93,17 +107,32 @@ class BlastWalkTest {
              var config = mockStatic(StorageAccessConfig.class);
              var gt = mockStatic(GtMachineInspector.class);
              var bridge = mockStatic(UnifiedStorageBridge.class);
-             var windows = mockStatic(HeadlessContainerHelper.class)) {
+             var windows = mockStatic(HeadlessContainerHelper.class);
+             var ports = mockConstruction(StationRead.class, (read, ctx) -> when(read.stock()).thenReturn(
+                     new com.gtnhrts.world.WorkshopObservations.Contents("MTEGUI", System.currentTimeMillis(),
+                             List.of(new com.gtnhrts.world.MachineReading.Content(output, 1000, 32000)), true, null)));
+             var remote = mockConstruction(com.gtnhrts.world.RemoteMteGuiProbe.Read.class)) {
+            var action = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.FULL);
             engine.when(NavigationEngine::get).thenReturn(nav);
             when(nav.canUseFlightVantages(mc)).thenReturn(visit == Visit.FLIGHT);
             config.when(StorageAccessConfig::get).thenReturn(access);
             when(access.canOperateDirectly(furnace)).thenReturn(true);
+            when(access.isPublicStationPermitted(eq(furnace), any())).thenReturn(true);
             gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, CONTROL)).thenReturn(true);
+            gt.when(() -> GtMachineInspector.controllerRecipeReady(mc.theWorld, CONTROL, recipe)).thenReturn(true);
+            if (visit == Visit.CONTROLLER) {
+                for (int i = 0; i < 15 && remote.constructed().isEmpty(); i++)
+                    assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
+                assertEquals(1, remote.constructed().size());
+                verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(any(), any()), never());
+                return;
+            }
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             if (visit == Visit.IN_REACH) {
                 verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
-                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(notNull(), any()));
+                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
                 return;
             }
 
@@ -115,7 +144,7 @@ class BlastWalkTest {
                 when(nav.getState()).thenReturn(NavigationEngine.State.FAILED);
                 when(nav.failedToFindPath()).thenReturn(true);
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
-                verify(nav).setGoalAndPath(eq(new Goals.GoalAdjacentBlock(CONTROL)),
+                verify(nav).setGoalAndPath(eq(new Goals.GoalAdjacentBlock(OUTLET)),
                         anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
                 assertEquals(FAILED, action.tick(mc));
                 verify(nav, times(2)).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
@@ -133,7 +162,7 @@ class BlastWalkTest {
                 return;
             }
             verify(nav, never()).cancel();
-            assertEquals(checkFluid ? CONTROL : INPUT, goal.getValue().walkExit().next());
+            assertEquals(INPUT, goal.getValue().walkExit().next());
             assertEquals(Set.of(HIGH, LOW), goal.getValue().walkExit().supported());
             windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
 
@@ -142,9 +171,16 @@ class BlastWalkTest {
             when(nav.getState()).thenReturn(NavigationEngine.State.ARRIVED);
             if (visit == Visit.PERMISSION_REVOKED) {
                 when(access.canOperateDirectly(furnace)).thenReturn(false);
+                when(access.stationAccess(furnace, null)).thenReturn(StorageAccessConfig.Access.MACHINE_DENIED);
                 assertEquals(FAILED, action.tick(mc));
                 windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
             } else {
+                if (visit == Visit.PERMISSION_REFRESH) {
+                    when(access.canOperateDirectly(furnace)).thenReturn(false, true);
+                    when(access.stationAccess(furnace, null)).thenReturn(StorageAccessConfig.Access.UNKNOWN);
+                    assertEquals(RUNNING, action.tick(mc));
+                    windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
+                }
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
                 if (checkFluid) windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
                 else windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(notNull(), any()));

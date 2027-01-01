@@ -72,6 +72,10 @@ public final class BlueprintMachineConfig {
             return sync;
         }
 
+        public InitialSync remoteCopy() {
+            return remote(pos, controls);
+        }
+
         public boolean powerSynced(Container window) {
             return attempt.accepted(window) && power != null && !pending.contains(power)
                     && window instanceof ModularContainer gui

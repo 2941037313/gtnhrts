@@ -10,6 +10,25 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StartingFuelTest {
+    @Test void firstOvenBorrowsOnlySpaceItCanUse() {
+        assertEquals(1, StartingFuel.topUp(6, 2, 64, 0, 200, 300));
+        assertEquals(1, StartingFuel.topUp(6, 1, 64, 0, 200, 300));
+        assertEquals(0, StartingFuel.topUp(6, 0, 64, 0, 200, 300));
+        assertEquals(1, StartingFuel.topUp(6, 0, 64, 1, 200, 300));
+        assertEquals(0, StartingFuel.topUp(6, 1, 64, 0, 200, 0));
+    }
+
+    @Test void canUseUnreservedWoodForTheFirstSmeltButPrefersCoal() {
+        var log = ItemKey.of("minecraft:log", 1);
+        var near = new BlockPos3(1, 0, 0);
+        var far = new BlockPos3(12, 0, 0);
+        var wood = Map.of(near, Map.of(log, 4));
+        assertEquals(new StartingFuel(near, log, 1), StartingFuel.choose(wood, Map.of(), FEET, 200, k -> 300));
+        assertNull(StartingFuel.choose(wood, Map.of(log, 4), FEET, 200, k -> 300));
+        assertEquals(new StartingFuel(far, COAL, 1), StartingFuel.choose(
+                Map.of(near, Map.of(log, 4), far, Map.of(COAL, 1)), Map.of(), FEET, 200, k -> 300));
+    }
+
     private static final BlockPos3 FEET = new BlockPos3(0, 68, 0);
     private static final ItemKey COAL = ItemKey.of("minecraft:coal", 0);
     private static final ItemKey CHARCOAL = ItemKey.of("minecraft:coal", 1);

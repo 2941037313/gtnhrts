@@ -18,6 +18,14 @@ import java.lang.ref.WeakReference;
 public final class CastingPickup {
     static final int SETTLE_TICKS = 12;
     static final int MAX_ATTEMPTS = 3;
+
+    /** 匠魂背包放不下时由 AbilityHelper 在玩家脚边生成实体，玩家可能隔着几格点击。 */
+    static net.minecraft.util.AxisAlignedBB dropArea(BlockPos3 table, BlockPos3 feet) {
+        return net.minecraft.util.AxisAlignedBB.getBoundingBox(
+                Math.min(table.x, feet.x) - 2, Math.min(table.y, feet.y) - 1, Math.min(table.z, feet.z) - 2,
+                Math.max(table.x, feet.x) + 3, Math.max(table.y, feet.y) + 3, Math.max(table.z, feet.z) + 3);
+    }
+
     private static volatile WeakReference<CastingPickup> active = new WeakReference<>(null);
 
     private final Object link;
@@ -29,6 +37,12 @@ public final class CastingPickup {
     private volatile boolean answered;
     private boolean changed;
     private int stableTicks;
+    private int deliveredTicks;
+
+    boolean awaitingTableUpdate(IInventory slots) {
+        return ClickPrediction.same(lower, slots.getStackInSlot(0)) && ClickPrediction.same(upper, slots.getStackInSlot(1))
+                && ++deliveredTicks <= SETTLE_TICKS;
+    }
 
     CastingPickup(Object link, BlockPos3 table, int side, IInventory slots, ItemStack[] bag) {
         this.link = link;

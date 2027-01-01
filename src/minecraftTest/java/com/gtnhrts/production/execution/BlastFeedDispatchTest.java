@@ -64,6 +64,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BlastFeedDispatchTest {
+    @Test void exhaustedOxygenClearsOnlyTheMatchingHatchDebt() {
+        var balance = new JobRecoveryManager.FluidBalance(RIGHT, A.pos, A.metaTileId, "oxygen", 0, 32000, 5000);
+        assertSame(balance, balance.emptyInput(LEFT, A));
+        assertSame(balance, balance.emptyInput(RIGHT, B));
+        assertFalse(balance.emptyInput(RIGHT, A).pending());
+        var previous = new JobRecoveryManager.FluidBalance(RIGHT, A.pos, A.metaTileId, "oxygen", 1000, 32000, 5000);
+        assertSame(previous, previous.emptyInput(RIGHT, A));
+    }
+
     private static final String MAP = "gt.recipe.blastfurnace";
     private static final ItemKey OXYGEN = ItemKey.fluid("oxygen");
     private static final ItemKey GAS = ItemKey.fluid("sulfurdioxide");

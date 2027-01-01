@@ -497,6 +497,22 @@ public final class StationRegistry {
 
     public record StorageEvidence(Confidence confidence, String source, long observedMs, boolean complete) {}
 
+    /** 用于本地盘点记录。物品件数和流体升数分开，避免把两个量相加。 */
+    public String stockDigest(BlockPos3 pos) {
+        var state = observations.get(pos);
+        if (state == null) return "无记录";
+        var entries = storageContents.get(pos);
+        if ((entries == null || entries.isEmpty()) && state.partner() != null) entries = storageContents.get(state.partner());
+        if (entries == null) return "无记录";
+        long items = 0, fluid = 0;
+        for (var entry : entries.entrySet()) {
+            if (entry.getKey().isFluid()) fluid += entry.getValue();
+            else items += entry.getValue();
+        }
+        if (state.tankAmount() != null) fluid = state.tankAmount().amount();
+        return "种类=" + entries.size() + " 件=" + items + " L=" + fluid + " 完整=" + state.complete();
+    }
+
     public StorageEvidence storageEvidence(BlockPos3 pos) {
         var state = observations.get(pos);
         var access = StorageAccessConfig.get();
@@ -515,7 +531,7 @@ public final class StationRegistry {
     public boolean isStorageCacheOlderThan(BlockPos3 pos, long maxAgeMs) {
         if (pos == null || storageConflicts.contains(pos)) return true;
         var state = observations.get(pos);
-        if (state != null && (state.restored() || !state.complete() || state.source() == Source.HOLO)) return true;
+        if (state != null && (state.restored() || !state.complete())) return true;
         if (state != null && state.source() == Source.LOCAL)
             maxAgeMs = Math.min(maxAgeMs, StorageObservation.LOCAL_INTERVAL_MS);
         return StorageObservation.stale(storageLastUpdatedMs.getOrDefault(pos, 0L), System.currentTimeMillis(), maxAgeMs);
@@ -765,40 +781,36 @@ public final class StationRegistry {
         return feet != null && out.size() > 1 ? ChestIndexAction.Routing.sortNearestNeighborStations(out, feet, null) : out;
     }
 
-    /** 显式检查会重读刚盘点过的实体箱。已直接同步的库存和随身背包仍按各自的刷新策略处理。 */
+    /** 选料时仍枚举所有允许使用的来源，包括刚确认的库存。 */
     public List<WorldStation> inspectionStations(World world, BlockPos3 feet) {
-        return planStorageInspection(world, feet).targets();
+        return inspectionTargets(world, feet, true).targets();
     }
 
-    public record StorageInspection(List<WorldStation> targets, boolean hasSyncedStorage) {}
+    public record StorageInspection(List<WorldStation> targets, List<WorldStation> current) {
+        public boolean hasSyncedStorage() { return !current.isEmpty(); }
+    }
 
     public StorageInspection planStorageInspection(World world, BlockPos3 feet) {
-        return inspectionTargets(world, feet, true);
+        return inspectionTargets(world, feet, false);
     }
 
     private StorageInspection inspectionTargets(World world, BlockPos3 feet, boolean refreshPhysical) {
         List<WorldStation> out = new ArrayList<>();
-        boolean synced = false;
+        List<WorldStation> current = new ArrayList<>();
         Set<BlockPos3> seen = new HashSet<>();
         StorageAccessConfig access = StorageAccessConfig.get();
         for (WorldStation s : allDiscoveredStations.values()) {
             if (s.type != StationType.STORAGE || seen.contains(s.pos) || !access.inStorageRange(s.pos, feet)
                     || !access.isStorageReadable(s.pos, feet)) continue;
-            StorageObservation state = observations.get(s.pos);
             BlockPos3 partner = access.chestPartner(s.pos);
             if (partner != null && !access.isStorageReadable(partner, feet)) continue;
-            boolean direct = state != null && state.source() == Source.SYNCED;
-            boolean virtual = WorldStation.isZeroWalkVirtualStorage(s.pos);
-            if ((!refreshPhysical || virtual || direct) && !needsStorageInspection(s.pos)) {
-                synced |= direct && !virtual;
-                continue;
-            }
             // 排序和统计之前去掉本次不能开的箱子，实际到访时还会重新检查。
             if (skipChestInspection(world, s.pos)) continue;
-            out.add(s);
+            if (!refreshPhysical && !needsStorageInspection(s.pos)) current.add(s);
+            else out.add(s);
             if (partner != null) seen.add(partner);
         }
-        return new StorageInspection(out, synced);
+        return new StorageInspection(out, current);
     }
 
     public List<WorldStation> getStations() {
@@ -2806,8 +2818,20 @@ public final class StationRegistry {
                                  long nowMs, Source source, String tile, Map<ItemKey, ItemStack> samples,
                                  boolean complete, int tankAmount) {
         if (StorageTilePolicy.excluded(tile)) return false;
-        if ((source == Source.HOLO || source == Source.WAILA) && (!acceptsPassive(pos, source) || !acceptsPassive(paired, source))) return false;
+        boolean remoteStock = source == Source.HOLO || source == Source.WAILA;
+        if (remoteStock && (!acceptsReading(pos, source, nowMs) || !acceptsReading(paired, source, nowMs))) return false;
         StorageObservation old = observations.get(pos);
+        if (remoteStock && !complete && old != null && !old.replaced(tile, paired)) {
+            // 摘要只替换它确实包含的物品，不用缺失字段清空其他物品，也不累加同一堆。
+            var known = storageContents.getOrDefault(pos, Map.of());
+            if (paired != null && known.isEmpty()) known = storageContents.getOrDefault(paired, Map.of());
+            var merged = new LinkedHashMap<>(known);
+            merged.putAll(counts);
+            counts = merged;
+            var saved = new LinkedHashMap<>(partialCells.getOrDefault(pos, Map.of()));
+            saved.putAll(samples);
+            samples = saved;
+        }
         if (old != null && !Objects.equals(old.partner(), paired)) invalidateStorageSnapshot(pos);
         if (paired != null) {
             StorageObservation other = observations.get(paired);
@@ -2835,7 +2859,7 @@ public final class StationRegistry {
         boolean changed = !ItemKey.sameObservedStock(counts, storageContents.put(pos, counts));
         changed |= !Objects.equals(freeSlots, storageFreeSlots.put(pos, freeSlots));
         StorageObservation previous = observations.put(pos, state);
-        if (state.complete() && state.source() != Source.TILE && state.source() != Source.HOLO)
+        if (state.complete() && state.source() != Source.TILE)
             changed |= storageConflicts.remove(pos);
         changed |= !state.sameCacheSource(previous);
         boolean detailsChanged = previous != null && (previous.complete() != state.complete()
@@ -2860,6 +2884,12 @@ public final class StationRegistry {
         return state != null && state.acceptsPassive(incoming);
     }
 
+    private boolean acceptsReading(BlockPos3 pos, Source source, long observed) {
+        if (pos == null) return true;
+        var old = observations.get(pos);
+        return old == null || old.acceptsReading(source, storageLastUpdatedMs.getOrDefault(pos, 0L), observed);
+    }
+
     /** 缓存的对象身份也是本地请求的读数版本。收到窗口回执后，即使物品数量相同也要丢弃在途旧响应。 */
     StorageObservation observation(BlockPos3 pos) { return observations.get(pos); }
 
@@ -2874,9 +2904,9 @@ public final class StationRegistry {
                 && !skipChestInspection(world, pos);
     }
 
-    /** Waila 只提供找货线索。缺项、空列表都不覆盖库存，开窗确认始终优先。 */
+    /** 缺字段和明确为空分开处理。仅单仓液体或已识别的实体箱完整列表能清除旧货。 */
     void acceptWailaStorage(BlockPos3 pos, TileEntity tile, List<ItemStack> items,
-                            List<MachineReading.Content> tanks, long observed) {
+                            List<MachineReading.Content> tanks, long observed, boolean complete) {
         var counts = new LinkedHashMap<ItemKey, Integer>();
         var samples = new LinkedHashMap<ItemKey, ItemStack>();
         for (var stack : items) {
@@ -2887,8 +2917,28 @@ public final class StationRegistry {
             var tank = tanks.get(0);
             counts.put(tank.key(), Math.min(tank.amount(), UnifiedStorageBridge.MAX_SAFE_READ_COUNT));
         }
-        if (!counts.isEmpty() && observed >= storageLastUpdatedMs.getOrDefault(pos, 0L))
-            cacheStorageSnapshot(pos, null, counts, -1, observed, Source.WAILA, storageTileKey(tile), samples, false);
+        if (complete || !counts.isEmpty())
+            cacheStorageSnapshot(pos, null, counts,
+                    complete && tanks.isEmpty() && tile instanceof IInventory inv && !UnifiedStorageBridge.isGtDigitalTank(tile)
+                            ? Math.max(0, inv.getSizeInventory() - items.size()) : -1,
+                    observed, Source.WAILA, storageTileKey(tile), samples, complete,
+                    tanks.size() == 1 ? tanks.get(0).amount() : 0);
+    }
+
+    void acceptDigitalChest(BlockPos3 pos, TileEntity tile, List<ItemStack> stock, long observed, Source source) {
+        if (stock == null || stock.size() > 1 || observed < storageLastUpdatedMs.getOrDefault(pos, 0L)) return;
+        var counts = new LinkedHashMap<ItemKey, Integer>();
+        for (var stack : stock) addStackAndContainedFluid(counts, stack, stack.stackSize);
+        if (!stock.isEmpty() && counts.isEmpty()) return;
+        cacheStorageSnapshot(pos, null, counts, stock.isEmpty() ? 1 : 0, observed, source, storageTileKey(tile), Map.of());
+    }
+
+    void acceptRemoteTank(BlockPos3 pos, TileEntity tile, List<MachineReading.Content> tanks, long observed) {
+        if (tanks.size() > 1 || observed < storageLastUpdatedMs.getOrDefault(pos, 0L)) return;
+        int amount = tanks.isEmpty() ? 0 : tanks.get(0).amount();
+        cacheStorageSnapshot(pos, null, tanks.isEmpty() ? Map.of() :
+                        Map.of(tanks.get(0).key(), Math.min(amount, UnifiedStorageBridge.MAX_SAFE_READ_COUNT)),
+                0, observed, Source.MTEGUI, storageTileKey(tile), Map.of(), true, amount);
     }
 
     void acceptLocalStorage(TileEntity tile, LocalWorkshop.Result result, long observed) {
@@ -2980,7 +3030,8 @@ public final class StationRegistry {
     }
 
     private record HoloSnapshot(BlockPos3 paired, String tile, Map<ItemKey, Integer> counts,
-                                Map<ItemKey, ItemStack> samples, int free, boolean complete) {}
+                                Map<ItemKey, ItemStack> samples, int free, boolean complete, ItemStack[] stacks,
+                                int tankAmount) {}
 
     /** 一份 Renderer 缓存只导入一次。客户端首次见到包的时间不能充当开箱确认时间。 */
     void importHoloInventoryCache(int dim) {
@@ -3028,9 +3079,12 @@ public final class StationRegistry {
             int size = hopper ? 5 : paired == null ? 27 : 54;
             boolean padded = false;
             for (var stack : stacks) if (stack == null) { padded = true; break; }
-            // GTNH 会合并同物品并去掉空槽。只放宽普通箱和末端漏斗，分页容器仍要求全页。
+            // GTNH 会合并同物品并去掉空槽。已知单页的木桶、铁箱也能补充数量，分页容器仍要求全页。
             if (vanilla) {
                 if (stacks.length > size || padded && stacks.length != size) return;
+            } else if (LocalWorkshop.standaloneChest(te)) {
+                int capacity = ((IInventory) te).getSizeInventory();
+                if (stacks.length > capacity || padded && stacks.length != capacity) return;
             } else if (te instanceof IInventory inventory && !UnifiedStorageBridge.isGtDigitalChest(te)
                     && stacks.length < inventory.getSizeInventory()) return;
             if (paired != null && !DoubleChestPolicy.isCanonicalHalf(pos, paired) && stations.containsKey(paired)) {
@@ -3049,7 +3103,7 @@ public final class StationRegistry {
                 }
             }
             if (!padded && counts.isEmpty()) return;
-            HoloSnapshot snapshot = new HoloSnapshot(paired, storageTileKey(te), counts, samples, padded ? free : -1, padded);
+            HoloSnapshot snapshot = new HoloSnapshot(paired, storageTileKey(te), counts, samples, padded ? free : -1, padded, stacks, 0);
             HoloSnapshot previous = pending.putIfAbsent(pos, snapshot);
             if (previous != null && (snapshot.free() != previous.free() || !ItemKey.sameObservedStock(counts, previous.counts())))
                 disputed.add(pos);
@@ -3073,7 +3127,7 @@ public final class StationRegistry {
             if (!UnifiedStorageBridge.isGtDigitalTank(tile) || packet.size() != 1 || tanks.size() != 1) return;
             var liquid = tanks.get(0);
             var counts = Map.of(liquid.key(), Math.min(liquid.amount(), UnifiedStorageBridge.MAX_SAFE_READ_COUNT));
-            if (pending.putIfAbsent(pos, new HoloSnapshot(null, storageTileKey(tile), counts, Map.of(), 0, false)) != null)
+            if (pending.putIfAbsent(pos, new HoloSnapshot(null, storageTileKey(tile), counts, Map.of(), 0, true, null, liquid.amount())) != null)
                 disputed.add(pos);
         });
         pending.forEach((pos, snapshot) -> {
@@ -3081,7 +3135,8 @@ public final class StationRegistry {
                 dispute(pos, snapshot.paired());
                 return;
             }
-            if (!acceptsPassive(pos, Source.HOLO) || !acceptsPassive(snapshot.paired(), Source.HOLO)) {
+            long now = System.currentTimeMillis();
+            if (!acceptsReading(pos, Source.HOLO, now) || !acceptsReading(snapshot.paired(), Source.HOLO, now)) {
                 var existing = storageContents.get(pos);
                 if (existing == null || existing.isEmpty() && snapshot.paired() != null)
                     existing = storageContents.get(snapshot.paired());
@@ -3090,8 +3145,11 @@ public final class StationRegistry {
                         .anyMatch(e -> !e.getValue().equals(verified.get(e.getKey())))) dispute(pos, snapshot.paired());
                 return;
             }
-            cacheStorageSnapshot(pos, snapshot.paired(), snapshot.counts(), snapshot.free(), System.currentTimeMillis(),
-                    Source.HOLO, snapshot.tile(), snapshot.samples(), snapshot.complete());
+            if (snapshot.stacks() != null)
+                WorkshopObservations.get().observeCells(pos, java.util.Arrays.asList(snapshot.stacks()), now, snapshot.complete());
+            // 液体渲染包已限定为单个 GT 储罐。换液时必须一起替换旧液体。
+            cacheStorageSnapshot(pos, snapshot.paired(), snapshot.counts(), snapshot.free(), now,
+                    Source.HOLO, snapshot.tile(), snapshot.samples(), snapshot.complete(), snapshot.tankAmount());
         });
     }
 
@@ -3183,6 +3241,14 @@ public final class StationRegistry {
                 stations.put(pos, ws);
                 allDiscoveredStations.putIfAbsent(pos, ws);
             }
+            flushStorageCacheIfNeeded(false);
+            return true;
+        }
+        if (UnifiedStorageBridge.isGtDigitalChest(liveStorageTe) && liveStorageTe == RemoteMteGuiProbe.actionTile(container)) {
+            if (!allowsLocalStorage(mc.theWorld, pos, null)) return false;
+            var stock = RemoteMteGuiProbe.digitalStock(container);
+            if (stock == null) return false;
+            acceptDigitalChest(pos, liveStorageTe, stock, System.currentTimeMillis(), Source.MTEGUI);
             flushStorageCacheIfNeeded(false);
             return true;
         }

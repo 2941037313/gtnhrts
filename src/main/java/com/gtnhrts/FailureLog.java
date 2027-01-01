@@ -130,6 +130,17 @@ public final class FailureLog {
             .append(net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())).append('@')
             .append(stack.getItemDamage()).append('x').append(stack.stackSize);
         try {
+            if (group.equals("bag") && com.gtnhrts.navigation.world.ToolSet1710.hasGtWear(stack)) {
+                int uses = com.gtnhrts.navigation.world.ToolSet1710.remainingCraftUses(stack);
+                if (uses >= 0) out.append("(craftUses=").append(uses).append(')');
+            }
+            if (group.equals("bag") && stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
+                var stats = stack.getTagCompound().getCompoundTag("InfiTool");
+                out.append("(durability=").append(stats.getInteger("TotalDurability") - stats.getInteger("Damage"))
+                        .append('/').append(stats.getInteger("TotalDurability"))
+                        .append(",broken=").append(stats.getBoolean("Broken"))
+                        .append(",level=").append(stats.getInteger("HarvestLevel")).append(')');
+            }
             var fluid = ItemKeyAdapter.getContainedFluid(stack.copy());
             if (fluid != null && fluid.getFluid() != null && fluid.amount > 0) {
                 out.append('(').append(fluid.getFluid().getName()).append('=').append(fluid.amount).append("L)");

@@ -114,7 +114,7 @@ final class MultiblockFluidClick {
         return new ClickReceipts.Hold(why + " @" + window.pos() + " " + receipt);
     }
 
-    /** 0 等待，-1 未发出流体点击，CONSUMED 表示欠退量已用尽且原罐已归位。 */
+    /** 0 等待，-1 未成交且容器已归位，CONSUMED 表示欠退量已用尽且原罐已归位。 */
     int advance(Minecraft mc, GuiClickDriver clicks, boolean stopBeforeDrain) {
         boolean changed = receipt.slotIn(window.container()) != tank || !receipt.sameFluid(tank)
                 || !receipt.sameCapacity(tank) || receipt.returnUsage != null && !window.ownedInput();
@@ -204,6 +204,13 @@ final class MultiblockFluidClick {
             return amount;
         }
         if (waited >= MultiblockTransfers.WAIT_TICKS) {
+            // A predicted filled carrier may roll back after the cursor has been put down.
+            // Reuse the existing bounded reselection only when both sides are exactly unchanged.
+            if (movement == 0 && amount == 0 && receipt.returningCursor && receipt.returnUsage == null
+                    && receipt.refill == null && mc.thePlayer.inventory.getItemStack() == null
+                    && !com.gtnhrts.interaction.click.ClickReceipts.live().unsettled()
+                    && ItemStack.areItemStacksEqual(receipt.origin.getStack(), receipt.source)
+                    && receipt.before.equals(receipt.read(mc))) return -1;
             throw hold("流体收发未确认，背包变化 " + amount + "，仓内变化 " + movement);
         }
         return 0;

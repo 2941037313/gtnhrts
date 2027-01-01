@@ -8,6 +8,17 @@ class ClickReceiptsTest {
     private final Object connection = new Object(), container = new Object();
     private final ClickReceipts batch = new ClickReceipts();
 
+    @Test void lostWindowReportKeepsOriginalSlotAndReply() {
+        click(1);
+        batch.confirmed(connection, 12, (short) 1, true);
+        batch.poll(connection, new Object(), 0);
+        assertTrue(batch.reviewDetail().contains("window=12"));
+        assertTrue(batch.reviewDetail().contains("accepted=1/1"));
+        assertTrue(batch.reviewDetail().contains("slot=42"));
+        batch.reset();
+        assertFalse(batch.reviewDetail().contains("slot=42"));
+    }
+
     private void click(int action) {
         assertTrue(batch.arm(connection, container, 12, 42, 0, 0));
         batch.sent(connection, 12, 42, 0, 0, (short) action);

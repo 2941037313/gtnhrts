@@ -483,6 +483,7 @@ public final class OreMiningController {
     private MiningArea area;
     private VeinLayerCursor plannedRoute;
     private final Map<BlockPos3, String> deferredReasons = new HashMap<>();
+    private String toolShortage;
     private boolean surveyed;
     private SwimToShore swim;
     private int miningDimension;
@@ -497,6 +498,7 @@ public final class OreMiningController {
     private int minedCount;
     private int packCooldown;
     private boolean triedFullPack;
+    private String packReason = "";
     private String statusText = "";
 
     public OreMiningController(MiningManager manager) {
@@ -582,6 +584,7 @@ public final class OreMiningController {
         this.minedCount = 0;
         packCooldown = 0;
         triedFullPack = false;
+        packReason = "";
         this.activeVein = vein;
         swim = null;
         miningDimension = mc.theWorld.provider.dimensionId;
@@ -719,7 +722,10 @@ public final class OreMiningController {
         NavigationEngine engine = NavigationEngine.get();
         boolean noEmptySlot = isInventoryFull(player);
         if (packCooldown > 0) packCooldown--;
-        if (!noEmptySlot) triedFullPack = false;
+        if (!noEmptySlot) {
+            triedFullPack = false;
+            packReason = "";
+        }
         if (state != State.COLLECTING_DROPS && (packCooldown == 0 || noEmptySlot && !triedFullPack)
                 && com.gtnhrts.production.execution.ProductionInventory.freeSlots(mc) <= 2
                 && packOre(mc, noEmptySlot)) return;
@@ -732,9 +738,10 @@ public final class OreMiningController {
             return;
         }
         if (stopForInventory && state != State.COLLECTING_DROPS) {
-            logFailure("背包已满，停止采矿");
+            String detail = packReason.isEmpty() ? "" : " · " + packReason;
+            logFailure("背包已满，停止采矿" + detail);
             TaskManager.sendChat(EnumChatFormatting.GOLD + RtsI18n.trf("chat.gtnhrts.miner.inv_full",
-                    "[RTS Mining] Inventory full! Stopping after %d ore(s).", minedCount));
+                    "[RTS Mining] Inventory full! Stopping after %d ore(s).", minedCount) + detail);
             stop(false);
             return;
         }
@@ -887,6 +894,10 @@ public final class OreMiningController {
                 stopSurvey(RtsI18n.zhEn("复查区块未加载，停止采矿 ", "Unloaded area, stopped at ") + survey.missing);
                 return;
             case NO_PROGRESS:
+                if (toolShortage != null) {
+                    stopSurvey(toolShortage);
+                    return;
+                }
                 stopSurvey(RtsI18n.zhEn("已发现目标矿但未确认采掘进展，已停止，保留当前矿点。",
                         "Target ore found but no confirmed progress. Stopped without marking the vein complete."));
                 return;
@@ -976,6 +987,7 @@ public final class OreMiningController {
     }
 
     private void resetApproach() {
+        toolShortage = null;
         cycle = new VeinSurveyCycle(minedCount);
         area = null;
         plannedRoute = null;
@@ -1100,6 +1112,15 @@ public final class OreMiningController {
             boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, pos.x, pos.z);
             boolean matches = loaded && isRegularVeinOre(world, pos.x, pos.y, pos.z);
             boolean sameTarget = pos.equals(activePrimaryTarget);
+            // 一种矿挖不了时，先在原地检查下一个目标。换镐后按新背包重新判断。
+            if (matches && !sameTarget && toolShortage != null
+                    && ToolSet1710.getMiningHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z) < 0
+                    && spareMiningTool(mc, world.getBlock(pos.x, pos.y, pos.z),
+                            world.getBlockMetadata(pos.x, pos.y, pos.z), true) < 0) {
+                layers.skip();
+                if (i >= 7) return;
+                continue;
+            }
             if (matches && hasAdjacentLava(world, pos)) {
                 deferLayerBlock(RtsI18n.zhEn("紧邻岩浆", "adjacent lava"));
                 return;
@@ -1233,6 +1254,7 @@ public final class OreMiningController {
         if (refilled || b == null || b.isAir(world, pos.x, pos.y, pos.z) || b.getMaterial().isLiquid()) {
             // beginMining 仅接受已核对的目标矿，落沙回填也只结算一次。
             layers.advance(true);
+            toolShortage = null;
             manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
             minedCount++;
             miningTarget = null;
@@ -1286,9 +1308,13 @@ public final class OreMiningController {
             bestSlot = ToolSet1710.getMiningHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z);
         }
         if (bestSlot < 0) {
-            logFailure("缺少可采收的单格工具 " + pos);
-            stop(false);
-            TaskManager.sendChat(RtsI18n.zhEn("采区需要能采收该方块的单格工具 ", "A single-block harvesting tool is needed at ") + pos);
+            NavigationEngine.get().input().stopAll(mc);
+            toolShortage = missingToolReason(mc.thePlayer, world, pos);
+            FailureLog.event("跳过当前工具无法开采的矿点 " + pos + " " + toolShortage);
+            layers.skip();
+            miningTarget = activePrimaryTarget = null;
+            state = State.PATHING_TO_ORE;
+            statusText = toolShortage;
             return;
         }
         if (mc.thePlayer.inventory.currentItem != bestSlot) {
@@ -1361,16 +1387,6 @@ public final class OreMiningController {
         return new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY), (int) Math.floor(item.posZ));
     }
 
-    /** 用实际落点筛选邻格，不能让墙角另一侧超出拾取范围的格子成为终点。 */
-    static Goal pickupGoal(BlockPos3 pos, double x, double z) {
-        List<Goal> options = new ArrayList<>();
-        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-            if (Math.abs(pos.x + dx + 0.5 - x) < 1.3 && Math.abs(pos.z + dz + 0.5 - z) < 1.3)
-                options.add(Goals.block(pos.offset(dx, 0, dz)));
-        }
-        return Goals.composite(options);
-    }
-
     private void tickCollectDrops(Minecraft mc, World world) {
         EntityItem item = pickupItem;
         NavigationEngine engine = NavigationEngine.get();
@@ -1397,7 +1413,7 @@ public final class OreMiningController {
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (moved || engine.getState() == NavigationEngine.State.IDLE
                 || engine.getState() == NavigationEngine.State.ARRIVED && !itemPos.equals(feet)) {
-            var goal = pickupGoal(itemPos, item.posX, item.posZ);
+            var goal = Goals.pickup(itemPos, item.posX, item.posZ);
             // 已在邻格但实际碰撞箱仍未相交，最后一段走近掉落物。
             if (goal.isInGoal(feet)) goal = Goals.block(itemPos);
             engine.approach(onCurrentFloor(goal), false, false);
@@ -1483,10 +1499,34 @@ public final class OreMiningController {
         return -1;
     }
 
-    private static boolean ensureMiningToolInHotbar(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
-        if (block == null || !AutomationHotbar.ready(mc)) return false;
+    private static String missingToolReason(EntityPlayerSP player, World world, BlockPos3 pos) {
+        var req = GtnhToolMatcher.inspectBlockRequirement(world, pos);
+        String required = req.requiredToolClass == null ? "" : req.requiredToolClass;
+        String detail = "";
+        for (var stack : player.inventory.mainInventory) {
+            if (stack == null || !stack.hasTagCompound() || !stack.getTagCompound().hasKey("InfiTool")) continue;
+            var classes = stack.getItem().getToolClasses(stack);
+            if (!required.isEmpty() && classes != null && !classes.isEmpty() && !classes.contains(required)) continue;
+            var tag = stack.getTagCompound().getCompoundTag("InfiTool");
+            int remaining = tag.getInteger("TotalDurability") - tag.getInteger("Damage");
+            int level = Math.max(tag.getInteger("HarvestLevel"), tag.getInteger("HarvestLevel2"));
+            String reason = tag.getBoolean("Broken") ? RtsI18n.zhEn("已损坏", "broken")
+                    : ToolSet1710.isBrokenOrNearBreaking(stack) ? RtsI18n.zhEn("耐久保留 ", "durability reserve ") + RtsConfig.toolMinDurability
+                    : ToolSet1710.miningUse(stack) == ToolSet1710.MiningUse.REJECT ? RtsI18n.zhEn("范围工具", "area tool")
+                    : level < req.requiredHarvestLevel ? RtsI18n.zhEn("等级不足", "level too low")
+                    : RtsI18n.zhEn("当前无法单格采收", "cannot harvest this block singly");
+            String info = stack.getDisplayName() + RtsI18n.zhEnf(" 等级 %d 耐久 %d/%d · ", " level %d durability %d/%d · ",
+                    level, remaining, tag.getInteger("TotalDurability")) + reason;
+            FailureLog.event(info);
+            if (detail.isEmpty()) detail = " · " + info;
+        }
+        return RtsI18n.zhEn("剩余矿石需要单格工具 ", "Remaining ore needs a single-block tool ")
+                + required + (req.requiredHarvestLevel >= 0 ? " " + req.requiredHarvestLevel : "") + detail;
+    }
+
+    private static int spareMiningTool(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
         var player = mc.thePlayer;
-        int main = spareTool(checkedHotbar, i -> {
+        return spareTool(checkedHotbar, i -> {
             ItemStack stack = player.inventory.mainInventory[i];
             return stack != null && !(stack.getItem() instanceof net.minecraft.item.ItemSword)
                     && (i < 9 || !AutomationHotbar.locked(mc, i))
@@ -1494,6 +1534,12 @@ public final class OreMiningController {
                     && ToolSet1710.miningUse(stack) != ToolSet1710.MiningUse.REJECT
                     && ToolSet1710.canStackHarvestBlock(block, meta, stack);
         });
+    }
+
+    private static boolean ensureMiningToolInHotbar(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
+        if (block == null || !AutomationHotbar.ready(mc)) return false;
+        var player = mc.thePlayer;
+        int main = spareMiningTool(mc, block, meta, checkedHotbar);
         if (main < 0) return false;
         int hotbar = AutomationHotbar.destination(mc);
         if (!AutomationHotbar.swap(mc, main, hotbar)) return false;
@@ -1506,14 +1552,34 @@ public final class OreMiningController {
         return LavaSafetyPlugger.hasAdjacentLava(world, pos);
     }
 
+    public void packingFinished(String reason) {
+        packReason = reason;
+    }
+
     private boolean packOre(Minecraft mc, boolean full) {
-        if (mc.currentScreen != null || mc.thePlayer.inventory.getItemStack() != null) return false;
+        if (mc.currentScreen != null || mc.thePlayer.inventory.getItemStack() != null) {
+            packReason = RtsI18n.zhEn("请放下手中物品并关闭界面", "Clear the cursor and close the screen");
+            return false;
+        }
         packCooldown = 40;
         triedFullPack = full;
-        var bags = com.gtnhrts.compat.BackpackStorageBridge.available(mc.thePlayer, com.gtnhrts.world.BackpackRules.MINE);
-        if (bags.isEmpty() || com.gtnhrts.production.execution.ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)
-                .stream().noneMatch(com.gtnhrts.production.execution.actions.BackpackTask::ore)
-                || !TaskManager.get().startOrePacking(bags)) return false;
+        var carried = com.gtnhrts.compat.BackpackStorageBridge.scanPlayerBackpacks(mc.thePlayer);
+        var bags = com.gtnhrts.compat.BackpackStorageBridge.available(carried, com.gtnhrts.world.BackpackRules.MINE);
+        if (bags.isEmpty()) {
+            packReason = carried.isEmpty() ? RtsI18n.zhEn("未识别到随身背包", "No backpack detected")
+                    : RtsI18n.zhEn("没有可供挖矿使用的背包，请检查背包设置", "No eligible mining pack. Check backpack settings");
+            return false;
+        }
+        if (com.gtnhrts.production.execution.ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)
+                .stream().noneMatch(com.gtnhrts.production.execution.actions.BackpackTask::ore)) {
+            packReason = RtsI18n.zhEn("主背包中没有可装入的矿物", "No packable ore in inventory");
+            return false;
+        }
+        if (!TaskManager.get().startOrePacking(bags)) {
+            packReason = RtsI18n.zhEn("正在操作其他容器", "Another container is in use");
+            return false;
+        }
+        packReason = "";
         NavigationEngine.get().input().stopAll(mc);
         statusText = RtsI18n.zhEn("正在把矿物装入随身背包", "Packing ore into backpacks");
         return true;

@@ -7,6 +7,15 @@ import static com.gtnhrts.production.execution.actions.CastingReceipt.Result.*;
 class CastingReceiptTest {
     private final CastingReceipt receipt = new CastingReceipt();
 
+    @Test void walkingToANewDropDoesNotSpendTheOnlyInventoryRefresh() {
+        for (int i = 0; i < 50; ++i) assertEquals(WAIT, receipt.tick(10, 10, 1, false));
+        assertEquals(REFRESH, receipt.tick(10, 10, 1, true));
+        assertEquals(WAIT, receipt.tick(10, 10, 1, true));
+        assertEquals(RECEIVED, receipt.tick(10, 11, 1, false));
+        receipt.restart();
+        assertEquals(WAIT, receipt.tick(11, 11, 1, true));
+    }
+
     @Test void alreadyDeliveredNeedsNoRefresh() {
         assertEquals(RECEIVED, receipt.tick(2, 3, 1));
     }

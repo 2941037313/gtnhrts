@@ -25,6 +25,79 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TripCapacityTest {
+    @Test void combiningLogsUsesActualBackpackSlotsAndLeavesNoCursorItem() {
+        var mc = mock(Minecraft.class);
+        var player = mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = player.inventory = new net.minecraft.entity.player.InventoryPlayer(player);
+        var log = new Item();
+        for (int i = 0; i < 36; i++) bag.mainInventory[i] = new ItemStack(log, 64, 0);
+        bag.mainInventory[17].stackSize = 24;
+        bag.mainInventory[25].stackSize = 14;
+        var open = new net.minecraft.inventory.Container() {
+            { for (int i = 35; i >= 0; i--) addSlotToContainer(new net.minecraft.inventory.Slot(bag, i, 0, 0)); }
+            @Override public boolean canInteractWith(net.minecraft.entity.player.EntityPlayer p) { return true; }
+        };
+        player.openContainer = player.inventoryContainer = open;
+        mc.playerController = mock(net.minecraft.client.multiplayer.PlayerControllerMP.class);
+        when(mc.playerController.windowClick(eq(0), anyInt(), eq(0), eq(0), same(player)))
+                .thenAnswer(call -> open.slotClick(call.getArgument(1), 0, 0, player));
+        assertTrue(ProductionJob.mergeForSpace(mc, java.util.Set.of()));
+        assertEquals(38, bag.mainInventory[17].stackSize);
+        assertNull(bag.mainInventory[25]);
+        assertNull(bag.getItemStack());
+        assertEquals(1, ProductionInventory.freeSlots(mc));
+    }
+
+    @Test void fullBagCanCombineSplitLogsWithoutMovingHotbarOtherWoodOrReservedStacks() {
+        var bag = new ItemStack[36];
+        var log = new Item();
+        java.util.Arrays.setAll(bag, i -> new ItemStack(log, 64, 0));
+        bag[0].stackSize = 1;
+        bag[17].stackSize = 24;
+        bag[19] = new ItemStack(log, 9, 1);
+        bag[25].stackSize = 14;
+        assertEquals(new ProductionJob.StackMerge(25, 17), ProductionJob.mergeForSpace(bag, java.util.Set.of()));
+        assertNull(ProductionJob.mergeForSpace(bag, java.util.Set.of(25)));
+        bag[25].setTagCompound(new net.minecraft.nbt.NBTTagCompound());
+        assertNull(ProductionJob.mergeForSpace(bag, java.util.Set.of()));
+        bag[25].setTagCompound(null);
+        bag[25].stackSize = 41;
+        assertNull(ProductionJob.mergeForSpace(bag, java.util.Set.of()));
+    }
+
+    @Test void bronzePlatesFitWithOneFreeSlotAndRoomOnExistingStack() {
+        var ingot = ItemKey.of("test:bronzeIngot");
+        var plate = ItemKey.of("test:bronzePlate");
+        var recipe = new RecipeStep("plates", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(ingot, 2)), List.of(), false, plate, 1, List.of());
+        var stage = new PlannedStage(0, recipe, null, 32, 32, Map.of(ingot, 64), List.of());
+        var capacity = new TripCapacity(key -> new BagSpace(64, key.equals(plate) ? 38 : 0));
+        assertEquals(1, capacity.craftSlots(stage, Map.of(ingot, 64)));
+    }
+
+    @Test void philosophersStoneCanUseThreeFreeSlotsAndReturnIntoAnEmptiedIngredientSlot() {
+        var ingredients = Map.of(ItemKey.of("minecraft:diamond"), 1,
+                ItemKey.of("minecraft:redstone"), 4, ItemKey.of("minecraft:glowstone_dust"), 4);
+        var stone = ItemKey.of("ProjectE:item.pe_philosophers_stone");
+        var recipe = new RecipeStep("stone", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                ingredients.entrySet().stream().map(e -> IngredientSpec.consumed(e.getKey(), e.getValue())).toList(),
+                List.of(), false, stone, 1, List.of());
+        var stage = new PlannedStage(0, recipe, null, 1, 1, ingredients, List.of());
+        var capacity = new TripCapacity(key -> new BagSpace(key.equals(stone) ? 1 : 64, 0));
+        assertEquals(3, capacity.craftSlots(stage, ingredients));
+        assertEquals(-1, capacity.craftSlots(stage, Map.of(ItemKey.of("test:tool"), 1)));
+        assertEquals(1, capacity.craftSlots(stage, Map.of(ItemKey.of("minecraft:redstone"), 4)));
+        assertEquals(2, capacity.craftSlots(stage, Map.of(ItemKey.of("minecraft:redstone"), 2)));
+    }
+
+    @Test void mixerCanFetchRedstoneAndWaterWithThreeSlotsAndStillReturnAnEmptyCell() {
+        int redstone = TripCapacity.firstBatchTopUp(0, 4, 3 - 1, 64, 0, 0, 1, false);
+        assertEquals(1, redstone);
+        assertEquals(1000, TripCapacity.firstFluidTopUp(2000, 2, 1000, 1, 0, 500));
+        assertEquals(0, TripCapacity.firstFluidTopUp(2000, 1, 1000, 1, 0, 500));
+        assertEquals(0, TripCapacity.firstFluidTopUp(2000, 2, 1000, 1, 500, 500));
+    }
+
     @Test void titaniumOrderReusesTheLastOreWithoutIncreasingTheFeedQuota() {
         // #369，首批已投 1，剩余三段分别要 127、80、64。
         int bag = 0, fetched = 0;

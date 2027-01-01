@@ -223,6 +223,11 @@ public final class ChestIndexAction implements IExecutionStep {
     private WorldStation activeTarget;
     private BlockPos3 scanCenter;
     private InspectionVisit.Session inspection;
+    private StockCheckReport stockReport;
+    private StationRegistry.StorageEvidence beforeStorage;
+    private String inspectionReason;
+
+    public StockCheckReport stockReport() { return stockReport; }
     private final Map<BlockPos3, InspectionVisit> plannedVisits = new HashMap<>();
     private InspectionVisit visit;
     private int readCount;
@@ -479,6 +484,7 @@ public final class ChestIndexAction implements IExecutionStep {
     public static ChestIndexAction inspect(Minecraft mc, List<WorldStation> stations) {
         var action = new ChestIndexAction(stations);
         action.inspection = new InspectionVisit.Session(mc);
+        action.stockReport = new StockCheckReport(mc);
         // 绑定发现时的方块实例。排队期间若被替换或卸载，不能在同坐标开箱或写入移除标记。
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         action.scanCenter = feet;
@@ -560,9 +566,7 @@ public final class ChestIndexAction implements IExecutionStep {
 
     private String progressText() {
         if (inspection != null && done) {
-            int skipped = visitedCount - readCount;
-            return zhEn("库存检查完毕，已读取 " + readCount + " 个，跳过 " + skipped + " 个",
-                    "Stock check finished · Read " + readCount + " · Skipped " + skipped);
+            return stockReport.summary();
         }
         if (inspection != null && activeTarget == null) return zhEn("准备检查库存", "Preparing stock check");
         if (!findItPhaseDone) {
@@ -616,6 +620,7 @@ public final class ChestIndexAction implements IExecutionStep {
             access.ensureLoadedCurrent();
             if (!inspection.current(mc) || !visit.exclude(mc.theWorld, access, scanCenter)) return false;
         }
+        inspectionReason = exclude ? "excluded" : "player-skip";
         skipCurrent(mc);
         return true;
     }
@@ -651,6 +656,7 @@ public final class ChestIndexAction implements IExecutionStep {
 
     public void cancel(Minecraft mc) {
         done = true;
+        inquiry.reset();
         if (currentSession != null || currentOpen != null) cancelCurrentSession(mc);
         else {
             NavigationEngine.get().cancel();
@@ -714,11 +720,14 @@ public final class ChestIndexAction implements IExecutionStep {
                 return;
             }
             activeTarget = remainingQueue.remove(nextIdx);
+            beforeStorage = StationRegistry.get().storageEvidence(activeTarget.pos);
+            inspectionReason = null;
             readBeforeVisit = readCount;
             nearestDistance = (int) activeTarget.pos.dist(liveFeet);
             if (inspection != null && !WorldStation.isZeroWalkVirtualStorage(activeTarget.pos)) {
                 visit = plannedVisits.remove(activeTarget.pos);
                 if (visit == null) {
+                    inspectionReason = "unloaded-or-replaced";
                     advanceNext();
                     return;
                 }
@@ -732,6 +741,7 @@ public final class ChestIndexAction implements IExecutionStep {
                 ? visit.valid(mc.theWorld, access, scanCenter) : access.isStorageReadable(target.pos, scanCenter)
                 && (openedBag == null || access.isStorageReadable(openedBag, scanCenter)));
         if (!permitted) {
+            inspectionReason = "range-access-or-changed";
             skipCurrent(mc);
             return;
         }
@@ -746,6 +756,7 @@ public final class ChestIndexAction implements IExecutionStep {
             }
         }
         if (visit != null ? visit.tickExpired() : ++targetTicks > InspectionVisit.AUTO_TICKS) {
+            inspectionReason = "visit-timeout";
             if (visit == null || manual() || approaching) skipCurrent(mc);
             else handOffOrSkip(mc);
             return;
@@ -756,6 +767,7 @@ public final class ChestIndexAction implements IExecutionStep {
         }
         boolean forceRefresh = inspection != null || forceRefreshPositions.contains(target.pos);
         if (!forceRefresh && !StationRegistry.get().needsStorageInspection(target.pos)) {
+            inspectionReason = "current";
             cancelCurrentSession(mc);
             advanceNext();
             return;
@@ -767,34 +779,49 @@ public final class ChestIndexAction implements IExecutionStep {
 
         // 特殊极速通道：原地纯客户端同步 AE2 无线终端或随身/穿戴背包（零走位！）
         if (StationRegistry.AE2_WIRELESS_POS.equals(target.pos)) {
+            inspectionReason = "AE2";
             tickWirelessTerminalIndex(mc);
             return;
         }
         if (WorldStation.isVirtualBackpackPos(target.pos)) {
+            inspectionReason = "backpack";
             tickVirtualBackpackIndex(mc, target.pos);
             return;
         }
         if (visit == null && StationRegistry.loadedStorageChunk(mc.theWorld, target.pos.x, target.pos.y, target.pos.z) == null) {
+            inspectionReason = "chunk-unloaded";
             skipCurrent(mc);
             return;
         }
         var liveTe = visit == null ? mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z) : visit.tile;
         if (liveTe == null || liveTe.isInvalid()) {
+            inspectionReason = "tile-unavailable";
             skipCurrent(mc);
             return;
         }
         if (StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
+            inspectionReason = "client-sync";
             StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, target.pos);
-            if (!StationRegistry.get().needsStorageInspection(target.pos)) readCount++;
-            advanceNext();
-            return;
+            if (!StationRegistry.get().needsStorageInspection(target.pos)) {
+                readCount++;
+                advanceNext();
+                return;
+            }
+            if (!UnifiedStorageBridge.isGtDigitalChest(liveTe)) {
+                advanceNext();
+                return;
+            }
+            inspectionReason = null;
         }
 
         if (verifying || !missingHints.isEmpty() || !requiredStock.isEmpty()
-                || inspection != null && currentSession == null && target.pos.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 16) {
+                || UnifiedStorageBridge.isGtDigitalChest(liveTe)
+                || inspection != null && currentSession == null && (UnifiedStorageBridge.isGtDigitalTank(liveTe)
+                || target.pos.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 16)) {
             if (inquiry.storage(target.pos)) return;
             var evidence = StationRegistry.get().storageEvidence(target.pos);
-            if (evidence.confidence() == StationRegistry.Confidence.CONFIRMED && evidence.complete()) readCount++;
+            if (evidence.confidence() == StationRegistry.Confidence.CONFIRMED && evidence.complete()
+                    && (beforeStorage == null || evidence.observedMs() > beforeStorage.observedMs())) readCount++;
             // 已记录的取料点仍可在真正取料时核对。查询没回不能从计划中凭空扣掉这份库存。
             else retainedSource = evidence.observedMs() > 0 && evidence.confidence() != StationRegistry.Confidence.CONFLICT
                     && evidence.confidence() != StationRegistry.Confidence.UNKNOWN;
@@ -803,10 +830,12 @@ public final class ChestIndexAction implements IExecutionStep {
         }
         if (currentSession == null) {
             if (StationRegistry.get().skipChestInspection(mc.theWorld, target.pos)) {
+                inspectionReason = "not-inspectable";
                 advanceNext();
                 return;
             }
             BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);
+            inspectionReason = "local-window";
             currentOpen = WalkAndOpenAction.storage(target.pos, target.displayName, nextHint);
             currentOpen.requireReachableStand();
             holdTicks = 0;
@@ -1282,6 +1311,12 @@ public final class ChestIndexAction implements IExecutionStep {
     }
 
     private void advanceNext() {
+        var after = StationRegistry.get().storageEvidence(activeTarget.pos);
+        var outcome = inspectionReason != null ? inspectionReason : inquiry.outcome();
+        boolean read = readCount > readBeforeVisit;
+        if (stockReport != null) stockReport.add(activeTarget, beforeStorage, after, read, outcome);
+        else StockCheckReport.log(activeTarget, beforeStorage, after,
+                StockCheckReport.classify(beforeStorage, after, read, "current".equals(outcome)), outcome);
         visit = null;
         retriedInspection = false;
         targetTicks = 0;

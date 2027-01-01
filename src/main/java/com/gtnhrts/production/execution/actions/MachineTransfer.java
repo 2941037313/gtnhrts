@@ -452,6 +452,7 @@ final class MachineTransfer {
         final boolean fillable, drainable, batch, strict, returnExcess;
         final Containers before;
         int sent, witnessed, wait, cooldown;
+        boolean finishingClicks;
         Slot origin;
         boolean returnCursor(Minecraft mc, Container open, GuiClickDriver clicks) {
             boolean unchanged = sent == 0 || returnUsage != null && consumed == tankBefore;
@@ -778,12 +779,28 @@ final class MachineTransfer {
             return true;
         }
 
+        // 单个右键逐次发送。上一笔已有实物回报时，最后一次没换罐不能抹掉前面成功的部分。
+        // 停止发送后才允许按已完成的数量结账，且仅有最后一笔可能尚未返回。
+        private int transferred(Containers now, boolean ending) {
+            int amount = before.transferred(now, input != null, sourceMb, sent, maxPerCell, batch);
+            if (amount > 0 || !ending || batch || sent < 2 || witnessed <= 0 || refill != null) return amount;
+            int previous = before.transferred(now, input != null, sourceMb, sent - 1, maxPerCell, false);
+            return previous == witnessed ? previous : 0;
+        }
+
+        boolean unchangedClick(Minecraft mc, FluidSlotSyncHandler tank) {
+            return !strict && !restoring && !displaced && refill == null && returnUsage == null
+                    && witnessed == 0 && sent > 0 && sameCapacity(tank) && sameFluid(tank)
+                    && before.equals(read(mc)) && FluidGuiHelper.getFluidAmountInTank(tank, name) == tankBefore;
+        }
+
         // 液面包不在本地转换容器。丢窗后只验净变化，先存后抽必须已发出第二拍。
         int afterClose(Minecraft mc) {
             if (mc.thePlayer.inventory.getItemStack() != null || returnUsage != null || strict && refill == null
                     || refill != null && !drainSent || sent <= 0) return 0;
-            int amount = before.transferred(read(mc), input != null, sourceMb, sent, maxPerCell, batch);
-            return witnessed == 0 || witnessed == amount ? amount : 0;
+            int amount = transferred(read(mc), true);
+            return witnessed == 0 || amount == witnessed || input != null && sent > 1 && !batch
+                    && !strict && !displaced && !restoring && amount > witnessed ? amount : 0;
         }
 
         // 关窗时可能错过了光标换罐，重开时机器又已经用掉了部分投料。
@@ -797,9 +814,9 @@ final class MachineTransfer {
         int received(Minecraft mc, FluidSlotSyncHandler tank, boolean observeCursor) {
             if (sent <= 0 || tank == null || !sameFluid(tank)) return 0;
             Containers now = read(mc);
-            int mb = before.transferred(now, input != null, sourceMb, sent, maxPerCell, batch);
+            int mb = transferred(now, finishingClicks && !observeCursor);
             if (mb == 0 && returnUsage != null && consumedOnly(mc, tank, now, observeCursor)) return CONSUMED;
-            if (mb <= 0 || refill != null && (!drainSent || returnUsage != null && mb > refill.gain())) return 0;
+            if (mb <= 0 || mb < witnessed || refill != null && (!drainSent || returnUsage != null && mb > refill.gain())) return 0;
             int changed = before.original - now.original;
             if (observeCursor) {
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
@@ -811,6 +828,7 @@ final class MachineTransfer {
                 if (!originalsLeft && !returned && (cursor != null || changed != source.stackSize)) return 0;
                 witnessed = mb;
             }
+            if (finishingClicks && !observeCursor && !strict) witnessed = mb;
             int delta = FluidGuiHelper.getFluidAmountInTank(tank, name) - tankBefore;
             if (returnUsage != null) {
                 int live = tankBefore + delta;

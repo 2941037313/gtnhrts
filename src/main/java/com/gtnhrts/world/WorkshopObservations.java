@@ -43,6 +43,37 @@ public final class WorkshopObservations {
     public record Contents(String source, long observedMs, List<MachineReading.Content> entries, boolean complete,
                            Integer emptyCapacity) {}
     private record Held(TileEntity tile, Contents contents) {}
+
+    // 物品键只区分液体种类。同种液体的不同装量不能合并成一笔单元库存。
+    private BlockPos3 cellBox;
+    private ItemStack cell;
+    private long cellSince;
+    private int cellCount = -1;
+
+    public void watchCells(BlockPos3 pos, ItemStack sample, long since) {
+        cellBox = pos;
+        cell = sample == null ? null : sample.copy();
+        cellSince = since;
+        cellCount = -1;
+    }
+
+    void observeCells(BlockPos3 pos, Iterable<ItemStack> stacks, long observed, boolean complete) {
+        if (cell == null || !pos.equals(cellBox) || observed < cellSince || observed - cellSince > 5000) return;
+        cellCount = countCells(cell, stacks, complete);
+    }
+
+    static int countCells(ItemStack cell, Iterable<ItemStack> stacks, boolean complete) {
+        long amount = 0;
+        for (var stack : stacks) {
+            if (stack != null && stack.stackSize > 0 && com.gtnhrts.interaction.click.ClickPrediction.sameKind(cell, stack))
+                amount += stack.stackSize;
+        }
+        return complete || amount > 0 ? (int) Math.min(Integer.MAX_VALUE, amount) : -1;
+    }
+
+    public int cellCount(BlockPos3 pos, long since) {
+        return pos != null && pos.equals(cellBox) && since == cellSince && inSession() ? cellCount : -1;
+    }
     /** Physical dimensions survive a stale stock reading, but never a replacement or chunk unload. */
     public record PortSize(int slots, int slotLimit, int tankMb, int largestStack) {
         public static final PortSize UNKNOWN = new PortSize(0, 0, 0, 0);
@@ -73,6 +104,7 @@ public final class WorkshopObservations {
     private EntityPlayerSP player;
     private int dimension, accessRevision;
     private BlockPos3 origin;
+    private int nextStockSweep;
     private WailaObservation waila;
     private boolean connected, warned;
 
@@ -86,11 +118,13 @@ public final class WorkshopObservations {
         remote.clear();
         multiplayer = false;
         nearby.clear();
+        nextStockSweep = 0;
         machines.clear();
         hudClocks.clear();
         contents.clear();
         layouts.clear();
         responses.clear();
+        watchCells(null, null, 0);
         ports.clear();
         discardPending();
     }
@@ -191,6 +225,24 @@ public final class WorkshopObservations {
             if (outstanding != null) discardPending();
             // 联机时优先刷新订单点名的抽屉、木桶等，只读已经同步的内容，不开窗。
             if (tick % 4 == 0 && player.openContainer == player.inventoryContainer) {
+                // 登录后旧记录立即可用。后台只占用空闲的遥测时间，不开窗口，也不挤掉生产请求。
+                if (nearby.isEmpty() && tick >= nextStockSweep) {
+                    var registered = registry.getStations();
+                    nextStockSweep = tick + (registered.isEmpty() ? 20 : 1200);
+                    for (var station : registered) {
+                        if (station.type == StationType.STORAGE && !WorldStation.isZeroWalkVirtualStorage(station.pos))
+                            nearby.add(station.pos);
+                    }
+                }
+                if (active.isEmpty() && remote.empty() && !nearby.isEmpty()) {
+                    var queue = nearby.iterator();
+                    var pos = queue.next();
+                    queue.remove();
+                    if (registry.needsStorageInspection(pos)) {
+                        if (candidate(pos) != null) watchStorage(pos);
+                        else checkStorage(pos);
+                    }
+                }
                 var it = active.iterator();
                 for (int checked = 0; it.hasNext() && checked < 4; checked++) {
                     var pos = it.next();
@@ -306,7 +358,6 @@ public final class WorkshopObservations {
             var kind = prior.target.kind();
             boolean machine = kind == Kind.MULTI || kind == Kind.SINGLE;
             if (!machine && player.openContainer != player.inventoryContainer) continue;
-            boolean publish = prior.before == null || prior.before.acceptsPassive(StorageObservation.Source.WAILA);
             long revision = windowRevision;
             responses.put(pos, new Response(now, "requested"));
             return new Inquiry(pos, data -> {
@@ -326,13 +377,24 @@ public final class WorkshopObservations {
                         int empty = tanks.isEmpty() ? GtObservation.emptyTankCapacity(data) : 0;
                         if (kind == Kind.HATCH && empty > 0) learn(pos, prior.tile, 0, 0, empty);
                         store(pos, prior.tile, "WAILA", now, tanks, empty > 0, empty > 0 ? empty : null);
-                        if (kind == Kind.TANK && publish) registry.acceptWailaStorage(pos, prior.tile, List.of(), tanks, now);
+                        if (kind == Kind.TANK && (tanks.size() == 1 || empty > 0))
+                            registry.acceptWailaStorage(pos, prior.tile, List.of(), tanks, now, true);
                     }
                     case CHEST -> {
+                        if (UnifiedStorageBridge.isGtDigitalChest(prior.tile)) {
+                            var stock = GtObservation.digitalChest(data);
+                            if (stock != null) {
+                                registry.acceptDigitalChest(pos, prior.tile, stock, now, StorageObservation.Source.WAILA);
+                                store(pos, prior.tile, "WAILA", now, items(stock), true);
+                            }
+                            break;
+                        }
                         var stacks = GtObservation.inventory(data);
-                        // A targeted reply can direct a collection without replacing a stronger inventory ledger.
-                        store(pos, prior.tile, "WAILA", now, items(stacks), GtObservation.emptyBus(data));
-                        if (publish) registry.acceptWailaStorage(pos, prior.tile, stacks, List.of(), now);
+                        observeCells(pos, stacks, now, GtObservation.emptyBus(data));
+                        boolean full = prior.tile instanceof net.minecraft.inventory.IInventory inv
+                                && GtObservation.completeInventory(data, stacks.size(), inv.getSizeInventory());
+                        store(pos, prior.tile, "WAILA", now, items(stacks), full);
+                        registry.acceptWailaStorage(pos, prior.tile, stacks, List.of(), now, full);
                     }
                 }
                 var held = contents.get(pos);
@@ -388,7 +450,8 @@ public final class WorkshopObservations {
                 }
             } else if (UnifiedStorageBridge.isGtDigitalTank(tile)
                     || multiplayer && UnifiedStorageBridge.isStandaloneFluidTank(tile)) kind = Kind.TANK;
-            else if (LocalWorkshop.standaloneChest(tile)) kind = Kind.CHEST;
+            else if (LocalWorkshop.standaloneChest(tile) || multiplayer && UnifiedStorageBridge.isGtDigitalChest(tile))
+                kind = Kind.CHEST;
             else return null;
             if (!registry.allowsLocalStorage(world, pos, pair)) return null;
         } else return null;
@@ -410,6 +473,7 @@ public final class WorkshopObservations {
                 if (reading != null) remember(pos, prior.tile, t.meta(), reading);
             }
             case CHEST, TANK -> {
+                if (t.kind() == Kind.CHEST) observeCells(pos, result.items(), observed, true);
                 StationRegistry.get().acceptLocalStorage(prior.tile, result, observed);
                 if (t.kind() == Kind.TANK && result.tanks().size() == 1) {
                     var tank = result.tanks().get(0);
@@ -565,13 +629,35 @@ public final class WorkshopObservations {
     }
 
     /** Only the verified remote GT window may supply this snapshot. No player or configuration slots. */
-    void remoteWindow(BlockPos3 pos, Container open, List<net.minecraftforge.fluids.FluidTankInfo> tanks) {
+    void remoteWindow(BlockPos3 pos, Container open, List<net.minecraftforge.fluids.FluidTankInfo> tanks,
+                      com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync sync) {
         if (!inSession() || open != player.openContainer) return;
         var port = ports.get(pos);
-        if (!permitted(pos, port)) return;
         var te = tile(pos);
         if (te == null) return;
         long now = System.currentTimeMillis();
+        if (sync != null && UnifiedStorageBridge.isGtDigitalChest(te)
+                && StationRegistry.get().allowsLocalStorage(world, pos, null)) {
+            var stock = GtObservation.digitalChest(open, sync.received(open, "storedCount"));
+            if (stock != null) {
+                StationRegistry.get().acceptDigitalChest(pos, te, stock, now, StorageObservation.Source.MTEGUI);
+                store(pos, te, "MTEGUI", now, items(stock), true);
+            }
+            return;
+        }
+        if (UnifiedStorageBridge.isGtDigitalTank(te) && StationRegistry.get().allowsLocalStorage(world, pos, null)) {
+            if (tanks.size() != 1) return;
+            var tank = tanks.get(0);
+            boolean empty = (tank.fluid == null || tank.fluid.amount == 0) && tank.capacity > 0
+                    && com.gtnhrts.interaction.window.ChestWindowSync.received(open);
+            var liquids = GtObservation.tanks(tanks);
+            if (empty || liquids.size() == 1) {
+                StationRegistry.get().acceptRemoteTank(pos, te, liquids, now);
+                store(pos, te, "MTEGUI", now, liquids, true, tank.capacity);
+            }
+            return;
+        }
+        if (!permitted(pos, port)) return;
         if (port.kind == Kind.HATCH) {
             if (tanks.isEmpty()) return;
             learnTanks(pos, te, tanks);
@@ -668,7 +754,7 @@ public final class WorkshopObservations {
     public Contents storageReply(BlockPos3 pos, long since) {
         var held = contents.get(pos);
         if (held == null || held.contents.observedMs < since || !inSession() || held.tile != tile(pos)
-                || !"WAILA".equals(held.contents.source) || ports.containsKey(pos)
+                || !("WAILA".equals(held.contents.source) || "MTEGUI".equals(held.contents.source)) || ports.containsKey(pos)
                 || !StationRegistry.get().allowsLocalStorage(world, pos, null)) return null;
         var evidence = StationRegistry.get().storageEvidence(pos);
         return evidence.observedMs() > held.contents.observedMs || evidence.confidence() == StationRegistry.Confidence.CONFLICT

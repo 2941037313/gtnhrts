@@ -5,6 +5,7 @@ import com.gtnhrts.interaction.open.StorageOpenPolicy;
 import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.world.RemoteMteGuiProbe;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.WorldStation;
@@ -57,7 +58,16 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private final NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
     private ForgeDirection coverSide;
     private BlueprintMachineConfig.InitialSync machineSync;
+    private RemoteMteGuiProbe.Read remote;
+    private boolean triedRemote;
+    private boolean panelOnly;
     private boolean partialSync, nearbyOnly;
+
+    /** Only callers which inspect the panel may own a remote window. */
+    WalkAndOpenAction usePanelOnly() {
+        panelOnly = true;
+        return this;
+    }
 
     static WalkAndOpenAction powerMachine(BlockPos3 pos, String label, BlockPos3 hint, boolean nearby) {
         var sync = nearby ? new BlueprintMachineConfig.InitialSync(pos, "powerSwitch")
@@ -129,6 +139,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     void requireReachableStand() {
         inspection = true;
         nearbyOnly = true;
+        usePanelOnly();
     }
 
     /** 高炉检查后还要去下一口，步行时让寻路器选有出路的落脚点。 */
@@ -312,6 +323,13 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return result;
     }
 
+    boolean remoteCandidate(Minecraft mc) {
+        return panelOnly && !triedRemote && coverSide == null && (exactOpen == null || machineSync != null)
+                && mc.theWorld.provider != null && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
+                && mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z)
+                instanceof gregtech.api.metatileentity.BaseMetaTileEntity;
+    }
+
     private Status advance(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Player not in world";
@@ -324,8 +342,20 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (!hasTeamAccess()) {
             failureReason = RtsI18n.zhEn("目标不在已同步的本队领地内，已停止访问",
                     "Target outside synced team claims. Access stopped.");
-            if (phase != Phase.INIT) cancel(mc);
+            if (phase != Phase.INIT || remote != null) cancel(mc);
             return Status.FAILED;
+        }
+        if (remote != null) {
+            if (remote.pending(mc, null)) return Status.RUNNING;
+            var request = remote;
+            remote = null;
+            if (request.opened() != null) {
+                machineSync = request.controls();
+                receivedWindow = request.opened();
+                return Status.DONE;
+            }
+            // 尚未点击任何槽位，服务端未提供可操作的窗口才转普通开窗。
+            if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
         }
         if (trackedOpen != null) {
             if (HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
@@ -372,6 +402,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 com.gtnhrts.FailureLog.event("准备打开 " + label + "@" + targetPos);
                 // 出发寻路前先关闭任何无关的服务端容器（绝不关闭 RTS 自身的 BuilderScreen！）
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
+                if (remoteCandidate(mc)) {
+                    triedRemote = true;
+                    remote = RemoteMteGuiProbe.Read.forInspection(targetPos, machineSync);
+                    if (remote.pending(mc, null)) return Status.RUNNING;
+                    remote = null;
+                }
                 InputOverrideHandler.AimHit directHit = findAim(mc);
                 double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
                 NavigationEngine nav = NavigationEngine.get();
@@ -799,6 +835,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (remote != null) {
+            remote.cancel();
+            remote = null;
+        }
         NavigationEngine.get().cancel();
         if (trackedOpen != null) {
             HeadlessContainerHelper.retireStorageOpen(trackedOpen);
@@ -1040,6 +1080,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return true;
                 }
             }
+            // A full hotbar can make every retry use the same item that intercepted the first click.
+            if (openRetries > 0 && storage == null && !nearbyOnly && borrowedSlot < 0
+                    && mc.thePlayer.inventory.getFirstEmptyStack() >= 9) return selectEmptyHand(mc);
         }
         if (!isRiskyRightClickItem(held)) {
             return true;

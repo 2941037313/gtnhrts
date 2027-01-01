@@ -191,7 +191,9 @@ record GtWindowStatus(Boolean formed, Integer errors, Boolean enabled, boolean a
             return prefix + zhEn("工作开关已关闭，请检查开关和控制覆盖板", "Switch off. Check switch and control covers");
         Boolean stutter = flag(sync, window, "powerfail");
         if (Boolean.TRUE.equals(stutter) || stutter == null && work != null && Boolean.TRUE.equals(work.stuttering()))
-            return prefix + zhEn("GT 报告加工断续，请检查供能", "GT reports stuttering. Check energy supply");
+            return prefix + (station.isBronzeSteam() || station.isHighPressureSteam()
+                    ? zhEn("蒸汽机加工断续，请检查供汽量和管道", "Steam machine stuttering. Check steam supply and pipes")
+                    : zhEn("GT 报告加工断续，请检查供能", "GT reports stuttering. Check energy supply"));
         if (Boolean.TRUE.equals(flag(sync, window, "hasError")))
             return prefix + zhEn("GT 报告故障，请查看机器界面", "GT reports an error. Check machine GUI");
         if (!previous && run.loadedOnce && (run.everSawActivity || run.sawActive || run.collectedOutput > 0)

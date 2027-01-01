@@ -35,6 +35,38 @@ class StorageObservationTest {
     private final BlockPos3 c = b.offset(1, 0, 0);
     private final ItemKey iron = ItemKey.of("minecraft:iron_ingot");
 
+    @Test void remoteRefreshKeepsUnreportedItemsAndNeverReplaysOlderCounts() {
+        var gold = ItemKey.of("minecraft:gold_ingot");
+        long now = System.currentTimeMillis();
+        registry.registerScannedTile(WorldStation.storage(a, "Chest"), null, a);
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 64, gold, 15), 25, now - 90_000);
+        assertEquals(64, registry.terminalStock().get(iron));
+        assertTrue(registry.needsStorageInspection(a));
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 22), -1, now - 50, Source.WAILA, "Chest", Map.of(), false);
+        assertEquals(Map.of(iron, 22, gold, 15), registry.terminalStock());
+        assertFalse(registry.storageEvidence(a).complete());
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 8), 26, now - 10);
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 22), -1, now - 30, Source.WAILA, "Chest", Map.of(), false);
+        assertEquals(Map.of(iron, 8), registry.terminalStock());
+        registry.cacheStorageSnapshot(a, null, Map.of(), 27, now, Source.WAILA, "Chest", Map.of(), true);
+        assertTrue(registry.terminalStock().isEmpty());
+        assertEquals(1, registry.planStorageInspection(null, a).current().size());
+        assertTrue(registry.planStorageInspection(null, a).targets().isEmpty());
+    }
+
+    @Test void aFreshSingleTankReportReplacesOldLiquidAndMissingFieldsKeepTheLastCount() {
+        var tile = mock(gregtech.api.metatileentity.BaseMetaTileEntity.class);
+        var oxygen = ItemKey.fluid("oxygen");
+        long now = System.currentTimeMillis();
+        registry.cacheStorageSnapshot(a, null, Map.of(ItemKey.fluid("water"), 16000), 0, now - 90_000);
+        registry.acceptWailaStorage(a, tile, List.of(), List.of(new MachineReading.Content(oxygen, 11716, 16000)), now - 20, true);
+        registry.acceptWailaStorage(a, tile, List.of(), List.of(), now - 10, false);
+        assertEquals(Map.of(oxygen, 11716), registry.terminalStock());
+        registry.acceptRemoteTank(a, tile, List.of(), now);
+        assertTrue(registry.terminalStock().isEmpty());
+        assertEquals("MTEGUI", registry.storageEvidence(a).source());
+    }
+
     @Test void lostWindowHidesBothFormsOfTheCellButKeepsOtherItemsAndThePairedSource() {
         var cell = ItemKey.of("test:filled_cell");
         var fluid = ItemKey.fluid("water");
@@ -231,6 +263,16 @@ class StorageObservationTest {
     }
 
     @Test
+    void inventoryRefreshNeedsEveryPlayerSlotOnceIncludingTheHotbar() {
+        var player = new InventoryPlayer(null);
+        var window = new ContainerChest(player, new InventoryBasic("container.chest", false, 27));
+        assertTrue(RemoteMteGuiProbe.includesMainInventory(window));
+        window.inventorySlots.remove(window.inventorySlots.size() - 1);
+        window.inventorySlots.add(new net.minecraft.inventory.Slot(player, 0, 0, 0));
+        assertFalse(RemoteMteGuiProbe.includesMainInventory(window));
+    }
+
+    @Test
     void anExistingSnapshotOrAnUnusableWindowDoesNotCountAsAnInspection() {
         registry.cacheStorageSnapshot(a, null, Map.of(iron, 9), 26, System.currentTimeMillis());
         var player = new InventoryPlayer(null);
@@ -287,6 +329,7 @@ class StorageObservationTest {
         assertTrue(states.get(a).needsInspection(100, 101));
         assertFalse(states.get(a).acceptsPassive(Source.HOLO));
         assertTrue(states.get(a).replaced("Chest", null));
+        assertTrue(states.get(a).acceptsReading(Source.HOLO, 100, 101));
         assertTrue(states.get(a).replaced("Trapped", b));
         assertFalse(states.get(a).replaced("Chest", b));
         assertTrue(StorageCacheStore.saveToFile(file, Map.of(a, items), slotCounts, times, records));

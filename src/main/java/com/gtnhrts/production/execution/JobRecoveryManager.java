@@ -213,10 +213,12 @@ public final class JobRecoveryManager {
                     oxygenPerBatch, tanks);
         }
 
-        /** 仅在原单机唯一的输入槽稳定为空时结清。没有回收实物，不计入收货。 */
+        /** 原机唯一输入槽已稳定为空。没有回收实物，不计入收货。 */
         public FluidBalance emptyInput(BlockPos3 pos, WorldStation owner) {
-            if (!pending() || shared != null || initial != 0 || !port.equals(controller)
-                    || !matches(pos, owner, fluid) || owner.type != StationType.GT_SINGLEBLOCK) return this;
+            if (!pending() || shared != null || initial != 0 || !matches(pos, owner, fluid)) return this;
+            if (owner.isBlastFurnace() && owner.inputHatches.contains(port) && lineId.isEmpty()
+                    && fluid.equals("oxygen") && due > 0 && due <= poured) return received(due);
+            if (!port.equals(controller) || owner.type != StationType.GT_SINGLEBLOCK) return this;
             return new FluidBalance(port, controller, meta, fluid, initial, 0, 0, lineId, null);
         }
 

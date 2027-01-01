@@ -100,6 +100,25 @@ class MachineResyncTest {
 
     private final BlockPos3 bus = new BlockPos3(1, 64, 0);
 
+    @org.junit.jupiter.api.Test void automaticOutputExcludesExistingStockAndKnownReceipts() {
+        var key = ItemKey.of("test:auto-output");
+        var run = outputRun(key, ItemKey.of("test:extra"));
+        run.rememberOutputBag(4);
+        run.loadedOnce = true;
+        assertEquals(0, run.unrecordedOutput(5));
+        run.everSawActivity = true;
+        assertEquals(0, run.unrecordedOutput(4));
+        com.gtnhrts.production.execution.ItemMovements.move(
+                com.gtnhrts.production.execution.ItemMovements.Action.FETCH, key, 1, "storage", "bag");
+        assertEquals(0, run.unrecordedOutput(5));
+        assertEquals(1, run.unrecordedOutput(6));
+        run.collectedOutput++;
+        com.gtnhrts.production.execution.ItemMovements.move(
+                com.gtnhrts.production.execution.ItemMovements.Action.RECEIVE, key, 1, "machine", "bag");
+        assertEquals(0, run.unrecordedOutput(6));
+        assertEquals(1, run.unrecordedOutput(20));
+    }
+
     private ActiveMachineRun outputRun(ItemKey primary, ItemKey byproduct) {
         String id = "gt.recipe.centrifuge";
         var pos = new BlockPos3(0, 64, 0);
@@ -546,7 +565,7 @@ class MachineResyncTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"sorted", "late", "consumed", "shared", "unchanged", "movedSource", "moreOnBus", "limit"})
+    @ValueSource(strings = {"sorted", "ateOld", "late", "consumed", "shared", "unchanged", "movedSource", "moreOnBus", "limit"})
     void busTopUpAfterSortingUsesOnlyTheUnspentQuota(String scenario) throws Exception {
         var rubber = new ItemStack(item, 64);
         var tin = new ItemStack(new Item(), 64, 1);
@@ -595,7 +614,8 @@ class MachineResyncTest {
             gt.when(() -> GtMachineInspector.inspectSlotLayout(tile))
                     .thenReturn(new GtMachineInspector.SlotLayout(0, 4, 4, 0, -1, -1));
             boolean retryNoOp = scenario.equals("unchanged");
-            int attempts = scenario.equals("limit") ? 4 : scenario.equals("sorted") || retryNoOp ? 2 : 1;
+            boolean retry = scenario.equals("sorted") || scenario.equals("ateOld") || retryNoOp;
+            int attempts = scenario.equals("limit") ? 4 : retry ? 2 : 1;
             for (int i = 1; i <= attempts; i++) {
                 // No-op: the same slot is still the only gap. Sorting moves that gap to the other slot.
                 int dst = retryNoOp || i % 2 == 1 ? 2 : 3;
@@ -606,7 +626,7 @@ class MachineResyncTest {
                 for (short tx = (short) (id - 2); tx <= id; tx++) receipts.confirmed(link, 7, tx, true);
                 assertEquals(CONFIRMED, receipts.poll(link, window, 7));
                 receipts.reset();
-                if ((scenario.equals("sorted") || retryNoOp) && i == 2) {
+                if (retry && i == 2) {
                     action.tick(mc);
                     break;
                 }
@@ -618,6 +638,7 @@ class MachineResyncTest {
                         window.getSlot(23).putStack(new ItemStack(item, 16));
                     }
                     if (scenario.equals("moreOnBus")) window.getSlot(3).getStack().stackSize++;
+                    if (scenario.equals("ateOld")) window.getSlot(2).getStack().stackSize -= 8;
                     for (int wait = 1; wait < MultiblockTransfers.WAIT_TICKS; wait++) action.tick(mc);
                     assertEquals(128, run.remainingItemsToLoad.get(key));
                     assertEquals(3 * i, id);
@@ -633,7 +654,7 @@ class MachineResyncTest {
             }
             assertEquals(112, run.remainingItemsToLoad.get(key));
             assertEquals(176, MachineTransfer.carried(bag, rubber));
-            assertEquals(scenario.equals("sorted") || retryNoOp ? 128 : 112, run.loadedBusItems.get(bus).get(key));
+            assertEquals(scenario.equals("ateOld") ? 120 : retry ? 128 : 112, run.loadedBusItems.get(bus).get(key));
             assertEquals(120, run.loadedBusItems.get(bus).get(wire));
             assertNull(bag.getItemStack());
             assertEquals(3 * attempts, id);

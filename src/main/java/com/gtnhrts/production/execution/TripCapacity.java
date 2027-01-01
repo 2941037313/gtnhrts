@@ -173,6 +173,26 @@ final class TripCapacity {
         return slots;
     }
 
+    /** 普通工作台填格后可以把成品放回用空的材料格。只借给当前配方，不顺带预取。 */
+    int craftSlots(PlannedStage stage, Map<ItemKey, Integer> missing) {
+        if (!stage.recipe.isCraftingRecipe() || !stage.recipe.extraOutputs.isEmpty()
+                || ProductionJob.bucketSlotGrowth(stage) > 0 || missing.isEmpty()) return -1;
+        int slots = 0;
+        boolean freesSlot = false;
+        for (var entry : missing.entrySet()) {
+            var item = entry.getKey();
+            if (!stage.consumedInputs.containsKey(item) || item.isFluid() || item.isSmelteryFluid()
+                    || item.isWaterOrConcreteBucket()) return -1;
+            var room = space.apply(item);
+            if (room.stackLimit() < 2 || room.slots(entry.getValue()) > 1) return -1;
+            slots += room.slots(entry.getValue());
+            if (stage.batches == 1 && room.mergeSpace() == 0
+                    && entry.getValue().equals(stage.consumedInputs.get(item))) freesSlot = true;
+        }
+        return slots + Math.max(0, space.apply(stage.recipe.primaryOutput).slots(stage.expectedOutputCount)
+                - (freesSlot ? 1 : 0));
+    }
+
     /** 通常保留一格。确认整批能直接装机时，只为首批差额借用最后一格。 */
     static int firstBatchTopUp(int take, int wanted, int availableSlots, int stack, int merge,
                                int carried, int batch, boolean fitsDirectly) {
@@ -180,6 +200,13 @@ final class TripCapacity {
         if (take >= gap || availableSlots < (fitsDirectly ? 1 : 2) || stack <= 1 || gap > wanted
                 || gap > (long) stack + merge) return take;
         return gap;
+    }
+
+    // 分装流体最多借一格，另留一格给拆分后的容器。未知容器只试一份，随后按实物重算。
+    static int firstFluidTopUp(int wanted, int availableSlots, int unit, int stack, int carried, int batch) {
+        if (availableSlots < 2 || carried >= batch || wanted <= 0) return 0;
+        long needed = Math.max((long) unit, (long) batch - carried);
+        return (int) Math.min(wanted, Math.min(needed, (long) unit * stack));
     }
 
     private static boolean divisible(PlannedStage stage) {

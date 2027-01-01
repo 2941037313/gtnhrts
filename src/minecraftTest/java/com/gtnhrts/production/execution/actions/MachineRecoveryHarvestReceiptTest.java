@@ -106,6 +106,39 @@ class MachineRecoveryHarvestReceiptTest {
 
     private void running() { assertEquals(RUNNING, action.tick(mc), action::getFailureReason); }
 
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void sameFurnaceWindowSurvivesRelightAndFinishesWithFuelStillBurning(boolean closedAfterEmpty) {
+        player.openContainer = null;
+        var station = WorldStation.vanillaFurnace(pos);
+        var stations = StationRegistry.get();
+        when(stations.getRecoveryStation(pos)).thenReturn(station);
+        when(stations.getStationAt(pos)).thenReturn(station);
+        var furnace = new net.minecraft.tileentity.TileEntityFurnace();
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(furnace);
+        action = new MachineRecoveryHarvestAction(List.of(pos), true);
+        running();
+        var screen = new net.minecraft.inventory.ContainerFurnace(bag, furnace);
+        screen.windowId = 26;
+        player.openContainer = screen;
+        running();
+        var lit = new net.minecraft.tileentity.TileEntityFurnace();
+        lit.furnaceBurnTime = 400;
+        when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(lit);
+        screen.updateProgressBar(1, 400);
+        furnace.setInventorySlotContents(0, cells(1));
+        for (int i = 0; i < 25; i++) running();
+        furnace.setInventorySlotContents(0, null);
+        if (closedAfterEmpty) {
+            for (int i = 0; i < 5; i++) running();
+            player.openContainer = null;
+        }
+        var result = RUNNING;
+        for (int i = 0; i < 25 && result == RUNNING; i++) result = action.tick(mc);
+        assertEquals(DONE, result, action::getFailureReason);
+        assertEquals(2, walks.constructed().size());
+        assertEquals(0, transaction);
+    }
+
     private void open(int number) {
         window = new ContainerChest(bag, machine);
         window.windowId = number;

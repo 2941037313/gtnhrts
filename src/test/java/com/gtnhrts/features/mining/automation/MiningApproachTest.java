@@ -1,5 +1,6 @@
 package com.gtnhrts.features.mining.automation;
 
+import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -7,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MiningApproachTest {
     @Test void dropsUseReachableCellsAroundTheActualLandingPoint() {
         var pos = new BlockPos3(-3, 65, 8);
-        var goal = OreMiningController.pickupGoal(pos, -2.95, 8.5);
+        var goal = Goals.pickup(pos, -2.95, 8.5);
         assertTrue(goal.isInGoal(pos));
         assertTrue(goal.isInGoal(-4, 65, 8));
         assertTrue(goal.isInGoal(-3, 65, 9));

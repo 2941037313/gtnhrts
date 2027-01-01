@@ -18,6 +18,25 @@ class CastingPickupTest {
     private final ItemStack[] bag = new ItemStack[37];
     private final CastingPickup pickup;
 
+    @Test void inventoryBeforeTableUpdateDoesNotImmediatelyTriggerAnotherClick() {
+        assertTrue(pickup.awaitingTableUpdate(table));
+        table.setInventorySlotContents(1, null);
+        assertFalse(pickup.awaitingTableUpdate(table));
+    }
+
+    @Test void staleTableCannotBlockAnAlreadyReceivedProductIndefinitely() {
+        for (int i = 0; i < CastingPickup.SETTLE_TICKS; i++) assertTrue(pickup.awaitingTableUpdate(table));
+        assertFalse(pickup.awaitingTableUpdate(table));
+    }
+
+    @Test void droppedCastCanBeAtThePlayerEvenWhenTheTableIsHigherAndFartherAway() {
+        var feet = pos.offset(-4, -2, 1);
+        var area = CastingPickup.dropArea(pos, feet);
+        assertTrue(area.isVecInside(net.minecraft.util.Vec3.createVectorHelper(feet.x + 0.5, feet.y + 0.5, feet.z + 0.5)));
+        assertTrue(area.isVecInside(net.minecraft.util.Vec3.createVectorHelper(pos.x + 0.5, pos.y + 1, pos.z + 0.5)));
+        assertFalse(area.isVecInside(net.minecraft.util.Vec3.createVectorHelper(pos.x + 10, pos.y + 1, pos.z + 0.5)));
+    }
+
     CastingPickupTest() {
         table.setInventorySlotContents(0, new ItemStack(new Item()));
         table.setInventorySlotContents(1, ingot.copy());

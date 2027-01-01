@@ -71,7 +71,7 @@ public final class BlueprintReadAction implements IExecutionStep {
             }
             if (open == null) {
                 if (r.machine) {
-                    open = WalkAndOpenAction.blueprintMachine(r.pos, "读取蓝图配置");
+                    open = WalkAndOpenAction.blueprintMachine(r.pos, "读取蓝图配置").usePanelOnly();
                     settle = 0;
                 } else {
                     while (r.coverIndex < r.covers.size()) {

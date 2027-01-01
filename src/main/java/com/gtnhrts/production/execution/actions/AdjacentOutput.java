@@ -234,10 +234,12 @@ final class AdjacentOutput {
                 && run.boundLine.outputPorts.isEmpty() && !run.stage.recipe.primaryFluidInTank();
     }
 
-    private static boolean exports(Minecraft mc, BlockPos3 pos, Container open, String toggleName) {
-        if (!(open instanceof ModularContainer gui) || !(gui.getGuiData() instanceof PosGuiData data)
-                || data.getTileEntity() != mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)
-                || !gui.getSyncManager().isOpen() || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+    static boolean exports(Minecraft mc, BlockPos3 pos, Container open, String toggleName) {
+        if (!(open instanceof ModularContainer gui) || !gui.getSyncManager().isOpen()
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+        var tile = gui.getGuiData() instanceof PosGuiData data ? data.getTileEntity()
+                : com.gtnhrts.world.RemoteMteGuiProbe.actionTile(open);
+        if (tile == null || tile != mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)) return false;
         var panel = gui.getSyncManager().getMainPSM();
         if (panel == null || !panel.isInitialised()) return false;
         var toggle = panel.findSyncHandlerNullable(toggleName, BooleanSyncValue.class);
@@ -315,7 +317,8 @@ final class AdjacentOutput {
 
     // 远处派工时区块可能还没同步。到达后用已经打开的本机界面检查一次，仍在投料前取基线。
     boolean sampleOnArrival(Minecraft mc, ActiveMachineRun run, Container open) {
-        if (checkedAtMachine || run.loadedOnce || run.boundLine != null || run.stage.recipe.primaryOutput.isFluid()
+        if (checkedAtMachine || run.loadedOnce || run.boundLine != null
+                || run.stage.recipe.primaryOutput.isFluid() && !singleBlockCells(run)
                 || run.assignedStation.type != StationType.GT_SINGLEBLOCK) return false;
         checkedAtMachine = true;
         var source = run.assignedStation.getTelemetryPos();
@@ -440,8 +443,9 @@ final class AdjacentOutput {
     private Status unavailable(Minecraft mc, ActiveMachineRun run, String reason) {
         // A read-only visit has not moved anything. A missed baseline must not become zero stock.
         var box = queue.isEmpty() ? null : run.outputBoxes.get(queue.peek());
-        boolean sampling = run.assignedStation.type == StationType.GT_SINGLEBLOCK && !run.loadedOnce
-                && box != null && box.initialCount() < 0;
+        boolean sampling = !run.loadedOnce && box != null && box.initialCount() < 0
+                && (run.assignedStation.type == StationType.GT_SINGLEBLOCK
+                || queue.peek().equals(collecting) && !queue.peek().equals(box.source()));
         if (hasPendingTransfer() || !sampling && !singleBlockCells(run)) return fail(mc, reason);
         com.gtnhrts.FailureLog.event("未取得输出箱库存，仅从原机收货 " + reason);
         cancel(mc);
@@ -456,7 +460,8 @@ final class AdjacentOutput {
         if (bus) {
             var member = owner != null ? owner : registry.getRecoveryStation(run.sharedFurnaceBuses.get(pos));
             if (member != null && inquiry.port(mc, member, pos)) return Status.RUNNING;
-        } else if (inquiry.storage(pos)) return Status.RUNNING;
+        } else if (inquiry.storage(pos, singleBlockCells(run) ? ItemKeyAdapter.primaryCell(run.stage.recipe) : null))
+            return Status.RUNNING;
         var stock = bus ? inquiry.stock() : null;
         if (owner != null && stock != null && !stock.entries().isEmpty()) {
             inquiry.reset();
@@ -479,7 +484,13 @@ final class AdjacentOutput {
                 };
                 var product = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
                         : run.stage.recipe.primaryOutput;
-                int initial = count.applyAsInt(product);
+                int initial = !bus && singleBlockCells(run) ? inquiry.cells() : count.applyAsInt(product);
+                if (!bus && initial < 0) {
+                    // 只有手边的箱子才允许原地补读。远处没有回报的箱子留到真正投料时再试。
+                    inquiry.reset();
+                    collecting = pos;
+                    return Status.RUNNING;
+                }
                 run.outputBoxes.put(pos, new ActiveMachineRun.OutputBox(info.source(), info.partner(), initial));
                 var extras = run.priorByproducts.computeIfAbsent(pos, ignored -> new LinkedHashMap<>());
                 for (var key : run.expectedSolidByproducts().keySet()) extras.put(key, count.applyAsInt(key));
@@ -543,10 +554,11 @@ final class AdjacentOutput {
                     var stock = inquiry.stock();
                     skip = stock != null && stock.complete() && stock.entries().isEmpty();
                 } else {
-                    if (inquiry.storage(box)) return Status.RUNNING;
+                    if (inquiry.storage(box, singleBlockCells(run) ? ItemKeyAdapter.primaryCell(run.stage.recipe) : null))
+                        return Status.RUNNING;
                     var key = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
                             : run.stage.recipe.primaryOutput;
-                    int seen = inquiry.balance(mc, key, false);
+                    int seen = singleBlockCells(run) ? inquiry.cells() : inquiry.balance(mc, key, false);
                     skip = !moreByproducts(run) && (info.initialCount() < 0 || seen >= 0 && seen <= info.initialCount());
                 }
                 inquiry.reset();
@@ -562,6 +574,7 @@ final class AdjacentOutput {
                 walk = bus ? new WalkAndOpenAction(box, "收取总线物品", controller)
                         : WalkAndOpenAction.storage(box, "收取自动输出", info.source());
                 if (bus) walk.preferFurnaceStand(run);
+                else if (sampling) walk.requireReachableStand();
             }
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return unavailable(mc, run, walk.getFailureReason());
@@ -705,6 +718,7 @@ final class AdjacentOutput {
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         window = null;
         queue.remove();
+        collecting = null;
         retriedSample = false;
         if (!sampling && (run.isComplete() && !moreByproducts(run) || run.outputBlockedByInventory)) queue.clear();
         return Status.RUNNING;
@@ -823,6 +837,7 @@ final class AdjacentOutput {
 
     void cancel(Minecraft mc) {
         inquiry.reset();
+        collecting = null;
         if (outputSwitch != null) outputSwitch.cancel();
         if (tankFetch != null) tankFetch.cancel(mc);
         if (walk != null) walk.cancel(mc);
