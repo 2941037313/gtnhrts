@@ -34,11 +34,11 @@ class StorageDetailsTest {
     }
 
     @Test
-    void neverInspectedStaleAndPassiveEmptyReadingsAreNotConfirmedEmpty() {
+    void neverInspectedStaleAndUnverifiedEmptyReadingsAreNotConfirmedEmpty() {
         assertFalse(registry.storageDetails(a, a).confirmedEmpty());
         assertFalse(registry.hasCachedStorage(a));
         long now = System.currentTimeMillis();
-        for (var source : List.of(Source.TILE, Source.HOLO, Source.LEGACY)) {
+        for (var source : List.of(Source.TILE, Source.LEGACY)) {
             registry.clear();
             registry.cacheStorageSnapshot(a, null, Map.of(), 0, now, source, "tank", Map.of());
             assertFalse(registry.storageDetails(a, a).confirmedEmpty());
@@ -51,6 +51,22 @@ class StorageDetailsTest {
             registry.cacheStorageSnapshot(a, null, Map.of(), 0, now, source, "tank", Map.of());
             assertTrue(registry.storageDetails(a, a).confirmedEmpty());
         }
+    }
+
+    @Test
+    void hologramNeedsAFreshCompleteSlotListToConfirmAnEmptyChest() {
+        long now = System.currentTimeMillis();
+        registry.cacheStorageSnapshot(a, null, Map.of(), -1, now, Source.HOLO, "Chest", Map.of(), false);
+        assertFalse(registry.storageDetails(a, a).confirmedEmpty());
+        registry.cacheStorageSnapshot(a, null, Map.of(iron, 8), 26, now, Source.HOLO, "Chest", Map.of(), true);
+        registry.cacheStorageSnapshot(a, null, Map.of(), -1, now, Source.HOLO, "Chest", Map.of(), false);
+        assertEquals(Map.of(iron, 8), registry.storageDetails(a, a).contents());
+        assertFalse(registry.storageDetails(a, a).confirmedEmpty());
+        registry.cacheStorageSnapshot(a, null, Map.of(), 27, now, Source.HOLO, "Chest", Map.of(), true);
+        assertTrue(registry.storageDetails(a, a).confirmedEmpty());
+        registry.clear();
+        registry.cacheStorageSnapshot(a, null, Map.of(), 27, now - 61_000L, Source.HOLO, "Chest", Map.of(), true);
+        assertFalse(registry.storageDetails(a, a).confirmedEmpty());
     }
 
     @Test
