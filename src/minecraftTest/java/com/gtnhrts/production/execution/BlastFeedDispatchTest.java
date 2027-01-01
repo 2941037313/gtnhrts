@@ -1173,7 +1173,7 @@ class BlastFeedDispatchTest {
             afterDeposit = () -> {};
             visit(run, 1000);
             assertTrue(run.drainSupply.pending());
-            assertFalse(run.drainSupply.canUseNewCell());
+            assertFalse(run.drainSupply.canUseNewCell(mc));
             assertEquals(8000, run.hatchReturns.at(LEFT).get("oxygen"));
             assertEquals(16000, FluidGuiHelper.countFluidInPlayerInventory(mc, "oxygen"));
             var station = WorldStation.storage(STORE, "Oxygen");

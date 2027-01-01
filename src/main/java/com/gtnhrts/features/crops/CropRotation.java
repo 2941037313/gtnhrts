@@ -308,7 +308,7 @@ final class CropRotation {
             if (z == null || !entry.getValue().equals(CropBreeding.bounds(z))) return fail("农田已删除或修改，已暂停");
         }
         if (cleanup.busy() || jobs.isEmpty() || worker().canYield()) {
-            switch (cleanup.tick(mc,zones)) {
+            switch (cleanup.tick(mc,zones,state.mode == Mode.BULK ? state.goal : null)) {
                 case WORKING -> { return true; }
                 case PAUSE -> { return fail(cleanup.status); }
                 case REPLAN -> {
@@ -334,7 +334,7 @@ final class CropRotation {
         }
         Job job = jobs.get(current);
         CropsNhAutoController w = job.worker;
-        w.tick(mc);
+        w.tickSite(mc,cleanup.fieldWork);
         if (!w.isActive()) {
             error = w.getStatusText();
             NavigationEngine.get().cancel();

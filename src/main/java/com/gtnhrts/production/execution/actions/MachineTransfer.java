@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.FluidDelivery;
@@ -154,10 +155,9 @@ final class MachineTransfer {
         // 补满途中机器可能先吃掉原料，服务器退回的余量比客户端预测少。目标格最多回到满格。
         if (player > requested && player <= topUpLimit && requested > 0 && dynamic && accepted
                 && witnessed == requested && machine <= requested) return player;
-        if (player <= 0 || player > requested || witnessed > requested) return 0;
-        if (accepted && witnessed > 0 && player != witnessed) return 0;
-        if (machine == player) return player;
-        return dynamic && accepted && witnessed == player && machine < player ? player : 0;
+        if (witnessed > requested || accepted && witnessed > 0 && player != witnessed) return 0;
+        var balance = new TransferBalance(requested, player, machine);
+        return Math.max(0, balance.withProcessing(dynamic && accepted ? witnessed : 0, 1));
     }
 
     // S32 确认了点击，但背包可能又被较早的同步包覆盖。只对确实移空的整组在第 20 刻重读一次。
@@ -181,6 +181,7 @@ final class MachineTransfer {
         private boolean awaitingAck;
         boolean attempted;
         boolean startedDuringDeposit;
+        int productBefore = -1;
         boolean awaitingOutputSnapshot;
         int wait;
 
@@ -240,7 +241,8 @@ final class MachineTransfer {
                     || slot.getHasStack() && !MachineInputCheck.sameStack(sample, slot.getStack())) return -1;
             int actual = playerBefore - carried(inventory, sample);
             if (actual < 0 || actual >= witnessed || alreadyConsumed < 0) return -1;
-            return (long) count(slot.getStack(), sample) + alreadyConsumed == machineBefore + actual ? actual : -1;
+            return new TransferBalance(requested, actual,
+                    (long) count(slot.getStack(), sample) - machineBefore + alreadyConsumed).paired();
         }
 
         void dispatch(Minecraft mc, Container open, GuiClickDriver clicks) {
@@ -389,6 +391,17 @@ final class MachineTransfer {
             return received(inventory, slot);
         }
 
+        // A tiny batch can finish between the click and the next full window snapshot.
+        // Only settle the input. The new output still has to be collected normally.
+        int processedOnReopen(InventoryPlayer inventory, Slot slot, int products, int perInput, int perOutput) {
+            if (kind != Kind.INPUT || !attempted || productBefore < 0 || products <= productBefore
+                    || perInput <= 0 || perOutput <= 0 || inventory.getItemStack() != null
+                    || slot.slotNumber != machineSlot || slot.getSlotIndex() != index
+                    || slot.getHasStack() && !ClickPrediction.sameKind(slot.getStack(), sample)) return 0;
+            var balance = new TransferBalance(requested, -gain(inventory), count(slot.getStack(), sample) - machineBefore);
+            return balance.processed(witnessed, perInput, perOutput, products - productBefore);
+        }
+
         boolean pendingOutputShift() {
             return kind == Kind.OUTPUT && output != null && attempted && awaitingAck && consistent
                     && output.received() == 0 && witnessed == requested && requested == machineBefore
@@ -406,6 +419,12 @@ final class MachineTransfer {
             return attempted && consistent && inventory.getItemStack() == null
                     && (!slot.getHasStack() || ClickPrediction.sameKind(sample, slot.getStack()))
                     && gain > 0 && gain <= Math.min(sample.getMaxStackSize(), slot.getSlotStackLimit()) ? gain : 0;
+        }
+
+        boolean inputUnmoved(Minecraft mc, Slot slot) {
+            return kind == Kind.INPUT && !startedDuringDeposit && !ClickReceipts.live().unsettled()
+                    && mc.thePlayer.inventory.getItemStack() == null && gain(mc.thePlayer.inventory) == 0
+                    && (confirmedNoOp(mc, slot) || correctedInput(mc.thePlayer.inventory, slot, 0) == 0);
         }
 
         boolean confirmedNoOp(Minecraft mc, Slot slot) {
@@ -439,8 +458,10 @@ final class MachineTransfer {
                                   boolean concurrentFlow) {
         // Production outputs may drain to pipes while a cell fills. Old stock and
         // borrowed liquid always require the exact tank delta.
-        return amount > 0 && (amount == tankDelta || !strict && cursorChanged
-                && (tankDelta < amount || concurrentFlow));
+        if (amount <= 0) return false;
+        var balance = new TransferBalance(amount, amount, tankDelta);
+        return balance.paired() > 0 || !strict && cursorChanged
+                && (concurrentFlow || balance.withProcessing(amount, 1) > 0);
     }
 
     static final class Fluid {
@@ -448,7 +469,8 @@ final class MachineTransfer {
         final ItemStack source, result;
         final FluidStack fluid;
         final String name;
-        final int tankIndex, tankCapacity, tankBefore, sourceMb, maxPerCell, limit;
+        final int tankIndex, tankCapacity, sourceMb, maxPerCell, limit;
+        int tankBefore;
         final boolean fillable, drainable, batch, strict, returnExcess;
         final Containers before;
         int sent, witnessed, wait, cooldown;
@@ -689,6 +711,18 @@ final class MachineTransfer {
         FluidSlotSyncHandler reopen(Container open) {
             var tank = slotIn(open);
             return sameCapacity(tank) ? tank : null;
+        }
+
+        // Before the first click an operating machine may already have used some of this liquid.
+        // Keep the original baseline once a click was sent, or when handling someone else's fluid.
+        boolean readyToPour(FluidSlotSyncHandler tank, boolean fedByRun) {
+            int live = FluidGuiHelper.getFluidAmountInTank(tank, name);
+            if (live != tank.getFluidTank().getFluidAmount() || !sameFluid(tank)) return false;
+            if (live == tankBefore) return true;
+            if (!fedByRun || sent != 0 || live > tankBefore || input == null || strict || watchMold
+                    || restoring || displaced || standingSupply || reclaimingRemainder) return false;
+            tankBefore = live;
+            return true;
         }
 
         boolean sameFluid(FluidSlotSyncHandler tank) {

@@ -190,7 +190,27 @@ public final class CraftStationAction implements IExecutionStep {
     private CraftResultPickup pickup;
     private ClickReceipts.Confirmation shiftConfirmation;
     private ClickReceipts.Confirmation toolTaken, toolPlaced;
-    private final Map<Slot, ItemStack> returnedToolEchoes = new IdentityHashMap<>();
+    // 同一订单连续使用同一合成格。只保留上一工序已确认归还的工具，换窗或落点变化即失效。
+    public static final class ToolReturns {
+        private final Map<Slot, CraftResultPickup> receipts = new IdentityHashMap<>();
+        public void clear() { receipts.clear(); }
+    }
+
+    private ToolReturns returns = new ToolReturns();
+    private int echoTicks;
+    public void useToolReturns(ToolReturns returns) { this.returns = returns; }
+
+    boolean awaitingReturn(Slot slot) {
+        if (needsCleanup(slot)) return false;
+        return slot.getHasStack() && ++echoTicks <= SETTLE_TICKS;
+    }
+
+    boolean needsCleanup(Slot slot) {
+        var returned = returns.receipts.get(slot);
+        if (returned != null && returned.returnedToolEcho(null) == slot) return false;
+        returns.receipts.remove(slot);
+        return slot.getHasStack();
+    }
     private Container window;
     private int windowId;
     private final Ae2WindowCache terminal = new Ae2WindowCache();
@@ -364,6 +384,36 @@ public final class CraftStationAction implements IExecutionStep {
                     && grid.keySet().containsAll(slots.craftGridSlots) && fillMatches(grid)
                     && materials.entrySet().stream().allMatch(e -> count(e.getKey()) == e.getValue());
         }
+    }
+
+    @Override public boolean reopenLostOutput(Minecraft mc) { return reopenLostResult(mc); }
+
+    @Override public boolean reconcileRejected(Minecraft mc) {
+        if (HeadlessContainerHelper.shouldYieldContainerActions(mc)) return false;
+        if ((phase == Phase.CLEANUP_GRID || phase == Phase.CLEAR_GRID) && pickup != null && toolTaken != null && toolPlaced == null
+                && sameCraftWindow(mc)) {
+            Slot source = pickup.reclaimSource();
+            if (source != null && window.getSlot(source.slotNumber) == source
+                    && ClickReceipts.live().resyncedPickup(mc.getNetHandler(), window, windowId,
+                            source.slotNumber, toolTaken)) {
+                var held = mc.thePlayer.inventory.getItemStack();
+                // 服务端整窗和光标已同步。空格、空手、背包未变，清格目标已达成。
+                if (held == null && !source.getHasStack()) {
+                    clicker.clear();
+                    returns.receipts.remove(source);
+                    pickup = null;
+                    toolTaken = null;
+                    pickupTicks = 0;
+                    return true;
+                }
+                if (!pickup.resumeReclaim(held)) return false;
+                // 已在手上的物品走正常归位流程，保留原来的落点和已完成批数。
+                clicker.clear();
+                pickupTicks = 0;
+                return true;
+            }
+        }
+        return reselectRejectedFill(mc);
     }
 
     public boolean reselectRejectedFill(Minecraft mc) {
@@ -815,7 +865,7 @@ public final class CraftStationAction implements IExecutionStep {
             }
             if (!terminalUnavailable) {
                 List<Slot> grid = inspectActive(mc, open).craftGridSlots;
-                if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(Slot::getHasStack)) {
+                if (grid.size() != (station == null ? 4 : 9) || grid.stream().anyMatch(CraftStationAction.this::needsCleanup)) {
                     throw new ClickReceipts.Hold("结束合成前检测到余料或槽位变化，请核对合成格");
                 }
             }
@@ -922,6 +972,7 @@ public final class CraftStationAction implements IExecutionStep {
                     if (slots.craftGridSlots.size() != (station == null ? 4 : 9) || slots.craftResultSlot == null)
                         throw new ClickReceipts.Hold("无法确认合成格和结果槽，请检查合成窗口");
                     for (Slot g : slots.craftGridSlots) {
+                        if (awaitingReturn(g)) return Status.RUNNING;
                         if (g.getHasStack()) return reclaim(mc, slots, g);
                     }
                 }
@@ -929,6 +980,7 @@ public final class CraftStationAction implements IExecutionStep {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
+                returns.clear();
                 fillAttempts = 0;
                 triedNeiFillThisBatch = false;
                 fillWait = 0;
@@ -1256,7 +1308,7 @@ public final class CraftStationAction implements IExecutionStep {
                 if (slots.craftGridSlots.size() != (station == null ? 4 : 9))
                     throw new ClickReceipts.Hold("清理时无法确认合成格，请核对材料和工具");
                 for (Slot g : slots.craftGridSlots) {
-                    if (g.getHasStack() && !ClickPrediction.same(g.getStack(), returnedToolEchoes.get(g)))
+                    if (needsCleanup(g))
                         return reclaim(mc, slots, g);
                 }
                 cleanupGridRetries = 0;
@@ -1361,6 +1413,7 @@ public final class CraftStationAction implements IExecutionStep {
     private Status reclaim(Minecraft mc, ContainerSlotAdapter slots, Slot source) {
         if (!clicker.isIdle() || !expectedFill.isEmpty()) return Status.RUNNING;
         // Closing a vanilla table with items still in it can drop them into the world.
+        ItemStack pickupOrigin = source.getStack();
         Slot origin = toolOrigins.remove(source);
         List<Slot> destinations = returnSlots(slots, origin, source.getStack());
         if (CraftResultPickup.destinations(destinations, source.getStack()).isEmpty())
@@ -1383,7 +1436,9 @@ public final class CraftStationAction implements IExecutionStep {
             }
         }
         dispatchNow(mc);
-        toolTaken = station == null && phase == Phase.CLEANUP_GRID && origin != null
+        toolTaken = !pickup.reclaimToStorage && group == null
+                && (phase == Phase.CLEAR_GRID || phase == Phase.CLEANUP_GRID
+                    && (origin != null || ToolSet1710.hasGtWear(pickupOrigin)))
                 ? ClickReceipts.live().confirmation(window) : null;
         toolPlaced = null;
         return Status.RUNNING;
@@ -1415,7 +1470,7 @@ public final class CraftStationAction implements IExecutionStep {
                 && toolTaken != null && toolTaken.accepted() && toolPlaced != null && toolPlaced.accepted()) {
             Slot echo = pickup.returnedToolEcho(cursor);
             if (echo != null) {
-                returnedToolEchoes.put(echo, echo.getStack().copy());
+                returns.receipts.put(echo, pickup);
                 received = 1;
             }
         }

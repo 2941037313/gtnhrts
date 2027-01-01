@@ -156,6 +156,92 @@ class ConcurrentStorageTransferTest {
         assertEquals(1792 - remaining, src.getStack().stackSize);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void correctedShiftOfEightNeedsBothSidesAndNeverCreditsThePredictedTen(boolean deposit) {
+        var from = deposit ? players : storage;
+        var to = deposit ? storage : players;
+        var source = from.get(0);
+        var stack = new ItemStack(item, 10);
+        source.putStack(stack);
+        var transfer = new StorageTransferBalance(window, chest, stack, 10, from, to);
+        clicks.enqueueStorageShift(window, source.slotNumber);
+        settle(transfer, deposit);
+        Slot target = to.stream().filter(Slot::getHasStack).findFirst().orElseThrow();
+        target.putStack(new ItemStack(item, 8));
+        assertEquals(-1, transfer.corrected(window, chest, from, to, false));
+        source.putStack(new ItemStack(item, 2));
+        assertEquals(8, transfer.corrected(window, chest, from, to, false));
+        assertEquals(-1, transfer.corrected(window, new Object(), from, to, false));
+        assertEquals(1, id);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"false,8", "true,8", "false,0", "true,0"})
+    void rejectedShiftSettlesOnlyAfterWindowAndCursorWithoutRepeating(boolean deposit, int actual) {
+        var from = deposit ? players : storage;
+        var to = deposit ? storage : players;
+        var source = from.get(0);
+        source.putStack(new ItemStack(item, 10));
+        var move = new StorageTransferBalance(window, chest, source.getStack(), 10, from, to);
+        clicks.enqueueStorageShift(window, source.slotNumber);
+        move.dispatch(mc, clicks, deposit);
+        receipts.confirmed(link, 7, id, false);
+        var target = to.stream().filter(Slot::getHasStack).findFirst().orElseThrow();
+        target.putStack(actual == 0 ? null : new ItemStack(item, actual));
+        source.putStack(new ItemStack(item, 10 - actual));
+        receipts.windowApplied(link, window, 7);
+        assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, window, 7));
+        assertEquals(-1, move.corrected(window, chest, from, to, false));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.RESYNCED, receipts.poll(link, window, 7));
+        receipts.reset();
+        assertEquals(actual, move.corrected(window, chest, from, to, false));
+        assertEquals(1, id);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void serverMovesEightWhenTheClientPredictedOnlyFour(boolean deposit) {
+        var from = deposit ? players : storage;
+        var to = deposit ? storage : players;
+        var source = from.get(0);
+        source.putStack(new ItemStack(item, 10));
+        var target = to.get(0);
+        doAnswer(call -> {
+            source.putStack(new ItemStack(item, 6));
+            target.putStack(new ItemStack(item, 4));
+            receipts.sent(link, 7, source.slotNumber, 0, 1, ++id);
+            return null;
+        }).when(mc.playerController).windowClick(eq(7), eq(source.slotNumber), eq(0), eq(1), same(player));
+        var move = new StorageTransferBalance(window, chest, source.getStack(), 10, from, to);
+        clicks.enqueueStorageShift(window, source.slotNumber);
+        move.dispatch(mc, clicks, deposit);
+        assertEquals(6, source.getStack().stackSize);
+        receipts.confirmed(link, 7, id, false);
+        source.putStack(new ItemStack(item, 2));
+        target.putStack(new ItemStack(item, 8));
+        receipts.windowApplied(link, window, 7);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.RESYNCED, receipts.poll(link, window, 7));
+        receipts.reset();
+        assertEquals(8, move.moved(window, chest, from, to, false));
+        // 到账后管道已经补回或转走东西。既不能把 8 改回 4，也不能再补点一次。
+        storage.get(0).putStack(deposit ? null : new ItemStack(item, 10));
+        assertEquals(8, move.moved(window, chest, from, to, false));
+        assertEquals(8, move.afterClose(mc, deposit));
+        if (!deposit) assertEquals(8, move.confirmedOutput(8));
+        assertEquals(1, id);
+    }
+
+    @Test void filledCellPickupCreditsOnlyCompleteContainersThatLeftTheOutput() {
+        var pickup = new StorageFetchAction.TankPickup(ItemKey.fluid("water"), 4000, 10000, 10);
+        assertEquals(8, pickup.receivedCells(12000, 2));
+        assertEquals(0, pickup.receivedCells(4000, 10));
+        assertEquals(-1, pickup.receivedCells(12000, 1));
+        assertEquals(-1, pickup.receivedCells(12500, 2));
+    }
+
     @Test void barrelGrewBetweenDisplayAndPickup() {
         chest.setInventorySlotContents(0, new ItemStack(item, 2));
         var src = storage.get(0);

@@ -67,6 +67,50 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void bothExitBusesShareOneFedQuantityAcrossReloadAndASecondOrderStartsFresh() {
+        var run = pair(64, furnace(2, SHARED, OTHER));
+        run.remainingItemsToLoad.put(DUST, 48);
+        run.collectedOutput = 3;
+        var first = new OrderTransfers();
+        first.track(run);
+        assertEquals(13, first.remaining(SHARED, INGOT));
+        assertEquals(5, first.receive(OTHER, INGOT, 5, false));
+        var saved = new java.util.Properties();
+        first.write(saved);
+        var restored = OrderTransfers.read(saved);
+        assertTrue(first.same(restored));
+        assertEquals(8, restored.remaining(SHARED, INGOT));
+        assertEquals(8, restored.receive(SHARED, INGOT, 21, true));
+        assertEquals(0, restored.remaining(OTHER, INGOT));
+        restored.write(saved);
+        assertEquals(0, OrderTransfers.read(saved).receive(SHARED, INGOT, 4, true));
+        var next = new OrderTransfers();
+        next.merge(restored);
+        assertEquals(Integer.MAX_VALUE, next.remaining(SHARED, INGOT));
+        assertEquals(4, next.receive(SHARED, INGOT, 4, true));
+    }
+
+    @Test void playerSuppliedIngotsDoNotCreateByproductsForUnfedBatches() {
+        var salt = ItemKey.of("test:chloride");
+        var recipe = new RecipeStep("hot", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
+                List.of(IngredientSpec.consumed(DUST, 2)), null, false, INGOT, 1,
+                List.of(new RecipeStep.ItemAmount(salt, 6)));
+        var stage = new PlannedStage(0, recipe, furnace(0, SHARED), 64, 64, Map.of(DUST, 128), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        assertTrue(run.manualInput(FEED, DUST, 32, 32));
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), key -> 0);
+        pause.watchPlanned(INGOT, key -> 0);
+        assertTrue(pause.observe(key -> key.equals(INGOT) ? 56 : 0, (r, k, n) -> assertEquals(48, n)));
+        assertEquals(16, run.uncollectedFedOutput());
+        assertEquals(Map.of(salt, 96), run.expectedSolidByproducts());
+        assertEquals(Map.of(INGOT, 8), pause.additions(k -> 56, Map.of()));
+        assertEquals(Map.of(INGOT, 4), pause.additions(k -> 56, Map.of(INGOT, 52)));
+        assertTrue(pause.observe(key -> key.equals(INGOT) ? 56 : 384, (r, k, n) -> assertEquals(96, n)));
+        assertEquals(96, run.receivedByproducts.get(salt));
+        assertFalse(pause.observe(key -> key.equals(INGOT) ? 56 : 384, (r, k, n) -> fail()));
+    }
+
     @Test void partialPlayerHelpReducesBothPowderAndOxygenExactlyOnce() {
         var oxygen = ItemKey.fluid("oxygen");
         var recipe = new RecipeStep("hot", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
@@ -92,6 +136,50 @@ class SharedOutputCollectionTest {
         assertEquals(List.of(30, 14), deltas);
         assertTrue(run.canReleaseStation());
         assertTrue(run.getRemainingTopUpDeficits().isEmpty());
+    }
+
+    @Test void twoBatchesForwardedToTheNextMachineCountOnceEachWhilePaused() {
+        var run = pair(8, furnace(2, OTHER));
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), k -> 0);
+        PausedReceipts.Receipt add = (r, k, n) -> assertEquals(4, n);
+        assertTrue(pause.observe(k -> 4, add));
+        assertFalse(pause.observe(k -> 0, add));
+        assertFalse(pause.observe(k -> 4, add));
+        pause.forwarded(INGOT, 4);
+        assertFalse(pause.observe(k -> 0, add));
+        assertTrue(pause.observe(k -> 4, add));
+        assertEquals(8, run.playerSupply());
+        assertTrue(run.isComplete());
+    }
+
+    @Test void disputedPickupCannotSatisfyAnotherMachineOrBecomeAPlannedIntermediate() {
+        var run = pair(8, furnace(2, OTHER));
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), k -> 0);
+        pause.exclude(INGOT);
+        pause.watchPlanned(INGOT, k -> 0);
+        pause.watchPlanned(DUST, k -> 0);
+        assertFalse(pause.observe(k -> 8, (r, k, n) -> fail()));
+        assertEquals(DUST, pause.supplied(k -> 8));
+        assertEquals(0, run.collectedOutput);
+    }
+
+    @Test void confirmedOtherPickupDoesNotBecomePausedProductionOrMaskLaterHelp() {
+        var recipe = new RecipeStep("paused", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
+                List.of(IngredientSpec.consumed(DUST, 1)), null, false, INGOT, 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, withHatch(0, FEED), 10, 10,
+                Map.of(DUST, 10), List.of(), Set.of()), 0);
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), key -> 3);
+        ItemMovements.move(ItemMovements.Action.FETCH, INGOT, 4, "chest", "bag");
+        PausedReceipts.Receipt add = (r, k, n) -> ItemMovements.move(ItemMovements.Action.RECEIVE, k, n, "manual", "bag");
+        assertFalse(pause.observe(key -> 7, add));
+        assertTrue(pause.observe(key -> 15, add));
+        assertEquals(8, run.collectedOutput);
+        assertFalse(pause.observe(key -> 15, add));
+        assertTrue(pause.observe(key -> 17, add));
+        assertEquals(10, run.collectedOutput);
     }
 
     @Test void pauseAcceptsThePlayersRemainingHotIngotsWithoutFetchingOldFluidShortage() {

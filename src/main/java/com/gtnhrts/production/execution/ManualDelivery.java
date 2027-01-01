@@ -162,6 +162,15 @@ public final class ManualDelivery {
     }
 
     synchronized boolean awaiting() { return !pending.isEmpty() || after != null; }
+    synchronized boolean awaiting(ItemKey item) {
+        if (!awaiting() || before == null) return false;
+        for (var entry : before.entrySet()) {
+            var key = entry.getKey();
+            if ((item.matches(key) || key.matches(item))
+                    && (after == null || !entry.getValue().equals(after.get(key)))) return true;
+        }
+        return false;
+    }
     synchronized boolean observing() { return chest != null; }
 
     synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current) {
@@ -171,6 +180,10 @@ public final class ManualDelivery {
     synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current, ProductionJob paused,
                                        java.util.function.Supplier<RecoverySnapshot> checkpoint) {
         if (chest == null) return current;
+        // 同一单的并行机器可能刚刚另存了进度。继续核对原窗口、同一批待交货物。
+        if (current != null && current != order && current.returns == order.returns
+                && java.util.Objects.equals(order.entryId, current.entryId) && current.target.equals(order.target)
+                && current.pendingDeliveries.equals(order.pendingDeliveries)) order = current;
         if (order != current || mc.getNetHandler() != connection || tile == null || tile.isInvalid()
                 || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
                 || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile

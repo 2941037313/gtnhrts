@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.click.CursorReturn;
@@ -123,12 +124,22 @@ final class StorageTransferBalance {
         return (int) gain;
     }
 
-    boolean resyncedSourceClick(Container open, Object hostNow, Object link) {
-        return split != null && !depositing && !pausedSplit && consistent && acknowledgements && dispatches == 1
-                && link == connection && matches(open, hostNow, false) && hostNow != null
+    private boolean correctedSource(Container open, Object hostNow, Object link) {
+        return split != null && acknowledgements && dispatches == 1 && link == connection
+                && matches(open, hostNow, false) && hostNow != null
                 && ClickReceipts.live().resyncedPickup(link, open, id, split.source.slotNumber, lastClick)
                 && open.getSlot(split.source.slotNumber) == split.source && open.getSlot(split.target.slotNumber) == split.target
                 && count(toSlots) == destination && matchesStack(split.target.getStack(), split.targetBefore);
+    }
+
+    boolean resyncedSourceClick(Container open, Object hostNow, Object link) {
+        return !depositing && !pausedSplit && consistent && correctedSource(open, hostNow, link);
+    }
+
+    // 只点了来源格，服务端纠正后两端和原格均未移动。尚未发送的落点点击必须废弃。
+    boolean returnedSource(Container open, Object hostNow, Object link, boolean deposit) {
+        return depositing == deposit && correctedSource(open, hostNow, link)
+                && matchesStack(split.source.getStack(), item.stackSize) && count(fromSlots) == source;
     }
 
     // After S30 + S2F, only the server cursor may authorize a deposit into the bag.
@@ -196,6 +207,13 @@ final class StorageTransferBalance {
         return (int) placed;
     }
 
+    int landedSplit(Container open, Object liveHost) {
+        if (split == null || depositing || pausedSplit || !consistent || !allAccepted
+                || lastClick == null || !lastClick.accepted()) return -1;
+        // 拆堆被整窗同步打断时，手上已经空了，改查实际落到背包和原仓的数量。
+        return corrected(open, liveHost, fromSlots, toSlots, false);
+    }
+
     Slot returnSlot(ItemStack held) {
         if (GuiClickDriver.room(split.source, held) >= held.stackSize) return split.source;
         // Only ordinary chest slots are interchangeable. Never redirect a machine port.
@@ -233,8 +251,8 @@ final class StorageTransferBalance {
     int recoveredSplit(Container open, Object liveHost, List<Slot> from, List<Slot> to) {
         if (!pausedSplit || !matches(open, liveHost, true) || !consistent || !settled() || depositing
                 || (open != window && !ChestWindowSync.received(open))) return -1;
-        long debit = source - count(from);
-        return debit >= 0 && debit <= witnessed && debit == count(to) - destination ? (int) debit : -1;
+        return new TransferBalance((int) Math.min(Integer.MAX_VALUE, witnessed),
+                count(to) - destination, source - count(from)).paired();
     }
 
     /** Count the cursor on the player side throughout a split. Only the change inside
@@ -290,12 +308,14 @@ final class StorageTransferBalance {
         if (connection == null || connection != mc.getNetHandler() || deposit != depositing
                 || !acknowledgements || !allAccepted || lastClick == null || heldAfter != 0) return -1;
         var receipts = ClickReceipts.live();
-        if (receipts.unsettled() ? !receipts.allAcceptedOnSameConnection(connection, lastClick)
-                : !lastClick.accepted()) return -1;
+        int shift = resyncedShift();
+        if (shift < 0 && (receipts.unsettled() ? !receipts.allAcceptedOnSameConnection(connection, lastClick)
+                : !lastClick.accepted())) return -1;
         var player = deposit ? fromSlots : toSlots;
         if (player == null || player.isEmpty() || player.stream().anyMatch(s -> s.inventory != bag)) return -1;
         long change = deposit ? source - count(player) : count(player) - destination;
         if (change < 0 || change > requested) return -1;
+        if (shift >= 0) return change == shift ? shift : -1;
         // ME 终端没有可读的目标格，实际接受量可以小于客户端整组移走的预测。
         if (toSlots != null && change != witnessed && (consistent || change != requested)) return -1;
         return (int) change;
@@ -311,8 +331,17 @@ final class StorageTransferBalance {
         return acknowledgements && lastClick != null && lastClick.settled();
     }
 
+    boolean confirmedNoMove() { return resyncedShift() == 0; }
+
+    private int resyncedShift() {
+        if (dispatches != 1 || toSlots == null || !settled()) return -1;
+        int amount = lastClick.storageShift();
+        return amount <= requested ? amount : -1;
+    }
+
     boolean verified() {
-        return consistent && settled() && witnessed > 0 && witnessed <= requested;
+        int shift = resyncedShift();
+        return shift >= 0 ? shift > 0 : consistent && settled() && witnessed > 0 && witnessed <= requested;
     }
 
     /** 箱内可能已分拣或被漏斗抽走。每组都须被接受，且点击本身确实移出了整笔。 */
@@ -339,6 +368,8 @@ final class StorageTransferBalance {
     /** 外接箱可能在点击内补货或刷新大堆叠计数。源端失配时只认整笔 S32 接受且背包恰好实收的请求。 */
     int confirmedOutput(int gain) {
         if (!settled() || depositing || heldAfter != 0 || gain <= 0) return 0;
+        int shift = resyncedShift();
+        if (shift >= 0) return gain >= shift ? shift : 0;
         if (verified()) return gain >= witnessed ? (int) witnessed : 0;
         return allAccepted && lastClick.accepted() && gain == requested ? gain : 0;
     }
@@ -357,10 +388,31 @@ final class StorageTransferBalance {
         return (int) witnessed;
     }
 
+    // 整组预测可能被服务器改成部分成交。在原地或重开后用同一组实物重新核算。
+    // 不接受只有一端变化的预测，不把鼠标上未放下的余量算作到账。
+    TransferBalance snapshot(List<Slot> from, List<Slot> to) {
+        long removed = source - count(from), received = count(to) - destination;
+        return depositing ? new TransferBalance(requested, removed, received)
+                : new TransferBalance(requested, received, removed);
+    }
+
+    int corrected(Container open, Object liveHost, List<Slot> from, List<Slot> to, boolean reopened) {
+        if (to == null || destination < 0 || !matches(open, liveHost, reopened)
+                || !settled() || ClickReceipts.live().unsettled()
+                || reopened && !ChestWindowSync.received(open)) return -1;
+        int actual = snapshot(from, to).paired();
+        int shift = resyncedShift();
+        if (shift >= 0) return actual == shift ? shift : -1;
+        return actual >= 0 && actual <= witnessed ? actual : -1;
+    }
+
     /** 0 表示双方都没有变化，-1 表示身份或数量不符（可能仍在同步）。 */
     int moved(Container current, Object liveHost, List<Slot> from, List<Slot> to, boolean reopened) {
         if (!matches(current, liveHost, reopened)) return -1;
         if (!reopened && lastClick != null && !lastClick.settled()) return -1;
+        // 取回执当时核实的量。之后管道可能已补货，客户端点下去时的预测也可能偏大或偏小。
+        int shift = resyncedShift();
+        if (shift >= 0) return shift;
         long debit = source - count(from);
         if (!reopened && to != null && verified()) {
             // A hopper may already have removed the deposit or replenished the source.
@@ -374,8 +426,7 @@ final class StorageTransferBalance {
                 return (int) witnessed;
             return -1;
         }
-        if (debit < 0 || debit > requested) return -1;
-        if (destination >= 0 && (to == null || debit != count(to) - destination)) return -1;
-        return (int) debit;
+        if (destination < 0) return debit >= 0 && debit <= requested ? (int) debit : -1;
+        return to == null ? -1 : new TransferBalance(requested, count(to) - destination, debit).paired();
     }
 }

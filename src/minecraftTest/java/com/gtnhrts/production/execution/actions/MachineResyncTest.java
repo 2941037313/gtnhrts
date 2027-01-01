@@ -119,6 +119,21 @@ class MachineResyncTest {
         assertEquals(1, run.unrecordedOutput(20));
     }
 
+    @Test void outputPassedOnToAnotherMachineIsCreditedOnceEvenIfTheBagIsEmpty() {
+        var key = ItemKey.of("test:intermediate");
+        var run = outputRun(key, ItemKey.of("test:extra"));
+        run.rememberOutputBag(2);
+        run.loadedOnce = run.everSawActivity = true;
+        com.gtnhrts.production.execution.ItemMovements.move(
+                com.gtnhrts.production.execution.ItemMovements.Action.LOAD, key, 2, "bag", "next");
+        assertEquals(0, run.unrecordedOutput(0)); // 原有两件投出
+        com.gtnhrts.production.execution.ItemMovements.move(
+                com.gtnhrts.production.execution.ItemMovements.Action.LOAD, key, 1, "bag", "next");
+        assertEquals(1, run.unrecordedOutput(0));
+        run.collectedOutput = 1;
+        assertEquals(0, run.unrecordedOutput(0));
+    }
+
     private ActiveMachineRun outputRun(ItemKey primary, ItemKey byproduct) {
         String id = "gt.recipe.centrifuge";
         var pos = new BlockPos3(0, 64, 0);
@@ -565,7 +580,7 @@ class MachineResyncTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"sorted", "ateOld", "late", "consumed", "shared", "unchanged", "movedSource", "moreOnBus", "limit"})
+    @ValueSource(strings = {"sorted", "ateOld", "late", "consumed", "shared", "sharedMovedSource", "sharedMoreOnBus", "unchanged", "movedSource", "moreOnBus", "limit"})
     void busTopUpAfterSortingUsesOnlyTheUnspentQuota(String scenario) throws Exception {
         var rubber = new ItemStack(item, 64);
         var tin = new ItemStack(new Item(), 64, 1);
@@ -607,14 +622,14 @@ class MachineResyncTest {
         }
         var rules = mock(StorageAccessConfig.class);
         when(rules.canOperateDirectly(station)).thenReturn(true);
-        when(rules.otherBindingCount(station.pos, bus)).thenReturn(scenario.equals("shared") ? 1 : 0);
+        when(rules.otherBindingCount(station.pos, bus)).thenReturn(scenario.startsWith("shared") ? 1 : 0);
         try (var access = mockStatic(StorageAccessConfig.class); var gt = mockStatic(GtMachineInspector.class)) {
             access.when(StorageAccessConfig::get).thenReturn(rules);
             gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, station.pos)).thenReturn(true);
             gt.when(() -> GtMachineInspector.inspectSlotLayout(tile))
                     .thenReturn(new GtMachineInspector.SlotLayout(0, 4, 4, 0, -1, -1));
             boolean retryNoOp = scenario.equals("unchanged");
-            boolean retry = scenario.equals("sorted") || scenario.equals("ateOld") || retryNoOp;
+            boolean retry = scenario.equals("sorted") || scenario.equals("shared") || scenario.equals("ateOld") || retryNoOp;
             int attempts = scenario.equals("limit") ? 4 : retry ? 2 : 1;
             for (int i = 1; i <= attempts; i++) {
                 // No-op: the same slot is still the only gap. Sorting moves that gap to the other slot.
@@ -633,17 +648,17 @@ class MachineResyncTest {
                 window.getSlot(scenario.equals("unchanged") ? dst : 5 - dst).getStack().stackSize = 48;
                 if (!scenario.equals("consumed")) {
                     window.getSlot(20).getStack().stackSize = 64;
-                    if (scenario.equals("movedSource")) {
+                    if (scenario.equals("movedSource") || scenario.equals("sharedMovedSource")) {
                         window.getSlot(20).getStack().stackSize = 48;
                         window.getSlot(23).putStack(new ItemStack(item, 16));
                     }
-                    if (scenario.equals("moreOnBus")) window.getSlot(3).getStack().stackSize++;
+                    if (scenario.equals("moreOnBus") || scenario.equals("sharedMoreOnBus")) window.getSlot(3).getStack().stackSize++;
                     if (scenario.equals("ateOld")) window.getSlot(2).getStack().stackSize -= 8;
                     for (int wait = 1; wait < MultiblockTransfers.WAIT_TICKS; wait++) action.tick(mc);
                     assertEquals(128, run.remainingItemsToLoad.get(key));
                     assertEquals(3 * i, id);
                     if (scenario.equals("late")) window.getSlot(20).getStack().stackSize = 48;
-                    if (List.of("shared", "movedSource", "moreOnBus").contains(scenario) || i == 4) {
+                    if (List.of("sharedMovedSource", "sharedMoreOnBus", "movedSource", "moreOnBus").contains(scenario) || i == 4) {
                         assertThrows(ClickReceipts.Hold.class, () -> action.tick(mc));
                         assertEquals(128, run.remainingItemsToLoad.get(key));
                         assertEquals(3 * i, id);

@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.gtnhrts.production.execution.ItemMovements;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
@@ -77,8 +78,8 @@ public final class PutItemAction implements IExecutionStep {
 
         /** Return transfers require matching changes in the selected slot, the whole bag and the destination. */
         public static boolean confirmedReturn(int requested, int playerDecrease, int slotDecrease, long storageIncrease) {
-            return playerDecrease > 0 && playerDecrease <= requested
-                    && playerDecrease == slotDecrease && playerDecrease == storageIncrease;
+            return playerDecrease == slotDecrease
+                    && new TransferBalance(requested, playerDecrease, storageIncrease).paired() > 0;
         }
 
         /** 根据点击同步前后玩家侧（主背包+光标）持有的目标物品实测差额，计算真实入槽数量，杜绝未入槽乐观虚报完成。 */
@@ -247,6 +248,7 @@ public final class PutItemAction implements IExecutionStep {
         return confirmed;
     }
     private final ItemKey itemKey;
+    public ItemKey pendingItem() { return itemKey; }
     private int remainingCount;
     private GtTankClick tankClick;
     private WalkAndOpenAction walkAction;
@@ -764,6 +766,8 @@ public final class PutItemAction implements IExecutionStep {
     }
 
     /** 只核销原窗动作。已确认的分次归仓交给订单按余量另选目的地。 */
+    @Override public boolean tryAcceptBeforeWindowLoss(Minecraft mc) { return tryReconcileWindowLoss(mc); }
+
     public boolean tryReconcileWindowLoss(Minecraft mc) {
         if (HeadlessContainerHelper.getOpenServerContainer(mc) != null
                 || mc.thePlayer.inventory.getItemStack() != null) return false;

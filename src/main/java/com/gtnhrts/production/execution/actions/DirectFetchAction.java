@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.FailureLog;
+import com.gtnhrts.production.execution.SupplyVisits;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -36,7 +37,8 @@ public final class DirectFetchAction implements IExecutionStep {
     private final Set<BlockPos3> triedPacks = new HashSet<>();
     private int freeBefore;
     private int visits, stalledTicks, inventoryBefore;
-    private boolean scanned;
+    private final SupplyVisits history = new SupplyVisits();
+    private int scannedRemaining = -1;
     private String failure = "";
     private Status state = Status.RUNNING;
 
@@ -63,6 +65,10 @@ public final class DirectFetchAction implements IExecutionStep {
 
     // Each visit receives exactly the previous visit's remainder. This is measured in items or mB,
     // never in stacks, physical fluid carriers, cached stock, or the player's pre-existing inventory.
+    @Override public boolean reconcileRejected(Minecraft mc) {
+        return makeRoom != null ? makeRoom.reconcileRejected(mc) : visit != null && visit.reconcileRejected(mc);
+    }
+
     public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
         if (makeRoom != null) return makeRoom.tryAcceptBeforeWindowLoss(mc);
         return visit != null && visit.tryAcceptBeforeWindowLoss(mc);
@@ -131,11 +137,13 @@ public final class DirectFetchAction implements IExecutionStep {
         var registry = StationRegistry.get();
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Predicate<BlockPos3> readable = pos -> StorageAccessConfig.get().isStorageReadable(pos, feet, target);
+        attempted.removeIf(pos -> history.refreshed(target, pos));
         BlockPos3 next = select(registry.getFetchSnapshot(exhausted()), feet, readable);
-        if (next == null && !scanned) {
-            scanned = true;
+        if (next == null && scannedRemaining != remaining()) {
+            scannedRemaining = remaining();
             registry.scanAroundPlayer();
             registry.refreshNearbyClientSyncedStorages(mc.theWorld, feet);
+            attempted.removeIf(pos -> history.refreshed(target, pos));
             next = select(registry.getFetchSnapshot(exhausted()), feet, readable);
         }
         if (next == null) {
@@ -181,7 +189,19 @@ public final class DirectFetchAction implements IExecutionStep {
         // The partner may have been in an unloaded chunk at selection time.
         BlockPos3 partner = partner(mc, getChestPos());
         if (partner != null) attempted.add(partner);
+        var pos = getChestPos();
+        boolean empty = visit.getStorageExhaustedKeys().contains(target);
+        if (!WorldStation.isVirtualBackpackPos(pos)) {
+            history.remember(target, pos, remaining(), empty);
+            retryPartial(empty, StationRegistry.get().getStoredCountIn(pos, target));
+        }
         return advance(mc);
+    }
+
+    // 部分实收且原处仍有货时可再取。零进展时只接受新的已确认读数。
+    void retryPartial(boolean empty, int stock) {
+        if (!empty && stock > 0 && visit.partlyReceived(target))
+            attempted.remove(getChestPos());
     }
 
     /** A terminal withdrawal promises an increase in the main inventory. Only move other items. */

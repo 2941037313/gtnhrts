@@ -17,6 +17,40 @@ public final class OrderTransfers {
     private record Output(int stage, BlockPos3 port, ItemKey item) {}
     private final Map<Output, Integer> floors = new LinkedHashMap<>();
 
+    // 一组并行高炉只有一份待收量。不同出口、不同窗口和重新登录共用，零余额也要保存。
+    record OutputGroup(int stage, ItemKey item, Set<BlockPos3> ports) {}
+    private final Map<OutputGroup, Integer> due = new LinkedHashMap<>();
+
+    Map<OutputGroup, Integer> balances() { return Map.copyOf(due); }
+
+    public int remaining(BlockPos3 port, ItemKey item) {
+        if (item == null) return Integer.MAX_VALUE;
+        int total = -1;
+        for (var entry : due.entrySet()) {
+            var group = entry.getKey();
+            if (group.ports.contains(port) && group.item.matches(item))
+                total = StageSupplies.add(Math.max(0, total), entry.getValue());
+        }
+        // 旧存档、概率配方和无法确定投入量的工序沿用实收逻辑。
+        return total < 0 ? Integer.MAX_VALUE : total;
+    }
+
+    public int receive(BlockPos3 port, ItemKey item, int moved, boolean shared) {
+        if (item == null || moved <= 0) return moved;
+        int left = moved;
+        boolean tracked = false;
+        for (var entry : due.entrySet()) {
+            var group = entry.getKey();
+            if (!group.ports.contains(port) || !group.item.matches(item)) continue;
+            tracked = true;
+            int n = Math.min(left, entry.getValue());
+            entry.setValue(entry.getValue() - n);
+            left -= n;
+            if (left == 0) break;
+        }
+        return tracked && shared ? moved - left : moved;
+    }
+
     String outputHint(ItemKey item) {
         return floors.entrySet().stream().filter(entry -> entry.getKey().item.equals(item))
                 .map(entry -> " @" + entry.getKey().port + " · 投料前 " + entry.getValue())
@@ -38,7 +72,7 @@ public final class OrderTransfers {
                                           java.util.function.IntPredicate done) {
         var received = new LinkedHashMap<ItemKey, Integer>();
         totals.forEach((key, amount) -> {
-            if (key.action != Action.RECEIVE || key.stage < 0 || key.stage >= plan.stages.size() || !done.test(key.stage)) return;
+            if ((key.action != Action.RECEIVE && key.action != Action.SUPPLY) || key.stage < 0 || key.stage >= plan.stages.size() || !done.test(key.stage)) return;
             var recipe = plan.stages.get(key.stage).recipe;
             if (!recipe.primaryOutput.equals(key.item)
                     && recipe.extraOutputs.stream().anyMatch(extra -> extra.item.equals(key.item)))
@@ -69,7 +103,16 @@ public final class OrderTransfers {
             return;
         }
         if (run.assignedStation == null) return;
-        for (var machine : MachinePorts.controllers(run)) {
+        var controllers = MachinePorts.controllers(run);
+        if (run.isMultiblock() && stage.recipe.outputChance == 10000 && !stage.recipe.hasChancedInputs()
+                && run.interruptedTransfer == null && run.fullyFedBatches() > 0) {
+            var product = stage.recipe.primaryOutput;
+            var exits = new LinkedHashSet<BlockPos3>();
+            for (var machine : controllers) exits.addAll(product.isFluid() ? machine.outputHatches : machine.outputBuses);
+            if (!exits.isEmpty()) due.put(new OutputGroup(stage.stageIndex, product, Set.copyOf(exits)),
+                    Math.min(run.uncollectedFedOutput(), Math.max(0, stage.expectedOutputCount - run.collectedOutput)));
+        }
+        for (var machine : controllers) {
             if (!run.isMultiblock()) {
                 if (machine.type == com.gtnhrts.world.StationType.GT_SINGLEBLOCK) {
                     port(machine.pos, stage.recipe.primaryOutput);
@@ -94,7 +137,7 @@ public final class OrderTransfers {
             var primary = stage.recipe.primaryOutput;
             if (run.collectedOutput < stage.expectedOutputCount) outputs(machine, primary);
             for (var extra : stage.recipe.extraOutputs)
-                if (!extra.item.equals(primary) && (long) extra.count * stage.batches > run.receivedByproducts.getOrDefault(extra.item, 0))
+                if (!extra.item.equals(primary) && run.maximumByproduct(extra.count) > run.receivedByproducts.getOrDefault(extra.item, 0))
                     outputs(machine, extra.item);
             for (var key : run.catalystsLoaded) for (var bus : machine.inputBuses) port(bus, key);
         }
@@ -115,12 +158,15 @@ public final class OrderTransfers {
 
     boolean same(OrderTransfers other) {
         return totals.equals(other.totals) && ports.equals(other.ports) && scoped.equals(other.scoped)
-                && floors.equals(other.floors);
+                && floors.equals(other.floors) && due.equals(other.due);
     }
 
     private static String at(BlockPos3 pos) { return pos.x + "," + pos.y + "," + pos.z; }
 
     void write(Properties p) {
+        due.forEach((group, count) -> p.setProperty("due." + group.stage + "," + group.item.canonicalKey(),
+                count + ";" + group.ports.stream().map(OrderTransfers::at).sorted()
+                        .collect(java.util.stream.Collectors.joining(";"))));
         floors.forEach((key, amount) -> p.setProperty("floor." + key.stage + "," + at(key.port)
                 + "," + key.item.canonicalKey(), amount.toString()));
         totals.forEach((key, amount) -> p.setProperty("move." + key.stage + "," + key.action + "," + at(key.pos)
@@ -136,7 +182,15 @@ public final class OrderTransfers {
     static OrderTransfers read(Properties p) {
         var result = new OrderTransfers();
         for (String name : p.stringPropertyNames()) {
-            if (name.startsWith("floor.")) {
+            if (name.startsWith("due.")) {
+                var key = name.substring(4).split(",", 2);
+                var item = ItemKey.fromCanonicalKey(key[1]);
+                var values = p.getProperty(name).split(";");
+                var exits = new LinkedHashSet<BlockPos3>();
+                for (int i = 1; i < values.length; i++) exits.add(position(values[i].split(","), 0));
+                if (item != null && !exits.isEmpty()) result.due.put(
+                        new OutputGroup(Integer.parseInt(key[0]), item, Set.copyOf(exits)), Integer.parseInt(values[0]));
+            } else if (name.startsWith("floor.")) {
                 var fields = name.substring(6).split(",", 5);
                 var item = ItemKey.fromCanonicalKey(fields[4]);
                 if (item != null) result.rememberFloors(Integer.parseInt(fields[0]), item,

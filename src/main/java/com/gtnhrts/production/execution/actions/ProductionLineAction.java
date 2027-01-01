@@ -6,7 +6,6 @@ import com.gtnhrts.compat.FindItBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
@@ -184,7 +183,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private int ae2CooldownTicks;
     private int ae2LastInvCount = -1;
     private int ae2StallTicks;
-    private int drawerCooldownTicks;
+    private int drawerCooldownTicks, drawerMisses, drawerAdjustments;
     private StorageFetchAction.DrawerWithdrawal drawerPickup;
     private TileEntity drawerHost;
     private DrawerHand drawerHand;
@@ -686,9 +685,10 @@ public final class ProductionLineAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     activeWalk = null;
-                    NavigationEngine.get().setGoalAndPath(
-                            Goals.near(activePortPos, 2));
-                    drawerCooldownTicks = 0;
+                    drawerAdjustments = drawerMisses = drawerCooldownTicks = 0;
+                    var slot = StorageDrawerBridge.findMatchingSlot(te, harvestItem());
+                    if (slot != null && !StorageFetchAction.withinDrawerReach(mc, activePortPos, te, slot.slotIndex, false))
+                        StorageFetchAction.approachDrawer(mc, activePortPos, te, slot.slotIndex);
                     drawerPickup = null;
                     phase = Phase.HARVEST_WALK_AND_OPEN;
                     return Status.RUNNING;
@@ -791,21 +791,22 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case HARVEST_WALK_AND_OPEN: {
                 if (activeWalk == null) {
-                    // 正在走向储物抽屉（无需打开任何 GUI 窗口！）
-                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                    if (activePortPos.distSq(feet) <= 16.0D) {
+                    var te = portTile(mc);
+                    var slot = te == null ? null : StorageDrawerBridge.findMatchingSlot(te, harvestItem());
+                    if (slot == null || StorageFetchAction.withinDrawerReach(mc, activePortPos, te,
+                            slot.slotIndex, drawerAdjustments > 0)) {
                         NavigationEngine.get().cancel();
                         phase = Phase.HARVEST_FROM_DRAWER;
                         return Status.RUNNING;
                     }
-                    NavigationEngine.State bst = NavigationEngine.get().getState();
-                    if (bst == NavigationEngine.State.ARRIVED
-                            || bst == NavigationEngine.State.IDLE) {
-                        phase = Phase.HARVEST_FROM_DRAWER;
-                        return Status.RUNNING;
-                    }
-                    if (bst == NavigationEngine.State.FAILED) {
-                        failureReason = "Cannot path to Drawer OUTPUT_PORT @" + activePortPos;
+                    if (NavigationEngine.get().isBusy()) return Status.RUNNING;
+                    if (drawerAdjustments++ == 0) {
+                        StorageFetchAction.approachDrawer(mc, activePortPos, te, slot.slotIndex);
+                    } else if (harvestPortIdx + 1 < harvestPorts.size() || visitCollected > 0) {
+                        harvestPortIdx++;
+                        phase = Phase.HARVEST_NEXT_PORT;
+                    } else {
+                        failureReason = "无法到达产线抽屉正面 @" + activePortPos + " " + NavigationEngine.get().getLastFailureReason();
                         return Status.FAILED;
                     }
                     return Status.RUNNING;
@@ -841,9 +842,30 @@ public final class ProductionLineAction implements IExecutionStep {
                 int nowInv = countTargetInPlayerInv(mc);
                 if (drawerPickup != null) {
                     var result = drawerPickup.check(mc, te, nowInv, match);
+                    if (result == StorageFetchAction.DrawerReceipt.APPROACH && match != null) {
+                        drawerPickup.approachingFront();
+                        StorageFetchAction.approachDrawer(mc, activePortPos, te, match.slotIndex);
+                        return Status.RUNNING;
+                    }
+                    if (result == StorageFetchAction.DrawerReceipt.WAIT) return Status.RUNNING;
+                    if (drawerPickup.approaching()) NavigationEngine.get().cancel();
                     if (result == StorageFetchAction.DrawerReceipt.UNCERTAIN)
                         throw new ClickReceipts.Hold("产线抽屉未能确认收货，请检查背包 @" + activePortPos);
+                    if (result == StorageFetchAction.DrawerReceipt.UNCHANGED) {
+                        // 服务端已同步且两边未变。释放原回执，再按本轮真实缺口重选子格。
+                        drawerPickup = null;
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, activePortPos);
+                        if (++drawerMisses <= 1) return Status.RUNNING;
+                        if (harvestPortIdx + 1 < harvestPorts.size() || visitCollected > 0) {
+                            harvestPortIdx++;
+                            phase = Phase.HARVEST_NEXT_PORT;
+                            return Status.RUNNING;
+                        }
+                        failureReason = "重新点击后产线抽屉和背包均无变化 " + harvestItem().displayName + " @" + activePortPos;
+                        return Status.FAILED;
+                    }
                     if (result != StorageFetchAction.DrawerReceipt.RECEIVED) return Status.RUNNING;
+                    drawerMisses = 0;
                     recordCollected(nowInv - drawerPickup.inventoryBefore);
                     drawerPickup = null;
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, activePortPos);
@@ -1902,7 +1924,7 @@ public final class ProductionLineAction implements IExecutionStep {
         return true;
     }
 
-    public boolean reselectEmptyOutput(Minecraft mc) {
+    @Override public boolean reconcileRejected(Minecraft mc) {
         if (phase != Phase.HARVEST_TAKE_ITEMS || pendingMove == null || balance == null
                 || pendingMove.key().isFluid() || mc.thePlayer.inventory.getItemStack() != null
                 || HeadlessContainerHelper.shouldYieldContainerActions(mc)

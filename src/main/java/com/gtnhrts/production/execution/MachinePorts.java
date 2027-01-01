@@ -66,6 +66,7 @@ final class MachinePorts {
             reserved.add(machine.getTelemetryPos());
             MachineDispatch.reservePorts(machine, reserved);
         }
+        reserved.addAll(run.outputTanks.keySet());
         reserved.addAll(run.sharedFurnaceBuses.keySet());
         reserved.addAll(run.sharedFurnaceBuses.values());
         run.outputBoxes.forEach((box, data) -> {

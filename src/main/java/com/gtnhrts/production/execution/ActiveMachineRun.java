@@ -66,12 +66,13 @@ public final class ActiveMachineRun {
         } else {
             initialSolidsChecked = true;
             int credited = Math.min(moved, quota);
-            remaining.put(key, need - credited);
+            remaining.put(key, TransferBalance.remaining(need, credited));
             if (parallel != null) parallel.accepted(port, key, credited);
             if (isMultiblock()) loadedBusItems.computeIfAbsent(port, ignored -> new LinkedHashMap<>()).put(key, present);
             awaitingBusSupply = false;
         }
         creditedInputs = true;
+        clearSatisfiedRequests();
         if (!hasRemainingInputsToLoad()) loadedOnce = true;
         beginHudObservation(System.currentTimeMillis());
         return true;
@@ -111,20 +112,30 @@ public final class ActiveMachineRun {
 
     public int collectedOutput;
     private int outputBagBefore = -1;
-    private long receivedBefore;
+    private long receivedBefore, loadedBefore;
+    private ItemMovements.Order outputOrder;
+
+    private long downstreamLoads() {
+        return outputOrder == null ? ItemMovements.loadedTotal(stage.recipe.primaryOutput)
+                : outputOrder.downstreamLoads(stage.stageIndex, stage.recipe.primaryOutput);
+    }
 
     /** A fallback for auto-output machines. Only a gain since this load can satisfy the order. */
     public void rememberOutputBag(int count) {
         if (outputBagBefore >= 0 || loadedOnce || collectedOutput != 0 || boundLine != null || parallel != null) return;
         outputBagBefore = count;
         receivedBefore = ItemMovements.receivedTotal(stage.recipe.primaryOutput);
+        outputOrder = ItemMovements.activeOrder();
+        loadedBefore = downstreamLoads();
     }
 
     public int unrecordedOutput(int count) {
         if (outputBagBefore < 0 || !loadedOnce || !(everSawActivity || sawActive) || hasRemainingInputsToLoad()) return 0;
         long known = ItemMovements.receivedTotal(stage.recipe.primaryOutput) - receivedBefore;
-        if (known < 0) return 0;
-        long gain = count - outputBagBefore - Math.max(known, collectedOutput);
+        // 下游已确认投走的量要加回来，原有库存和其他来源的收货仍各自扣除。
+        long used = downstreamLoads() - loadedBefore;
+        if (known < 0 || used < 0) return 0;
+        long gain = TransferBalance.unrecorded((long) count - outputBagBefore + used, known, collectedOutput - forwardedOutput);
         return (int) Math.max(0, Math.min(gain, expectedHarvest() - collectedOutput));
     }
     /** 暂停会销毁当前动作，已经排出但未到包的主产物继续由原工序核账。 */
@@ -166,6 +177,27 @@ public final class ActiveMachineRun {
 
     public final Map<BlockPos3, String> lastInputBusContents = new LinkedHashMap<>();
     public final Map<BlockPos3, String> lastOutputBusContents = new LinkedHashMap<>();
+    // 仅解释最近一次读窗，不作为实收，也不把几个共用口的数字累加。
+    private final Map<BlockPos3, Integer> lastPrimary = new LinkedHashMap<>();
+
+    public void observePrimary(BlockPos3 port, int amount) {
+        if (amount > 0) lastPrimary.put(port, amount);
+        else lastPrimary.remove(port);
+    }
+
+    public void collectedAt(BlockPos3 port, int amount) {
+        lastPrimary.computeIfPresent(port, (key, old) -> old > amount ? old - amount : null);
+    }
+
+    public String pendingOutputHint() {
+        int seen = visibleOutput(System.currentTimeMillis());
+        if (seen == 0 && lastPrimary.isEmpty()) return "";
+        boolean fresh = seen > 0;
+        if (!fresh) seen = lastPrimary.values().iterator().next();
+        return (fresh ? "出口可见 " : "上次检查出口看到 ") + stage.recipe.primaryOutput.displayName + " ×" + seen
+                + (stage.recipe.primaryOutput.isFluid() ? " L" : "") + "，本单还差 "
+                + Math.max(0, expectedHarvest() - collectedOutput) + "，请核对出口和接收容器";
+    }
 
     public boolean hasDirectSolidsToLoad() {
         return remainingItemsToLoad.entrySet().stream().anyMatch(e -> e.getValue() > 0 && directInput(e.getKey()));
@@ -202,6 +234,14 @@ public final class ActiveMachineRun {
     }
 
     public SharedInputSupply sharedInputSupply;
+
+    // 玩家代做、手动补投都可能先消除缺料，剩下的只是等待机器出货。
+    private void clearSatisfiedRequests() {
+        if (sharedInputSupply != null && remainingFluidsToLoad.getOrDefault(sharedInputSupply.input(), 0) <= 0)
+            sharedInputSupply = null;
+        if (!waitingForInput()) missingCarriedInput = null;
+        if (awaitingBusSupply && !hasDirectSolidsToLoad()) awaitingBusSupply = false;
+    }
     private int bestSupplyGap = Integer.MAX_VALUE;
     private int stalledSupplyTrips;
 
@@ -294,6 +334,7 @@ public final class ActiveMachineRun {
     final WorkshopTiming.Cycle cycle = new WorkshopTiming.Cycle();
     final BatchPickup pickup = new BatchPickup();
     private long observedSince;
+    private long visitFinishedMs;
     long observedSince() { return observedSince; }
 
     // The HUD can start between execution samples, including while job ticks are frozen.
@@ -367,6 +408,7 @@ public final class ActiveMachineRun {
         nextPickupReading = tick + 20;
         var observations = WorkshopObservations.get();
         boolean fluid = stage.recipe.primaryFluidInTank();
+        if (fluid) for (var pos : outputTanks.keySet()) observations.requestStorage(pos);
         if (parallel == null) observations.beforePickup(assignedStation, fluid, now);
         else for (var member : parallel.members) observations.beforePickup(member, fluid, now);
     }
@@ -515,6 +557,9 @@ public final class ActiveMachineRun {
 
     /** 普通任务存入的同类货不算新产物，取走旧货也不应让下一批少收。 */
     void outputChestTransfer(BlockPos3 pos, BlockPos3 partner, ItemKey item, int moved) {
+        var tank = outputTanks.get(pos);
+        if (tank != null && item.matches(stage.recipe.primaryOutput))
+            outputTanks.put(pos, new OutputTank(pos, tank.tile(), shifted(tank.before(), moved)));
         var box = outputBoxes.containsKey(pos) ? pos : partner;
         var before = box == null ? null : outputBoxes.get(box);
         if (before != null && before.initialCount() >= 0 && !box.equals(before.source())
@@ -577,7 +622,7 @@ public final class ActiveMachineRun {
         for (var extra : stage.recipe.extraOutputs) {
             if (extra.item == null || extra.item.isFluid() || extra.count <= 0
                     || extra.item.equals(stage.recipe.primaryOutput)) continue;
-            result.merge(extra.item, maximumOutput(extra.count),
+            result.merge(extra.item, maximumByproduct(extra.count),
                     (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
         }
         return result;
@@ -674,12 +719,61 @@ public final class ActiveMachineRun {
     }
 
     private boolean playerCollectedAll;
+    // 玩家补足的数量满足订单，但没有观察到对应的机器出料动作。
+    private int providedByPlayer;
+    private int replacedBatches;
+
+    // 补来的主产物能免掉尚未投料的批次，但这几批不会在原机生成副产物。
+    int machineBatches(int planned) { return Math.max(0, planned - replacedBatches); }
+
+    int plannedByproduct(int total) {
+        return replacedBatches == 0 || stage.batches <= 0 ? total
+                : (int) ((long) total * machineBatches(stage.batches) / stage.batches);
+    }
+
+    public int maximumByproduct(int perBatch) {
+        return (int) Math.min(Integer.MAX_VALUE,
+                (machineBatches(stage.batches) + retryBatches + extraFluidBatches) * Math.max(0, perBatch));
+    }
+
+    private boolean hasRecordedFeed() {
+        return creditedInputs || !loadedBusItems.isEmpty() || !pouredByRunInputFluidMb.isEmpty();
+    }
+
+    public int playerSupply() { return providedByPlayer; }
+
+    int pendingDuringPause(long now) {
+        var sample = reading();
+        boolean working = progressing() || sample != null && !sample.conflict()
+                && Boolean.TRUE.equals(sample.current().work().active());
+        int visible = visibleOutput(now);
+        int fed = uncollectedFedOutput();
+        // 实投记录跨越遥测空档。只有完整配套的投料才占用待收数量，单独投过一种原料不算开工。
+        int pending = working || hasRecordedFeed() ? fed : Math.min(fed, visible);
+        return Math.min(Math.max(0, expectedHarvest() - collectedOutput), pending);
+    }
+
+    void creditPlayerSupply(int amount, int pending) {
+        int before = fullyFedBatches();
+        providedByPlayer += amount;
+        collectedOutput += amount;
+        reconcilePlayerOutput(pending);
+        if ((hasRecordedFeed() || pending > 0) && stage.recipe.outputChance == 10000 && !stage.recipe.hasChancedInputs()) {
+            int replaced = fullyFedBatches() - before;
+            if (replaced > 0) {
+                replacedBatches += replaced;
+                if (isComplete()) reconcilePlayerOutput();
+            }
+        }
+    }
 
     /** 成品够了就撤销尚未执行的补料，绝不据此伪造投液记录、清除尾液或归还模具。 */
-    void reconcilePlayerOutput() {
+    void reconcilePlayerOutput() { reconcilePlayerOutput(0); }
+
+    private void reconcilePlayerOutput(int pending) {
         if (collectedOutput <= 0) return;
         int done = isComplete() ? stage.batches : stage.recipe.outputChance == 10000
-                ? Math.min(stage.batches, collectedOutput / Math.max(1, primaryPerBatch())) : 0;
+                ? Math.min(stage.batches, StageSupplies.add(collectedOutput, pending) / Math.max(1, primaryPerBatch())) : 0;
         if (done > 0 && stage.batches > 0) {
             for (var entry : stage.consumedInputs.entrySet()) {
                 var key = entry.getKey();
@@ -688,10 +782,8 @@ public final class ActiveMachineRun {
                 left.computeIfPresent(key, (k, old) -> Math.min(old, cap));
             }
         }
+        clearSatisfiedRequests();
         if (!isComplete()) return;
-        sharedInputSupply = null;
-        missingCarriedInput = null;
-        awaitingBusSupply = false;
         catalystsToLoad.clear();
         playerCollectedAll = collectedOutput >= maximumOutput(primaryPerBatch())
                 && !stage.recipe.hasChancedInputs() && stage.recipe.outputChance == 10000
@@ -991,7 +1083,35 @@ public final class ActiveMachineRun {
             return Math.min(Math.max(0, remaining), Math.max(0, current - before));
         }
     }
-    public OutputTank outputTank;
+    public final Map<BlockPos3, OutputTank> outputTanks = new LinkedHashMap<>();
+    // 只观察直接接收产物的下游机器。读到它的输入不会增加背包实收。
+    public WorldStation outputReceiver;
+    MachineHandoff handoff;
+    int forwardedOutput;
+    private TileEntity receiverTile;
+
+    public void observeReceiver(Minecraft mc, WorldStation next) {
+        if (loadedOnce || !hasUntouchedInputs()) return;
+        outputReceiver = next;
+        if (next == null) {
+            handoff = null;
+            receiverTile = null;
+            return;
+        }
+        var pos = next.getTelemetryPos();
+        receiverTile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        handoff = new MachineHandoff(stage.recipe.primaryOutput);
+        var observations = WorkshopObservations.get();
+        observations.watch(next);
+        handoff.observe(observations.sample(next), false);
+    }
+
+    boolean sameReceiver(Minecraft mc) {
+        if (outputReceiver == null || receiverTile == null || receiverTile.isInvalid()) return false;
+        var pos = outputReceiver.getTelemetryPos();
+        return mc.theWorld.blockExists(pos.x, pos.y, pos.z)
+                && mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) == receiverTile;
+    }
     public boolean outputBoxesChecked;
     // 本工序目标可能只是中间件。恢复快照按整单目标计数，清理时收到的同名旧货也要扣掉。
     ItemKey orderTarget;
@@ -1274,7 +1394,14 @@ public final class ActiveMachineRun {
                     == net.minecraft.init.Blocks.lit_furnace;
         }
         if (parallel != null) return countActiveControllers(mc) > 0;
-        return GtMachineInspector.isMachineActive(te);
+        return processing(assignedStation, GtMachineInspector.isMachineActive(te));
+    }
+
+    public static boolean processing(WorldStation station, boolean lamp) {
+        if (station == null || station.type != StationType.GT_SINGLEBLOCK
+                && station.type != StationType.GT_MULTIBLOCK) return lamp;
+        var sample = WorkshopObservations.get().sample(station);
+        return sample == null ? lamp : sample.processing(System.currentTimeMillis(), lamp);
     }
 
     private int countActiveControllers(Minecraft mc) {
@@ -1282,7 +1409,7 @@ public final class ActiveMachineRun {
         litMember = null;
         for (WorldStation member : parallel.members) {
             BlockPos3 p = member.pos;
-            if (GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z))) {
+            if (processing(member, GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z)))) {
                 if (count == 0) litMember = member;
                 count++;
             }
@@ -1363,12 +1490,17 @@ public final class ActiveMachineRun {
     public void updateActivity(Minecraft mc, long nowTick) {
         int count = parallel != null && mc != null && mc.theWorld != null
                 ? countActiveControllers(mc) : (isWorkingInWorld(mc) ? 1 : 0);
+        if (mc != null && mc.theWorld != null) observeWorkshop(System.currentTimeMillis());
+        observeActivity(count, nowTick);
+    }
+
+    // 暂停和执行时读相同的真实端口与机器样本。这里不推进调度、不点窗口、不改变订单实收。
+    void observeWorkshop(long now) {
         advancingMember = null;
         memberClocks.clear();
-        if (mc != null && mc.theWorld != null && assignedStation != null && (boundLine == null || usesMachineIo())
+        if (assignedStation != null && (boundLine == null || usesMachineIo())
                 && stage.recipe.kind == RecipeStep.Kind.GT_MACHINE) {
             var observations = WorkshopObservations.get();
-            long now = System.currentTimeMillis();
             if (parallel != null || usesMachineIo()) {
                 // 各控制器分别校时，共用出口的库存只读一次。代理产线仍以绑定的出口为准。
                 if (!loadedOnce) observedSince = 0;
@@ -1382,14 +1514,17 @@ public final class ActiveMachineRun {
                 }
             } else {
                 observations.watch(assignedStation);
+                if (outputReceiver != null) {
+                    observations.watch(outputReceiver);
+                    if (handoff != null) handoff.observe(observations.sample(outputReceiver), loadedOnce || creditedInputs);
+                }
                 observeReading(observations.sample(assignedStation), now);
             }
             if (loadedOnce && boundLine == null && isMultiblock() && now - portsObservedAt >= 250) {
                 long since = Math.max(observedSince, now - MachineReading.VALID_MS);
-                observePorts(bays(false, since), bays(true, since), now);
+                observePorts(bays(false, since), bays(true, Math.max(since, visitFinishedMs + 1)), now);
             }
         }
-        observeActivity(count, nowTick);
     }
 
     void observeReading(MachineReading.Sample sample, long now) {
@@ -1527,10 +1662,11 @@ public final class ActiveMachineRun {
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
     void finishVisit(long now) {
         lastVisitTick = now;
+        visitFinishedMs = System.currentTimeMillis();
         pickup.visit(this, now);
         if (pickup.tracking()) {
             // 刚才窗口中、取走之前的存量不能催促下一趟收货。
-            observedSince = System.currentTimeMillis();
+            observedSince = visitFinishedMs;
             observedOutput = visibleInPorts = 0;
             inputPorts = List.of();
             portsObservedAt = 0;
@@ -1664,6 +1800,19 @@ public final class ActiveMachineRun {
         return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
     }
 
+    // 只让本次访问之后的新读数提前唤醒收货。能看到成品不代表已装进背包。
+    private boolean outputReady(long tick) {
+        if (tick <= lastVisitTick || !loadedOnce || checkingOldOutputs || emptyCollectVisits != 0
+                || outputBlockedByInventory || waitingForCellsVisits > 0 || hasRemainingInputsToLoad()) return false;
+        int need = expectedHarvest() - collectedOutput;
+        if (need <= 0) return false;
+        long now = System.currentTimeMillis();
+        if (portsObservedAt > visitFinishedMs && now - portsObservedAt < 500 && visibleInPorts >= need) return true;
+        return reading != null && !reading.conflict() && reading.current().observedMs() > visitFinishedMs
+                && reading.current().recent(now) && observedOutput > 0
+                && (observedOutput >= need || Boolean.TRUE.equals(reading.current().work().outputBlocked()));
+    }
+
     boolean checksMachineOutput() {
         return loadedOnce && boundLine == null && assignedStation != null
                 && (assignedStation.type == StationType.GT_SINGLEBLOCK || isMultiblock()
@@ -1673,7 +1822,7 @@ public final class ActiveMachineRun {
     /** 这是下次调度检查的时间，不承诺机器一定已经完工。 */
     long ticksToOutputCheck(long now) {
         if (!checksMachineOutput()) return -1;
-        if (isComplete()) return 0;
+        if (isComplete() || !steamStopPending(now) && outputReady(now)) return 0;
         if (steamStopPending(now) || pickupStopPending(now)) return controllerStoppedAt + 5 - now;
         int estimate = estimatedAssignedDurationTicks();
         long due = outputCheckAt();
@@ -1769,16 +1918,11 @@ public final class ActiveMachineRun {
         }
         if (steamStopPending(nowTick)) return false;
         long sinceVisit = nowTick - lastVisitTick;
-        // 只提前安排开窗核对。保留开窗后的旧货、实收和重试判定。
+        if (outputReady(nowTick)) return true;
+        // 大单仍按批收取。未知容量才用普通一组作为提示，已测得的大总线无需每 64 个就跑一趟。
         if (sinceVisit >= 40 && loadedOnce && !checkingOldOutputs && emptyCollectVisits == 0
-                && !outputBlockedByInventory && visibleInPorts > 0 && !hasRemainingInputsToLoad()
-                && System.currentTimeMillis() - portsObservedAt < 500
-                && (visibleInPorts >= expectedHarvest() - collectedOutput
-                || !outputSpace.measured() && !stage.recipe.primaryOutput.isFluid() && visibleInPorts >= 64)) return true;
-        if (sinceVisit >= 40 && observedOutput > 0 && reading() != null && !outputBlockedByInventory
-                && !hasRemainingInputsToLoad() && (observedOutput >= expectedHarvest() - collectedOutput
-                || Boolean.TRUE.equals(reading.current().work().outputBlocked())
-                || !stage.recipe.primaryOutput.isFluid() && observedOutput >= 64)) return true;
+                && !outputBlockedByInventory && !hasRemainingInputsToLoad() && !stage.recipe.primaryOutput.isFluid()
+                && !outputSpace.measured() && visibleOutput(System.currentTimeMillis()) >= 64) return true;
         boolean paced = pickup.due() >= 0;
         if (sinceVisit >= 10 && reading() != null && !reading.conflict()
                 && Boolean.TRUE.equals(reading.current().work().outputBlocked())) return true;
@@ -1870,7 +2014,7 @@ public final class ActiveMachineRun {
     public boolean isReadyToCollectNow(Minecraft mc, long nowTick) {
         if (hasRemainingInputsToLoad()) return false;
         if (!isReadyForVisit(mc, nowTick)) return false;
-        if (boundLine != null) return true;
+        if (boundLine != null || outputReady(nowTick)) return true;
         if (isMultiblock() && visibleOutput(System.currentTimeMillis()) > 0) return true;
         if (!isWorkingInWorld(mc)) return true;
         if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK

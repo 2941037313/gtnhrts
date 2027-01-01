@@ -25,6 +25,21 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class OrderStorageReturnsTest {
+    @Test
+    void startingStockCanBeStowedInACarriedBagWithoutReleasingItToPublicStorage() {
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var stock = new ItemStack(new Item(), 18);
+        mc.thePlayer.inventory.mainInventory[9] = stock;
+        var returns = new OrderStorageReturns();
+        returns.start(mc);
+        assertTrue(returns.protects(stock));
+        assertTrue(returns.canStowInCraftBag(stock));
+        assertFalse(returns.canStowInCraftBag(new ItemStack(new Item().setMaxStackSize(1))));
+        assertTrue(returns.protects(stock));
+    }
+
     @Test @SuppressWarnings("unchecked")
     void theBorrowedSteelCellReturnsToItsSourceAfterPourAndRefill() {
         var pos = new BlockPos3(83, 65, -173);

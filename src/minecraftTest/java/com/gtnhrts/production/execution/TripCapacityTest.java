@@ -90,11 +90,32 @@ class TripCapacityTest {
         assertEquals(2, capacity.craftSlots(stage, Map.of(ItemKey.of("minecraft:redstone"), 2)));
     }
 
+    @Test void compassUsesTwoStacksAndOneGlueCellWithoutTwoPhantomSlots() {
+        var log = TripCapacity.LoadSpace.of(4, 1, 64, 0, 0, false);
+        var sapling = TripCapacity.LoadSpace.of(4, 1, 64, 0, 0, false);
+        var glue = TripCapacity.LoadSpace.of(144, 1000, 64, 0, 0, true);
+        assertEquals(3, log.slots() + sapling.slots() + glue.slots());
+        assertFalse(glue.split());
+        assertEquals(0, TripCapacity.LoadSpace.of(4, 1, 64, 4, 0, false).slots());
+        assertEquals(0, TripCapacity.LoadSpace.of(144, 1000, 1, 0, 144, true).slots());
+        assertEquals(1, TripCapacity.LoadSpace.of(17000, 1000, 1, 0, 16000, true).slots());
+        assertTrue(TripCapacity.LoadSpace.of(2000, 1000, 64, 0, 0, true).split());
+        assertEquals(3, TripCapacity.LoadSpace.of(3, 1, 1, 0, 0, false).slots());
+        assertEquals(2, TripCapacity.LoadSpace.of(65, 1, 64, 0, 0, false).slots());
+    }
+
     @Test void mixerCanFetchRedstoneAndWaterWithThreeSlotsAndStillReturnAnEmptyCell() {
         int redstone = TripCapacity.firstBatchTopUp(0, 4, 3 - 1, 64, 0, 0, 1, false);
         assertEquals(1, redstone);
         assertEquals(1000, TripCapacity.firstFluidTopUp(2000, 2, 1000, 1, 0, 500));
-        assertEquals(0, TripCapacity.firstFluidTopUp(2000, 1, 1000, 1, 0, 500));
+        assertEquals(1000, TripCapacity.firstFluidTopUp(2000, 1, 1000, 1, 0, 500));
+        assertEquals(0, TripCapacity.firstFluidTopUp(2000, 0, 1000, 1, 0, 500));
+        assertEquals(304, TripCapacity.firstFluidTopUp(304, 1, 1000, 64, 128, 144));
+        assertEquals(1000, TripCapacity.firstFluidTopUp(3000, 1, 1000, 64, 0, 3000));
+        assertEquals(1, TripCapacity.emptyCarriers(37, 1, 0));
+        assertEquals(4, TripCapacity.emptyCarriers(37, 1, 4));
+        assertEquals(0, TripCapacity.emptyCarriers(37, 0, 4));
+        assertEquals(37, TripCapacity.emptyCarriers(37, 2, 0));
         assertEquals(0, TripCapacity.firstFluidTopUp(2000, 2, 1000, 1, 500, 500));
     }
 

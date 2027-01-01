@@ -24,7 +24,7 @@ class StorageRouteScenarioTest {
                 .collectStorageExhaustedKeys(remaining, false, false, false, null));
     }
 
-    @Test void onlyRejectExhaustedDrawerAndKeepAlternateChest() {
+    @Test void anUnreachableDrawerIsSkippedWithoutMarkingItsContentsEmpty() {
         var drawer = new BlockPos3(0,87,0);
         var second = drawer.offset(4,-1,0);
         var log = ItemKey.of("minecraft:log",0);
@@ -32,7 +32,10 @@ class StorageRouteScenarioTest {
         var fetch = new StorageFetchAction(drawer,Map.of(log,2));
         assertEquals(IExecutionStep.Status.FAILED,fetch.unavailable("未取到原木"));
         assertTrue(fetch.canTryOtherStorage());
-        assertEquals(Set.of(log),fetch.getStorageExhaustedKeys());
+        assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
+        assertEquals(Set.of(log), fetch.deferredKeys());
+        assertEquals(StorageFetchAction.VisitOutcome.DEFERRED, fetch.visitOutcome());
+        assertTrue(fetch.visitDetail(fetch.visitOutcome()).contains("未取到原木"));
         var raw = Map.of(drawer,Map.of(log,64,other,8),second,Map.of(log,2));
         var after = ProductionJob.FluidContainerReservationPolicy.buildUnreservedPerStorageSnapshots(
                 raw,Map.of(),Map.of(log,Set.of(drawer)));

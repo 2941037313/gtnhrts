@@ -14,13 +14,12 @@ final class OrderTiming {
     private OrderTiming() {}
 
     static boolean live(ProductionPlan plan) {
-        var running = TaskManager.get().getActiveJob();
-        return running != null && running.getPlan() == plan;
+        return TaskManager.get().orderProgress(plan) != null;
     }
 
     static ProductionTimeline timeline(ProductionPlan plan) {
-        var running = TaskManager.get().getActiveJob();
-        return running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
+        var progress = TaskManager.get().orderProgress(plan);
+        return progress != null ? progress : plan.timeline();
     }
 
     static String duration(long ticks) {

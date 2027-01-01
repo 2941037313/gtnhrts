@@ -12,6 +12,7 @@ import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.tileentity.TileEntity;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** 优先治疗。无药时只清理有备用种或健康同种植株的病架。 */
@@ -22,6 +23,8 @@ final class CropCleanup {
     private TileEntity original;
     private int ticks, settle, nextScan, cureWait;
     private boolean started, dirty;
+    // 复用病株巡田时已读取的整片选区。除草和收种走普通园艺铲交互，不走拆病架流程。
+    final List<CropPlotState> fieldWork = new ArrayList<>();
     String status = "";
 
     static boolean infected(CropPlotState plot) {
@@ -46,7 +49,7 @@ final class CropCleanup {
         dirty = false;
     }
 
-    Result tick(Minecraft mc, List<CropsFarmZone> fields) {
+    Result tick(Minecraft mc, List<CropsFarmZone> fields, String bulkTarget) {
         if (settle > 0) {
             settle--;
             return Result.WORKING;
@@ -54,11 +57,13 @@ final class CropCleanup {
         if (target == null) {
             if (!dirty && --nextScan > 0) return Result.CLEAR;
             nextScan = 10;
+            fieldWork.clear();
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             double nearest = Double.MAX_VALUE;
             for (var field : fields) {
                 if (!mc.theWorld.checkChunksExist(field.minX,field.y,field.minZ,field.maxX,field.y,field.maxZ)) continue;
                 for (var p : CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,field)) {
+                    if (CropSites.canTend(p,bulkTarget)) fieldWork.add(p);
                     if (!infected(p) || p.pos.distSq(feet) >= nearest) continue;
                     target = p.pos;
                     nearest = p.pos.distSq(feet);

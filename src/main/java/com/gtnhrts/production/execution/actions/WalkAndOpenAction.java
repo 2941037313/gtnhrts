@@ -467,7 +467,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (tryAnotherApproach(mc, endpoint, noPath)) return Status.RUNNING;
-                if (storage != null && !checkedFullReach && !(walkingGoal instanceof Goals.VisibleStand)) {
+                if ((storage != null || machineSync != null) && !checkedFullReach
+                        && !(walkingGoal instanceof Goals.VisibleStand)) {
                     checkedFullReach = true;
                     if (mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
                             && mc.theWorld.isAirBlock(targetPos.x, targetPos.y, targetPos.z)) {
@@ -722,13 +723,26 @@ public final class WalkAndOpenAction implements IExecutionStep {
     /** 无界面容器需要实际命中方块，不能仅凭走到附近就交互。 */
     static boolean walkToVisibleStand(Minecraft mc, BlockPos3 target, BlockPos3 hint) {
         var positions = visibleStands(mc, target, true, hint);
+        if (positions.isEmpty()) positions = fullReachStands(mc, target, hint);
         if (positions.isEmpty()) return false;
         NavigationEngine.get().approach(new Goals.VisibleStand(target, java.util.Set.copyOf(positions), false),
                 RtsConfig.allowPathBreakBlocks, RtsConfig.allowPathPlaceBlocks);
         return true;
     }
 
+    /** 无界面方块仍须在到达后实际瞄准。目标没加载时先走近，下一次从可触及的站位中选。 */
+    static void approachBlock(Minecraft mc, BlockPos3 target, boolean retry) {
+        if (!retry && walkToVisibleStand(mc, target, null)) return;
+        var stands = retry ? fullReachStands(mc, target, null) : List.<BlockPos3>of();
+        NavigationEngine.get().approach(stands.isEmpty() ? new Goals.GoalGetToBlock(target)
+                : new Goals.VisibleStand(target, java.util.Set.copyOf(stands), false));
+    }
+
     private List<BlockPos3> fullReachStands(Minecraft mc) {
+        return fullReachStands(mc, targetPos, nextTargetHint);
+    }
+
+    private static List<BlockPos3> fullReachStands(Minecraft mc, BlockPos3 targetPos, BlockPos3 nextTargetHint) {
         var stops = MinecraftWorldView.liveStops(mc.theWorld);
         return InputOverrideHandler.fullReachVantages(mc, targetPos, nextTargetHint)
                 .stream().filter(p -> !stops.isDoorway(p.x, p.y, p.z)).toList();
@@ -736,7 +750,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
         var ranked = visibleStands(mc, targetPos, excludeFeet, nextTargetHint);
-        if (storage != null && ranked.isEmpty()) ranked = fullReachStands(mc);
+        if ((storage != null || machineSync != null) && ranked.isEmpty()) ranked = fullReachStands(mc);
         // 八个高分站位可能全在楼下。将所有能点到机器的站位同时交给寻路器，由可达路线决定在哪层停。
         return new ApproachCandidates(ranked, ranked);
     }
@@ -773,10 +787,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
         phase = Phase.WALKING;
         boolean hover = com.gtnhrts.RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT;
         var nav = NavigationEngine.get();
-        nav.setGoalAndPath(goal, !inspection && com.gtnhrts.RtsConfig.allowPathBreakBlocks,
-                !inspection && com.gtnhrts.RtsConfig.allowPathPlaceBlocks, true, !hover
-                        && com.gtnhrts.RtsConfig.movementStrategy.canTakeOff());
-        nav.ownApproach(goal);
+        nav.approach(goal, !inspection && RtsConfig.allowPathBreakBlocks,
+                !inspection && RtsConfig.allowPathPlaceBlocks, !hover && RtsConfig.movementStrategy.canTakeOff());
     }
 
     private boolean tryAnotherApproach(Minecraft mc, BlockPos3 attempted, boolean noPath) {

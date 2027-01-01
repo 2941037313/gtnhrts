@@ -69,7 +69,8 @@ public final class JobRecoveryManager {
         Delivery transferred(BlockPos3 pos, int bagBefore, int bagNow, int chestBefore, int chestNow) {
             int held = stored.getOrDefault(pos, 0);
             int delta = chestNow - chestBefore;
-            if (delta > 0 && delta != bagBefore - bagNow) delta = 0;
+            if (delta > 0 && new TransferBalance(Integer.MAX_VALUE, bagBefore - bagNow, delta).paired() < 0)
+                delta = 0;
             int current = Math.max(0, Math.min(requiredInBag, Math.min(chestNow, add(Math.min(held, chestBefore), delta))));
             if (current == held) return this;
             var updated = new LinkedHashMap<>(stored);
@@ -112,7 +113,9 @@ public final class JobRecoveryManager {
             int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                     run.stage.batches, run.stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
             var item = extras.keySet().iterator().next();
-            int count = extras.get(item) / run.stage.batches * fed - run.receivedByproducts.getOrDefault(item, 0);
+            int planned = run.machineBatches(run.stage.batches);
+            if (planned == 0) return null;
+            int count = extras.get(item) / planned * run.machineBatches(fed) - run.receivedByproducts.getOrDefault(item, 0);
             int gas = run.primaryPerBatch() * fed - run.collectedOutput;
             return count > 0 && gas >= 0 ? new BlastOutput(bus, drain, run.stage.recipe.primaryOutput.getFluidName(),
                     gas, item, count) : null;
@@ -475,7 +478,7 @@ public final class JobRecoveryManager {
 
         // Only the accepted change at this same output above its preload floor can reduce a live run.
         ActiveMachineRun manualPickup(Minecraft mc, Delivery delivery, BlockPos3 pos, int before, int after, int gain) {
-            if (gain <= 0 || before - after != gain || gain > delivery.quantity) return null;
+            if (new TransferBalance(delivery.quantity, gain, before - after).paired() <= 0) return null;
             var run = liveOutput(mc, delivery, pos);
             if (run == null) return null;
             boolean primary = run.stage.recipe.primaryOutput.equals(delivery.item);
@@ -654,7 +657,7 @@ public final class JobRecoveryManager {
         RecoverySnapshot withPreviousOutput(int received) {
             if (received <= 0) return this;
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
-            return keepTransfers(new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
                     fluidBalances, returns, sharedInventory, intermediates));
         }
@@ -707,10 +710,10 @@ public final class JobRecoveryManager {
                     || run.interruptedTransfer != null || run.outputDrainReceipt != null).toList();
             if (mc != null) rememberLocations(pendingRuns);
             var saved = checkpoint(runningQueue, collectInFlightPositions(pendingRuns), System.currentTimeMillis(),
-                    job.getConfirmedRecipes()).withProgress(job.getPlan(), job::isStageCompleted, runs,
+                    job.getConfirmedRecipes()).withProgress(job.getPlan(), job::producedStage, runs,
                     mc == null ? null : item -> countTargetInInventory(mc, item),
                     job.partialCraftProduct(), job.partialCraftItems(), job.oxygenReturnReservations(runs),
-                    job.transfers().completedExtras(job.getPlan(), job::isStageCompleted));
+                    job.extraReceipts());
             var current = new OrderTransfers();
             current.merge(job.transfers());
             for (var run : pendingRuns) current.track(run);
@@ -881,7 +884,7 @@ public final class JobRecoveryManager {
             var previous = saved.snapshot;
             return Objects.equals(entryId, previous.entryId) && Objects.equals(target, previous.target)
                     && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
-                    && transfers.same(previous.transfers)
+                    && transfers.same(previous.transfers) && transfers.balances().equals(saved.due)
                     && fluidBalances.equals(previous.fluidBalances) && intermediates.equals(previous.intermediates)
                     && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
                     && queueMode == previous.queueMode && sharedInventory == previous.sharedInventory
@@ -892,8 +895,9 @@ public final class JobRecoveryManager {
     }
 
     // 回收动作与后续快照共享待收余额。缓存必须另外保留写盘时的值，不能拿同一个可变表比较。
-    private record Saved(RecoverySnapshot snapshot, Map<BlockPos3, String> cells) {
-        Saved(RecoverySnapshot snapshot) { this(snapshot, snapshot.cellProgress()); }
+    private record Saved(RecoverySnapshot snapshot, Map<BlockPos3, String> cells,
+                         Map<OrderTransfers.OutputGroup, Integer> due) {
+        Saved(RecoverySnapshot snapshot) { this(snapshot, snapshot.cellProgress(), snapshot.transfers.balances()); }
     }
 
     private static final JobRecoveryManager INSTANCE = new JobRecoveryManager();
@@ -976,7 +980,7 @@ public final class JobRecoveryManager {
             registry.recordPendingOutput(station, recipe.primaryOutput, boxes, outstandingFedOutput(run, fed) > 0);
             for (var extra : recipe.extraOutputs) if (!extra.item.equals(recipe.primaryOutput))
                 registry.recordPendingOutput(station, extra.item, boxes,
-                        (long) fed * extra.count > run.receivedByproducts.getOrDefault(extra.item, 0));
+                        (long) run.machineBatches(fed) * extra.count > run.receivedByproducts.getOrDefault(extra.item, 0));
         }
     }
 

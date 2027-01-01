@@ -22,7 +22,7 @@ public final class ReturnForSuppliesAction implements IExecutionStep {
         NavigationEngine navigation = NavigationEngine.get();
         if (!started) {
             started = true;
-            navigation.setGoalAndPath(Goals.block(origin), false, false);
+            navigation.approach(Goals.block(origin), false, false);
         }
         if (navigation.isBusy() && ++ticks < 1200) return Status.RUNNING;
         if (navigation.getState() != NavigationEngine.State.ARRIVED) {

@@ -77,6 +77,152 @@ class ProductionHudTest {
         return run;
     }
 
+    @Test void freshOutputCanWakeTheVisitButCannotIssueAReceiptOrReuseAnOldReading() {
+        var run = run(stage(0, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of()), 0);
+        long now = System.currentTimeMillis();
+        var full = sample(now, 2, 20, List.of());
+        run.observeReading(new MachineReading.Sample(full, null, true), now);
+        assertFalse(run.isReadyForVisit(null, 1));
+        run.observeReading(new MachineReading.Sample(full, null, false), now);
+        assertTrue(run.isReadyForVisit(null, 1));
+        assertTrue(run.isReadyToCollectNow(null, 1));
+        assertEquals(0, run.ticksToOutputCheck(1));
+        assertEquals(0, run.collectedOutput);
+        run.finishVisit(2);
+        run.observeReading(new MachineReading.Sample(full, null, false), now);
+        assertFalse(run.isReadyForVisit(null, 3));
+    }
+
+    @Test void pendingStorageClickKeepsOnlyItsOwnItemOutOfPausedReceipts() throws Exception {
+        var blocked = run(stage(0, ORE, 8, RecipeStep.Kind.GT_MACHINE, Set.of()), 0);
+        var other = run(stage(1, METAL, 8, RecipeStep.Kind.GT_MACHINE, Set.of()), 0);
+        var job = job(METAL, 8, blocked.stage, other.stage);
+        var tasks = manager(job, 0, 8);
+        set(tasks, "activeOrder", null);
+        var fetch = mock(StorageFetchAction.class);
+        when(fetch.hasPendingTransfer()).thenReturn(true);
+        when(fetch.pendingKeys()).thenReturn(Set.of(ORE));
+        set(job, "activeStep", fetch);
+        set(job, "runningStages", new java.util.HashMap<>(Map.of(0, blocked, 1, other)));
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new net.minecraft.entity.player.InventoryPlayer(mc.thePlayer);
+        var ore = new net.minecraft.item.ItemStack(new net.minecraft.item.Item(), 3);
+        var metal = new net.minecraft.item.ItemStack(new net.minecraft.item.Item(), 4);
+        var clicks = com.gtnhrts.interaction.click.ClickReceipts.live();
+        var observe = TaskManager.class.getDeclaredMethod("observePaused", Minecraft.class);
+        observe.setAccessible(true);
+        try (var game = mockStatic(Minecraft.class); var keys = mockStatic(ItemKeyAdapter.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            keys.when(() -> ItemKeyAdapter.stackMatches(ore, ORE)).thenReturn(true);
+            keys.when(() -> ItemKeyAdapter.stackMatches(metal, METAL)).thenReturn(true);
+            clicks.beginOverlay(new Object(), new Object(), 17);
+            job.pauseByUser(mc);
+            mc.thePlayer.inventory.mainInventory[9] = ore;
+            mc.thePlayer.inventory.mainInventory[10] = metal;
+            observe.invoke(tasks, mc);
+            observe.invoke(tasks, mc);
+            assertTrue(clicks.unsettled());
+            assertEquals(0, blocked.collectedOutput);
+            assertEquals(4, other.playerSupply());
+            verify(fetch, never()).tick(mc);
+        } finally {
+            clicks.reset();
+        }
+    }
+
+    @Test void delayedPortReceiptAndForwardingDoNotHideTheNextBatch() {
+        var run = run(stage(0, METAL, 8, RecipeStep.Kind.GT_MACHINE, Set.of()), 0);
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), k -> 0);
+        long now = System.currentTimeMillis();
+        run.observeReading(new MachineReading.Sample(reading(now, 100, true), null, false), now);
+        assertFalse(pause.observe(k -> 4, (r, key, n) -> fail()));
+        run.collectedOutput += 4; // 稍后原机器确认取走的正是刚入包的 4 件。
+        pause.forwarded(METAL, 4);
+        assertFalse(pause.observe(k -> 0, (r, key, n) -> fail()));
+        run.observeReading(null, now + 5000);
+        assertTrue(pause.observe(k -> 4, (r, key, n) -> assertEquals(4, n)));
+        assertEquals(8, run.collectedOutput);
+        assertEquals(4, run.playerSupply());
+    }
+
+    @Test void confirmedLoadStillBelongsToTheMachineWhenItsSignalDisappears() {
+        var stage = stage(0, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        assertTrue(run.manualInput(new BlockPos3(3, 64, 0), ORE, 16, 16));
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), k -> 0);
+        run.observeReading(null, System.currentTimeMillis());
+        assertTrue(pause.observe(k -> 48, (r, key, n) -> assertEquals(48, n)));
+        assertFalse(run.hasRemainingInputsToLoad());
+        assertEquals(16, run.uncollectedFedOutput());
+        assertFalse(pause.observe(k -> 64, (r, key, n) -> fail()));
+        assertFalse(run.isComplete());
+        assertEquals(48, run.playerSupply());
+        run.collectedOutput += 16;
+        assertFalse(pause.observe(k -> 64, (r, key, n) -> fail()));
+        assertTrue(run.isComplete());
+    }
+
+    @Test void pendingFluidRequestFollowsOnlyTheUnfinishedWorkAndHudShowsTheLastSixteen() throws Exception {
+        var water = ItemKey.fluid("water");
+        var stage = stage(0, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of());
+        var recipe = new RecipeStep("wash", RecipeStep.Kind.GT_MACHINE, "gt.recipe.chemicalreactor", 2, -1, 600,
+                List.of(IngredientSpec.consumed(ORE, 1), IngredientSpec.consumed(water, 1000)), List.of(),
+                false, METAL, 1, List.of());
+        var station = WorldStation.gtMachine(stage.station.pos, recipe.machineId, "Reactor", 2, 0, -1);
+        var wash = new PlannedStage(0, recipe, station, 64, 64, Map.of(ORE, 64, water, 64000), List.of(), Set.of());
+        var job = job(METAL, 64, wash);
+        var run = new ActiveMachineRun(wash, 0);
+        assertTrue(run.manualInput(station.pos, ORE, 16, 16));
+        assertTrue(run.manualInput(station.pos, water, 16000, 16000));
+        run.awaitingBusSupply = true;
+        run.missingCarriedInput = water;
+        run.sharedFluidDemandMb.put("water", 576);
+        run.sharedInputSupply = new ActiveMachineRun.SharedInputSupply(water, 64576);
+        var bookings = new JobReservations(job.getPlan(), new boolean[1], Map.of(0, run));
+        bookings.queueStock(Map.of(), Map.of(water, 144));
+        bookings.reserveSiblingFluids(run);
+        assertEquals(144, run.sharedInputSupply.missing(64000));
+        bookings.reserveSiblingFluids(run);
+        assertEquals(144, run.sharedInputSupply.missing(64000));
+        run.creditPlayerSupply(24, 16);
+        assertEquals(24000, run.remainingFluidsToLoad.get(water));
+        assertTrue(run.waitingForInput());
+        assertTrue(run.needsResupply());
+        run.creditPlayerSupply(24, 16);
+        assertFalse(run.needsResupply());
+        assertFalse(run.awaitingBusSupply);
+        assertNull(run.missingCarriedInput);
+        assertEquals(16, run.uncollectedFedOutput());
+        assertFalse(run.isComplete());
+        set(job, "runningStages", Map.of(0, run));
+        set(job, "userPaused", true);
+        set(job, "pausedStage", 0);
+        var visit = new ProductionHud.Visit(mock(StorageFetchAction.class), station, false, false, true,
+                false, null, null, null, false);
+        assertEquals(ProductionHud.pickup(run, false), job.hudAction(visit).text());
+    }
+
+    @Test void pausedOutsideSupplyDoesNotCancelAlreadyProcessingBatchesOrRequireUnsentInputs() {
+        var run = run(stage(0, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of()), 0);
+        run.remainingItemsToLoad.put(ORE, 48);
+        var pause = new PausedReceipts();
+        pause.begin(List.of(run), k -> 0);
+        long now = System.currentTimeMillis();
+        run.observeReading(new MachineReading.Sample(reading(now, 100, true), null, false), now);
+        assertEquals(16, run.uncollectedFedOutput());
+        assertTrue(pause.observe(k -> 64, (r, item, n) -> assertEquals(48, n)));
+        assertEquals(48, run.playerSupply());
+        assertFalse(run.hasRemainingInputsToLoad());
+        assertFalse(run.isComplete());
+        run.observeReading(null, now + 5000);
+        assertFalse(pause.observe(k -> 64, (r, item, n) -> fail()));
+        assertEquals(16, run.uncollectedFedOutput());
+    }
+
     @Test void stalledExtractorResumesTheOriginalReceiptBeforeConsideringMoreInputs() throws Exception {
         var fluid = ItemKey.fluid("molten.rubber");
         var recipe = new RecipeStep("extract", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
@@ -518,13 +664,15 @@ class ProductionHudTest {
         }
     }
 
-    @Test void playerCanFinishAStageOutsideAnyWindowAndResumeFromTheNewReceipt() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void playerCanFinishAStageOutsideAnyWindowAndResumeFromTheNewReceipt(boolean review) throws Exception {
         var stage = stage(0, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of());
         var job = job(METAL, 64, stage);
         var run = run(stage, 30);
         run.remainingItemsToLoad.put(ORE, 10);
         run.missingCarriedInput = ORE;
-        set(job, "movementOrder", new ItemMovements.Order("paused-bag", METAL));
+        set(job, "movementOrder", new ItemMovements.Order("paused-bag-" + review, METAL));
         set(job, "runningStages", new java.util.HashMap<>(Map.of(0, run)));
         var mc = mock(Minecraft.class);
         mc.theWorld = mock(WorldClient.class);
@@ -537,7 +685,8 @@ class ProductionHudTest {
             game.when(Minecraft::getMinecraft).thenReturn(mc);
             keys.when(() -> ItemKeyAdapter.stackMatches(any(), eq(METAL))).thenAnswer(c ->
                     c.<net.minecraft.item.ItemStack>getArgument(0).getItem() == item);
-            job.pauseByUser(mc);
+            if (review) job.holdForReview(mc, "服务器纠正了另一笔操作");
+            else job.pauseByUser(mc);
             bag[16] = bag[9];
             bag[9] = null;
             assertFalse(job.observeManualOutput(mc));
@@ -545,10 +694,11 @@ class ProductionHudTest {
             assertTrue(job.observeManualOutput(mc));
             assertFalse(job.observeManualOutput(mc));
             assertEquals(64, job.hud(0, 64, 1000).received());
-            var rows = ItemMovements.rows("paused-bag", "");
+            var rows = ItemMovements.rows("paused-bag-" + review, "");
             assertEquals(1, rows.size());
             assertEquals(34, rows.get(0).amount());
-            assertEquals(ItemMovements.Action.RECEIVE, rows.get(0).action());
+            assertEquals(ItemMovements.Action.SUPPLY, rows.get(0).action());
+            assertEquals(34, run.playerSupply());
             assertEquals(0, rows.get(0).stage());
             assertTrue(job.hasManualCompletion());
             assertFalse(run.hasRemainingInputsToLoad());
@@ -562,7 +712,9 @@ class ProductionHudTest {
         }
     }
 
-    @Test void suppliedIntermediateDuringFetchIsReplannedOnlyWhileStillInTheBag() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void suppliedIntermediateDuringFetchIsReplannedOnlyWhileStillInTheBag(boolean review) throws Exception {
         var hot = ItemKey.of("test:hot_titanium");
         var job = job(METAL, 64, stage(0, hot, 64, RecipeStep.Kind.GT_MACHINE, Set.of()),
                 stage(1, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of(0)));
@@ -578,7 +730,8 @@ class ProductionHudTest {
         try (var game = mockStatic(Minecraft.class); var keys = mockStatic(ItemKeyAdapter.class)) {
             game.when(Minecraft::getMinecraft).thenReturn(mc);
             keys.when(() -> ItemKeyAdapter.stackMatches(held, hot)).thenReturn(true);
-            job.pauseByUser(mc);
+            if (review) job.holdForReview(mc, "服务器纠正了另一笔操作");
+            else job.pauseByUser(mc);
             assertNull(job.suppliedIntermediate(mc));
             held.stackSize = 50;
             assertEquals(hot, job.suppliedIntermediate(mc));
@@ -586,6 +739,89 @@ class ProductionHudTest {
             held.stackSize = 20;
             assertNull(job.suppliedIntermediate(mc));
             verify(fetch, never()).tick(mc);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 24, 64})
+    void parallelResumeUsesOnlyExtraHotIngotsStillCarriedAndLeavesOtherRunAlone(int provided) throws Exception {
+        var hot = ItemKey.of("test:hot_titanium");
+        var gas = ItemKey.of("test:titanium_chloride");
+        var independent = stage(0, ItemKey.of("test:copper"), 8, RecipeStep.Kind.GT_MACHINE, Set.of());
+        var upstream = stage(1, gas, 64, RecipeStep.Kind.GT_MACHINE, Set.of());
+        var blast = stage(2, hot, 64, RecipeStep.Kind.GT_MACHINE, Set.of(1));
+        var freezer = stage(3, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of(2));
+        var job = job(METAL, 64, independent, upstream,
+                new PlannedStage(2, blast.recipe, blast.station, 64, 64, Map.of(gas, 64), List.of(), Set.of(1)),
+                new PlannedStage(3, freezer.recipe, freezer.station, 64, 64, Map.of(hot, 64), List.of(), Set.of(2)));
+        var copper = run(independent, 3);
+        set(job, "runningStages", new java.util.HashMap<>(Map.of(0, copper)));
+        var fetch = mock(StorageFetchAction.class);
+        when(fetch.getRequestingStage()).thenReturn(1);
+        set(job, "activeStep", fetch);
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new net.minecraft.entity.player.InventoryPlayer(mc.thePlayer);
+        var held = new net.minecraft.item.ItemStack(new net.minecraft.item.Item(), 1);
+        mc.thePlayer.inventory.mainInventory[9] = held;
+        try (var game = mockStatic(Minecraft.class); var keys = mockStatic(ItemKeyAdapter.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            keys.when(() -> ItemKeyAdapter.stackMatches(held, hot)).thenReturn(true);
+            job.pauseByUser(mc);
+            held.stackSize += provided;
+            job.resumeFromPause(mc);
+            assertSame(copper, job.getRunningRunsSnapshot().get(0));
+            assertEquals(3, copper.collectedOutput);
+            var remaining = job.getPlan().stages.stream().filter(s -> !job.isStageCompleted(s.stageIndex)).toList();
+            assertEquals(64, remaining.stream().mapToInt(s -> s.consumedInputs.getOrDefault(hot, 0)).sum());
+            assertEquals(64 - provided, remaining.stream().mapToInt(s -> s.consumedInputs.getOrDefault(gas, 0)).sum());
+            assertEquals(64 - provided, remaining.stream().filter(s -> s.recipe.primaryOutput.equals(gas))
+                    .mapToInt(s -> s.expectedOutputCount).sum());
+            assertEquals(64 - provided, remaining.stream().filter(s -> s.recipe.primaryOutput.equals(hot))
+                    .mapToInt(s -> s.expectedOutputCount).sum());
+            assertEquals(provided, job.extraReceipts().getOrDefault(hot, 0));
+            job.pauseByUser(mc);
+            job.resumeFromPause(mc);
+            assertEquals(provided, job.extraReceipts().getOrDefault(hot, 0));
+            assertFalse(job.producedStage(1));
+        }
+    }
+
+    @Test void exitingBeforeResumeKeepsOnlyThePlayersNewIntermediates(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var hot = ItemKey.of("test:hot_titanium");
+        var blast = stage(0, hot, 64, RecipeStep.Kind.GT_MACHINE, Set.of());
+        var freezer = stage(1, METAL, 64, RecipeStep.Kind.GT_MACHINE, Set.of(0));
+        var job = job(METAL, 64, blast, new PlannedStage(1, freezer.recipe, freezer.station, 64, 64,
+                Map.of(hot, 64), List.of(), Set.of(0)));
+        var tracked = new OrderIntermediates(Map.of(hot, new OrderIntermediates.Balance(3, 0)));
+        var order = new JobRecoveryManager.RecoverySnapshot(METAL, 64, 0, true, List.of(), 1)
+                .withIntermediates(tracked).bind("titanium");
+        var mc = mock(Minecraft.class);
+        mc.theWorld = mock(WorldClient.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new net.minecraft.entity.player.InventoryPlayer(mc.thePlayer);
+        var held = new net.minecraft.item.ItemStack(new net.minecraft.item.Item(), 3);
+        mc.thePlayer.inventory.mainInventory[9] = held;
+        try (var game = mockStatic(Minecraft.class); var keys = mockStatic(ItemKeyAdapter.class)) {
+            game.when(Minecraft::getMinecraft).thenReturn(mc);
+            keys.when(() -> ItemKeyAdapter.stackMatches(held, hot)).thenReturn(true);
+            job.pauseByUser(mc);
+            held.stackSize += 24;
+            assertTrue(job.observePausedSupply(mc, tracked));
+            assertFalse(job.observePausedSupply(mc, tracked));
+            var file = dir.resolve("paused.properties").toFile();
+            JobRecoveryManager.writeSnapshot(file, order.checkpointJob(mc, true, job));
+            var saved = JobRecoveryManager.readSnapshot(file);
+            assertNotNull(saved);
+            assertEquals(0, saved.confirmedOutput);
+            assertEquals(Map.of(hot, 24), saved.intermediates.available(k -> 27));
+            assertEquals(Map.of(hot, 5), saved.intermediates.available(k -> 8));
+            assertTrue(saved.intermediates.available(k -> 3).isEmpty());
+            held.stackSize -= 12;
+            assertTrue(job.observePausedSupply(mc, tracked));
+            job.resumeFromPause(mc);
+            assertEquals(Map.of(hot, 12), job.extraReceipts());
         }
     }
 

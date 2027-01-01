@@ -501,6 +501,16 @@ public final class UnifiedStorageBridge {
 
     /** 从 JABBA 木桶读取完整的多组物品与真实数量（不受 64 上限截断）。 */
     public static StoredEntry readJabbaBarrel(TileEntity te) {
+        return readJabbaBarrel(te, false);
+    }
+
+    public static int barrelCells(TileEntity tile, ItemStack cell) {
+        var entry = readJabbaBarrel(tile, true);
+        return entry == null ? -1 : com.gtnhrts.interaction.click.ClickPrediction.sameKind(cell, entry.template)
+                ? entry.count : 0;
+    }
+
+    private static StoredEntry readJabbaBarrel(TileEntity te, boolean includeEmpty) {
         if (!isJabbaBarrel(te)) return null;
         try {
             Object storage = mBarrelGetStorage.invoke(te);
@@ -511,6 +521,7 @@ public final class UnifiedStorageBridge {
             if (mGetItem == null || mGetAmount == null) return null;
             ItemStack proto = (ItemStack) mGetItem.invoke(storage);
             int amount = (Integer) mGetAmount.invoke(storage);
+            if (amount == 0 && includeEmpty) return new StoredEntry(null, 0);
             if (proto != null && proto.getItem() != null && amount > 0) {
                 ItemStack single = proto.copy();
                 single.stackSize = 1;

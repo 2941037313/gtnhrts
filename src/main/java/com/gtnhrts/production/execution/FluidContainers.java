@@ -397,7 +397,7 @@ final class FluidContainers {
      * 当玩家前往独立流体储罐或 GT 超级缸取液但随身缺少兼容空容器时，
      * 从存有空流体单元或空桶的最近仓储中先行预取空容器，并把 {@code nextTargetHint} 指向该储罐以实现无缝折返取液。
      */
-    static StorageFetchAction tryBuildEmptyContainerPreFetchForTank(
+    static StorageFetchAction tryBuildEmptyContainerPreFetchForTank(Minecraft mc,
             Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
             Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap,
             Map<ItemKey, Integer> globalSolidReserve,
@@ -405,7 +405,7 @@ final class FluidContainers {
             BlockPos3 tankPos,
             int tankFluidNeedMb,
             FluidStack fluid, TankContainerFill.Source source, Carried carried) {
-        return prefetchEmpty(chestSnap, rawChestSnap, globalSolidReserve, playerFeet, tankPos, tankFluidNeedMb,
+        return prefetchEmpty(mc, chestSnap, rawChestSnap, globalSolidReserve, playerFeet, tankPos, tankFluidNeedMb,
                 fluid, source, null, carried);
     }
 
@@ -456,14 +456,14 @@ final class FluidContainers {
             }
             // One empty tank might match several ME fluids. Only credit the first refill before resampling.
             if (inPlace > 0 && inPlaceFills.isEmpty()) inPlaceFills.put(key, inPlace);
-            var prefetch = prefetchEmpty(chestSnap, rawChestSnap, globalReserve, feet, pos, need,
+            var prefetch = prefetchEmpty(mc, chestSnap, rawChestSnap, globalReserve, feet, pos, need,
                     request, TankContainerFill.Source.GUI, preview, new Carried((int) Math.min(need, carrying), score, refill, inPlace));
             if (prefetch != null) return prefetch;
         }
         return null;
     }
 
-    private static StorageFetchAction prefetchEmpty(Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
+    private static StorageFetchAction prefetchEmpty(Minecraft mc, Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
             Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap, Map<ItemKey, Integer> globalSolidReserve,
             BlockPos3 playerFeet, BlockPos3 tankPos, int tankFluidNeedMb, FluidStack fluid,
             TankContainerFill.Source source, Function<ItemStack, UnifiedStorageBridge.FluidExchange> preview, Carried carried) {
@@ -531,6 +531,14 @@ final class FluidContainers {
         }
         Map<ItemKey, Integer> localReserve = FluidContainerReservationPolicy
                 .computeLocalChestSolidReservations(rawChestSnap, bestChest, globalSolidReserve);
+        int free = ProductionInventory.freeSlots(mc);
+        if (free <= 1) {
+            var container = ItemKeyAdapter.toStack(bestEmptyKey);
+            int merge = container == null ? 0 : StorageCapacity.countMergeableContainerSpaceInPlayerInv(
+                    mc, bestEmptyKey, container, container.getMaxStackSize());
+            bestTake = TripCapacity.emptyCarriers(bestTake, free, merge);
+            if (bestTake <= 0) return null;
+        }
         return new StorageFetchAction(bestChest, Collections.singletonMap(bestEmptyKey, bestTake), tankPos)
                 .withReservedSolidItems(localReserve);
     }

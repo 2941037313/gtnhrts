@@ -404,6 +404,37 @@ public final class StorageDrawerBridge {
         return free;
     }
 
+    /** Filled cells can share an item key while holding different volumes. Retain the physical template. */
+    public static java.util.List<SlotMatch> exactCells(TileEntity tile, ItemStack cell) {
+        if (cell == null || !isDrawerTile(tile)) return null;
+        var matches = new java.util.ArrayList<SlotMatch>();
+        if (FunctionalDrawer.isDrawer(tile)) {
+            var view = FunctionalDrawer.read(tile);
+            if (view == null || view.creative()) return null;
+            for (var slot : view.slots()) {
+                if (slot.count() > 0 && com.gtnhrts.interaction.click.ClickPrediction.sameKind(cell, slot.template()))
+                    matches.add(new SlotMatch(slot.index(), slot.template(), slot.count()));
+            }
+            return matches;
+        }
+        try {
+            int size = (Integer) mGetDrawerCount.invoke(tile);
+            for (int i = 0; i < size; i++) {
+                if (mIsDrawerEnabled != null && !(Boolean) mIsDrawerEnabled.invoke(tile, i)) continue;
+                Object drawer = mGetDrawer.invoke(tile, i);
+                if (drawer == null) continue;
+                ItemStack stack = (ItemStack) mGetStoredItemPrototype.invoke(drawer);
+                if (!com.gtnhrts.interaction.click.ClickPrediction.sameKind(cell, stack)) continue;
+                if (mIsVendingUnlimited != null && Boolean.TRUE.equals(mIsVendingUnlimited.invoke(drawer))) return null;
+                int count = (Integer) mGetStoredItemCount.invoke(drawer);
+                if (count > 0) matches.add(new SlotMatch(i, stack.copy(), count));
+            }
+            return matches;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
     /** 在 {@code te} 中查找第一个存有匹配 {@code wanted} 物品的抽屉槽位。 */
     public static SlotMatch findMatchingSlot(TileEntity te, ItemKey wanted) {
         if (wanted == null || !isDrawerTile(te)) return null;

@@ -124,30 +124,30 @@ class BlastWalkTest {
                 for (int i = 0; i < 15 && remote.constructed().isEmpty(); i++)
                     assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
                 assertEquals(1, remote.constructed().size());
-                verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                verify(nav, never()).approach(any(), anyBoolean(), anyBoolean(), anyBoolean());
                 windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(any(), any()), never());
                 return;
             }
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             if (visit == Visit.IN_REACH) {
-                verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                verify(nav, never()).approach(any(), anyBoolean(), anyBoolean(), anyBoolean());
                 windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
                 return;
             }
 
             var goal = ArgumentCaptor.forClass(Goals.VisibleStand.class);
-            verify(nav).setGoalAndPath(goal.capture(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+            verify(nav).approach(goal.capture(), anyBoolean(), anyBoolean(), anyBoolean());
             assertEquals(Set.of(HIGH, LOW), goal.getValue().positions());
             assertFalse(goal.getValue().requiresCompletePath());
             if (visit == Visit.NO_PATH) {
                 when(nav.getState()).thenReturn(NavigationEngine.State.FAILED);
                 when(nav.failedToFindPath()).thenReturn(true);
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
-                verify(nav).setGoalAndPath(eq(new Goals.GoalAdjacentBlock(OUTLET)),
-                        anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                verify(nav).approach(eq(new Goals.GoalAdjacentBlock(OUTLET)),
+                        anyBoolean(), anyBoolean(), anyBoolean());
                 assertEquals(FAILED, action.tick(mc));
-                verify(nav, times(2)).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                verify(nav, times(2)).approach(any(), anyBoolean(), anyBoolean(), anyBoolean());
                 windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
                 return;
             }

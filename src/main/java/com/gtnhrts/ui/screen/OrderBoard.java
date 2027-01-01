@@ -164,8 +164,7 @@ final class OrderBoard {
     }
 
     private ProductionTimeline time(QueueEntrySnapshot item, ProductionPlan plan) {
-        var running = item == null ? tasks.getActiveJob() : tasks.jobFor(ProductionQueue.get().findByEntryId(item.entryId));
-        return running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
+        return OrderTiming.timeline(plan);
     }
 
     private ProductionPlan timedPlan(QueueEntrySnapshot item) {
@@ -227,6 +226,11 @@ final class OrderBoard {
         strong(product(item), start, 0, w - start - 5, half, 13, p.ink);
         RtsIcons.draw(state.icon, start + 6, half + (h - half) / 2d, 12, ink);
         String description = state.label();
+        if (state == State.PAUSED && item.lastPlan != null) {
+            var saved = tasks.orderProgress(item.lastPlan);
+            if (saved != null) description += zhEn(" · 已完成 ", " · Done ") + saved.doneCount()
+                    + "/" + item.lastPlan.stages.size() + zhEn(" 道工序", " steps");
+        }
         var background = tasks.jobFor(ProductionQueue.get().findByEntryId(item.entryId));
         if (background != null && !active(item) && state != State.PAUSED) {
             var progress = background.taskReport();

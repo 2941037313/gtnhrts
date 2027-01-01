@@ -384,15 +384,16 @@ public final class WorkshopObservations {
                         if (UnifiedStorageBridge.isGtDigitalChest(prior.tile)) {
                             var stock = GtObservation.digitalChest(data);
                             if (stock != null) {
+                                observeCells(pos, stock, now, true);
                                 registry.acceptDigitalChest(pos, prior.tile, stock, now, StorageObservation.Source.WAILA);
                                 store(pos, prior.tile, "WAILA", now, items(stock), true);
                             }
                             break;
                         }
                         var stacks = GtObservation.inventory(data);
-                        observeCells(pos, stacks, now, GtObservation.emptyBus(data));
                         boolean full = prior.tile instanceof net.minecraft.inventory.IInventory inv
                                 && GtObservation.completeInventory(data, stacks.size(), inv.getSizeInventory());
+                        observeCells(pos, stacks, now, full || GtObservation.emptyBus(data));
                         store(pos, prior.tile, "WAILA", now, items(stacks), full);
                         registry.acceptWailaStorage(pos, prior.tile, stacks, List.of(), now, full);
                     }
@@ -640,7 +641,8 @@ public final class WorkshopObservations {
                 && StationRegistry.get().allowsLocalStorage(world, pos, null)) {
             var stock = GtObservation.digitalChest(open, sync.received(open, "storedCount"));
             if (stock != null) {
-                StationRegistry.get().acceptDigitalChest(pos, te, stock, now, StorageObservation.Source.MTEGUI);
+                observeCells(pos, stock, now, true);
+            StationRegistry.get().acceptDigitalChest(pos, te, stock, now, StorageObservation.Source.MTEGUI);
                 store(pos, te, "MTEGUI", now, items(stock), true);
             }
             return;

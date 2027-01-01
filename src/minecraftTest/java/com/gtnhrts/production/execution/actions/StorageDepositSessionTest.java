@@ -116,6 +116,53 @@ class StorageDepositSessionTest {
         assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
     }
 
+    @Test void aRefusedSourceClickDoesNotBlacklistTheOnlyFreeChestSlot() {
+        // 先切到逐次确认，让拒绝发生在拿起物品之后、点击唯一空格之前。
+        var previous = new Object();
+        for (short id = 1; id <= 2; id++) {
+            receipts.beginOverlay(link, previous, 7);
+            receipts.sent(link, 7, 1, 0, 0, id);
+            assertTrue(receipts.endOverlay());
+            for (int i = 0; i < 8; i++) assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, previous, 7));
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, previous, 7));
+            receipts.reset();
+        }
+        var item = new Item();
+        bag.setInventorySlotContents(9, new ItemStack(item, 16));
+        for (int i = 1; i < 27; i++) chestInv.setInventorySlotContents(i, new ItemStack(item, 64));
+        // 快捷移动未生效，转入直接搬运。
+        doAnswer(call -> {
+            receipts.sent(link, 9, 27, 0, 1, ++txId);
+            return null;
+        }).when(mc.playerController).windowClick(eq(9), eq(27), eq(0), eq(1), same(player));
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 36, instantOpener(window), new TestRuntime());
+        for (int i = 0; i < 40 && txId < 2; i++) {
+            short before = txId;
+            assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+            if (before == 0 && txId == 1) {
+                receipts.confirmed(link, 9, txId, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 9));
+                receipts.reset();
+            }
+        }
+        assertEquals(2, txId);
+        assertNotNull(bag.getItemStack());
+        receipts.confirmed(link, 9, txId, false);
+        window.slotClick(27, 0, 0, player);
+        receipts.windowApplied(link, window, 9);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 9));
+        assertTrue(action.reconcileRejected(mc));
+        receipts.reset();
+        assertEquals(0, action.getDepositedCount());
+        finishDeposit(action);
+        assertNull(bag.getItemStack());
+        assertNull(bag.getStackInSlot(9));
+        assertEquals(16, chestInv.getStackInSlot(0).stackSize);
+        assertEquals(1, action.getDepositedCount());
+    }
+
     @Test void duplicateAndWornToolsStayInTheirSlotsEvenWithoutAnOrder() {
         Item tool = new Item().setMaxStackSize(1).setMaxDamage(128);
         var fresh = new ItemStack(tool, 1, 0);

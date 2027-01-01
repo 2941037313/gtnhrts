@@ -15,6 +15,23 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CropSitesTest {
+    @Test void weedThenMatureTargetWithoutRevisitingTheSamePlantOverAndOver() {
+        var feet = new BlockPos3(0,65,0);
+        var close = new CropPlotState(feet.up(),"reed",1,1,1,true,false,false);
+        var far = new CropPlotState(feet.offset(6,0,0),"reed",1,1,1,true,false,false);
+        var weed = new CropPlotState(feet.offset(9,0,0),"weed",1,1,1,false,false,true);
+        var work = List.of(far,close,weed);
+        var recent = new HashMap<BlockPos3,Long>();
+        assertSame(weed,CropSites.nextPlant(work,feet,recent,1000));
+        recent.put(weed.pos,1000L);
+        assertSame(close,CropSites.nextPlant(work,feet,recent,1100));
+        recent.put(close.pos,1100L);
+        assertSame(far,CropSites.nextPlant(work,feet,recent,1150));
+        assertSame(far,CropSites.nextPlant(List.of(close,far),feet,recent,5000));
+        assertFalse(CropSites.canTend(close,null));
+        assertFalse(CropSites.canTend(new CropPlotState(feet,"reed",1,1,1,true,false,false,true,0,true),"reed"));
+    }
+
     private final Field north = field("north",0,true), south = field("south",12,true);
     private final CropMutationEdge edge = new CropMutationEdge("sticky",List.of("cane","cane"));
 

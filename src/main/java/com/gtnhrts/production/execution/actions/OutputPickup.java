@@ -10,6 +10,15 @@ import net.minecraft.item.ItemStack;
 final class OutputPickup {
     private OutputPickup() {}
 
+    static boolean emptyShift(net.minecraft.client.Minecraft mc, Container open, int id, int slot, int gain) {
+        return gain == 0 && correctedShift(mc, open, id, slot);
+    }
+
+    static boolean correctedShift(net.minecraft.client.Minecraft mc, Container open, int id, int slot) {
+        return open != null && open.windowId == id && mc.thePlayer.inventory.getItemStack() == null
+                && com.gtnhrts.interaction.click.ClickReceipts.live().resyncedShift(mc.getNetHandler(), open, id, slot);
+    }
+
     static ClickPrediction.MachineOutput shiftPrivateInput(GuiClickDriver clicks, Container window, Slot source) {
         var input = ClickPrediction.MachineOutput.privateInput(source.getStack().stackSize);
         clicks.enqueueOutputPickup(window, source.slotNumber, input);

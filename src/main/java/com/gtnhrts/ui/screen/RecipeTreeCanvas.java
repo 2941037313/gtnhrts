@@ -324,8 +324,10 @@ final class RecipeTreeCanvas {
         int statusRight = x + w;
         String status;
         int color;
+        boolean paused = running && entry != null
+                && com.gtnhrts.production.execution.TaskManager.get().userPaused(entry.entryId);
         if (plan.success) {
-            status = running ? zhEn("正在合成 ", "Crafting ") + timing.workPercent() + "%"
+            status = running ? (paused ? zhEn("已暂停 ", "Paused ") : zhEn("正在合成 ", "Crafting ")) + timing.workPercent() + "%"
                     : zhEn("可以合成", "Ready to craft");
             color = pal.trmOk();
         } else if (ProductionQueue.get().requiresPatterns() && !entry.isKit() && plan.rootTree.recipe == null && !entry.hasRoutePin(entry.target)
@@ -371,7 +373,7 @@ final class RecipeTreeCanvas {
                     detail += zhEn("\n点击定位瓶颈工序", "\nClick to locate the bottleneck");
             }
             if (running) CommanderSkin.progressBar(pal, x, top + height - 2, room, 2,
-                    timing.workPercent() / 100d, pal.accent, true);
+                    timing.workPercent() / 100d, pal.accent, !paused);
             if (running && !stepsVisible && room > 340) status += " · " + OrderTiming.progress(timing);
             if (room > 320 && index >= 0) status += " · " + OrderTiming.bottleneck(plan, timing);
             status = eta + " · " + status;

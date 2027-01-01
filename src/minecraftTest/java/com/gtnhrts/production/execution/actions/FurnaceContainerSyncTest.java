@@ -20,6 +20,11 @@ class FurnaceContainerSyncTest {
         TileEntityFurnace opened = new TileEntityFurnace();
         opened.setInventorySlotContents(0, new ItemStack(new Item(), 2));
         ContainerFurnace window = new ContainerFurnace(new InventoryPlayer(null), opened);
+        TileEntityFurnace refreshed = new TileEntityFurnace();
+        assertTrue(FurnaceWindow.reopenedAtSameFurnace(stale, refreshed, window));
+        refreshed.xCoord++;
+        assertFalse(FurnaceWindow.reopenedAtSameFurnace(stale, refreshed, window));
+        assertFalse(FurnaceWindow.reopenedAtSameFurnace(stale, opened, null));
         WorldStation station = WorldStation.vanillaFurnace(new BlockPos3(5, 64, 5));
         ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(window, station, stale);
         FurnaceWindow unlit = FurnaceWindow.read(slots, stale, false);

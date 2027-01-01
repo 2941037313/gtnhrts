@@ -5,7 +5,6 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
@@ -121,33 +120,15 @@ public final class CauldronWashAction implements IExecutionStep {
                     failureReason = "Timed out walking to Cauldron at " + pos;
                     return Status.FAILED;
                 }
-                if (!pathStarted) {
-                    if (pathAttempts >= 5) {
-                        failureReason = "Cannot reach Cauldron at " + pos;
-                        return Status.FAILED;
-                    }
-                    pathStarted = true;
-                    boolean retry = pathAttempts > 0;
-                    pathAttempts++;
-                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
-                    if (vantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage));
-                    } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
-                    }
-                } else if (!NavigationEngine.get().isBusy()) {
-                    pathStarted = false;
-                    if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
-                        walkTicks = 0;
-                        pathAttempts = 0;
-                        phase = decideNextAction(mc, pos);
-                        return Status.RUNNING;
-                    }
-                    if (pathAttempts >= 5) {
-                        failureReason = "Cannot reach Cauldron at " + pos;
-                        return Status.FAILED;
-                    }
+                var nav = NavigationEngine.get();
+                if (pathStarted && nav.isBusy()) return Status.RUNNING;
+                if (pathAttempts >= 3) {
+                    failureReason = "炼药锅没有可触及的站位 @" + pos + " · 已尝试 " + pathAttempts + " 次 "
+                            + nav.getLastFailureReason();
+                    return Status.FAILED;
                 }
+                pathStarted = true;
+                WalkAndOpenAction.approachBlock(mc, pos, pathAttempts++ > 0);
                 return Status.RUNNING;
             }
 

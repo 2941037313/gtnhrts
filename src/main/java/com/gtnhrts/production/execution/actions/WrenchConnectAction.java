@@ -3,7 +3,6 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
@@ -118,9 +117,7 @@ public final class WrenchConnectAction implements IExecutionStep {
                 }
                 if (!pathStarted) {
                     pathStarted = true;
-                    BlockPos3 stand = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, true);
-                    NavigationEngine.get().setGoalAndPath(stand == null
-                            ? Goals.near(pos.x, pos.y, pos.z, 3) : Goals.block(stand));
+                    WalkAndOpenAction.approachBlock(mc, pos, false);
                     return Status.RUNNING;
                 }
                 NavigationEngine.State st = NavigationEngine.get().getState();

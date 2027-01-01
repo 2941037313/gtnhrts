@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerFurnace;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -8,6 +10,14 @@ import net.minecraft.tileentity.TileEntityFurnace;
 
 /** 打开熔炉后以窗口同步的格子和进度条为准。联机时窗口与世界里的方块实体可能是两个对象。 */
 record FurnaceWindow(int inputs, int fuel, int burnTicks, int cookTicks, boolean lit) {
+    // 熔炉点火、熄火或区块重载时方块实体可能重建，联机窗口还有独立的同步副本。
+    static boolean reopenedAtSameFurnace(TileEntity before, TileEntity now, Container open) {
+        return open instanceof ContainerFurnace && before instanceof TileEntityFurnace
+                && now instanceof TileEntityFurnace && !now.isInvalid()
+                && before.getWorldObj() == now.getWorldObj()
+                && before.xCoord == now.xCoord && before.yCoord == now.yCoord && before.zCoord == now.zCoord;
+    }
+
     static FurnaceWindow read(ContainerSlotAdapter slots, TileEntity worldTile, boolean lit) {
         Slot fuelSlot = slots.fuelSlot;
         TileEntityFurnace furnace = fuelSlot != null && fuelSlot.inventory instanceof TileEntityFurnace synced

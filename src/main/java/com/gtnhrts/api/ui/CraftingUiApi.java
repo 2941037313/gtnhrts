@@ -812,6 +812,7 @@ public final class CraftingUiApi {
     /** 返回的树只用于浏览。实际生产只接受已验证的队列计划。 */
     public ProductionPlan previewTree(ProductionQueue.QueueEntry row) {
         if (row == null || previewGeneration != ClientWarmupManager.currentSessionGeneration()) return null;
+        if (TaskManager.get().keepExecutionTree(row)) return null;
         if (snapshotBatch != null) {
             ProductionPlan tree = snapshotBatch.snapshotFor(row);
             if (tree != null && row.getCount() == tree.targetCount) return tree;
@@ -1052,7 +1053,7 @@ public final class CraftingUiApi {
             snapshotBatch = null;
             for (int i = 0; i < rows.size(); i++) {
                 // 修改队尾也会触发整队预览，当前任务继续使用派工时确认的计划。
-                if (TaskManager.get().isExecutingEntry(rows.get(i))) continue;
+                if (TaskManager.get().keepExecutionTree(rows.get(i))) continue;
                 ProductionPlan plan = plans.get(i);
                 rows.get(i).setLastPlan(plan);
                 // 仅记录已显示的新失败或手动重扫，避免每次库存刷新都刷屏。

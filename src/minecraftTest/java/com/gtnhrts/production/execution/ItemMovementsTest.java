@@ -102,6 +102,35 @@ class ItemMovementsTest {
         assertTrue(rows("another", "").isEmpty());
     }
 
+    @Test void onlyActualLoadsByThisOrdersConsumerCanReplaceMissingBagOutput() {
+        var recipe = new RecipeStep("ingot", RecipeStep.Kind.CRAFTING_3X3, "", 0, -1, 1,
+                List.of(), List.of(), false, PRODUCT, 1, List.of());
+        var source = new ProductionPlan.PlannedStage(0, recipe, null, 4, 4, Map.of(), List.of());
+        var consumer = new ProductionPlan.PlannedStage(1, recipe, null, 4, 4, Map.of(PRODUCT, 4), List.of(), Set.of(0));
+        var independent = new ProductionPlan.PlannedStage(2, recipe, null, 4, 4, Map.of(PRODUCT, 4), List.of());
+        order.stages = List.of(source, consumer, independent);
+        var pos = new BlockPos3(4, 60, 18);
+        var run = new ActiveMachineRun(source, 0);
+        enter(order);
+        order.transfers.add(1, Action.LOAD, pos, PRODUCT, 1);
+        run.rememberOutputBag(0);
+        run.loadedOnce = run.everSawActivity = true;
+        order.transfers.add(2, Action.LOAD, pos, PRODUCT, 2);
+        enter(new Order("other", PRODUCT));
+        move(Action.LOAD, PRODUCT, 3, "bag", "other");
+        assertEquals(0, run.unrecordedOutput(0));
+        order.transfers.add(1, Action.LOAD, pos, PRODUCT, 2);
+        assertEquals(2, run.unrecordedOutput(0));
+        run.collectedOutput = 2;
+        assertEquals(0, run.unrecordedOutput(0));
+        run.observePrimary(pos, 2);
+        assertTrue(run.pendingOutputHint().contains("×2"));
+        run.collectedAt(pos, 1);
+        assertTrue(run.pendingOutputHint().contains("×1"));
+        run.collectedAt(pos, 1);
+        assertEquals("", run.pendingOutputHint());
+    }
+
     @Test void replanningOrWorldInterruptionCannotBeReportedAsACancellation() throws Exception {
         var field = ProductionJob.class.getDeclaredField("movementOrder");
         field.setAccessible(true);

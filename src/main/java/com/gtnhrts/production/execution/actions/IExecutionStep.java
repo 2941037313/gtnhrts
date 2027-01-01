@@ -28,6 +28,11 @@ public interface IExecutionStep {
     /** 尚未发出开窗请求，可以先腾格再继续本次访问。 */
     default boolean needsEmptySlotForCover() { return false; }
 
+    /** 只核对当前动作，不在恢复入口补发点击。返回 true 后下一刻再按实物继续。 */
+    default boolean reconcileRejected(Minecraft mc) { return false; }
+    default boolean reopenLostOutput(Minecraft mc) { return false; }
+    default boolean tryAcceptBeforeWindowLoss(Minecraft mc) { return false; }
+
     /** Only a step with a matching item and a way to reconcile its original transfer may resume. */
     default CursorReturn recoverCursor(Minecraft mc) { return null; }
 

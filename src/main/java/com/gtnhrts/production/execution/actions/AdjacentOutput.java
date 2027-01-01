@@ -65,8 +65,9 @@ final class AdjacentOutput {
     private Container window;
     private int wait, windowId;
     private MultiblockWindow busWindow;
-    private StorageFetchAction tankFetch;
-    private int tankWanted, bagBefore;
+    private StorageFetchAction storageFetch;
+    private int storageWanted, bagBefore;
+    private net.minecraft.item.ItemStack storageCell;
     private Pickup pending;
     private boolean started;
     private boolean checkedAtMachine;
@@ -74,19 +75,50 @@ final class AdjacentOutput {
     private Pickup pendingExtra;
     private int extraWait;
 
+    private BlockPos3 plainExtra, plainPrimary;
+    private BlockPos3 verifiedBox;
+    private long verifiedAt;
+
+    // 收货行走和等回包期间不逐帧重扫整张管网。换目标、到达窗口时重新核对。
+    private boolean linked(World world, BlockPos3 source, BlockPos3 box) {
+        long now = world.getTotalWorldTime();
+        if (box.equals(verifiedBox) && now >= verifiedAt && now - verifiedAt < 10) return true;
+        verifiedBox = null;
+        if (!GtMachineInspector.autoOutputBoxes(world, source, itemTransfer).contains(box)) return false;
+        verifiedAt = now;
+        verifiedBox = box;
+        return true;
+    }
+    boolean confirmingExtra() { return pendingExtra != null; }
+
+    boolean reconcileRejected(Minecraft mc) {
+        if (storageFetch != null) return storageFetch.reconcileRejected(mc);
+        var open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (open == null || open != window) return false;
+        if (pending != null) {
+            if (pending.window != open || pending.bag != mc.thePlayer.inventory
+                    || !OutputPickup.emptyShift(mc, open, pending.id, pending.source.slotNumber,
+                    MachineTransfer.carried(pending.bag, pending.stack) - pending.beforePlayer)) return false;
+            plainPrimary = pending.box;
+            pending = null;
+        } else if (!discardEmptyShift(mc, open)) return false;
+        clicks.clear();
+        return true;
+    }
+
     boolean discardEmptyShift(Minecraft mc, Container open) {
         var move = pendingExtra;
-        if (move == null || open != move.window || move.id != open.windowId
-                || move.bag != mc.thePlayer.inventory || MachineTransfer.carried(move.bag, move.stack) != move.beforePlayer
-                || !ClickReceipts.live().resyncedShift(mc.getNetHandler(), open, move.id, move.source.slotNumber))
-            return false;
+        if (move == null || open != move.window || move.bag != mc.thePlayer.inventory
+                || !OutputPickup.emptyShift(mc, open, move.id, move.source.slotNumber,
+                        MachineTransfer.carried(move.bag, move.stack) - move.beforePlayer)) return false;
+        plainExtra = move.box;
         pendingExtra = null;
         extraWait = 0;
         return true;
     }
 
     boolean hasPendingTransfer() {
-        return tankFetch != null && tankFetch.hasPendingTransfer()
+        return storageFetch != null && storageFetch.hasPendingTransfer()
                 || pending != null || pendingExtra != null || oldOutputs.hasPendingTransfer()
                 || finalOutputs.hasPendingTransfer() || clicks.hasQueuedOps();
     }
@@ -262,8 +294,13 @@ final class AdjacentOutput {
                 itemTransfer = Boolean.TRUE.equals(sync.received(open, "itemAutoOutput"))) ? Status.RUNNING : Status.DONE;
     }
 
+    static boolean hasDirectOutput(StationType type) {
+        return type == StationType.GT_SINGLEBLOCK || type == StationType.VANILLA_FURNACE;
+    }
+
     Status prepare(Minecraft mc, ActiveMachineRun run) {
         if (run.outputBoxesChecked) return Status.DONE;
+        if (!tanks.isEmpty() && prepareDigitalTanks(mc, run)) return Status.RUNNING;
         if (!started) {
             Status inspected = checkMachine(mc, run);
             if (inspected != Status.DONE) return inspected;
@@ -272,6 +309,12 @@ final class AdjacentOutput {
             run.sharedFurnaceBuses.clear();
             run.inaccessibleOutputBox = null;
             var station = run.assignedStation;
+            if (!run.loadedOnce && run.boundLine == null && station.type == StationType.GT_SINGLEBLOCK
+                    && run.stage.recipe.primaryFluidInTank()) {
+                for (var pos : tankOutlets(mc, run)) if (permittedTank(mc, run, pos)
+                        && UnifiedStorageBridge.isGtDigitalTank(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)))
+                    com.gtnhrts.world.WorkshopObservations.get().requestStorage(pos);
+            }
             if (!run.loadedOnce && run.boundLine == null && station.type == StationType.GT_MULTIBLOCK) {
                 var members = run.parallel == null ? List.of(station) : run.parallel.members;
                 for (var member : members) {
@@ -283,7 +326,7 @@ final class AdjacentOutput {
                     || singleBlockCells(run)
                     || (station.type == StationType.GT_MULTIBLOCK && !run.expectedSolidByproducts().isEmpty()))) {
                 Collection<BlockPos3> sources = station.type == StationType.GT_MULTIBLOCK ? station.outputBuses
-                        : station.type == StationType.GT_SINGLEBLOCK ? List.of(station.getTelemetryPos()) : List.of();
+                        : hasDirectOutput(station.type) ? List.of(station.getTelemetryPos()) : List.of();
                 if (run.parallel != null) {
                     for (var member : run.parallel.members) for (var bus : member.outputBuses) {
                         run.sharedFurnaceBuses.putIfAbsent(bus, member.pos);
@@ -301,7 +344,7 @@ final class AdjacentOutput {
                         run.outputBoxes.put(source, new ActiveMachineRun.OutputBox(source, null, -1));
                         if (!preflightBuses.containsKey(source)) queue.add(source);
                     }
-                    if (queueBoxes(mc, run, source) == Status.FAILED) return Status.FAILED;
+                    queueBoxes(mc, run, source);
                 }
             }
         }
@@ -318,35 +361,85 @@ final class AdjacentOutput {
     // 远处派工时区块可能还没同步。到达后用已经打开的本机界面检查一次，仍在投料前取基线。
     boolean sampleOnArrival(Minecraft mc, ActiveMachineRun run, Container open) {
         if (checkedAtMachine || run.loadedOnce || run.boundLine != null
-                || run.stage.recipe.primaryOutput.isFluid() && !singleBlockCells(run)
-                || run.assignedStation.type != StationType.GT_SINGLEBLOCK) return false;
+                || !hasDirectOutput(run.assignedStation.type)) return false;
         checkedAtMachine = true;
         var source = run.assignedStation.getTelemetryPos();
-        itemTransfer = exports(mc, source, open, "itemAutoOutput");
-        queueBoxes(mc, run, source);
-        if (queue.isEmpty()) return false;
+        if (run.stage.recipe.primaryFluidInTank()) {
+            if (!run.hasUntouchedInputs() || !exports(mc, source, open, "fluidAutoOutput")) return false;
+            // 到达时才加载的分支可以在第一次投料前补读一次。已有可信读数时无需重新开窗。
+            for (var pos : tankOutlets(mc, run)) {
+                if (!permittedTank(mc, run, pos)
+                        || !UnifiedStorageBridge.isGtDigitalTank(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) continue;
+                var current = tank(mc, run, pos);
+                if (current == null) tanks.add(pos);
+                else run.outputTanks.put(pos, current);
+            }
+            if (tanks.isEmpty()) return false;
+        } else {
+            itemTransfer = exports(mc, source, open, "itemAutoOutput");
+            queueBoxes(mc, run, source);
+            if (queue.isEmpty()) return false;
+        }
         started = true;
         run.outputBoxesChecked = false;
         return true;
     }
 
-    private Status queueBoxes(Minecraft mc, ActiveMachineRun run, BlockPos3 source) {
+    private void queueBoxes(Minecraft mc, ActiveMachineRun run, BlockPos3 source) {
         for (var box : GtMachineInspector.autoOutputBoxes(mc.theWorld, source, itemTransfer)) {
-            if (run.outputBoxes.containsKey(box) || preflightBuses.containsKey(box)) continue;
+            if (preflightBuses.containsKey(box)) continue;
+            var saved = run.outputBoxes.get(box);
+            if (saved != null && (!checkedAtMachine || saved.initialCount() >= 0 || !run.hasUntouchedInputs())) continue;
+            if (run.stage.recipe.primaryOutput.isFluid() && !singleBlockCells(run) && GtMachineInspector.dedicatedItemStorage(
+                    mc.theWorld.getTileEntity(box.x, box.y, box.z))) continue;
             var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, box);
             if (partner != null && run.outputBoxes.containsKey(partner)) continue;
-            if (run.otherRunPorts.contains(box) || partner != null && run.otherRunPorts.contains(partner)) {
-                if (run.assignedStation.type == StationType.GT_SINGLEBLOCK) continue;
-                return fail(mc, "输出箱仍由其他工序使用 @" + box);
-            }
+            if (run.otherRunPorts.contains(box) || partner != null && run.otherRunPorts.contains(partner)) continue;
             if (!readable(mc, run, box, partner)) {
                 if (!singleBlockCells(run)) run.inaccessibleOutputBox = box;
                 continue;
             }
+            var tile = mc.theWorld.getTileEntity(box.x, box.y, box.z);
+            if (tile != null) run.baselineOutputHosts.put(box, new ActiveMachineRun.OutputHost(tile, mc.getNetHandler(),
+                    OpeningInventory.isBarrel(tile) ? OpeningInventory.capture(tile, box) : null));
             run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(source, partner, -1));
             queue.add(box);
         }
-        return Status.DONE;
+        if (run.outputBoxes.values().stream().anyMatch(info -> source.equals(info.source()))
+                && hasDirectOutput(run.assignedStation.type)) run.inaccessibleOutputBox = null;
+    }
+
+    static WorldStation receiver(Minecraft mc, ActiveMachineRun run, Container open) {
+        if (run.assignedStation.type != StationType.GT_SINGLEBLOCK || run.boundLine != null) return null;
+        var pos = run.assignedStation.getTelemetryPos();
+        boolean fluid = run.stage.recipe.primaryFluidInTank();
+        if (!(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)
+                instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)
+                || !exports(mc, pos, open, fluid ? "fluidAutoOutput" : "itemAutoOutput")) return null;
+        var face = gt.getFrontFacing();
+        if (face == null || face == ForgeDirection.UNKNOWN) return null;
+        WorldStation receiver = null;
+        for (var end : GtMachineInspector.outlets(mc.theWorld,
+                pos.offset(face.offsetX, face.offsetY, face.offsetZ), face, fluid)) {
+            if (end.equals(pos) || run.outputBoxes.containsKey(end)) continue;
+            var next = StationRegistry.get().getStationAt(end);
+            if (next == null || next.type != StationType.GT_SINGLEBLOCK
+                    || !StorageAccessConfig.get().isPublicStationPermitted(next, InputOverrideHandler.getPlayerFeet(mc.thePlayer))) continue;
+            if (receiver != null) return null;
+            receiver = next;
+        }
+        return receiver;
+    }
+
+    static String receiverHint(Minecraft mc, ActiveMachineRun run, Container open) {
+        var next = receiver(mc, run, open);
+        if (next == null) return "";
+        var sample = com.gtnhrts.world.WorkshopObservations.get().sample(next);
+        var product = run.stage.recipe.primaryOutput;
+        long count = sample == null || sample.conflict() ? 0 : sample.current().inputs().stream()
+                .filter(row -> product.matches(row.key())).mapToLong(row -> row.amount()).sum();
+        return "，出口通向" + next.displayName + (count > 0 ? "，输入中有" + product.displayName + " ×" + count
+                + (product.isFluid() ? " L" : "") : "，请检查是否自动转入");
     }
 
     static String itemTrace(Minecraft mc, ActiveMachineRun run, Container open) {
@@ -367,20 +460,63 @@ final class AdjacentOutput {
                 + " 已读到开启自动输出=" + exports(mc, pos, open, "itemAutoOutput") + " 输出箱=" + run.outputBoxes;
     }
 
-    // 只看当前机器启用自动排液的输出面，管道、邻机和读不到原液位的罐子不作为收货凭据。
-    private static ActiveMachineRun.OutputTank tank(Minecraft mc, ActiveMachineRun run, Container open) {
+    private static List<BlockPos3> tankOutlets(Minecraft mc, ActiveMachineRun run) {
         var source = run.assignedStation.getTelemetryPos();
-        if (!(mc.theWorld.getTileEntity(source.x, source.y, source.z)
-                instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity machine)
-                || !exports(mc, source, open, "fluidAutoOutput")) return null;
+        if (!mc.theWorld.blockExists(source.x, source.y, source.z)
+                || !(mc.theWorld.getTileEntity(source.x, source.y, source.z)
+                instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity machine)) return List.of();
         var side = machine.getFrontFacing();
-        if (side == null || side == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) return null;
-        var pos = source.offset(side.offsetX, side.offsetY, side.offsetZ);
+        if (side == null || side == ForgeDirection.UNKNOWN) return List.of();
+        return GtMachineInspector.outlets(mc.theWorld, source.offset(side.offsetX, side.offsetY, side.offsetZ), side, true);
+    }
+
+    static int drawerBalance(com.gtnhrts.compat.FunctionalDrawer.Tanks drawer, ItemKey product) {
+        if (drawer == null || drawer.creative()) return -1;
+        long total = 0;
+        for (var slot : drawer.slots()) {
+            if (slot.amount() <= 0) continue;
+            if (slot.key() == null) return -1;
+            if (product.matches(slot.key())) total += slot.amount();
+        }
+        return (int) Math.min(Integer.MAX_VALUE, total);
+    }
+
+    // GT 在联机客户端的世界方块上可能一直是空罐。只在投料前补读一次。
+    private boolean prepareDigitalTanks(Minecraft mc, ActiveMachineRun run) {
+        var pos = tanks.element();
+        if (run.hasUntouchedInputs() && permittedTank(mc, run, pos)) {
+            if (inquiry.storage(pos)) return true;
+            int amount = inquiry.balance(mc, run.stage.recipe.primaryOutput, false);
+            var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (amount >= 0 && UnifiedStorageBridge.isGtDigitalTank(tile))
+                run.outputTanks.put(pos, new ActiveMachineRun.OutputTank(pos, tile, amount));
+        }
+        inquiry.reset();
+        tanks.remove();
+        return !tanks.isEmpty();
+    }
+
+    private static boolean permittedTank(Minecraft mc, ActiveMachineRun run, BlockPos3 pos) {
+        return !pos.equals(run.assignedStation.getTelemetryPos()) && !run.otherRunPorts.contains(pos)
+                && mc.theWorld.blockExists(pos.x, pos.y, pos.z)
+                && StorageAccessConfig.get().isStorageReadable(pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer),
+                run.stage.recipe.primaryOutput);
+    }
+
+    private static ActiveMachineRun.OutputTank tank(Minecraft mc, ActiveMachineRun run, BlockPos3 pos) {
         var product = run.stage.recipe.primaryOutput;
-        if (run.otherRunPorts.contains(pos) || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
-                || !StorageAccessConfig.get().isStorageReadable(pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer), product))
-            return null;
+        if (!permittedTank(mc, run, pos)) return null;
         var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        if (UnifiedStorageBridge.isGtDigitalTank(tile)) {
+            var fresh = com.gtnhrts.world.WorkshopObservations.get().storageReply(pos, System.currentTimeMillis() - 1500);
+            if (fresh == null) return null;
+            int amount = StationRead.amount(fresh, product);
+            return amount < 0 ? null : new ActiveMachineRun.OutputTank(pos, tile, amount);
+        }
+        if (com.gtnhrts.compat.FunctionalDrawer.isFluidDrawer(tile)) {
+            int amount = drawerBalance(com.gtnhrts.compat.FunctionalDrawer.tanks(tile), product);
+            return amount < 0 ? null : new ActiveMachineRun.OutputTank(pos, tile, amount);
+        }
         var reading = UnifiedStorageBridge.readTank(tile);
         if (!reading.known()) return null;
         var liquid = reading.contents();
@@ -390,36 +526,72 @@ final class AdjacentOutput {
     }
 
     static void sampleTank(Minecraft mc, ActiveMachineRun run, Container open) {
-        if (run.assignedStation.type == StationType.GT_SINGLEBLOCK && run.boundLine == null
-                && run.stage.recipe.primaryFluidInTank() && run.hasUntouchedInputs())
-            run.outputTank = tank(mc, run, open);
+        if (run.assignedStation.type != StationType.GT_SINGLEBLOCK || run.boundLine != null
+                || !run.stage.recipe.primaryFluidInTank() || !run.hasUntouchedInputs()) return;
+        if (!exports(mc, run.assignedStation.getTelemetryPos(), open, "fluidAutoOutput")) {
+            run.outputTanks.clear();
+            return;
+        }
+        for (var pos : tankOutlets(mc, run)) {
+            var current = tank(mc, run, pos);
+            if (current != null) run.outputTanks.put(pos, current);
+        }
     }
 
-    /** 只在未收齐时记录各处实量。背包库存可能来自别的机器，不据此补记产量。 */
     static String fluidTrace(Minecraft mc, ActiveMachineRun run, Container open) {
         var product = run.stage.recipe.primaryOutput;
         var output = FluidGuiHelper.findSingleblockOutputTankWith(open, product.getFluidName());
-        var before = run.outputTank;
-        var current = tank(mc, run, open);
-        String external = current == null ? "无可读直连罐"
-                : before != null && current.tile() == before.tile() && current.pos().equals(before.pos())
-                ? before.before() + "→" + current.before() + " L" : "无同罐起始量，现有 " + current.before() + " L";
+        var external = new java.util.StringJoiner("、").setEmptyValue("无可读输出罐");
+        for (var pos : tankOutlets(mc, run)) {
+            var current = tank(mc, run, pos);
+            var before = run.outputTanks.get(pos);
+            if (current != null) external.add(pos + " " + (before != null && current.tile() == before.tile()
+                    ? before.before() + "→" : "未知→") + current.before() + " L");
+            else if (before != null) external.add(pos + " " + before.before() + "→未同步");
+        }
         return product.displayName + " 本机实收 " + run.collectedOutput + "/" + run.expectedHarvest()
                 + " L，输出槽 " + (output == null ? "未见目标液体" : output.getValue().amount + " L")
                 + "，外接 " + external + "，背包总量 " + JobRecoveryManager.countTargetInInventory(mc, product) + " L";
     }
 
+    private final ArrayDeque<BlockPos3> tanks = new ArrayDeque<>();
+
     boolean collectTank(Minecraft mc, ActiveMachineRun run, Container open) {
-        var before = run.outputTank;
-        if (before == null) return false;
-        var now = tank(mc, run, open);
-        if (now == null || now.tile() != before.tile() || !before.pos().equals(now.pos())) return false;
-        tankWanted = before.available(now.before(), run.expectedHarvest() - run.collectedOutput);
-        if (tankWanted == 0) return false;
-        var product = run.stage.recipe.primaryOutput;
-        bagBefore = JobRecoveryManager.countTargetInInventory(mc, product);
-        tankFetch = new StorageFetchAction(before.pos(), Map.of(product, tankWanted));
-        return true;
+        tanks.clear();
+        if (run.outputTanks.isEmpty() || !exports(mc, run.assignedStation.getTelemetryPos(), open, "fluidAutoOutput"))
+            return false;
+        for (var pos : tankOutlets(mc, run)) if (run.outputTanks.containsKey(pos)) tanks.add(pos);
+        return !tanks.isEmpty();
+    }
+
+    private boolean nextTank(Minecraft mc, ActiveMachineRun run) {
+        while (!tanks.isEmpty() && !run.isComplete() && !run.outputBlockedByInventory) {
+            var pos = tanks.element();
+            var before = run.outputTanks.get(pos);
+            if (before == null || !permittedTank(mc, run, pos)
+                    || before.tile() != mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)) {
+                tanks.remove();
+                inquiry.reset();
+                continue;
+            }
+            int current;
+            if (UnifiedStorageBridge.isGtDigitalTank(before.tile())) {
+                if (inquiry.storage(pos)) return true;
+                current = inquiry.balance(mc, run.stage.recipe.primaryOutput, false);
+                inquiry.reset();
+            } else {
+                var now = tank(mc, run, pos);
+                current = now == null ? -1 : now.before();
+            }
+            tanks.remove();
+            storageWanted = before.available(current, run.expectedHarvest() - run.collectedOutput);
+            if (storageWanted == 0) continue;
+            var product = run.stage.recipe.primaryOutput;
+            bagBefore = JobRecoveryManager.countTargetInInventory(mc, product);
+            storageFetch = new StorageFetchAction(pos, Map.of(product, storageWanted));
+            return true;
+        }
+        return false;
     }
 
     boolean collectMachine(Minecraft mc, ActiveMachineRun run, Container open) {
@@ -444,13 +616,41 @@ final class AdjacentOutput {
         // A read-only visit has not moved anything. A missed baseline must not become zero stock.
         var box = queue.isEmpty() ? null : run.outputBoxes.get(queue.peek());
         boolean sampling = !run.loadedOnce && box != null && box.initialCount() < 0
-                && (run.assignedStation.type == StationType.GT_SINGLEBLOCK
+                && (hasDirectOutput(run.assignedStation.type)
                 || queue.peek().equals(collecting) && !queue.peek().equals(box.source()));
+        if (!hasPendingTransfer() && !sampling && queue.size() > 1 && box != null && !queue.peek().equals(box.source())) {
+            com.gtnhrts.FailureLog.event("本次跳过暂不可用的支路 " + reason);
+            cancel(mc);
+            queue.remove();
+            return Status.RUNNING;
+        }
         if (hasPendingTransfer() || !sampling && !singleBlockCells(run)) return fail(mc, reason);
         com.gtnhrts.FailureLog.event("未取得输出箱库存，仅从原机收货 " + reason);
         cancel(mc);
         run.outputBoxes.remove(queue.remove());
         return queue.isEmpty() ? Status.DONE : Status.RUNNING;
+    }
+
+    private int cells(Minecraft mc, BlockPos3 pos, ActiveMachineRun run) {
+        var sample = ItemKeyAdapter.primaryCell(run.stage.recipe);
+        var tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        if (UnifiedStorageBridge.isJabbaBarrel(tile)) return UnifiedStorageBridge.barrelCells(tile, sample);
+        if (com.gtnhrts.compat.StorageDrawerBridge.isDrawerTile(tile)) {
+            var slots = com.gtnhrts.compat.StorageDrawerBridge.exactCells(tile, sample);
+            return slots == null ? -1 : (int) Math.min(Integer.MAX_VALUE,
+                    slots.stream().mapToLong(slot -> slot.storedCount).sum());
+        }
+        return inquiry.cells();
+    }
+
+    private int storageCount(Minecraft mc, BlockPos3 pos, ItemKey key, boolean starting) {
+        int count = inquiry.balance(mc, key, starting);
+        if (count < 0 && GtMachineInspector.dedicatedItemStorage(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) {
+            // 木桶、抽屉可直接同步方块库存。没收到读数时才补读，仍未知就不猜零。
+            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
+            count = inquiry.balance(mc, key, starting);
+        }
+        return count;
     }
 
     /** Read the starting balance remotely. Only actual old cargo warrants a trip to an idle bus. */
@@ -476,7 +676,7 @@ final class AdjacentOutput {
             if (info != null) {
                 java.util.function.ToIntFunction<ItemKey> count = key -> {
                     if (key == null) return -1;
-                    if (!bus) return inquiry.balance(mc, key, true);
+                    if (!bus) return storageCount(mc, pos, key, true);
                     if (stock == null) return -1;
                     long seen = stock.entries().stream().filter(row -> key.matches(row.key()))
                             .mapToLong(com.gtnhrts.world.MachineReading.Content::amount).sum();
@@ -484,8 +684,9 @@ final class AdjacentOutput {
                 };
                 var product = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
                         : run.stage.recipe.primaryOutput;
-                int initial = !bus && singleBlockCells(run) ? inquiry.cells() : count.applyAsInt(product);
-                if (!bus && initial < 0) {
+                int initial = !bus && singleBlockCells(run) ? cells(mc, pos, run) : count.applyAsInt(product);
+                if (!bus && initial < 0 && !GtMachineInspector.dedicatedItemStorage(
+                    mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) {
                     // 只有手边的箱子才允许原地补读。远处没有回报的箱子留到真正投料时再试。
                     inquiry.reset();
                     collecting = pos;
@@ -503,15 +704,33 @@ final class AdjacentOutput {
     }
 
     Status visit(Minecraft mc, ActiveMachineRun run, java.util.function.IntConsumer account) {
-        if (tankFetch != null) {
-            var status = tankFetch.tick(mc);
+        if (account != null && storageFetch == null && !tanks.isEmpty())
+            return nextTank(mc, run) ? Status.RUNNING : Status.DONE;
+        if (storageFetch != null) {
+            var status = storageFetch.tick(mc);
             if (status == Status.RUNNING) return status;
-            var product = run.stage.recipe.primaryOutput;
-            int gained = JobRecoveryManager.countTargetInInventory(mc, product) - bagBefore;
-            int received = Math.min(gained, tankWanted - tankFetch.remainingUnits(product));
-            if (received > 0) account.accept(received);
-            if (status == Status.FAILED) return fail(mc, tankFetch.getFailureReason());
-            tankFetch = null;
+            var product = storageCell == null ? run.stage.recipe.primaryOutput : ItemKeyAdapter.fromStack(storageCell);
+            int gained = (storageCell == null ? JobRecoveryManager.countTargetInInventory(mc, product)
+                    : MachineTransfer.carried(mc.thePlayer.inventory, storageCell)) - bagBefore;
+            int received = Math.min(gained, storageWanted - storageFetch.remainingUnits(product));
+            if (received > 0) account.accept(storageCell == null ? received
+                    : MachineProcessAction.receivedCellUnits(run, storageCell, received));
+            if (status == Status.FAILED) {
+                boolean alternative = run.stage.recipe.primaryFluidInTank() ? !tanks.isEmpty() : queue.size() > 1;
+                if (!alternative || !storageFetch.canTryOtherStorage()) return fail(mc, storageFetch.getFailureReason());
+                com.gtnhrts.FailureLog.event("换到其他已连接出口 " + storageFetch.getFailureReason());
+                storageFetch.cancel(mc);
+            }
+            if (storageFetch.stoppedByInventorySpace()) run.outputBlockedByInventory = true;
+            storageFetch = null;
+            storageCell = null;
+            if (run.stage.recipe.primaryFluidInTank()) {
+                if (!tanks.isEmpty()) tanks.retainAll(tankOutlets(mc, run));
+                if (nextTank(mc, run)) return Status.RUNNING;
+            } else {
+                queue.remove();
+                if (!queue.isEmpty() && !run.isComplete() && !run.outputBlockedByInventory) return Status.RUNNING;
+            }
             return Status.DONE;
         }
         boolean sampling = account == null;
@@ -539,7 +758,11 @@ final class AdjacentOutput {
         if (owner == null && controller != null && !stillLinked(mc, run, info.source(), controller)) {
             return fail(mc, "并联控制器或总线权限已变化 @" + info.source());
         }
-        if (!bus && (!GtMachineInspector.autoOutputBoxes(mc.theWorld, info.source(), itemTransfer).contains(box)
+        var original = run.baselineOutputHosts.get(box);
+        var live = original == null || !mc.theWorld.blockExists(box.x, box.y, box.z) ? null
+                : mc.theWorld.getTileEntity(box.x, box.y, box.z);
+        if (!bus && (!linked(mc.theWorld, info.source(), box)
+                || live != null && !original.matches(live, mc.getNetHandler())
                 || !Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
                 || !readable(mc, run, box, info.partner()))) {
             return unavailable(mc, run, "输出面、箱子或仓储权限已变化 @" + box);
@@ -558,8 +781,23 @@ final class AdjacentOutput {
                         return Status.RUNNING;
                     var key = singleBlockCells(run) ? ItemKeyAdapter.fromStack(ItemKeyAdapter.primaryCell(run.stage.recipe))
                             : run.stage.recipe.primaryOutput;
-                    int seen = singleBlockCells(run) ? inquiry.cells() : inquiry.balance(mc, key, false);
-                    skip = !moreByproducts(run) && (info.initialCount() < 0 || seen >= 0 && seen <= info.initialCount());
+                    int seen = singleBlockCells(run) ? cells(mc, box, run) : storageCount(mc, box, key, false);
+                    if (GtMachineInspector.dedicatedItemStorage(mc.theWorld.getTileEntity(box.x, box.y, box.z))) {
+                        // 抽屉、木桶和数字箱沿用各自的取货动作，不能把展示量当作普通槽堆。
+                        inquiry.reset();
+                        var sample = singleBlockCells(run) ? ItemKeyAdapter.primaryCell(run.stage.recipe) : null;
+                        int units = sample == null ? 1 : MachineProcessAction.computeTargetUnitsContainedInInputStack(
+                                sample, run.stage.recipe.primaryOutput, 1);
+                        storageWanted = units <= 0 ? 0 : available(seen, info.initialCount(), remainingProduct(run) / units, 0);
+                        if (storageWanted > 0) {
+                            storageCell = sample;
+                            bagBefore = sample == null ? JobRecoveryManager.countTargetInInventory(mc, key)
+                                    : MachineTransfer.carried(mc.thePlayer.inventory, sample);
+                            storageFetch = StorageFetchAction.direct(box, key, storageWanted).exactOutputCell(sample);
+                            return Status.RUNNING;
+                        }
+                        skip = true;
+                    } else skip = !moreByproducts(run) && (info.initialCount() < 0 || seen >= 0 && seen <= info.initialCount());
                 }
                 inquiry.reset();
                 if (skip) {
@@ -579,6 +817,7 @@ final class AdjacentOutput {
             Status status = walk.tick(mc);
             if (status == Status.FAILED) return unavailable(mc, run, walk.getFailureReason());
             if (status != Status.DONE) return Status.RUNNING;
+            verifiedBox = null;
             window = HeadlessContainerHelper.getOpenServerContainer(mc);
             windowId = window == null ? -1 : window.windowId;
             walk = null;
@@ -671,7 +910,9 @@ final class AdjacentOutput {
             if (received <= 0 || sampling) throw new ClickReceipts.Hold("无法确认外接输出入包 @" + box);
             creditPrimary(run, received, account);
         }
-        if (info != null && !run.expectedSolidByproducts().isEmpty()) {
+        if (info != null && !run.expectedSolidByproducts().isEmpty()
+                && (sampling || pendingExtra != null || source == null || count <= info.initialCount()
+                    || remainingProduct(run) == 0)) {
             if (wait < 10) return Status.RUNNING;
             Status extra = handleByproducts(mc, run, box, window, slots, outputs, clicks, sampling, bus, false);
             if (extra != Status.DONE) return extra;
@@ -682,9 +923,7 @@ final class AdjacentOutput {
             if (info != null) com.gtnhrts.FailureLog.event("投料前输出箱 " + info.source() + " → " + box
                     + " " + run.stage.recipe.primaryOutput.displayName + " ×" + count);
         } else if (cell != null || !run.stage.recipe.primaryOutput.isFluid()) {
-            int remaining = Math.max(0, run.expectedHarvest() - run.collectedOutput);
-            if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
-                remaining = Math.min(remaining, Math.max(0, run.maximumOutput(run.primaryPerBatch()) - run.collectedOutput));
+            int remaining = remainingProduct(run);
             // 基线、增量与点击数都按同款实物计件，只有订单缺口和已收量使用升。
             int unit = cell == null ? 1 : MachineProcessAction.computeTargetUnitsContainedInInputStack(
                     cell, run.stage.recipe.primaryOutput, 1);
@@ -704,7 +943,8 @@ final class AdjacentOutput {
                     var item = cell == null ? run.stage.recipe.primaryOutput : ItemKeyAdapter.fromStack(stack);
                     if (!bus) StationRegistry.get().pendingStorageMove(box, stack);
                     pending = new Pickup(window, box, item, source, outputs, slots.playerSlots, take, mc.thePlayer.inventory);
-                    OutputPickup.enqueue(clicks, window, source, dest, take, bus);
+                    OutputPickup.enqueue(clicks, window, source, dest, take, bus && !box.equals(plainPrimary));
+                    plainPrimary = null;
                     advancePickup(mc, clicks);
                     wait = 0;
                     return Status.RUNNING;
@@ -729,6 +969,13 @@ final class AdjacentOutput {
         pending = null;
         ItemMovements.machine(ItemMovements.Action.RECEIVE, move.key, received, false, move.box, -1, -1);
         account.accept(singleBlockCells(run) ? MachineProcessAction.receivedCellUnits(run, move.stack, received) : received);
+    }
+
+    private static int remainingProduct(ActiveMachineRun run) {
+        int limit = run.expectedHarvest();
+        if (run.hasSolidBatchLimit() && !run.isDirectSolidifier())
+            limit = Math.min(limit, run.maximumOutput(run.primaryPerBatch()));
+        return Math.max(0, limit - run.collectedOutput);
     }
 
     private static boolean moreByproducts(ActiveMachineRun run) {
@@ -811,7 +1058,10 @@ final class AdjacentOutput {
             if (!bus) StationRegistry.get().pendingStorageMove(box, stack);
             pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra, mc.thePlayer.inventory);
             extraWait = 0;
-            if (privateBus && requestedExtra == stack.stackSize) {
+            if (box.equals(plainExtra)) {
+                plainExtra = null;
+                OutputPickup.enqueue(driver, open, source, dest, requestedExtra, false);
+            } else if (privateBus && requestedExtra == stack.stackSize) {
                 pendingExtra.output = OutputPickup.shiftPrivate(driver, open, source);
             } else {
                 OutputPickup.enqueue(driver, open, source, dest, requestedExtra, bus);
@@ -824,6 +1074,7 @@ final class AdjacentOutput {
 
     String status() {
         if (finishing && !queue.isEmpty()) return "完工清理输出总线 " + queue.peek() + " · 剩余 " + queue.size();
+        if (storageFetch != null) return storageFetch.getStatusText();
         if (walk != null) return walk.getStatusText();
         return window == null ? null : "核对输出库存 " + queue.peek();
     }
@@ -838,8 +1089,9 @@ final class AdjacentOutput {
     void cancel(Minecraft mc) {
         inquiry.reset();
         collecting = null;
+        verifiedBox = null;
         if (outputSwitch != null) outputSwitch.cancel();
-        if (tankFetch != null) tankFetch.cancel(mc);
+        if (storageFetch != null) storageFetch.cancel(mc);
         if (walk != null) walk.cancel(mc);
         clicks.clear();
         if (window != null && window == HeadlessContainerHelper.getOpenServerContainer(mc))

@@ -236,11 +236,13 @@ public final class ProductionRecorder {
         send(File.ACTIONS, "OUTPUT_CONFIRMED", fields("index", index, "cumulative", total));
     }
 
-    void completed(int index) {
+    void completed(int index) { completed(index, false); }
+
+    void completed(int index, boolean skipped) {
         completed++;
         activeMachines.remove(index);
         observationReasons.remove(index);
-        send(File.ACTIONS, "STAGE_COMPLETED", fields("index", index));
+        send(File.ACTIONS, skipped ? "STAGE_SKIPPED" : "STAGE_COMPLETED", fields("index", index));
     }
 
     void station(int index, WorldStation station, double score) {

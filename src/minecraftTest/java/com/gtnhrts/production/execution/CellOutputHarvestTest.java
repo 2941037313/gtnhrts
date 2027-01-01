@@ -703,6 +703,7 @@ class CellOutputHarvestTest {
             var snap = manager.loadForOrder(mc, "hydrogen");
             assertNull(manager.loadForOrder(mc, "other"));
             assertTrue(snap.expectsCells(POS, tile));
+            snap = snap.withPreviousOutput(1000);
             assertEquals(2000, snap.receiveCells(POS, tile, cells(2, 1000), 2000));
             save.accept(snap);
             manager.clearMemoryCache();

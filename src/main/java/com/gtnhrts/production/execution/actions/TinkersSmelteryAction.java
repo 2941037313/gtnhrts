@@ -2103,7 +2103,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             currentWalkTarget = target;
             walkGoalActive = true;
             walkTriedAdjacent = false;
-            NavigationEngine.get().setGoalAndPath(new Goals.GoalGetToBlock(target));
+            WalkAndOpenAction.approachBlock(mc, target, false);
             return Status.RUNNING;
         }
         NavigationEngine.State st = NavigationEngine.get().getState();
@@ -2114,7 +2114,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             if (!walkTriedAdjacent) {
                 walkTriedAdjacent = true;
-                NavigationEngine.get().setGoalAndPath(new Goals.GoalAdjacentBlock(target));
+                WalkAndOpenAction.approachBlock(mc, target, true);
                 return Status.RUNNING;
             }
             failureReason = "Arrived near " + label + " @" + target + " but block face is obstructed";

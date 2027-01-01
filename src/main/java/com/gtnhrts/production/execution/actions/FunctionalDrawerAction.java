@@ -287,7 +287,7 @@ final class FunctionalDrawerAction {
             var front = ForgeDirection.getOrientation(StorageDrawerBridge.getFrontSide(host));
             var stand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, pos, front, false, true);
             if (stand == null || ++attempts > 2) return fail(mc, zhEn("抽屉正面被挡", "Drawer face obstructed"));
-            NavigationEngine.get().setGoalAndPath(Goals.block(stand));
+            NavigationEngine.get().approach(Goals.block(stand));
             return Status.RUNNING;
         }
         NavigationEngine.get().cancel();

@@ -99,6 +99,7 @@ public final class DrainResupply {
     /** 仅经两端核对的排液或玩家明确继续才能重置。取回空瓶本身不是排液进展。 */
     public void resetAttempts() {
         budget.reset();
+        unsafe = null;
         exhausted.clear();
         recycled = false;
         fetching = null;
@@ -114,6 +115,7 @@ public final class DrainResupply {
 
     public void returning() {
         recheck = false;
+        unsafe = null;
         displaced = inputReturn = false;
         supply = null;
         sample = null;
@@ -131,7 +133,7 @@ public final class DrainResupply {
 
     /** 已确认背包有空格，当前携带和可取的容器均不能接收这笔余液。 */
     public String missingContainerMessage() {
-        if (!pending() || quotaMb < sample.amount || displaced) return message();
+        if (!pending() || quotaMb < sample.amount || displaced || unsafe != null) return message();
         return sample.amount + " mB " + sample.getFluid().getName() + " @" + port
                 + (sample.amount % 1000 == 0
                 ? RtsI18n.zhEn("，未找到可用容器，请带上能装这种液体的空罐", ". Bring a compatible empty container")
@@ -141,7 +143,7 @@ public final class DrainResupply {
 
     public String message() {
         if (!pending()) return "";
-        if (displaced && supply == null && unsafe != null) return unsafe + " @" + port;
+        if (supply == null && unsafe != null) return unsafe + " @" + port;
         if (quotaMb < sample.amount) {
             return RtsI18n.zhEn("仓内有额外库存，请准备单次最多能装 " + quotaMb + " mB 的空容器",
                     "Surplus in tank. Supply a container taking at most " + quotaMb + " mB per fill")
@@ -177,36 +179,34 @@ public final class DrainResupply {
         if (!pending() || supply != null) return false;
         var left = new LinkedHashMap<>(reserved);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (acceptedMb(st) == 0) continue;
+            if (safeAmount(mc, st) == 0) continue;
             if (ProductionInventory.availableInStack(st, left) > 0
                     && (st.stackSize == 1 || ProductionInventory.freeSlots(mc) > 0)) return true;
         }
         return false;
     }
 
-    /** 只有实际待排的输出能装进通用单元，补做它才有意义。 */
-    boolean canUseNewCell() {
-        return pending() && !previous && !inputReturn && !displaced && !stalled() && neededMb == Integer.MAX_VALUE
-                && acceptedMb(ItemKeyAdapter.toStack(ItemKeyAdapter.getUniversalFluidCellKey())) > 0;
+    /** 不安全的罐等同于没有可用罐，先走仓库补给。保留原因为最后的提示。 */
+    public FluidGuiHelper.DrainFit usable(Minecraft mc, FluidGuiHelper.DrainFit fit) {
+        if (fit == null || HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return fit;
+        unsafe = HotItemSafetyHelper.carrierWarning(fit.filled());
+        return null;
     }
 
-    int acceptedMb(ItemStack empty) {
+    private int safeAmount(Minecraft mc, ItemStack empty) {
         if (!pending() || empty == null || empty.stackSize <= 0 || !ItemKeyAdapter.canSupplyMachineFluid(empty)
                 || !ItemKeyAdapter.isEmptyFluidContainer(empty)) return 0;
-        // Don't clip the simulated fill to the quota. A real hatch would fill a large tank in one click.
-        int accepted;
-        if (empty.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem carrier) {
-            ItemStack one = empty.copy();
-            one.stackSize = 1;
-            try {
-                accepted = carrier.fill(one, sample.copy(), true);
-            } catch (RuntimeException | LinkageError ignored) {
-                return 0;
-            }
-        } else {
-            accepted = FluidGuiHelper.simulatedFillMb(empty, sample);
-        }
-        return accepted > 0 && accepted <= Math.min(quotaMb, sample.amount) ? accepted : 0;
+        var fill = FluidGuiHelper.simulatedDrain(empty, sample, false);
+        if (fill == null || fill.unitMb() > Math.min(quotaMb, sample.amount)) return 0;
+        if (HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fill.filled())) return fill.unitMb();
+        unsafe = HotItemSafetyHelper.carrierWarning(fill.filled());
+        return 0;
+    }
+
+    /** 补做通用单元前也模拟装完后的温度和实际装量。 */
+    boolean canUseNewCell(Minecraft mc) {
+        return pending() && !previous && !inputReturn && !displaced && !stalled() && neededMb == Integer.MAX_VALUE
+                && safeAmount(mc, ItemKeyAdapter.toStack(ItemKeyAdapter.getUniversalFluidCellKey())) > 0;
     }
 
     record Choice(BlockPos3 source, ItemKey key, int count) {}
@@ -414,7 +414,7 @@ public final class DrainResupply {
             if (key == null || key.isFluid() || key.isSmelteryFluid() || key.meta == ItemKey.WILDCARD_META
                     || key.registryId == null || key.registryId.contains("#fluid=") || key.registryId.contains("#tic=")) continue;
             ItemStack empty = ItemKeyAdapter.toStack(key);
-            int accepted = acceptedMb(empty);
+            int accepted = safeAmount(mc, empty);
             if (accepted <= 0) continue;
             boolean partial = ItemKeyAdapter.isPartialFluidContainer(empty);
             int unitMb = partial ? ItemKeyAdapter.getContainerCapacity(empty) : accepted;

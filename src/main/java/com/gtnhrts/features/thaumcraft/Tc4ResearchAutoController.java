@@ -255,7 +255,10 @@ public final class Tc4ResearchAutoController {
 
     @SubscribeEvent
     public void drawResearchHelp(GuiScreenEvent.DrawScreenEvent.Post event) {
-        if (!showHelp || solveButton == null || !(table(event.gui) instanceof IInventory inventory)) return;
+        if (solveButton == null || !(table(event.gui) instanceof IInventory inventory)) return;
+        // 鼠标指向按钮也能看操作提示，按键未绑定或被其它界面占用时仍可直接解题。
+        if (!showHelp && (event.mouseX < solveButton.xPosition || event.mouseX >= solveButton.xPosition + 108
+                || event.mouseY < solveButton.yPosition || event.mouseY >= solveButton.yPosition + 18)) return;
         String hint = isBusy() ? RtsI18n.zhEn("正在连线，剩余 ", "Solving, remaining ") + pendingPackets.size()
                 : inventory.getStackInSlot(1) == null ? RtsI18n.zhEn("请放入研究笔记", "Insert a research note")
                 : !hasUsableScribeTools((TileEntity) inventory) ? RtsI18n.zhEn("请补充笔墨", "Add ink and scribing tools")

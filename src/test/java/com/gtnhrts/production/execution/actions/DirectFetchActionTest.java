@@ -124,6 +124,22 @@ class DirectFetchActionTest {
         assertEquals(2, new StorageFetchAction(FIRST, Map.of(WATER, 1500)).carriersNeeded(1500, 1000));
     }
 
+    @Test void onlyRetryTheTwoMissingItemsAfterAPartialReceipt() {
+        var request = new DirectFetchAction(IRON, 10);
+        var visit = request.beginVisit(FIRST, null);
+        receive(visit, IRON, 5, 8, 8);
+        assertEquals(RUNNING, request.finishVisit(DONE, false, false));
+        request.retryPartial(false, 56);
+        var retry = request.beginVisit(FIRST, null);
+        assertEquals(2, retry.remainingUnits(IRON));
+        assertEquals(RUNNING, request.finishVisit(DONE, false, false));
+        request.retryPartial(false, 56);
+        assertEquals(SECOND, request.select(TWO_BOXES, FEET, p -> true));
+        receive(request.beginVisit(SECOND, null), IRON, 13, 2, 2);
+        assertEquals(DONE, request.finishVisit(DONE, false, false));
+        assertTrue(request.inventoryMatches(5, 15));
+    }
+
     @Test void aPartialWaveIsNeverReportedAsCompleteWhenTheBagIsFull() {
         var request = new DirectFetchAction(IRON, 64);
         var visit = request.beginVisit(FIRST, null);

@@ -1,7 +1,9 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ProductionTimeline;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -23,6 +25,8 @@ final class QueueSchedule {
     private final Map<String, Worker> parked = new LinkedHashMap<>();
     // 手动暂停只保留机器归属，不参与后台轮询、备料或自动派工。
     private final Set<String> userPausedEntries = new java.util.HashSet<>();
+    private record PausedTree(ProductionPlan plan, ProductionTimeline timeline) {}
+    private final Map<String, PausedTree> pausedTrees = new LinkedHashMap<>();
     private final Map<String, List<ActiveMachineRun>> heldMachines = new LinkedHashMap<>();
     private Context singleOrder;
     private final Map<String, Held> blocked = new LinkedHashMap<>();
@@ -33,6 +37,26 @@ final class QueueSchedule {
     Worker take(String id) { return parked.remove(id); }
     Worker get(String id) { return parked.get(id); }
     boolean hasWorkers() { return !parked.isEmpty(); }
+    void pause(String id, ProductionJob job) {
+        pause(id, job.recoveryRuns());
+        // 合并派工后的实际步骤可能与队列最初预览不同，工序进度必须配对原执行计划。
+        var row = ProductionQueue.get().findByEntryId(id);
+        if (row != null) row.setLastPlan(job.getPlan());
+        pausedTrees.put(id, new PausedTree(job.getPlan(), job.timeline()));
+    }
+
+    /** 合成树的只读进度，不参与派工或收货。暂停后切到另一单也不按新库存从零预览。 */
+    ProductionTimeline progress(ProductionPlan plan) {
+        for (var worker : parked.values())
+            if (worker.job.getPlan() == plan && worker.job.started()) return worker.job.timeline();
+        for (var tree : pausedTrees.values()) if (tree.plan == plan) return tree.timeline;
+        return null;
+    }
+
+    boolean hasPausedTree(ProductionQueue.QueueEntry entry) {
+        var tree = pausedTrees.get(entry.entryId);
+        return tree != null && tree.plan == entry.getLastPlan();
+    }
     void pause(String id, List<ActiveMachineRun> machines) {
         remove(id);
         userPausedEntries.add(id);
@@ -47,6 +71,7 @@ final class QueueSchedule {
     }
     void resume(String id) {
         requestResume(id);
+        pausedTrees.remove(id);
         if (heldMachines.remove(id) != null) singleOrder = null;
     }
     boolean paused(String id) { return userPausedEntries.contains(id); }
@@ -75,6 +100,7 @@ final class QueueSchedule {
 
     void reset() {
         userPausedEntries.clear();
+        pausedTrees.clear();
         heldMachines.clear();
         singleOrder = null;
         resetWorkers();

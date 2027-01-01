@@ -249,6 +249,34 @@ class MachineInputVisitTest {
         }
     }
 
+    @Test void rejectedOutputShiftRechecksAfterResyncWithoutCreditingOrReplaying() throws Exception {
+        var run = run(1);
+        var action = visit(run, Mode.COLLECT_OR_TOPUP, "WAIT_AND_COLLECT");
+        var item = new ItemStack(new Item());
+        machine.setInventorySlotContents(1, item.copy());
+        var begin = MachineProcessAction.class.getDeclaredMethod("beginTake", Minecraft.class, Container.class,
+                Slot.class, MachineTransfer.Kind.class, ItemKey.class);
+        begin.setAccessible(true);
+        var receipts = ClickReceipts.live();
+        captureShift();
+        try {
+            begin.invoke(action, mc, window, window.getSlot(1), MachineTransfer.Kind.OUTPUT, null);
+            receipts.confirmed(link, 5, (short) 1, false);
+            assertFalse(action.reselectEmptyOutput(mc));
+            bag.setInventorySlotContents(0, null);
+            receipts.windowApplied(link, window, 5);
+            receipts.cursorApplied(link, window);
+            assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 5));
+            assertTrue(action.reselectEmptyOutput(mc));
+            assertFalse(action.hasPendingTransfer());
+            assertEquals(0, run.collectedOutput);
+            verify(mc.playerController, times(1)).windowClick(eq(5), anyInt(), eq(0), eq(1), same(player));
+        } finally {
+            ClickReceipts.leaveDispatch();
+            receipts.reset();
+        }
+    }
+
     @Test void privateIdleCleanupAcceptsOneMoreOutputProducedDuringShift() {
         var action = new IdleOutputCleanup();
         var clicks = new GuiClickDriver();
@@ -1814,6 +1842,19 @@ class MachineInputVisitTest {
         assertEquals(63, input.getStack().stackSize);
         assertEquals(26, source.getStack().stackSize);
         assertNull(bag.getItemStack());
+    }
+
+    @Test void fastFurnaceOutputConfirmsSpentInputButNeverCountsOldProductsOrUntouchedStock() {
+        ingots.stackSize = 10;
+        var slot = window.getSlot(0);
+        var move = new MachineTransfer.Solid(bag, MachineTransfer.Kind.INPUT, slot, ingots, key, 10, 0);
+        move.productBefore = 2;
+        move.attempted = true;
+        assertEquals(0, move.processedOnReopen(bag, slot, 12, 1, 1));
+        bag.mainInventory[10] = null;
+        assertEquals(0, move.processedOnReopen(bag, slot, 2, 1, 1));
+        assertEquals(0, move.processedOnReopen(bag, slot, 10, 1, 1));
+        assertEquals(10, move.processedOnReopen(bag, slot, 12, 1, 1));
     }
 
     @Test void rejectedBeforeSendLeavesOnlyTheConfirmedPrefixForReconciliation() {

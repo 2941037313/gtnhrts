@@ -115,8 +115,10 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
         for (WorldStation member : members) {
             if (!MultiblockTransfers.attached(member, pos, port)) continue;
             BlockPos3 p = member.pos;
-            if (Boolean.TRUE.equals(GtMachineInspector.observedActivity(
-                    mc.theWorld.getTileEntity(p.x, p.y, p.z), member.metaTileId))) return true;
+            boolean lamp = Boolean.TRUE.equals(GtMachineInspector.observedActivity(
+                    mc.theWorld.getTileEntity(p.x, p.y, p.z), member.metaTileId));
+            com.gtnhrts.world.WorkshopObservations.get().watch(member);
+            if (com.gtnhrts.production.execution.ActiveMachineRun.processing(member, lamp)) return true;
         }
         return false;
     }

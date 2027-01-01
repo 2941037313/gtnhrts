@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.gtnhrts.production.execution.ItemMovements;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -105,8 +106,32 @@ final class CraftResultPickup {
         return new CraftResultPickup(players, source.getStack(), List.of(source), null, 1, true, false);
     }
 
-    // On the personal grid an old slot update may echo a tool after both clicks
-    // were accepted. Suppress just this echo for this cleanup, never edit the grid.
+    // 只接管服务器刚同步的同一笔取回。GT 合成会改耐久；不放宽材料、名称和其他标签。
+    Slot reclaimSource() {
+        return direct && !reclaimToStorage && grid.size() == 1 && outstanding == output.stackSize
+                && returnedBalance(0) ? grid.get(0) : null;
+    }
+
+    boolean resumeReclaim(ItemStack held) {
+        Slot source = reclaimSource();
+        if (source == null || source.getHasStack() || held == null || held.stackSize != outstanding) return false;
+        if (same(held, output)) return true;
+        if (outstanding != 1 || !held.isItemEqual(output)
+                || !ToolSet1710.hasGtWear(output) || !ToolSet1710.hasGtWear(held)) return false;
+        var original = (net.minecraft.nbt.NBTTagCompound) output.getTagCompound().copy();
+        var actual = (net.minecraft.nbt.NBTTagCompound) held.getTagCompound().copy();
+        original.getCompoundTag("GT.ToolStats").removeTag("Damage");
+        actual.getCompoundTag("GT.ToolStats").removeTag("Damage");
+        if (!original.equals(actual)) return false;
+        output.setTagCompound((net.minecraft.nbt.NBTTagCompound) held.getTagCompound().copy());
+        for (int i = 0; i < before.length; ++i) {
+            before[i] = count(players.get(i));
+            blocked[i] = players.get(i).getHasStack() && before[i] == 0;
+        }
+        return true;
+    }
+
+    // 已确认两次点击，核对原格残影和实际落点。清理和关窗使用同一判定，不修改格子。
     Slot returnedToolEcho(ItemStack cursor) {
         if (cursor != null || outstanding != 0 || grid.size() != 1 || output.stackSize != 1
                 || !accountedFor() || !returnedBalance(1)) return null;
@@ -265,8 +290,15 @@ final class CraftResultPickup {
 
     private boolean accountedFor() {
         for (int i = 0; i < before.length; i++) {
-            if (credited[i] < 0 || (blocked[i] && credited[i] > 0)
-                    || count(players.get(i)) - before[i] != credited[i]) return false;
+            if (credited[i] < 0 || (blocked[i] && credited[i] > 0)) return false;
+            if (count(players.get(i)) - before[i] == credited[i]) continue;
+            // 有些装备到快捷栏后才第一次写入电量、模式。只认本次已分配的空格，后面仍核对耗料。
+            var placed = players.get(i).getStack();
+            if (ae || limit != 1 || credited[i] != 1 || before[i] != 0 || output.stackSize != 1
+                    || output.hasTagCompound() && !output.getTagCompound().hasNoTags()
+                    || placed == null || placed.stackSize != 1 || placed.getMaxStackSize() != 1
+                    || !placed.isItemEqual(output) || !placed.hasTagCompound()
+                    || java.util.Arrays.stream(inputs).noneMatch(java.util.Objects::nonNull)) return false;
         }
         return true;
     }
@@ -324,7 +356,16 @@ final class CraftResultPickup {
         if (gained > Integer.MAX_VALUE || gained > (long) (limit + (ae && !direct ? 1 : 0)) * output.stackSize) return 0;
         int batches = CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches((int) gained, output.stackSize, false);
         if (batches <= 0) return 0;
-        if (reclaim) return grid.stream().noneMatch(Slot::getHasStack) ? 1 : 0;
+        if (reclaim) {
+            // 归还工具或余料与仓库取物一样，以实际落点为准。分组合并仍需所有来源清空。
+            if (grid.size() == 1) {
+                Slot source = grid.get(0);
+                if (source.getHasStack() && !same(source.getStack(), output)) return 0;
+                var move = new TransferBalance(output.stackSize, gained, output.stackSize - count(source));
+                return move.paired() == output.stackSize ? 1 : 0;
+            }
+            return grid.stream().noneMatch(Slot::getHasStack) ? 1 : 0;
+        }
         for (ToolReturn saved : tools) if (toolCount(saved.tool) < saved.count) return 0;
         // A terminal can replenish the exact same inputs. Its native inventory
         // update (or confirmed hand transfer) is the receipt for these crafts.

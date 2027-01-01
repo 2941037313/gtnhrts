@@ -58,7 +58,8 @@ final class ManualBusPickup {
     }
 
     static int confirmed(int removed, int received, int remaining) {
-        return removed > 0 && removed == received ? Math.min(removed, Math.max(0, remaining)) : 0;
+        int moved = new TransferBalance(Integer.MAX_VALUE, received, removed).paired();
+        return Math.max(0, Math.min(moved, remaining));
     }
 
     static WorldStation owner(ActiveMachineRun run, BlockPos3 bus) {

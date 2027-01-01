@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.gtnhrts.production.execution.ItemMovements;
 import com.gtnhrts.interaction.window.BinnieSyncPolicy;
 import com.gtnhrts.interaction.IInteractionSession;
@@ -143,7 +144,7 @@ public final class StorageDepositAction implements IExecutionStep {
         }
 
         public static boolean confirmed(int playerDecrease, int destinationIncrease, int requested) {
-            return playerDecrease > 0 && playerDecrease <= requested && playerDecrease == destinationIncrease;
+            return new TransferBalance(requested, playerDecrease, destinationIncrease).paired() > 0;
         }
 
         public static int registeredTicks(int playerSlots, int storageSlots, int expectedSlots, int previousTicks) {
@@ -188,6 +189,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final int targetFreeSlots;
     private boolean waterFill;
     private boolean recovery;
+    private boolean craftBagTransfer;
     private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final WalkAndOpenOpener opener;
@@ -220,6 +222,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private DirectMove pendingMove;
     private final Set<Integer> refusedDestinations = new java.util.HashSet<>();
     private int moveWait, cursorReturns;
+    private int lastReturnedSource = -1;
     private PortClickReceipt receipt;
     private int receiptWait;
     private int postClickSyncWaitTicks;
@@ -362,6 +365,15 @@ public final class StorageDepositAction implements IExecutionStep {
         return this;
     }
 
+    public StorageDepositAction inCraftBag(java.util.Map<Integer, ItemKey> slots) {
+        craftBagTransfer = WorldStation.isVirtualBackpackPos(chestPos);
+        return onlyRecoverySlots(slots);
+    }
+
+    public boolean isCraftBagTransfer() {
+        return craftBagTransfer && WorldStation.isVirtualBackpackPos(chestPos);
+    }
+
     /** 给取水动作腾出主背包格，后续工序还要能把水取回来。 */
     public StorageDepositAction forWaterFill() {
         waterFill = true;
@@ -382,6 +394,7 @@ public final class StorageDepositAction implements IExecutionStep {
     public String depositModeLabel() {
         if (barrelItem != null) return "JABBA桶(" + formatStack(barrelItem) + ")";
         if (hotOffload) return "防烫暂存";
+        if (isCraftBagTransfer()) return "随身背包周转";
         if (recovery) return "续单暂存";
         if (waterFill) return "取水腾槽";
         if (surplusSolidInputs != null) return "多余固体原料";
@@ -639,7 +652,10 @@ public final class StorageDepositAction implements IExecutionStep {
                 int moved = depositBalance.moved(open, te, slots.playerSlots,
                         aeWindow == null ? slots.storageSlots : null, false);
                 // 只在目标与源侧均未变化时才认定拒收并尝试其他槽位。
-                if (moved <= 0 && postClickSyncWaitTicks-- > 0) return StepState.CONTINUE;
+                if (moved <= 0 && !(moved == 0 && depositBalance.confirmedNoMove())
+                            && postClickSyncWaitTicks-- > 0) return StepState.CONTINUE;
+                if (moved < 0 && aeWindow == null && mc.thePlayer.inventory.getItemStack() == null)
+                    moved = depositBalance.corrected(open, te, slots.playerSlots, slots.storageSlots, false);
                 if (moved < 0) {
                     return failScript(InteractionFailure.RECEIPT_UNCERTAIN,
                             "存仓后背包与目标库存增量不符 @" + chestPos);
@@ -1066,6 +1082,21 @@ public final class StorageDepositAction implements IExecutionStep {
                 && open.getSlot(move.destination().slotNumber) == move.destination();
     }
 
+    @Override public boolean reconcileRejected(Minecraft mc) {
+        var move = pendingMove;
+        if (move == null || depositBalance == null || mc.thePlayer.inventory.getItemStack() != null
+                || !sameDirectMove(mc, move)
+                || !depositBalance.returnedSource(move.window(), depositHost, mc.getNetHandler(), true)) return false;
+        session.clicks().clear();
+        // 服务器退回的是背包来源格，箱内目标还没点过。按实物重选，连续拿不起才换来源。
+        int source = move.source().slotNumber;
+        if (source == lastReturnedSource) directMoveRejectedPlayerSlots.add(source);
+        lastReturnedSource = source;
+        pendingMove = null;
+        depositBalance = null;
+        return true;
+    }
+
     @Override
     public CursorReturn recoverCursor(Minecraft mc) {
         var move = pendingMove;
@@ -1093,6 +1124,7 @@ public final class StorageDepositAction implements IExecutionStep {
             }
             return failScript(InteractionFailure.CURSOR_STUCK, "存入被拒，物品未能放回背包原格 @" + chestPos);
         }
+        lastReturnedSource = -1;
         int decrease = move.playerBefore() - countMatching(slots.playerSlots, move.sample());
         ItemStack dest = move.destination().getStack();
         int increase = (sameStack(dest, move.sample()) ? dest.stackSize : 0) - move.destinationBefore();

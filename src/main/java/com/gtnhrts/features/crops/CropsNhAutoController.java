@@ -35,7 +35,7 @@ import java.util.Set;
 
 /**
  * CropsNH 育种入口和单个杂交位的执行器。入口把计划交给 {@link CropRotation}，
- * 每个执行器只处理一轮中的一个种植位。只有背包确实收到目标种子才算完成。
+ * 每个执行器只在分配的种植位补种，巡田时也会清草和收取批量目标。只有背包确实收到目标种子才算完成。
  */
 public final class CropsNhAutoController {
     private static final CropsNhAutoController INSTANCE = new CropsNhAutoController();
@@ -103,6 +103,7 @@ public final class CropsNhAutoController {
     private final CropCare care = new CropCare();
     private int optionalFetchTicks;
     private final Map<BlockPos3, Long> recentTileActionMs = new java.util.HashMap<>();
+    private BlockPos3 approachingPlant;
     private StorageFetchAction activeRestockFetch;
     private StorageDepositAction activeDeposit;
 
@@ -482,6 +483,7 @@ public final class CropsNhAutoController {
         confirmedCross = null;
         care.stop(mc);
         recentTileActionMs.clear();
+        approachingPlant = null;
         mode = CropsNhPlanner.Mode.IDLE;
         statusText = "__STOPPED__";
         if (wasActive) {
@@ -505,6 +507,10 @@ public final class CropsNhAutoController {
             }
             return;
         }
+        tickSite(mc,List.of());
+    }
+
+    void tickSite(Minecraft mc, List<CropsNhPlanner.CropPlotState> fieldWork) {
         yieldField = false;
         if ((mode == CropsNhPlanner.Mode.IDLE && activeBuilder == null && activeRestockFetch == null && activeDeposit == null)
                 || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
@@ -514,8 +520,9 @@ public final class CropsNhAutoController {
             statusText = "世界已切换，已暂停";
             return;
         }
-        if (!mc.theWorld.checkChunksExist(activeZone.minX, activeZone.y - 2, activeZone.minZ,
-                activeZone.maxX, activeZone.y + 1, activeZone.maxZ)) {
+        boolean siteLoaded = mc.theWorld.checkChunksExist(activeZone.minX, activeZone.y - 2, activeZone.minZ,
+                activeZone.maxX, activeZone.y + 1, activeZone.maxZ);
+        if (!siteLoaded && (activeBuilder != null || care.active() || planting.pending() || crossSticks.pending())) {
             // 不在未加载的地块上建田。暂停后按真实世界恢复，防止把未知方块当空气。
             if (!canYield()) {
                 stop();
@@ -675,6 +682,32 @@ public final class CropsNhAutoController {
             return;
         }
 
+        // 整片已选农田都要除草。批量繁殖还可顺路收其他成熟的同种植株，不改动原来的补种位。
+        if (!fieldWork.isEmpty()) {
+            long now = System.currentTimeMillis();
+            if (approachingPlant != null && NavigationEngine.get().failedToFindPath()) {
+                recentTileActionMs.put(approachingPlant,now);
+                approachingPlant = null;
+            }
+            var plant = CropSites.nextPlant(fieldWork,InputOverrideHandler.getPlayerFeet(mc.thePlayer),
+                    recentTileActionMs,now);
+            if (plant != null && !PassiveBlacklistStore.get().isBlacklisted(plant.pos)
+                    && mc.theWorld.blockExists(plant.pos.x,plant.pos.y,plant.pos.z)) {
+                var type = plant.weed ? CropsNhPlanner.ActionType.REMOVE_WEED
+                        : CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION;
+                statusText = plant.weed ? "清除杂草 @" + plant.pos : "收取 " + targetName + " 的种子 @" + plant.pos;
+                clickPlot(mc,new CropsNhPlanner.FarmAction(type,plant.pos,plant.cropId,statusText),false);
+                // 鉴定还没同步时先轮到别株，背包里的种子数不变。
+                if (yieldField) recentTileActionMs.put(plant.pos,now);
+                return;
+            }
+        }
+
+        if (!siteLoaded) {
+            statusText = "等待农田区块加载";
+            yieldField = true;
+            return;
+        }
         List<CropsNhPlanner.CropPlotState> plots = workArea == null || suspendedBuilder != null
                 ? scanFarmPlotsInZone(mc.theWorld,activeZone) : scanSite(mc.theWorld,workArea);
         CropsNhPlanner.CropPlotState backup = null;
@@ -921,7 +954,10 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // 优先检查真实视线可达性；仅当 aim != null 时才取消导航系统移动（彻底消除 distSq <= 14.0 时的原地僵直！）
+        clickPlot(mc,act,placeBase);
+    }
+
+    private void clickPlot(Minecraft mc, CropsNhPlanner.FarmAction act, boolean placeBase) {
         BlockPos3 clickPos = placeBase ? act.targetPos.offset(0, -1, 0) : act.targetPos;
         InputOverrideHandler.AimHit aim = placeBase
                 ? InputOverrideHandler.findReachableBlockSideHit(mc, clickPos, net.minecraftforge.common.util.ForgeDirection.UP, false)
@@ -929,9 +965,11 @@ public final class CropsNhAutoController {
         if (aim == null) {
             if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS)
                 statusText = "寻找能点到杂交位的站位 @" + act.targetPos;
+            if (!NavigationEngine.get().isBusy()) approachingPlant = clickPos;
             pathToReachablePlotStand(mc, clickPos, placeBase);
             return;
         }
+        approachingPlant = null;
         NavigationEngine.get().cancel();
         InputOverrideHandler input = NavigationEngine.get().input();
 
@@ -943,9 +981,11 @@ public final class CropsNhAutoController {
                     actionCooldown = 6;
                     break;
                 }
-                if (!useSpade(mc, input, aim, "除草")) return;
+                var pos = act.targetPos;
+                var live = CropsNhRegistryBridge.readPlotState(pos,mc.theWorld.getTileEntity(pos.x,pos.y,pos.z));
+                if (live == null || !live.weed || !useSpade(mc, input, aim, "除草")) return;
                 recentTileActionMs.put(act.targetPos, nowMs);
-                GtnhRtsMod.LOG.info("[CropsNH] Eradicated weed @{}", act.targetPos);
+                GtnhRtsMod.LOG.info("[CropsNH] Requested weed removal @{}", act.targetPos);
                 actionCooldown = 6;
                 break;
             }
@@ -969,12 +1009,8 @@ public final class CropsNhAutoController {
                 int heldBefore = isTargetSeedHarvest ? CropSeedBank.bags(mc,live.cropId,null) : 0;
                 // 在收获珍贵的种子袋前，确保背包至少留有 2 个空闲槽位！
                 if (isTargetSeedHarvest) {
-                    for (var p : plots) {
-                        if (!p.pos.equals(act.targetPos)) continue;
-                        String chance = p.resistance < 10 ? " · 低抗性可能需要多次收种" : "";
-                        statusText = currentStageLabel + " · 收取 " + CropsNhRegistryBridge.cropName(p.cropId) + chance;
-                        break;
-                    }
+                    String chance = live.resistance < 10 ? " · 低抗性可能需要多次收种" : "";
+                    statusText = currentStageLabel + " · 收取 " + CropsNhRegistryBridge.cropName(live.cropId) + chance;
                 }
                 if (isTargetSeedHarvest && countEmptyMainSlots(mc) < 2) {
                     if (!tryStartOverflowDeposit(mc)) {
@@ -1029,7 +1065,8 @@ public final class CropsNhAutoController {
                 input.setLookTarget(aim.rotation, false);
                 boolean accepted = input.rightClickBlockNow(mc, aim);
                 crossSticks.sent(pos, placeBase, tickCounter);
-                if (restoreParent) GtnhRtsMod.LOG.info("[CropsNH] Restoring parent stick {} @{}",act.cropHint,pos);
+                if (act.type == CropsNhPlanner.ActionType.RESTORE_PARENT_STICK)
+                    GtnhRtsMod.LOG.info("[CropsNH] Restoring parent stick {} @{}",act.cropHint,pos);
                 statusText = "等待确认" + (placeBase ? "第一根作物架" : "双层杂交架") + " @" + pos;
                 GtnhRtsMod.LOG.info("[CropsNH] Requested stick layer {} @{}, local={}", placeBase ? 1 : 2, pos, accepted);
                 break;

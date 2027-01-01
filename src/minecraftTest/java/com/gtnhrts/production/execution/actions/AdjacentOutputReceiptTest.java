@@ -14,6 +14,42 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AdjacentOutputReceiptTest {
+    @Test void tankBranchesSubtractOriginalStockAndStopAfterActualReceipts() {
+        var left = new com.gtnhrts.production.execution.ActiveMachineRun.OutputTank(new BlockPos3(0, 64, 1), null, 7000);
+        var right = new com.gtnhrts.production.execution.ActiveMachineRun.OutputTank(new BlockPos3(0, 64, 2), null, 9000);
+        assertEquals(3000, left.available(10000, 6000));
+        assertEquals(3000, right.available(14000, 6000 - 3000));
+        assertEquals(4000, right.available(14000, 6000 - 2000));
+        assertEquals(0, right.available(-1, 6000));
+        assertEquals(0, left.available(9000, 0));
+    }
+
+    @Test void missingFieldsDoNotBecomeZeroAndSplitFluidCompartmentAmountsAreSummed() {
+        var water = ItemKey.fluid("water");
+        var absent = new com.gtnhrts.world.WorkshopObservations.Contents("WAILA", 20, List.of(), false, null);
+        var empty = new com.gtnhrts.world.WorkshopObservations.Contents("MTEGUI", 21, List.of(), true, 16000);
+        assertEquals(-1, StationRead.amount(absent, water));
+        assertEquals(0, StationRead.amount(empty, water));
+        var rows = new com.gtnhrts.world.WorkshopObservations.Contents("WAILA", 23, List.of(
+                new com.gtnhrts.world.MachineReading.Content(water, 720, 1000),
+                new com.gtnhrts.world.MachineReading.Content(water, 1000, 1000)), false, null);
+        assertEquals(1720, StationRead.amount(rows, water));
+        assertEquals(-1, StationRead.amount(rows, ItemKey.fluid("oxygen")));
+    }
+
+    @Test void cellDeliveryRequiresTheSameFillVolumeEvenWhenTheCellItemIsIdentical() {
+        var cell = new ItemStack(new Item(), 1);
+        cell.setTagCompound(new NBTTagCompound());
+        cell.getTagCompound().setInteger("amount", 1000);
+        var partial = cell.copy();
+        partial.getTagCompound().setInteger("amount", 720);
+        var player = new InventoryPlayer(null);
+        player.mainInventory[0] = partial;
+        assertEquals(0, MachineTransfer.carried(player, cell));
+        player.mainInventory[1] = cell.copy();
+        assertEquals(1, MachineTransfer.carried(player, cell));
+    }
+
     @Test void matchingPhysicalWindowExactTagAndBothDeltasAreRequired() {
         var inventory = new InventoryPlayer(null);
         var chest = new InventoryBasic("output", false, 27);

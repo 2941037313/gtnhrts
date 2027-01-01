@@ -354,6 +354,10 @@ final class CraftTerminal {
         if (size <= 0) return;
         k.paint(main.top(head).after(76), (w, h, over) -> {
             if (carrying()) right(zhEn("Esc 放回", "Esc to return"),0,0,w - 2,h,11,k.colors.muted);
+            else {
+                int count = TaskManager.get().terminalDepositCount();
+                if (count > 0) right(zhEn("存入中 · 剩余 ", "Storing · Left ") + count,0,0,w - 2,h,11,k.colors.accent);
+            }
         });
         var start = main.below(head);
         inventoryGrid = layout.backpack(k.window.x(), k.window.y());
@@ -390,7 +394,7 @@ final class CraftTerminal {
             return;
         }
         if (button == 1 || !GuiScreen.isShiftKeyDown()) { clickInventory(index, button); return; }
-        if (stack == null || busy()) return;
+        if (stack == null || TaskManager.get().terminalDepositCount() == 0 && busy()) return;
         if (GuiScreen.isCtrlKeyDown()) {
             boolean stored = TaskManager.get().depositTerminalFluid(index, stack.copy());
             toast.accept(stored ? TaskManager.get().getLastNotice()
@@ -405,7 +409,7 @@ final class CraftTerminal {
                     "Carry your terminal or wear a terminal in crafting mode"));
             return;
         }
-        toast.accept(ok ? zhEn("正在存入 ", "Storing ") + stack.getDisplayName()
+        toast.accept(ok ? TaskManager.get().getLastNotice()
                 : zhEn("没有能存放的容器，或物品已移动", "No writable storage or stack moved"));
     }
 

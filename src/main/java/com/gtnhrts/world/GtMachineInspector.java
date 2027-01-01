@@ -1373,30 +1373,98 @@ public final class GtMachineInspector {
                 && !pos.equals(hopperOutlet(world, pos));
     }
 
-    /** 只沿实际出口走。中途的漏斗不作库存，循环或区块未加载时不猜终点。 */
     static BlockPos3 outputDestination(World world, BlockPos3 pos) {
-        var visited = new java.util.HashSet<BlockPos3>();
-        while (pos != null && visited.add(pos) && world.blockExists(pos.x, pos.y, pos.z)) {
+        return outlet(world, pos, null, false);
+    }
+
+    /** 只有一个终点时才可以把它当作唯一接收方。 */
+    public static BlockPos3 outlet(World world, BlockPos3 pos, ForgeDirection travel, boolean fluid) {
+        var ends = outlets(world, pos, travel, fluid);
+        return ends.size() == 1 ? ends.get(0) : null;
+    }
+
+    /** 只读已加载的实际管线。每个管段展开一次，支路合流和环路不重复采样。
+     * 连接只代表可能的去向，过滤覆盖板、库存变化及实收由具体动作核对。 */
+    public static List<BlockPos3> outlets(World world, BlockPos3 start, ForgeDirection travel, boolean fluid) {
+        if (world == null || start == null) return List.of();
+        return trace(start, travel, (pos, from) -> {
+            if (!world.blockExists(pos.x, pos.y, pos.z)) return null;
             var tile = world.getTileEntity(pos.x, pos.y, pos.z);
             if (tile == null || tile.isInvalid()) return null;
-            if (tile.getClass() != net.minecraft.tileentity.TileEntityHopper.class) return pos;
-            var next = hopperOutlet(world, pos);
-            if (pos.equals(next)) return pos;
-            pos = next;
+            if (tile instanceof gregtech.api.metatileentity.BaseMetaPipeEntity pipe) {
+                var meta = pipe.getMetaTileEntity();
+                if (fluid ? !(meta instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe)
+                        : !(meta instanceof gregtech.api.metatileentity.implementations.MTEItemPipe)) return null;
+                return connectedExits(pipe.mConnections, from);
+            }
+            if (!fluid && tile.getClass() == net.minecraft.tileentity.TileEntityHopper.class) {
+                var next = hopperOutlet(world, pos);
+                if (next == null) return null;
+                if (!pos.equals(next)) return (int) ForgeDirection.getOrientation(world.getBlockMetadata(pos.x, pos.y, pos.z) & 7).flag;
+            }
+            return 0;
+        });
+    }
+
+    // null 表示此路不通，0 为终点，其他值为可继续追踪的方向。
+    static List<BlockPos3> trace(BlockPos3 start, ForgeDirection travel,
+            java.util.function.BiFunction<BlockPos3, ForgeDirection, Integer> route) {
+        record Hop(BlockPos3 pos, ForgeDirection travel) {}
+        var pending = new ArrayDeque<Hop>();
+        pending.add(new Hop(start, travel));
+        var visited = new java.util.HashSet<BlockPos3>();
+        var ends = new ArrayList<BlockPos3>();
+        while (!pending.isEmpty()) {
+            var hop = pending.removeFirst();
+            var pos = hop.pos();
+            if (visited.contains(pos)) continue;
+            var exits = route.apply(pos, hop.travel());
+            if (exits == null) continue;
+            visited.add(pos);
+            if (exits == 0) ends.add(pos);
+            else for (var side : ForgeDirection.VALID_DIRECTIONS) if ((exits & side.flag) != 0)
+                pending.addLast(new Hop(pos.offset(side.offsetX, side.offsetY, side.offsetZ), side));
         }
-        return null;
+        return ends;
+    }
+
+    static Integer connectedExits(int mask, ForgeDirection travel) {
+        if (travel == null || travel == ForgeDirection.UNKNOWN) return null;
+        int inlet = travel.getOpposite().flag;
+        int exits = mask & 63 & ~inlet;
+        return (mask & inlet) == 0 || exits == 0 ? null : exits;
+    }
+
+    static ForgeDirection pipeExit(int mask, ForgeDirection travel) {
+        var out = connectedExits(mask, travel);
+        if (out == null || Integer.bitCount(out) != 1) return null;
+        return ForgeDirection.getOrientation(Integer.numberOfTrailingZeros(out));
+    }
+
+    public static boolean dedicatedItemStorage(TileEntity tile) {
+        return com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(tile)
+                || com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(tile)
+                || com.gtnhrts.compat.StorageDrawerBridge.isDrawerTile(tile);
     }
 
     static BlockPos3 itemOutputBox(World world, BlockPos3 source, ForgeDirection side, boolean exports) {
-        if (!exports && side != ForgeDirection.DOWN) return null;
+        var boxes = itemOutputBoxes(world, source, side, exports);
+        return boxes.size() == 1 ? boxes.get(0) : null;
+    }
+
+    static List<BlockPos3> itemOutputBoxes(World world, BlockPos3 source, ForgeDirection side, boolean exports) {
+        if (!exports && side != ForgeDirection.DOWN) return List.of();
         var start = source.offset(side.offsetX, side.offsetY, side.offsetZ);
-        // 正下方漏斗会自己抽货，不要求机器开启自动弹出。侧面的漏斗仍须对准出料面。
         if (!exports && (!world.blockExists(start.x, start.y, start.z)
                 || !(world.getTileEntity(start.x, start.y, start.z) instanceof net.minecraft.tileentity.TileEntityHopper)))
-            return null;
-        var pos = outputDestination(world, start);
-        if (pos == null || pos.equals(source)) return null;
+            return List.of();
+        return outlets(world, start, side, false).stream().filter(p -> !source.equals(p)
+                && itemEndpoint(world, p) != null).toList();
+    }
+
+    private static BlockPos3 itemEndpoint(World world, BlockPos3 pos) {
         var target = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (dedicatedItemStorage(target)) return pos;
         if (!(target instanceof net.minecraft.inventory.IInventory) || target.isInvalid()
                 || target instanceof IGregTechTileEntity || target instanceof net.minecraft.tileentity.TileEntityFurnace)
             return null;
@@ -1419,10 +1487,14 @@ public final class GtMachineInspector {
     }
 
     private static List<BlockPos3> outputBoxes(World world, BlockPos3 machinePos, boolean itemTransfer, boolean scan) {
-        if (!GT_LOADED || world == null || machinePos == null
+        if (world == null || machinePos == null
                 || !world.blockExists(machinePos.x, machinePos.y, machinePos.z)) return List.of();
         try {
             TileEntity te = world.getTileEntity(machinePos.x, machinePos.y, machinePos.z);
+            if (te instanceof net.minecraft.tileentity.TileEntityFurnace) {
+                return itemOutputBoxes(world, machinePos, ForgeDirection.DOWN, false);
+            }
+            if (!GT_LOADED) return List.of();
             if (!(te instanceof IGregTechTileEntity gt) || te.isInvalid()) return List.of();
             IMetaTileEntity meta = gt.getMetaTileEntity();
             var machine = meta instanceof MTEBasicMachine basic ? basic : null;
@@ -1440,9 +1512,10 @@ public final class GtMachineInspector {
                     if (cover instanceof CoverConveyor belt) coverExport = belt.getIOMode() == TransferMode.EXPORT;
                     else if (cover instanceof CoverArm arm) coverExport = arm.isExport();
                 }
-                var pos = itemOutputBox(world, machinePos, side,
-                        OutputFaces.exports(side, front, panel, enabled, candidate, coverExport));
-                if (pos != null && !boxes.contains(pos)) boxes.add(pos);
+                for (var pos : itemOutputBoxes(world, machinePos, side,
+                        OutputFaces.exports(side, front, panel, enabled, candidate, coverExport))) {
+                    if (!boxes.contains(pos)) boxes.add(pos);
+                }
             }
             return boxes;
         } catch (RuntimeException | LinkageError ignored) {

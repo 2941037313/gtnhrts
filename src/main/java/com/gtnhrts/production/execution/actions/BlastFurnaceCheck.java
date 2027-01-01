@@ -72,13 +72,26 @@ final class BlastFurnaceCheck {
         }
         com.gtnhrts.FailureLog.event(label() + " " + report.detail());
         var problem = report.problem(station);
+        if (diagnosing && run.progressing()) {
+            run.recordMachineProgress();
+            run.emptyCollectVisits = 0;
+            return Status.DONE;
+        }
+        if (diagnosing && problem.isEmpty() && live != null) {
+            problem = GtWindowStatus.interruption(live.work());
+            if (problem.isEmpty() && Boolean.TRUE.equals(live.work().stuttering()))
+                problem = zhEn("GT 报告加工断续，请检查供能", "GT reports stuttering. Check energy supply");
+        }
         String previous = run.priorRecipeReports.get(pos);
         if (!problem.isEmpty() || diagnosing && report.changedResult(previous)) {
             specific = true;
             return fail(problem.isEmpty() ? report.afterLoad(previous) : problem);
         }
         if (diagnosing) {
-            if (!run.progressing() && !report.active()) return fail(report.afterLoad(previous));
+            if (!report.active()) {
+                String output = run.pendingOutputHint();
+                return fail(output.isEmpty() ? report.afterLoad(previous) : output);
+            }
             run.recordMachineProgress();
             run.emptyCollectVisits = 0;
             return Status.DONE;

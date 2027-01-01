@@ -32,6 +32,10 @@ public final class ClickReceipts {
     public static final class Confirmation {
         private volatile boolean settled;
         private volatile boolean accepted;
+        private int storageShift = -1;
+        // 只有整窗和光标均已通过核对，才对外提供服务端纠正后的实际移动量。
+        void storageShift(int amount) { storageShift = amount; }
+        public int storageShift() { return settled && !accepted ? storageShift : -1; }
         private Confirmation() {}
         public boolean settled() { return settled; }
         public boolean accepted() { return accepted; }

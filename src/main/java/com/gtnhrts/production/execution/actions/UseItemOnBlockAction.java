@@ -247,9 +247,9 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                         vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
                     }
                     if (vantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage));
+                        NavigationEngine.get().approach(Goals.block(vantage));
                     } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                        WalkAndOpenAction.approachBlock(mc, pos, retry);
                     }
                 } else if (!NavigationEngine.get().isBusy()) {
                     pathStarted = false;

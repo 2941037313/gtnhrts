@@ -172,6 +172,15 @@ record GtWindowStatus(Boolean formed, Integer errors, Boolean enabled, boolean a
         return reading != null && Boolean.TRUE.equals(reading.work().stuttering());
     }
 
+    static String interruption(MachineReading.Work work) {
+        if (work == null) return "";
+        if (Boolean.TRUE.equals(work.ventBlocked()))
+            return zhEn("蒸汽排气口被挡，请清空排气面", "Steam vent blocked. Clear the exhaust side");
+        if (Boolean.TRUE.equals(work.outputBlocked()))
+            return zhEn("输出仍堵塞，请检查导出方向和相邻容器", "Output still blocked. Check export side and destination");
+        return "";
+    }
+
     static String single(InitialSync sync, Container window, ActiveMachineRun run, boolean previous, boolean stopped) {
         var station = run.assignedStation;
         var sample = live(station);
@@ -182,11 +191,10 @@ record GtWindowStatus(Boolean formed, Integer errors, Boolean enabled, boolean a
                 ? zhEn(" · 原有加工尚未结束 · ", " · Previous batch pending · ")
                 : " · " + run.collectedOutput + "/" + run.expectedHarvest() + " · ");
         com.gtnhrts.FailureLog.event(prefix + (sync == null ? "no GUI sample" : sync.diagnostic(window))
-                + " switch=" + enabled + " work=" + work + " power=" + (sample == null ? null : sample.power()));
-        if (work != null && Boolean.TRUE.equals(work.ventBlocked()))
-            return prefix + zhEn("蒸汽排气口被挡，请清空排气面", "Steam vent blocked. Clear the exhaust side");
-        if (work != null && Boolean.TRUE.equals(work.outputBlocked()))
-            return prefix + zhEn("输出仍堵塞，请检查导出方向和相邻容器", "Output still blocked. Check export side and destination");
+                + " switch=" + enabled + " work=" + work + " power=" + (sample == null ? null : sample.power())
+                + " telemetry=" + WorkshopObservations.get().response(station.getTelemetryPos()));
+        var interrupted = interruption(work);
+        if (!interrupted.isEmpty()) return prefix + interrupted;
         if (!stopped && Boolean.FALSE.equals(enabled))
             return prefix + zhEn("工作开关已关闭，请检查开关和控制覆盖板", "Switch off. Check switch and control covers");
         Boolean stutter = flag(sync, window, "powerfail");
@@ -196,6 +204,10 @@ record GtWindowStatus(Boolean formed, Integer errors, Boolean enabled, boolean a
                     : zhEn("GT 报告加工断续，请检查供能", "GT reports stuttering. Check energy supply"));
         if (Boolean.TRUE.equals(flag(sync, window, "hasError")))
             return prefix + zhEn("GT 报告故障，请查看机器界面", "GT reports an error. Check machine GUI");
+        if (!station.isBronzeSteam() && !station.isHighPressureSteam() && sample != null
+                && sample.power() != null && Long.valueOf(0).equals(sample.power().stored())
+                && sample.power().capacity() != null && sample.power().capacity() > 0)
+            return prefix + zhEn("机器储能为 0 EU，请检查供电和线缆", "Machine has 0 EU stored. Check power and cables");
         if (!previous && run.loadedOnce && (run.everSawActivity || run.sawActive || run.collectedOutput > 0)
                 && !run.isComplete() && !run.hasRemainingInputsToLoad() && !run.progressing()) {
             var product = run.stage.recipe.primaryOutput;
@@ -207,6 +219,10 @@ record GtWindowStatus(Boolean formed, Integer errors, Boolean enabled, boolean a
                     + ". Check auto-output or collect into your inventory and resume.");
         }
         int circuit = run.stage.recipe.requiredCircuit;
+        if (sample == null && Boolean.TRUE.equals(enabled))
+            return prefix + zhEn("工作开关已开，未收到有效的加工和储能读数，请检查机器界面",
+                    "Switch is on. No current work or energy reading. Check the machine GUI")
+                    + (circuit < 0 ? "" : zhEn("和电路 #", " and circuit #") + circuit);
         return prefix + zhEn("没有新产物，未读到具体故障，请核对配方和供能",
                 "No new output or specific fault reported. Check recipe and supply")
                 + (circuit < 0 ? "" : zhEn("和电路 #", " and circuit #") + circuit);

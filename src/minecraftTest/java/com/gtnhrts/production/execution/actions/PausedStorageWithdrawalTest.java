@@ -530,6 +530,37 @@ class PausedStorageWithdrawalTest {
         }
     }
 
+    @Test void onlyASyncedSearchWithNoPhysicalMatchReportsAnEmptySource() {
+        for (int slot = 19; slot <= 22; slot++) chest.setInventorySlotContents(slot, null);
+        fetch = new StorageFetchAction(pos, Map.of(key, 1));
+        open(89);
+        assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
+        ChestWindowSync.applied(window, 89, 90);
+        complete();
+        assertEquals(java.util.Set.of(key), fetch.getStorageExhaustedKeys());
+        assertEquals(StorageFetchAction.VisitOutcome.EMPTY, fetch.visitOutcome());
+        assertEquals(0, sent);
+    }
+
+    @Test void refusedFirstPickupDropsQueuedPlacementsAndFetchesOnlyTheMissingOne() {
+        pickup(1);
+        receipts.confirmed(link, 89, ++confirmed, false);
+        window.slotClick(19, 0, 0, player);
+        assertNull(bag.getItemStack());
+        receipts.windowApplied(link, window, 89);
+        assertFalse(fetch.reconcileRejected(mc));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 89));
+        assertTrue(fetch.reconcileRejected(mc));
+        assertEquals(0, fetch.getTotalFetchedCount());
+        receipts.reset();
+        complete();
+        assertEquals(1, fetch.getTotalFetchedCount());
+        assertEquals(1, bag.mainInventory[9].stackSize);
+        assertEquals(47, chest.getStackInSlot(19).stackSize);
+        assertNull(bag.getItemStack());
+    }
+
     @Test void serverCorrectedFirstPlacementReturnsOnly47WithoutRepeatingTheWithdrawal() {
         pickup(1);
         acknowledge();
@@ -786,7 +817,11 @@ class PausedStorageWithdrawalTest {
         assertTrue(received > 0 && received < 7);
         finishReturn(fetch.recoverCursor(mc));
         assertFalse(fetch.hasPendingTransfer());
+        // 光标归位已经把剩余的需求放入背包，不能再取一轮。
+        assertEquals(7, fetch.getTotalFetchedCount());
+        assertEquals(StorageFetchAction.VisitOutcome.DONE, fetch.visitOutcome());
         complete();
+        assertEquals(StorageFetchAction.VisitOutcome.DONE, fetch.visitOutcome());
         assertEquals(7, fetch.getTotalFetchedCount());
         assertEquals(Map.of(key, 7), fetch.sessionResult().itemsTakenFromTarget());
         assertEquals(7, StorageFetchAction.countInPlayerMainInv(mc, key));
@@ -956,6 +991,8 @@ class PausedStorageWithdrawalTest {
             assertEquals(RUNNING, fetch.confirmStorageMove(2000));
             assertEquals(RUNNING, fetch.confirmStorageMove(2000));
             assertEquals(DONE, fetch.confirmStorageMove(2000));
+            assertEquals(StorageFetchAction.VisitOutcome.PARTIAL, fetch.visitOutcome());
+            assertTrue(fetch.visitDetail(fetch.visitOutcome()).contains(key.canonicalKey() + "×3"));
             fetch.beginStorageMove(key, 0, 3, 3);
             fetch.cancel(mc);
         });

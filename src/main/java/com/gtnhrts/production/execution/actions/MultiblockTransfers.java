@@ -1,5 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.TransferBalance;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
@@ -70,9 +71,8 @@ final class MultiblockTransfers {
                            int confirmedTopUpLimit) {
         if (playerDelta > requested)
             return witnessed && requested > 0 && playerDelta <= confirmedTopUpLimit && portDelta <= requested;
-        if (playerDelta <= 0) return false;
-        long missing = (long) playerDelta - portDelta;
-        return missing == 0 || (witnessed && batchSize > 0 && missing > 0 && missing % batchSize == 0);
+        return new TransferBalance(requested, playerDelta, portDelta)
+                .withProcessing(witnessed ? playerDelta : 0, batchSize) > 0;
     }
 
     static boolean matchedFluid(int requested, int amount, int witnessed, int movement, boolean pouring,

@@ -66,7 +66,7 @@ class TerminalDepositTest {
     @ParameterizedTest
     @ValueSource(strings = {"unknown", "stale", "merge", "full", "access", "changed", "empty", "other", "afterClick",
             "unsynced", "cursor", "cursorWalking", "buffer", "changedOnClose", "window", "bothFull",
-            "lost", "lostFull", "syncRetry", "handoff", "hopper", "rejectedPrefix", "extraLoss"})
+            "lost", "lostFull", "syncRetry", "handoff", "hopper", "rejectedPrefix", "extraLoss", "queue"})
     void onlyTheSelectedCellCanMoveAndOnlyBeforeAClickCanWeChangeChests(String scenario) throws Exception {
         runDeposit(scenario);
     }
@@ -199,6 +199,38 @@ class TerminalDepositTest {
             }
             assertEquals(RUNNING, action.tick(mc));
             assertSame(first, player.openContainer);
+            if (scenario.equals("queue")) {
+                doReturn(true).when(tasks).terminalBusy();
+                bag.setItemStack(new ItemStack(filler));
+                assertTrue(tasks.depositTerminalSlot(14, bag.mainInventory[14]));
+                assertTrue(tasks.depositTerminalSlot(14, bag.mainInventory[14]));
+                assertTrue(tasks.depositTerminalSlot(15, bag.mainInventory[15]));
+                assertTrue(tasks.depositTerminalSlot(13, oxygen));
+                assertEquals(4, tasks.terminalDepositCount());
+                assertSame(action, field.get(tasks));
+                assertEquals(1, walks.constructed().size());
+                assertSame(filler, bag.getItemStack().getItem());
+                bag.setItemStack(null);
+                bag.setInventorySlotContents(15, cell.filled("oxygen", 123));
+                var finish = TaskManager.class.getDeclaredMethod("finishDirectPut", Minecraft.class, boolean.class);
+                finish.setAccessible(true);
+                for (int index : List.of(12, 14, 13)) {
+                    var expected = bag.mainInventory[index].copy();
+                    var next = (PutItemAction) field.get(tasks);
+                    var status = RUNNING;
+                    for (int tick = 0; tick < 100 && status == RUNNING; tick++) status = next.tick(mc);
+                    assertEquals(DONE, status, next.getFailureReason());
+                    assertNull(bag.mainInventory[index]);
+                    assertTrue(ItemStack.areItemStacksEqual(expected,
+                            second.getSlot(index == 12 ? 0 : index == 14 ? 1 : 2).getStack()));
+                    if (index == 12) when(registry.acceptsTerminalDeposit(eq(near), any())).thenReturn(false);
+                    finish.invoke(tasks, mc, true);
+                }
+                assertNull(field.get(tasks));
+                assertEquals(0, tasks.terminalDepositCount());
+                assertEquals(123, cell.getFluid(bag.mainInventory[15]).amount);
+                return;
+            }
             switch (scenario) {
                 case "changed" -> bag.setInventorySlotContents(slot, cell.filled(liquid, 721));
                 case "empty" -> bag.setInventorySlotContents(slot, new ItemStack(cell));

@@ -25,7 +25,10 @@ import java.util.Set;
 
 final class JobReservations {
     com.gtnhrts.production.execution.actions.MachineInputLoans inputs;
-    private final ProductionPlan plan;
+    private ProductionPlan plan;
+
+    // 局部减量不改变工序编号，保留已在背包里备好的其他工序原料和工具。
+    void usePlan(ProductionPlan current) { plan = current; }
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
     private Map<ItemKey, Integer> earlierOrders = Map.of();
@@ -56,7 +59,8 @@ final class JobReservations {
             int left = stage.expectedOutputCount - (run == null ? 0 : run.collectedOutput);
             if (left > 0) future.merge(stage.recipe.primaryOutput,left,StageSupplies::add);
             if (stage.recipe.outputChance == 10000) for (var extra : stage.actualExtraOutputs()) {
-                int count = extra.count - (run == null ? 0 : run.receivedByproducts.getOrDefault(extra.item,0));
+                int count = run == null ? extra.count : run.plannedByproduct(extra.count)
+                        - run.receivedByproducts.getOrDefault(extra.item, 0);
                 if (count > 0) future.merge(extra.item,count,StageSupplies::add);
             }
         }
@@ -113,6 +117,9 @@ final class JobReservations {
     }
 
     void reserveSiblingFluids(ActiveMachineRun run) {
+        var supply = run.sharedInputSupply;
+        String shared = supply == null ? null : supply.input().getFluidName().toLowerCase(Locale.ROOT);
+        int previous = shared == null ? 0 : run.sharedFluidDemandMb.getOrDefault(shared, 0);
         run.sharedFluidDemand.clear();
         run.sharedFluidDemandMb.clear();
         run.committedFluidDemandMb.clear();
@@ -134,6 +141,15 @@ final class JobReservations {
             run.sharedFluidDemand.add(name);
             run.sharedFluidDemandMb.put(name, total);
             if (committed > 0) run.committedFluidDemandMb.put(name, committed);
+        }
+        if (supply != null) {
+            // 补取目标是整只容器的液量加上其他工序的预留。重算后只替换预留部分。
+            int current = run.sharedFluidDemandMb.getOrDefault(shared, 0);
+            if (current == 0 || run.remainingFluidsToLoad.getOrDefault(supply.input(), 0) <= 0)
+                run.sharedInputSupply = null;
+            else if (current != previous)
+                run.sharedInputSupply = new ActiveMachineRun.SharedInputSupply(supply.input(),
+                        supply.requiredInBag() - previous + current);
         }
     }
 
@@ -259,7 +275,7 @@ final class JobReservations {
                 for (RecipeStep.ItemAmount extra : stage.actualExtraOutputs()) {
                     if (extra == null || extra.item == null || extra.count <= 0
                             || extra.item.isFluid() || extra.item.isSmelteryFluid()) continue;
-                    products.merge(extra.item, extra.count, StageSupplies::add);
+                    products.merge(extra.item, run == null ? extra.count : run.plannedByproduct(extra.count), StageSupplies::add);
                 }
             }
             for (var product : products.entrySet()) {

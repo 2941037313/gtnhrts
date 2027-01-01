@@ -155,20 +155,35 @@ final class TripCapacity {
         return (take + extra <= merge || tail > 0 && tail + extra <= stack) ? take + extra : take;
     }
 
-    /** 首批直接装机的固体可占最后一格。先计入要清出的旧产物、合并空间和其他原料。
-     * 缺工具、流体容器或另有装填步骤时仍走各自的取料规则。 */
+    /** 只计算要拿的实物。已携带的罐能原位装液，一组拆成空、满两种时才另留一格。 */
+    record LoadSpace(int slots, boolean split) {
+        static LoadSpace of(int amount, int unit, int stack, int merge, int inPlace, boolean fluid) {
+            if (amount <= inPlace) return new LoadSpace(0, false);
+            int items = 1 + (amount - inPlace - 1) / Math.max(1, unit);
+            int fresh = Math.max(0, items - merge);
+            return new LoadSpace(fresh == 0 ? 0 : 1 + (fresh - 1) / Math.max(1, stack),
+                    fluid && stack > 1 && (items > 1 || merge > 0));
+        }
+    }
+
+    /** 首批直接装机只需给旧产物、实际缺料和拆分后的容器留位。 */
     int directLoadSlots(PlannedStage stage, Map<ItemKey, Integer> missing) {
+        return directLoadSlots(stage, missing, Map.of());
+    }
+
+    int directLoadSlots(PlannedStage stage, Map<ItemKey, Integer> missing, Map<ItemKey, LoadSpace> known) {
         if (stage.recipe.kind != RecipeStep.Kind.GT_MACHINE || missing.isEmpty()
                 || stage.recipe.inventoryOnlyContainer() != null || ProductionJob.bucketSlotGrowth(stage) > 0)
             return -1;
         int slots = slots(null);
         for (var entry : missing.entrySet()) {
             var item = entry.getKey();
-            if (item.isFluid() || item.isSmelteryFluid() || item.isWaterOrConcreteBucket()
+            if (item.isSmelteryFluid() || item.isWaterOrConcreteBucket()
                     || !stage.consumedInputs.containsKey(item)) return -1;
-            var capacity = space.apply(item);
-            if (capacity.stackLimit() <= 1 || capacity.slots(entry.getValue()) > 1) return -1;
-            slots += capacity.slots(entry.getValue());
+            var packing = known.get(item);
+            if (packing != null) slots += packing.slots() + (packing.split() ? 1 : 0);
+            else if (item.isFluid()) return -1;
+            else slots += space.apply(item).slots(entry.getValue());
         }
         return slots;
     }
@@ -202,11 +217,18 @@ final class TripCapacity {
         return gap;
     }
 
-    // 分装流体最多借一格，另留一格给拆分后的容器。未知容器只试一份，随后按实物重算。
+    // 同一格既可以接一只满罐，又可以在投完后放回空罐。只有拆成两摞才另需一格。
     static int firstFluidTopUp(int wanted, int availableSlots, int unit, int stack, int carried, int batch) {
-        if (availableSlots < 2 || carried >= batch || wanted <= 0) return 0;
+        if (availableSlots < 1 || carried >= batch || wanted <= 0 || unit <= 0) return 0;
         long needed = Math.max((long) unit, (long) batch - carried);
-        return (int) Math.min(wanted, Math.min(needed, (long) unit * stack));
+        int take = (int) Math.min(wanted, Math.min(needed, (long) unit * Math.max(1, stack)));
+        return availableSlots == 1 ? Math.min(take, unit) : take;
+    }
+
+    static int emptyCarriers(int wanted, int free, int merge) {
+        if (free < 1) return 0;
+        if (free == 1) return Math.min(wanted, Math.max(1, merge));
+        return wanted;
     }
 
     private static boolean divisible(PlannedStage stage) {

@@ -423,7 +423,19 @@ final class OrderStorageReturns {
     }
 
     boolean protects(ItemStack stack) {
-        if (inputs.protects(stack) || mounted.protects(stack) || personal != null && personal.containsKey(Kind.of(stack))) return true;
+        return personal != null && personal.containsKey(Kind.of(stack)) || protectsLoan(stack);
+    }
+
+    /** 自带的普通材料可在随身合成背包内周转。借件、工具和装液容器仍留在原处。 */
+    boolean canStowInCraftBag(ItemStack stack) {
+        return stack != null && stack.stackSize > 0 && stack.getMaxStackSize() > 1
+                && !stack.isItemStackDamageable() && !protectsLoan(stack)
+                && !com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)
+                && !ItemKeyAdapter.isEmptyFluidContainer(stack) && ItemKeyAdapter.getContainedFluid(stack) == null;
+    }
+
+    private boolean protectsLoan(ItemStack stack) {
+        if (inputs.protects(stack) || mounted.protects(stack)) return true;
         for (var tool : craftedTools) if (ItemKeyAdapter.stackMatches(stack, tool)) return true;
         for (var item : receipts) {
             if (item.borrowedFrom != null && ItemKeyAdapter.stackMatches(stack, item.kind.key)) return true;

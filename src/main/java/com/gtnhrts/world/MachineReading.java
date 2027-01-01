@@ -65,6 +65,18 @@ public record MachineReading(Source source, long observedMs, Work work, Power po
                     && current.work.progress > previous.work.progress;
         }
 
+        /** 进度增长能补上慢一拍的运行灯。连续停机读数才覆盖仍亮的灯。 */
+        public boolean processing(long now, boolean lamp) {
+            if (conflict || !current.recent(now)) return lamp;
+            if (progressing(now)) return true;
+            if (Boolean.TRUE.equals(current.structure.incomplete) || Boolean.FALSE.equals(current.work.allowed))
+                return false;
+            if (current.work.active == null) return lamp;
+            if (current.work.active || !lamp) return current.work.active;
+            return previous == null || !previous.recent(current.observedMs) || previous.source != current.source
+                    || previous.observedMs >= current.observedMs || !Boolean.FALSE.equals(previous.work.active);
+        }
+
         public long remainingTicks(long now) {
             if (conflict || !progressing(now) || !current.work.advancing() || !previous.work.advancing()
                     || current.expected.isEmpty()

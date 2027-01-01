@@ -164,6 +164,7 @@ public record ProductionHud(String product, int received, int goal, boolean flui
     // Keep display anchors even when the panel is hidden. Never subscribe, tick the job or update receipts.
     static void observePaused(ProductionJob job, ActiveMachineRun run, long now) {
         try {
+            run.observeWorkshop(now);
             running(job, run, now, 0);
         } catch (RuntimeException | LinkageError ignored) {
             // Optional client telemetry must not interrupt manual transfers.

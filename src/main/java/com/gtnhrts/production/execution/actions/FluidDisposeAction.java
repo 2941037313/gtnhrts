@@ -7,7 +7,6 @@ import com.gtnhrts.world.StorageAccessConfig;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
@@ -406,7 +405,7 @@ public final class FluidDisposeAction implements IExecutionStep {
         if (hit == null) {
             walkTicks++;
             if (!walking || !NavigationEngine.get().isBusy()) {
-                NavigationEngine.get().setGoalAndPath(new Goals.GoalGetToBlock(trashStation.pos));
+                WalkAndOpenAction.approachBlock(mc, trashStation.pos, walking);
                 walking = true;
             }
             return Status.RUNNING;

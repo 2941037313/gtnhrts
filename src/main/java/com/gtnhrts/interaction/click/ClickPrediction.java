@@ -35,33 +35,40 @@ public final class ClickPrediction {
         record(receipts, null);
     }
 
-    /**
-     * 无尽箱等容器只在服务端执行 Shift。客户端连源槽都没动时，S32(false) 仍可能已经交付。
-     * 只认同一窗口的整窗和光标回包，整组离开原格且在另一侧等量到账。绝不重放这次点击。
-     */
+    /** 整窗和光标被服务端纠正后，按同一来源和对侧的真实变化继续，不要求预测的整组全部移动。 */
     void recordStorageShift(ClickReceipts receipts) {
         if (shiftSource >= 0 && cursor == null && player.getItemStack() == null) {
             Slot source = window.getSlot(shiftSource);
             ItemStack sample = before.get(shiftSource);
-            if (sample != null && sample.stackSize > 0 && same(sample, source.getStack())) {
+            if (sample != null && sample.stackSize > 0) {
+                for (int i = 0; i < before.size(); ++i) {
+                    Slot slot = window.getSlot(i);
+                    if (slot.inventory == player && !same(before.get(i), slot.getStack()))
+                        markChanged(player, window, slot);
+                }
                 receipts.expect(-1, () -> player.getItemStack() == null, false);
-                receipts.expect(shiftSource, () -> window.getSlot(shiftSource) == source && !source.getHasStack()
-                        && receivedStack(source, sample), true);
+                var batch = receipts.confirmation(window);
+                receipts.expect(shiftSource, () -> window.getSlot(shiftSource) == source
+                        && receivedStack(source, sample, batch), true);
                 return;
             }
         }
         record(receipts);
     }
 
-    private boolean receivedStack(Slot source, ItemStack sample) {
+    private boolean receivedStack(Slot source, ItemStack sample, ClickReceipts.Confirmation batch) {
         if (window.inventorySlots.size() != before.size()) return false;
+        ItemStack rest = source.getStack();
+        if (rest != null && (!sameKind(sample, rest) || rest.stackSize <= 0 || rest.stackSize > sample.stackSize))
+            return false;
+        int removed = sample.stackSize - (rest == null ? 0 : rest.stackSize);
         boolean depositing = ContainerSlotAdapter.isPlayerInventorySlot(source);
         int received = 0;
         for (int i = 0; i < before.size(); i++) {
             if (i == shiftSource) continue;
             Slot slot = window.getSlot(i);
             ItemStack old = before.get(i), now = slot.getStack();
-            if (same(old, now)) continue;
+            if (same(old, now) || !sameKind(sample, old) && !sameKind(sample, now)) continue;
             if (ContainerSlotAdapter.isPlayerInventorySlot(slot) == depositing || !sameKind(sample, now)
                     || old != null && !sameKind(sample, old)) return false;
             int gain = now.stackSize - (old == null ? 0 : old.stackSize);
@@ -69,7 +76,9 @@ public final class ClickPrediction {
                     || now.stackSize > Math.min(slot.getSlotStackLimit(), now.getMaxStackSize())) return false;
             received += gain;
         }
-        return received == sample.stackSize;
+        if (received != removed) return false;
+        if (batch != null) batch.storageShift(received);
+        return true;
     }
 
     /** 私有机器槽的单次 Shift。输出可能增加，输入只允许被机器消耗。 */
@@ -166,16 +175,19 @@ public final class ClickPrediction {
             ItemStack current = slot.getStack();
             boolean changed = !same(before.get(i), current);
             if (!changed && before.size() > 1) continue;
-            if (changed && window.windowId > 0 && slot.inventory == player) {
-                int bagIndex = slot.getSlotIndex();
-                if (bagIndex >= 0 && bagIndex < player.mainInventory.length)
-                    InventoryReturnSync.changed(window, bagIndex);
-            }
+            if (changed) markChanged(player, window, slot);
             ItemStack after = ItemStack.copyItemStack(current);
             receipts.expect(index, () -> window.getSlot(index) == slot && same(after, slot.getStack()), changed);
         }
         ItemStack after = ItemStack.copyItemStack(player.getItemStack());
         receipts.expect(-1, () -> same(after, player.getItemStack()), !same(cursor, after));
+    }
+
+    private static void markChanged(InventoryPlayer player, Container window, Slot slot) {
+        if (window.windowId <= 0 || slot.inventory != player) return;
+        int bagIndex = slot.getSlotIndex();
+        if (bagIndex >= 0 && bagIndex < player.mainInventory.length)
+            InventoryReturnSync.changed(window, bagIndex);
     }
 
     // IC2 and other renderers can attach an empty tag to an otherwise untagged stack.

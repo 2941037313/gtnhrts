@@ -127,12 +127,15 @@ class DirectFluidInputTest {
                         filled.getItemDamage(), name, 1500, false, null, null);
             });
             var danger = FluidGuiHelper.preferSafeContainer(mc, slots, liquid, Map.of(), null, false, amount);
+            var supply = new com.gtnhrts.production.execution.DrainResupply();
+            assertNull(supply.usable(mc, danger));
             assertSame(regular, danger.source().getStack());
             assertEquals(144, danger.unitMb());
             assertFalse(HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, danger.filled()));
             bag.setInventorySlotContents(10, safe);
             assertSame(regular, FluidGuiHelper.findDrainContainer(slots, liquid, Map.of()).source().getStack());
             var fit = FluidGuiHelper.preferSafeContainer(mc, slots, liquid, Map.of(), null, false, amount);
+            assertSame(fit, supply.usable(mc, fit));
             assertSame(safe, fit.source().getStack());
             assertEquals(amount, fit.unitMb());
             assertTrue(HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled()));
@@ -617,6 +620,42 @@ class DirectFluidInputTest {
         assertEquals(144, run.confirmFluidInput(machine.pos, key, 144, null, true));
         assertFalse(run.hasFluidReturns());
         assertFalse(run.canKeepInput("water"));
+    }
+
+    @Test void lastCellFollowsConsumptionUntilFirstClickButKeepsItsReceiptBaselineAfterwards() {
+        var mc = mock(net.minecraft.client.Minecraft.class);
+        mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
+        var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var window = new ContainerChest(bag, new InventoryBasic("chest", false, 27));
+        var cell = new Cell();
+        var full = new ItemStack(cell, 2);
+        cell.fill(full, fluid(1000), true);
+        bag.setInventorySlotContents(9, full);
+        var storage = new FluidTank(fluid(5200), 32000);
+        var tank = new FluidSlotSyncHandler(storage).canDrainSlot(true).canFillSlot(true);
+        tank.setValue(storage.getFluid(), false, false);
+        try (var gui = org.mockito.Mockito.mockStatic(FluidGuiHelper.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            gui.when(() -> FluidGuiHelper.findFluidHandlers(window)).thenReturn(List.of(tank));
+            var move = new MachineTransfer.Fluid(mc, window, tank, full, fluid(1000), ItemKey.fluid("water"),
+                    new ItemStack(cell), 1000, 1, false, false, true);
+            move.finishCell = true;
+            storage.setFluid(fluid(3800));
+            tank.setValue(storage.getFluid(), false, false);
+            assertFalse(move.readyToPour(tank, false));
+            assertTrue(move.readyToPour(tank, true));
+            assertEquals(3800, move.tankBefore);
+            storage.setFluid(fluid(4200));
+            tank.setValue(storage.getFluid(), false, false);
+            assertFalse(move.readyToPour(tank, true));
+            storage.setFluid(fluid(600));
+            tank.setValue(storage.getFluid(), false, false);
+            assertTrue(move.readyToPour(tank, true));
+            move.sent = 1;
+            storage.setFluid(null);
+            tank.setValue(null, false, false);
+            assertFalse(move.readyToPour(tank, true));
+            assertEquals(600, move.tankBefore);
+        }
     }
 
     @Test void settledCellsSurviveAnIgnoredClickAndALateThirdPour() {

@@ -356,14 +356,11 @@ public final class WaterFillAction implements IExecutionStep {
                     pathStarted = true;
                     boolean retry = pathAttempts > 0 || vantageRewalks > 0;
                     pathAttempts++;
-                    BlockPos3 vantage = targetIsLiquid
-                            ? findWaterStandVantage(mc, aimPos, retry)
-                            : InputOverrideHandler.findBestLineOfSightStandPos(mc, aimPos, retry);
-                    if (vantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage));
-                    } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.near(aimPos.x, aimPos.y, aimPos.z, 2));
-                    }
+                    if (targetIsLiquid) {
+                        BlockPos3 vantage = findWaterStandVantage(mc, aimPos, retry);
+                        NavigationEngine.get().approach(vantage == null
+                                ? Goals.near(aimPos.x, aimPos.y, aimPos.z, 2) : Goals.block(vantage));
+                    } else WalkAndOpenAction.approachBlock(mc, aimPos, retry);
                 } else if (!NavigationEngine.get().isBusy()) {
                     pathStarted = false;
                     InputOverrideHandler.AimHit arrivedAim = targetIsLiquid

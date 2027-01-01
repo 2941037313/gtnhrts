@@ -226,12 +226,13 @@ final class ProductionSnapshot {
                 "outputBatches", space.measured() ? space.batches() : null,
                 "freeBatches", space.freeBatches() == Integer.MAX_VALUE ? null : space.freeBatches(),
                 "pickupTick", run.pickup.due() < 0 ? null : run.pickup.due(), "pickupReason", run.pickup.reason(),
-                "received", run.collectedOutput, "due", run.expectedHarvest());
+                "received", run.collectedOutput, "playerSupply", run.playerSupply(), "due", run.expectedHarvest());
     }
 
     static Object machine(ActiveMachineRun run) {
         return fields("stage", run.stage.stageIndex, "station", station(run.assignedStation),
                 "loaded", run.loadedOnce, "startedTick", run.loadedAtTick, "received", run.collectedOutput,
+                "playerSupply", run.playerSupply(),
                 "remainingItems", amounts(run.remainingItemsToLoad), "remainingFluids", amounts(run.remainingFluidsToLoad),
                 "controllers", run.controllerCount(), "observedActive", run.observedActiveControllers());
     }

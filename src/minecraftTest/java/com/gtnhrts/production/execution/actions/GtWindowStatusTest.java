@@ -6,6 +6,7 @@ import com.cleanroommc.modularui.value.sync.IntSyncValue;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.MachineReading;
 import gregtech.api.recipe.check.CheckRecipeResult;
 import io.netty.buffer.Unpooled;
 import gregtech.api.recipe.check.ResultInsufficientPower;
@@ -17,6 +18,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class GtWindowStatusTest {
+    private MachineReading reading(long at, boolean lamp, int ticks) {
+        return new MachineReading(MachineReading.Source.WAILA, at,
+                new MachineReading.Work(lamp, true, ticks, 100, false, false, false),
+                new MachineReading.Power(null, null, null),
+                new MachineReading.Structure(false, false, null, null),
+                java.util.List.of(), java.util.List.of(), java.util.List.of());
+    }
+
+    @Test void freshProgressAndTwoIdleReadingsResolveDelayedLampWithoutTrustingStaleOrConflictingData() {
+        var first = reading(1000, false, 1);
+        var second = reading(1250, false, 2);
+        assertTrue(new MachineReading.Sample(second, first, false).processing(1300, false));
+        assertTrue(new MachineReading.Sample(first, null, false).processing(1300, true));
+        var idle = reading(1500, false, 0);
+        assertFalse(new MachineReading.Sample(idle, second, false).processing(1550, true));
+        assertTrue(new MachineReading.Sample(idle, second, true).processing(1550, true));
+        assertTrue(new MachineReading.Sample(idle, second, false).processing(5000, true));
+    }
+
     private final BlockPos3 pos = new BlockPos3(0, 0, 0);
     private final WorldStation station = WorldStation.gtMachine(pos, "gt.recipe.lathe", "Lathe", 2, 1, -1);
 

@@ -55,9 +55,12 @@ class MachineRecoveryHarvestReceiptTest {
     private final MockedStatic<Loader> loader = mockStatic(Loader.class);
     private final MockedStatic<StationRegistry> registry = mockStatic(StationRegistry.class);
     private final MockedStatic<GtMachineInspector> gt = mockStatic(GtMachineInspector.class);
+    private BlockPos3 second;
+    private final List<BlockPos3> visited = new java.util.ArrayList<>();
     private final MockedConstruction<WalkAndOpenAction> walks = mockConstruction(WalkAndOpenAction.class,
             (walk, context) -> {
-                assertEquals(pos, context.arguments().get(0));
+                visited.add((BlockPos3) context.arguments().get(0));
+                if (second == null) assertEquals(pos, context.arguments().get(0));
                 when(walk.tick(mc)).thenReturn(DONE);
             });
     private MachineRecoveryHarvestAction action;
@@ -139,6 +142,37 @@ class MachineRecoveryHarvestReceiptTest {
         assertEquals(0, transaction);
     }
 
+    @Test void busyMachineYieldsToAnotherMachineAndReturnsOnlyAfterShutdown() {
+        player.openContainer = null;
+        second = pos.offset(10, 0, 0);
+        var other = WorldStation.gtMachine(second, "gt.recipe.chemicalreactor", "Second", 1, 0, -1);
+        var stations = StationRegistry.get();
+        when(stations.getRecoveryStation(second)).thenReturn(other);
+        when(stations.getStationAt(second)).thenReturn(other);
+        var another = mock(TileEntity.class);
+        when(mc.theWorld.getTileEntity(second.x, second.y, second.z)).thenReturn(another);
+        gt.when(() -> GtMachineInspector.inspectSlotLayout(another))
+                .thenReturn(new GtMachineInspector.SlotLayout(0, 1, 1, 1, -1, -1));
+        gt.when(() -> GtMachineInspector.isMachineActive(tile)).thenReturn(true);
+        visited.clear();
+        action = new MachineRecoveryHarvestAction(List.of(pos, second), target);
+        running();
+        open(58);
+        for (int i = 0; i < 30 && visited.size() < 2; i++) running();
+        assertEquals(List.of(pos, second), visited);
+        open(59);
+        for (int i = 0; i < 80; i++) running();
+        assertEquals(List.of(pos, second), visited);
+        gt.when(() -> GtMachineInspector.isMachineActive(tile)).thenReturn(false);
+        for (int i = 0; i < 15 && visited.size() < 3; i++) running();
+        assertEquals(List.of(pos, second, pos), visited);
+        open(60);
+        var status = RUNNING;
+        for (int i = 0; status == RUNNING && i < 40; i++) status = action.tick(mc);
+        assertEquals(DONE, status, action::getFailureReason);
+        assertEquals(0, transaction);
+    }
+
     private void open(int number) {
         window = new ContainerChest(bag, machine);
         window.windowId = number;
@@ -165,6 +199,38 @@ class MachineRecoveryHarvestReceiptTest {
         assertEquals(amount == 0 ? Map.of() : Map.of(target, amount), action.takeRecoveredOutputs());
         assertEquals(0, action.takeReceivedTarget());
         assertTrue(action.takeRecoveredOutputs().isEmpty());
+    }
+
+    @Test void refusedRecoveryShiftReselectsOnlyAfterTheServerRestoresBothSides() {
+        shift(1, 32);
+        bag.clearInventory(null, -1);
+        machine.setInventorySlotContents(1, cells(32));
+        receipts.confirmed(link, 57, transaction, false);
+        receipts.windowApplied(link, window, 57);
+        assertFalse(action.reconcileRejected(mc));
+        receipts.cursorApplied(link, window);
+        assertTrue(action.reconcileRejected(mc));
+        receipts.reset();
+        checkCredit(0);
+        collect(32);
+        assertEquals(2, transaction);
+        assertEquals(32, action.getItemsExtracted());
+    }
+
+    @Test void correctedPartialRecoveryCreditsOnlyTheVerifiedGainThenCollectsTheRest() {
+        shift(1, 10);
+        bag.clearInventory(null, -1);
+        bag.setInventorySlotContents(8, cells(8));
+        machine.setInventorySlotContents(1, cells(2));
+        receipts.confirmed(link, 57, transaction, false);
+        receipts.windowApplied(link, window, 57);
+        receipts.cursorApplied(link, window);
+        assertTrue(action.reconcileRejected(mc));
+        receipts.reset();
+        checkCredit(8);
+        collect(2);
+        assertEquals(10, action.getItemsExtracted());
+        assertEquals(2, transaction);
     }
 
     private void collect(int amount) {

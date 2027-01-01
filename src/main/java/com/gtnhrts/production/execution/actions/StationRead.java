@@ -47,8 +47,21 @@ final class StationRead {
         }
         if (remote != null) return remote.pending(Minecraft.getMinecraft(), null);
         var evidence = StationRegistry.get().storageEvidence(pos);
-        if (evidence == null || observations.storageReply(pos, since) != null) return false;
-        if (evidence.observedMs() >= since && evidence.confidence() != StationRegistry.Confidence.CONFLICT)
+        var reply = observations.storageReply(pos, since);
+        if (cell != null ? cells() >= 0 : reply != null && (reply.complete() || !reply.entries().isEmpty())) return false;
+        if (ticks == 1) {
+            var client = Minecraft.getMinecraft();
+            var tile = client == null || client.theWorld == null || !client.theWorld.blockExists(pos.x, pos.y, pos.z)
+                    ? null : client.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+            if (com.gtnhrts.compat.StorageDrawerBridge.isDrawerTile(tile)
+                    || com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(tile)) {
+                StationRegistry.get().refreshClientSyncedStorageAt(client.theWorld, pos);
+                channel = "LOCAL";
+                return false;
+            }
+        }
+        if (evidence != null && evidence.observedMs() >= since && evidence.confidence() != StationRegistry.Confidence.CONFLICT
+                && evidence.confidence() != StationRegistry.Confidence.UNKNOWN && (cell == null || cells() >= 0))
             return false;
         String response = observations.response(pos, since);
         boolean replied = "no-usable-fields".equals(response) || "timeout".equals(response);
@@ -77,17 +90,17 @@ final class StationRead {
         return channel + "/" + (response == null ? "no-reply" : response);
     }
 
+    static int amount(WorkshopObservations.Contents signal, ItemKey item) {
+        long amount = signal.entries().stream().filter(entry -> item.matches(entry.key()))
+                .mapToLong(com.gtnhrts.world.MachineReading.Content::amount).sum();
+        return amount > 0 || signal.complete() ? (int) Math.min(Integer.MAX_VALUE, amount) : -1;
+    }
+
     /** -1 means this source did not tell us the balance. Never infer zero from a missing field. */
     int balance(Minecraft mc, ItemKey item, boolean starting) {
         if (target == null || item == null) return -1;
         var signal = WorkshopObservations.get().storageReply(target, since);
-        if (signal != null) {
-            long amount = signal.entries().stream().filter(entry -> item.matches(entry.key()))
-                    .mapToLong(com.gtnhrts.world.MachineReading.Content::amount).sum();
-            if (amount > 0 || signal.complete()) return (int) Math.min(Integer.MAX_VALUE, amount);
-            // 部分回包缺少本单物品，旧记录仍可找货，不能据此结算这次取放。
-            return -1;
-        }
+        if (signal != null) return amount(signal, item);
         var registry = StationRegistry.get();
         var evidence = registry.storageEvidence(target);
         if (evidence == null || evidence.confidence() == StationRegistry.Confidence.CONFLICT

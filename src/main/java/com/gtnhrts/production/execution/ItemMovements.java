@@ -26,7 +26,7 @@ public final class ItemMovements {
 
     public enum Action {
         FETCH("取料", "Fetch"), BORROW("借用", "Borrow"), USE("使用", "Use"), LOAD("投料", "Load"),
-        RECEIVE("收货", "Receive"), PREVIOUS("旧产物", "Prior output"),
+        TRANSFER("机器直送", "Machine transfer"), RECEIVE("收货", "Receive"), SUPPLY("玩家补齐", "Player supply"), PREVIOUS("旧产物", "Prior output"),
         FREE_SPACE("腾槽", "Make room"), STORE("归仓", "Store"),
         RESTORE("归还", "Return"), ORDER("订单", "Order");
 
@@ -58,6 +58,21 @@ public final class ItemMovements {
         final ItemKey product;
         final OrderTransfers transfers = new OrderTransfers();
         int stage = -1;
+        java.util.List<com.gtnhrts.production.recipe.ProductionPlan.PlannedStage> stages = java.util.List.of();
+
+        // 从订单累计账读取，避免历史明细轮换、别单投料或同单不相关工序改变本工序产量。
+        long downstreamLoads(int source, ItemKey item) {
+            long amount = 0;
+            for (var row : transfers.totals.entrySet()) {
+                var k = row.getKey();
+                if (k.action() != Action.LOAD || k.stage() < 0 || k.stage() >= stages.size()
+                        || !item.equals(k.item())) continue;
+                var next = stages.get(k.stage());
+                if (next.dependsOn.contains(source) && next.consumedInputs.containsKey(item))
+                    amount += row.getValue();
+            }
+            return amount;
+        }
 
         Order(String id, ItemKey product) {
             this.id = id == null ? "" : id;
@@ -90,12 +105,29 @@ public final class ItemMovements {
             return out.toString();
         }
 
+        static Action manualAction(BlockPos3 port, boolean input) {
+            return input ? Action.LOAD : port == null ? Action.SUPPLY : Action.RECEIVE;
+        }
+
+        void machineTransfer(ActiveMachineRun from, ActiveMachineRun to, int amount) {
+            var key = from.stage.recipe.primaryOutput;
+            int previous = stage;
+            stage = from.stage.stageIndex;
+            try {
+                transfers.add(stage, Action.TRANSFER, to.assignedStation.pos, key, amount);
+                append(this, Status.CONFIRMED, Action.TRANSFER, key, amount, at(from.assignedStation.pos, -1),
+                        at(to.assignedStation.pos, -1), to.assignedStation.displayName);
+            } finally {
+                stage = previous;
+            }
+        }
+
         void playerTransfer(int index, BlockPos3 port, ItemKey item, int amount, boolean input) {
             String source = port == null ? zhEn("玩家补齐", "Supplied by player") : at(port, -1);
             int previous = stage;
             stage = index;
             try {
-                append(this, Status.CONFIRMED, input ? Action.LOAD : Action.RECEIVE, item, amount,
+                append(this, Status.CONFIRMED, manualAction(port, input), item, amount,
                         input ? bag(-1) : source, input ? source : bag(-1), zhEn("玩家操作", "Player action"));
             } finally {
                 stage = previous;
@@ -109,6 +141,8 @@ public final class ItemMovements {
         }
     }
 
+    static Order activeOrder() { return current; }
+
     static Order enter(Order order) {
         var previous = current;
         current = order;
@@ -120,6 +154,7 @@ public final class ItemMovements {
         entries.clear();
         lastSpent.clear();
         received.clear();
+        loaded.clear();
         revision++;
     }
 
@@ -129,6 +164,9 @@ public final class ItemMovements {
     // Machine custody may outlive the display journal, including during large multiblock runs.
     private static final java.util.Map<ItemKey, Long> lastSpent = new java.util.HashMap<>();
     private static final java.util.Map<ItemKey, Long> received = new java.util.HashMap<>();
+
+    private static final java.util.Map<ItemKey, Long> loaded = new java.util.HashMap<>();
+    static long loadedTotal(ItemKey item) { return loaded.getOrDefault(item, 0L); }
 
     /** Include other jobs, manual receipts, withdrawals and previous batches, even after the log rotates. */
     public static long receivedTotal(ItemKey item) { return received.getOrDefault(item, 0L); }
@@ -208,8 +246,9 @@ public final class ItemMovements {
         if (item == null) return;
         if (status == Status.CONFIRMED && amount > 0) {
             confirmedRevision++;
+            if (action == Action.LOAD) loaded.merge(item, (long) amount, Long::sum);
             if (spends(action)) lastSpent.put(item, ++spentRevision);
-            else if (action == Action.FETCH || action == Action.RECEIVE || action == Action.PREVIOUS
+            else if (action == Action.FETCH || action == Action.RECEIVE || action == Action.SUPPLY || action == Action.PREVIOUS
                     || action == Action.BORROW) received.merge(item, (long) amount, Long::sum);
         }
         if (entries.size() == LIMIT) entries.removeLast();

@@ -172,16 +172,20 @@ class BlastRecoveryTest {
         return action;
     }
 
-    @Test void closedHatchConsumesTheSameWorkingTimeout() {
+    @Test void closedHatchWaitsPastTimeoutAndCollectsOnceWhenIdle() {
         withFurnaces(false, () -> {
             var action = waitAtFeed();
             int limit = com.gtnhrts.RtsConfig.machineWaitTimeoutTicks;
-            for (int i = 0; i < limit - 1; i++) {
+            for (int i = 0; i < limit + 10; i++) {
                 if (i == 50) mc.thePlayer.openContainer = null;
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             }
-            assertEquals(FAILED, action.tick(mc));
             assertEquals(List.of(FEED), visited);
+            working = false;
+            var status = RUNNING;
+            for (int tick = 0; tick < 120 && status == RUNNING; tick++) status = action.tick(mc);
+            assertEquals(DONE, status, action::getFailureReason);
+            assertEquals(5, visited.size());
             verifyNoInteractions(mc.playerController);
         });
     }

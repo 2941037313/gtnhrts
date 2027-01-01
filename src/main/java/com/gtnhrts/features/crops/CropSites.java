@@ -93,6 +93,27 @@ final class CropSites {
         return need;
     }
 
+    static boolean canTend(CropPlotState p, String bulkTarget) {
+        return p.weed || bulkTarget != null && p.mature && !p.sick && cropIdMatches(p.cropId,bulkTarget);
+    }
+
+    /** 先清草。多株可收时先照顾还没轮到的，同一轮就近收，刚操作过的留给服务器同步。 */
+    static CropPlotState nextPlant(List<CropPlotState> candidates, BlockPos3 feet,
+                                   Map<BlockPos3,Long> recent, long now) {
+        CropPlotState best = null;
+        long oldest = Long.MAX_VALUE;
+        for (var p : candidates) {
+            long last = recent.getOrDefault(p.pos,0L);
+            if (last != 0 && now - last < (p.weed ? 1500 : 2000)) continue;
+            if (best == null || p.weed && !best.weed || p.weed == best.weed
+                    && (last < oldest || last == oldest && p.pos.distSq(feet) < best.pos.distSq(feet))) {
+                best = p;
+                oldest = last;
+            }
+        }
+        return best;
+    }
+
     static int priority(Job job, Map<BlockPos3,CropPlotState> plots) {
         FarmLayout area = job.area();
         if (area == null) return 1;

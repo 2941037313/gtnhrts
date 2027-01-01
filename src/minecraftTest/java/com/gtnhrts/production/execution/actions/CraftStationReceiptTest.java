@@ -117,6 +117,24 @@ class CraftStationReceiptTest {
         assertFalse(preview.hasTagCompound());
     }
 
+    @Test void equipmentInitializedOnHotbarTickCountsOnlyAtTheExpectedDestinationAfterConsumption() {
+        stage(null, 1, 1);
+        var result = new ItemStack(new Item() {{ setMaxStackSize(1); }});
+        var batch = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+        var move = new CraftResultPickup(List.of(first, second), result, slots.craftGridSlots, batch, 1, true, false);
+        assertSame(first, move.nextDestination(result));
+        var equipment = result.copy();
+        equipment.setTagCompound(new NBTTagCompound());
+        equipment.getTagCompound().setInteger("energy", 0);
+        first.putStack(equipment);
+        assertEquals(0, move.received(null, false));
+        fill(0);
+        assertEquals(1, move.received(null, false));
+        first.putStack(null);
+        second.putStack(equipment);
+        assertEquals(0, move.received(null, false));
+    }
+
     @Test void onlyUnreceivedPartOfAResultIsOnTheCursorAndInputsMustHaveBeenConsumed() {
         stage(null, 1, 1);
         first.putStack(input(63, 3));
@@ -487,6 +505,25 @@ class CraftStationReceiptTest {
         assertEquals(32, hotbar.getStack().stackSize);
     }
 
+    @Test void syncedToolOnCursorReturnsToItsOriginalSlotWithoutRepeatingTheCraft() {
+        var hammer = new HammerItem();
+        var source = new Slot(inventory, 1, 0, 0);
+        source.putStack(worn(hammer, 32));
+        var pickup = CraftResultPickup.reclaim(List.of(first), source);
+        var actual = worn(hammer, 31);
+        assertFalse(pickup.resumeReclaim(actual)); // still on the grid
+        source.putStack(null);
+        var other = actual.copy();
+        other.setStackDisplayName("other");
+        assertFalse(pickup.resumeReclaim(other));
+        assertTrue(pickup.resumeReclaim(actual));
+        assertSame(first, pickup.nextDestination(actual));
+        first.putStack(actual.copy());
+        assertEquals(1, pickup.received(null, true));
+        assertNull(pickup.nextDestination(actual));
+        assertFalse(pickup.resumeReclaim(actual));
+    }
+
     @Test void acceptedPersonalToolEchoNeedsTheExactToolInItsDestination() {
         var tool = worn(new HammerItem(), 32);
         Slot source = new Slot(inventory, 1, 0, 0);
@@ -499,6 +536,37 @@ class CraftStationReceiptTest {
         assertSame(source, pickup.returnedToolEcho(null));
         source.putStack(output.copy());
         assertNull(pickup.returnedToolEcho(null));
+    }
+
+    @Test void cleanupAndClosingShareTheSameToolReceiptUntilTheDestinationChanges() throws Exception {
+        var action = stage(table, 1, 0);
+        var returns = new CraftStationAction.ToolReturns();
+        action.useToolReturns(returns);
+        var tool = worn(new HammerItem(), 32);
+        var source = slots.craftGridSlots.get(0);
+        source.putStack(tool.copy());
+        var pickup = CraftResultPickup.reclaim(List.of(first), source);
+        assertSame(first, pickup.nextDestination(tool.copy()));
+        first.putStack(tool.copy());
+        var ack = org.mockito.Mockito.mock(ClickReceipts.Confirmation.class);
+        org.mockito.Mockito.when(ack.accepted()).thenReturn(true);
+        for (var part : Map.of("phase", "CLEANUP_GRID", "pickup", pickup, "toolTaken", ack, "toolPlaced", ack).entrySet()) {
+            var field = CraftStationAction.class.getDeclaredField(part.getKey());
+            field.setAccessible(true);
+            field.set(action, field.getType().isEnum() ? java.util.Arrays.stream(field.getType().getEnumConstants())
+                    .filter(v -> v.toString().equals(part.getValue())).findFirst().orElseThrow() : part.getValue());
+        }
+        assertTrue(action.needsCleanup(source));
+        for (int i = 0; i < 6; i++) action.observePickup(null);
+        assertFalse(action.needsCleanup(source));
+        assertFalse(action.needsCleanup(source));
+        var next = new CraftStationReceiptTest().stage(table, 1, 0);
+        next.useToolReturns(returns);
+        assertTrue(next.awaitingReturn(source));
+        assertFalse(new CraftStationReceiptTest().stage(table, 1, 0).awaitingReturn(source));
+        first.putStack(null);
+        assertFalse(next.awaitingReturn(source));
+        assertTrue(action.needsCleanup(source));
     }
 
     @Test void refilledCellsAreReclaimedTogetherOnlyAfterBothSidesMatch() {

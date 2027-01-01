@@ -291,7 +291,8 @@ final class RecipeWorkspace {
                 snapshot = preview != null && cr.showingPreviousSnapshot();
                 live = row == null ? null : row.getLastPlan();
                 // Automatic queue checks are silent when this order already has a published tree.
-                pending = !snapshot && (preview != null && preview != live || cr.showPreviewLoading(live));
+                pending = !snapshot && !tasks.keepExecutionTree(row)
+                        && (preview != null && preview != live || cr.showPreviewLoading(live));
             }
         }
         var plan = resolveDisplayPlan(row, preview, live, pending,

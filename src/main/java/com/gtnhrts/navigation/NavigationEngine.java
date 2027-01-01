@@ -193,23 +193,27 @@ public final class NavigationEngine {
     private String blockedGoal;
     private int blockedAttempts;
 
-    /** The calling action owns the final failure and can still choose another face or target. */
+    /** 交互动作负责最终结果。首次计算也可能立即失败，必须先标记归属再开始寻路。 */
+    public void approach(Goal goal) {
+        approach(goal, RtsConfig.allowPathBreakBlocks, RtsConfig.allowPathPlaceBlocks);
+    }
+
     public void approach(Goal goal, boolean allowBreak, boolean allowPlace) {
         approach(goal, allowBreak, allowPlace, RtsConfig.movementStrategy.canTakeOff());
     }
 
     public void approach(Goal goal, boolean allowBreak, boolean allowPlace, boolean land) {
-        setGoalAndPath(goal, allowBreak, allowPlace, true, land);
-        ownApproach(goal);
-    }
-
-    public void ownApproach(Goal goal) {
-        if (ownsGoal(goal)) approach = true;
+        startRoute(goal, allowBreak, allowPlace, true, land, true);
     }
 
     /** 手动要求落地不授予起飞权限，要求悬停也不会在目标正下方强制落地。 */
     public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace, boolean allowTakeoff,
                                boolean requestLanding) {
+        startRoute(goal, allowBreak, allowPlace, allowTakeoff, requestLanding, false);
+    }
+
+    private void startRoute(Goal goal, boolean allowBreak, boolean allowPlace, boolean allowTakeoff,
+                            boolean requestLanding, boolean taskRoute) {
         if (goal == null) {
             cancel();
             return;
@@ -218,7 +222,8 @@ public final class NavigationEngine {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             cancel();
             lastFailureReason = "Not in world";
-            FailureLog.record(mc, "寻路", "goal=" + goal, lastFailureReason);
+            if (taskRoute) FailureLog.event("寻路中断 " + goal + " " + lastFailureReason);
+            else FailureLog.record(mc, "寻路", "goal=" + goal, lastFailureReason);
             state = State.FAILED;
             return;
         }
@@ -231,7 +236,7 @@ public final class NavigationEngine {
             return;
         }
         updateWalkingMode(mc);
-        if (allowTakeoffForGoal == allowTakeoff && this.requestLanding == requestLanding
+        if (approach == taskRoute && allowTakeoffForGoal == allowTakeoff && this.requestLanding == requestLanding
                 && Goals.shouldKeepActiveSearch(
                 this.activeGoal, this.allowBreakForGoal, this.allowPlaceForGoal,
                 isBusy(), goal, allowBreak, allowPlace)) {
@@ -240,7 +245,7 @@ public final class NavigationEngine {
 
         cancel();
         this.activeGoal = goal;
-        approach = false;
+        approach = taskRoute;
         routeStart = feet;
         routeDestination = String.valueOf(goal).replaceAll("Goal(?:PlaceBlock|GetToBlock|AdjacentBlock|Block|Near|XZ|Composite)", "");
         routeStarted = clientTick;
@@ -810,7 +815,8 @@ public final class NavigationEngine {
             blockedStart = routeStart;
             blockedAt = clientTick;
             blockedGoal = routeDestination;
-            if (++blockedAttempts == 1) FailureLog.event("寻路受阻，交回任务另选站位 " + routeDestination + " " + reason);
+            FailureLog.event("寻路受阻 #" + (++blockedAttempts) + " " + routeStart + " → " + routeDestination
+                    + " 重算=" + searches + " 飞行=" + flightRoute + " " + reason);
         } else FailureLog.record(Minecraft.getMinecraft(), "寻路", "from=" + routeStart + " to=" + activeGoal
                 + " lastSearchFrom=" + searchStart + " attempts=" + searches + " elapsedTicks=" + (clientTick - routeStarted)
                 + " state=" + state + " break=" + allowBreakForGoal + " place=" + allowPlaceForGoal

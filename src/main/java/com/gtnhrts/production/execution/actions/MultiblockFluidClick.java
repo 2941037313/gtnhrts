@@ -204,6 +204,16 @@ final class MultiblockFluidClick {
             return amount;
         }
         if (waited >= MultiblockTransfers.WAIT_TICKS) {
+            // 与单方块共用未成交判定。只归还原样的容器，不补发液槽点击。
+            if (!receipt.returningCursor && receipt.unchangedClick(mc, tank)
+                    && ItemStack.areItemStacksEqual(mc.thePlayer.inventory.getItemStack(), receipt.source)
+                    && !com.gtnhrts.interaction.click.ClickReceipts.live().unsettled()) {
+                receipt.returningCursor = true;
+                waited = 0;
+                trace("HATCH_RETURN_UNCHANGED");
+                if (!clicks.ensureCursorEmpty(mc, window.container(), true, receipt.origin)) clicks.tick(mc);
+                return 0;
+            }
             // A predicted filled carrier may roll back after the cursor has been put down.
             // Reuse the existing bounded reselection only when both sides are exactly unchanged.
             if (movement == 0 && amount == 0 && receipt.returningCursor && receipt.returnUsage == null

@@ -42,6 +42,28 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PausedOrderDispatchTest {
+    @Test void parkedAndPausedOrdersKeepTheirOwnTreeWhenTheNextOrderStarts() {
+        var schedule = new QueueSchedule();
+        var row = new ProductionQueue.QueueEntry(ItemKey.of("test:circuit"), null, 4, null);
+        var plan = ProductionPlan.ok(row.target, 4, List.of(), Map.of(), Map.of(), null);
+        row.setLastPlan(plan);
+        var job = mock(ProductionJob.class);
+        var time = mock(com.gtnhrts.production.recipe.ProductionTimeline.class);
+        when(job.getPlan()).thenReturn(plan);
+        when(job.started()).thenReturn(true);
+        when(job.timeline()).thenReturn(time);
+        var order = new JobRecoveryManager.RecoverySnapshot(row.target, 4, 0, true, List.of(), 1).bind(row.entryId);
+        schedule.park(new QueueSchedule.Worker(job, order));
+        assertSame(time, schedule.progress(plan));
+        schedule.pause(row.entryId, job);
+        schedule.resetWorkers();
+        assertTrue(schedule.hasPausedTree(row));
+        assertSame(time, schedule.progress(plan));
+        assertNull(schedule.progress(ProductionPlan.ok(row.target, 4, List.of(), Map.of(), Map.of(), null)));
+        schedule.resume(row.entryId);
+        assertNull(schedule.progress(plan));
+    }
+
     private static void set(Object owner, String field, Object value) throws Exception {
         var f = owner.getClass().getDeclaredField(field);
         f.setAccessible(true);
