@@ -186,6 +186,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private int pendingExtractionSlot = -1;
     private CastingPickup pendingPickup;
     private int pickupAttempts;
+    private WalkAndOpenAction receiptRefresh;
+    private final CastingReceipt receipt = new CastingReceipt();
     private boolean waitingForTableUpdate;
     private ItemStack tableSlot0BeforeClick;
     private ItemStack tableSlot1BeforeClick;
@@ -1608,7 +1610,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             if (pendingExtractionSlot == -1 && castSpec != null)
                 invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
-            if (outInSlot1 || nextSlot == 0) invOutputCountBeforeExtract = countOutputInInventory(mc);
+            if (pendingExtractionSlot == -1) invOutputCountBeforeExtract = countOutputInInventory(mc);
             resetPickup();
         }
         return requestTablePickup(mc, castingTe, inv, nextSlot);
@@ -1643,11 +1645,70 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    public boolean awaitingCastingReceipt() {
+        if (foreground != null) return foreground.awaitingCastingReceipt();
+        return pendingPickup != null || phase == Phase.CAST_SETTLE_PICKUP
+                || phase == Phase.CAST_RETRIEVE_CAST || phase == Phase.CAST_SETTLE_CAST_PICKUP;
+    }
+
+    // 暂停只释放同步窗口。保留浇铸台、已完成批次、点击状态和取件前的背包数量。
+    public void pauseCastingReceipt(Minecraft mc) {
+        if (foreground != null) {
+            foreground.pauseCastingReceipt(mc);
+            return;
+        }
+        closeReceiptRefresh(mc);
+        receipt.restart();
+        waitTicks = 0;
+        walkGoalActive = false;
+    }
+
+    private void closeReceiptRefresh(Minecraft mc) {
+        if (receiptRefresh == null) return;
+        receiptRefresh.cancel(mc);
+        receiptRefresh = null;
+    }
+
+    // 打开同一台冶炼炉让服务器下发完整背包。这里只读，不切换液层、不再点浇铸台。
+    private Status verifyReceipt(Minecraft mc, String name, int before, int now, int expected) {
+        var result = receipt.tick(before, now, expected);
+        if (result == CastingReceipt.Result.RECEIVED || result == CastingReceipt.Result.REVIEW) {
+            closeReceiptRefresh(mc);
+            if (result == CastingReceipt.Result.RECEIVED) {
+                receipt.restart();
+                resetPickup();
+                return Status.DONE;
+            }
+            failureReason = RtsI18n.zhEn("浇铸取件未确认，请核对背包后继续", "Check casting delivery before resuming")
+                    + " · " + name + " (" + before + " → " + now + ", +" + expected + ") @" + castingPos;
+            return Status.FAILED;
+        }
+        if (result == CastingReceipt.Result.REFRESH && !HeadlessContainerHelper.isServerContainerOpen(mc)
+                && mc.thePlayer.inventory.getItemStack() == null && canRefreshReceipt(mc)) {
+            com.gtnhrts.FailureLog.event("核对浇铸取件 " + name + " @" + castingPos
+                    + " before=" + before + " now=" + now + " expected=" + expected);
+            receiptRefresh = new WalkAndOpenAction(smelteryPos,
+                    RtsI18n.zhEn("核对浇铸取件", "Check casting delivery"), castingPos);
+        }
+        if (receiptRefresh != null && (!canRefreshReceipt(mc) || receiptRefresh.tick(mc) != Status.RUNNING)) {
+            closeReceiptRefresh(mc);
+        }
+        return Status.RUNNING;
+    }
+
+    private boolean canRefreshReceipt(Minecraft mc) {
+        if (smelteryPos == null || !StorageAccessConfig.get().isStationPermitted(smelteryPos, null)
+                || !mc.theWorld.blockExists(smelteryPos.x, smelteryPos.y, smelteryPos.z)) return false;
+        TileEntity controller = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        return TinkersRecipeBridge.isValidSmeltery(controller);
+    }
+
     private Status tickCastSettlePickup(Minecraft mc) {
-        waitTicks++;
         // The inventory and table can sync in either order. Count the entire batch once.
         int nowCount = countOutputInInventory(mc);
-        if (nowCount - invOutputCountBeforeExtract >= stage.recipe.primaryOutputCount) {
+        Status verified = verifyReceipt(mc, stage.recipe.primaryOutput.displayName,
+                invOutputCountBeforeExtract, nowCount, stage.recipe.primaryOutputCount);
+        if (verified == Status.DONE) {
             batchesDone++;
             GtnhRtsMod.LOG.info("[SmelteryCast] Casted batch {}/{} of {} at {}",
                     batchesDone, targetCastBatches, stage.recipe.primaryOutput.displayName, station.displayName);
@@ -1665,11 +1726,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             return Status.DONE;
         }
-        if (waitTicks > CAST_RECEIPT_TIMEOUT) {
-            failureReason = "浇铸成品尚未进入背包：" + stage.recipe.primaryOutput.displayName + " @" + castingPos;
-            return Status.FAILED;
-        }
-        return Status.RUNNING;
+        return verified;
     }
 
     private Status tickCastRetrieveCast(Minecraft mc) {
@@ -1697,15 +1754,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private Status tickCastSettleCastPickup(Minecraft mc) {
-        waitTicks++;
-        if (countSpecInInventory(mc, castSpec) > invCastCountBeforeRetrieve) {
-            return Status.DONE;
-        }
-        if (waitTicks > CAST_RECEIPT_TIMEOUT) {
-            failureReason = "尚未确认收回铸模：" + castSpec.label + " @" + castingPos;
-            return Status.FAILED;
-        }
-        return Status.RUNNING;
+        return verifyReceipt(mc, castSpec.label, invCastCountBeforeRetrieve, countSpecInInventory(mc, castSpec), 1);
     }
 
     // ======================== 冶炼炉不兼容残液自动排空（FIX-032） ========================
@@ -2091,6 +2140,10 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (foreground != null && foreground.awaitingCastingReceipt()) return foreground.getStatusText();
+        if (phase == Phase.CAST_SETTLE_PICKUP || phase == Phase.CAST_SETTLE_CAST_PICKUP)
+            return RtsI18n.zhEn("核对浇铸取件", "Checking casting delivery") + " · "
+                    + (phase == Phase.CAST_SETTLE_PICKUP ? stage.recipe.primaryOutput.displayName : castSpec.label);
         // [FIX-032]：纯残液自动抽空模式下展示专门的排空状态提示文本
         if (residualDrainOnly) {
             return RtsI18n.zhEn(
@@ -2118,6 +2171,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        closeReceiptRefresh(mc);
         if (foreground != null) foreground.cancel(mc);
         if (walkOpen != null) {
             walkOpen.cancel(mc);

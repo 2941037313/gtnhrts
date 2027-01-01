@@ -879,7 +879,8 @@ public final class ProductionJob {
 
     /** 未结算的物料操作不能通过切换目标或重新派单绕过。 */
     static boolean pendingTransfer(IExecutionStep step) {
-        return step instanceof StorageFetchAction fetch && fetch.hasPendingTransfer()
+        return step instanceof TinkersSmelteryAction cast && cast.awaitingCastingReceipt()
+                || step instanceof StorageFetchAction fetch && fetch.hasPendingTransfer()
                 || step instanceof PutItemAction put && put.hasPendingReturn()
                 || step instanceof StorageDepositAction deposit && deposit.hasPendingTransfer()
                 || step instanceof MachineRecoveryHarvestAction search && search.unsettledMove()
@@ -983,6 +984,8 @@ public final class ProductionJob {
         offloadTarget = 0;
         if (unresolved) cursorReturn = null;
         boolean retain = retainStepOnPause(unresolved);
+        if (retain && activeStep instanceof TinkersSmelteryAction cast && cast.awaitingCastingReceipt())
+            cast.pauseCastingReceipt(mc);
         if (retain && !unresolved && activeStep instanceof MachineProcessAction machine)
             machine.releaseSwitchWindow(mc);
         if (activeStep != null && !retain) {
@@ -1019,6 +1022,7 @@ public final class ProductionJob {
     private boolean retainStepOnPause(boolean unresolved) {
         // Keep the current step and its accounting frozen until an explicit resume.
         if (cursorReturn != null) return true;
+        if (activeStep instanceof TinkersSmelteryAction cast && cast.awaitingCastingReceipt()) return true;
         boolean retain = false;
         if (activeStep instanceof IExecutionStep.FluidCollector collector && collector.getRun().needsResupply()) {
             retain = !unresolved;
@@ -1941,6 +1945,11 @@ public final class ProductionJob {
             activeStepStageIdx = -1;
             activeStepIsLoad = activeStepIsCollect = false;
             highlightedTarget = null;
+            return;
+        }
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof TinkersSmelteryAction cast
+                && cast.awaitingCastingReceipt()) {
+            holdForReview(mc, cast.getFailureReason());
             return;
         }
         if (st == IExecutionStep.Status.FAILED && pendingTransfer(activeStep)) {
