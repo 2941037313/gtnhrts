@@ -236,7 +236,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 16, false));
         assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.dragCount(true, false, 64, false));
         assertEquals(64000, RtsRecipeButtonHandler.ButtonPolicy.dragCount(false, true, 1, true));
-        assertEquals("左键加入队列 · 右键立即下单",
+        assertEquals("左键加入任务列表 · 右键立即下单",
                 RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
@@ -245,7 +245,7 @@ public class PlayerUxErgonomicsTest {
                 .contains("gui.gtnhrts.nei_btn.add_desc=" + RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN));
 
         assertTrue(zhLang.lines().anyMatch("gui.gtnhrts.nei_btn.preview_desc=左键合成预览 · 右键合成树"::equals));
-        assertTrue(zhLang.lines().anyMatch("gui.gtnhrts.nei_btn.add_desc=左键加入队列 · 右键立即下单"::equals));
+        assertTrue(zhLang.lines().anyMatch("gui.gtnhrts.nei_btn.add_desc=左键加入任务列表 · 右键立即下单"::equals));
         assertEquals("Left-click for preview · Right-click for crafting tree", RtsRecipeButtonHandler.ButtonPolicy.PREVIEW_HINT_EN);
         // 3. 数量选择器：普通回车 -> OPEN_RECIPE_TREE（查看合成树），Shift+回车 -> START_IMMEDIATELY（立即合成），Ctrl+回车 -> QUEUE_ONLY（加入队列），以及滚轮调节（±1 / ±10 / ±64）
         assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.OPEN_RECIPE_TREE,

@@ -22,6 +22,7 @@ import gregtech.api.metatileentity.implementations.MTEHatchOutputBus;
 import gregtech.api.metatileentity.implementations.MTEMultiBlockBase;
 import gregtech.common.covers.CoverArm;
 import gregtech.common.covers.CoverConveyor;
+import gregtech.common.covers.CoverPump;
 import gregtech.common.covers.modes.TransferMode;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.common.tileentities.machines.multi.MTECleanroom;
@@ -1391,6 +1392,7 @@ public final class GtMachineInspector {
             if (!world.blockExists(pos.x, pos.y, pos.z)) return null;
             var tile = world.getTileEntity(pos.x, pos.y, pos.z);
             if (tile == null || tile.isInvalid()) return null;
+            if (PipeTransit.isPipe(tile)) return PipeTransit.through(tile, from, fluid);
             if (tile instanceof gregtech.api.metatileentity.BaseMetaPipeEntity pipe) {
                 var meta = pipe.getMetaTileEntity();
                 if (fluid ? !(meta instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe)
@@ -1474,6 +1476,68 @@ public final class GtMachineInspector {
                 && world.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.dropper
                 || OutputFaces.box(target.getClass().getName())) return pos;
         return null;
+    }
+
+    /** sourceSlot 为机械臂限定的来源槽（从 0 开始），-1 表示可取任意槽。 */
+    public record Feeder(BlockPos3 pos, int sourceSlot) {}
+
+    /** 沿唯一管路反查到搬运端。箱子紧贴机器、管道有连接，都不能单独证明搬运方向。 */
+    public static List<Feeder> autoInputs(World world, BlockPos3 port, boolean fluid) {
+        if (world == null || port == null || !world.blockExists(port.x, port.y, port.z)) return List.of();
+        var result = new ArrayList<Feeder>();
+        var target = world.getTileEntity(port.x, port.y, port.z);
+        if (!(target instanceof IGregTechTileEntity gt) || target.isInvalid()) return List.of();
+        for (var face : ForgeDirection.VALID_DIRECTIONS) {
+            try {
+                var direction = face;
+                var pos = port.offset(face.offsetX, face.offsetY, face.offsetZ);
+                var visited = new java.util.HashSet<BlockPos3>();
+                while (visited.add(pos) && !port.equals(pos) && world.blockExists(pos.x, pos.y, pos.z)) {
+                    var tile = world.getTileEntity(pos.x, pos.y, pos.z);
+                    if (tile == null || tile.isInvalid()) break;
+                    if (tile instanceof gregtech.api.metatileentity.BaseMetaPipeEntity pipe) {
+                        var meta = pipe.getMetaTileEntity();
+                        if (fluid ? !(meta instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe)
+                                : !(meta instanceof gregtech.api.metatileentity.implementations.MTEItemPipe)) break;
+                        direction = pipeExit(pipe.mConnections, direction);
+                        if (direction == null) break;
+                        pos = pos.offset(direction.offsetX, direction.offsetY, direction.offsetZ);
+                        continue;
+                    }
+                    if (fluid ? !com.gtnhrts.compat.UnifiedStorageBridge.isDisposalTank(world, pos)
+                            : itemEndpoint(world, pos) == null) break;
+                    var toMachine = direction.getOpposite();
+                    boolean hopper = !fluid && tile instanceof net.minecraft.tileentity.TileEntityHopper
+                            && pos.offset(toMachine.offsetX, toMachine.offsetY, toMachine.offsetZ)
+                            .equals(hopperOutlet(world, pos));
+                    int slot = visited.size() == 1 ? feedSlot(gt, face, false, fluid) : -2;
+                    if (slot == -2 && tile instanceof IGregTechTileEntity source)
+                        slot = feedSlot(source, toMachine, true, fluid);
+                    if (hopper) {
+                        // 优先填上方的大箱子，裸漏斗自身也可以暂存五格。
+                        var above = pos.offset(0, 1, 0);
+                        if (!port.equals(above) && world.blockExists(above.x, above.y, above.z)
+                                && itemEndpoint(world, above) != null) result.add(new Feeder(above, -1));
+                        result.add(new Feeder(pos, -1));
+                    } else if (slot >= -1) result.add(new Feeder(pos, slot));
+                    break;
+                }
+            } catch (RuntimeException | LinkageError ignored) {
+                // 某一面没有同步覆盖板，继续看其余方向。
+            }
+        }
+        return result;
+    }
+
+    private static int feedSlot(IGregTechTileEntity gt, ForgeDirection face, boolean export, boolean fluid) {
+        if (!gt.hasCoverAtSide(face)) return -2;
+        var cover = gt.getCoverAtSide(face);
+        var mode = export ? TransferMode.EXPORT : TransferMode.IMPORT;
+        if (fluid) return cover instanceof CoverPump pump && pump.getIOMode() == mode ? -1 : -2;
+        if (cover instanceof CoverConveyor belt && belt.getIOMode() == mode) return -1;
+        if (cover instanceof CoverArm arm && arm.isExport() == export)
+            return Math.max(-1, (export ? arm.getInternalSlotId() : arm.getExternalSlotId()) - 1);
+        return -2;
     }
 
     /** 尚未打开机器时的候选输出面。只用于预留端口和判断是否需要读取机器开关。 */

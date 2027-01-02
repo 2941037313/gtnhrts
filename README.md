@@ -69,11 +69,11 @@
 > [!NOTE]
 > 适用于 **Minecraft 1.7.10 和 GT New Horizons 2.9.x**（LWJGL3ify，Java 17–26）。只装在自己的客户端，服务器不用装。联机前请先确认服务器允许使用自动化模组。
 
-1. 退出游戏，下载 [gtnhrts-0.2.14.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.14/gtnhrts-0.2.14.jar)。保留整合包里的 **ModularUI2**。
+1. 退出游戏，下载 [gtnhrts-0.2.17.jar](https://github.com/2941037313/gtnhrts/releases/download/v0.2.17/gtnhrts-0.2.17.jar)。保留整合包里的 **ModularUI2**。
 2. 在启动器里打开整合包的游戏目录，把旧版 gtnhrts 移出 `mods`，再把新 JAR 放进去。只留一份。
 3. 进世界，关掉背包和聊天框，按 **B**。没反应就去 **选项 → 控制**，找到 **GTNH RTS**，把冲突的按键换掉。
 
-**[v0.2.14 更新说明](docs/releases/v0.2.14.md)** · [SHA-256 校验文件](https://github.com/2941037313/gtnhrts/releases/download/v0.2.14/SHA256SUMS.txt) · [操作指南](docs/main-build.md) · [旧版手册](docs/guide.md)
+**[v0.2.17 更新说明](docs/releases/v0.2.17.md)** · [SHA-256 校验文件](https://github.com/2941037313/gtnhrts/releases/download/v0.2.17/SHA256SUMS.txt) · [操作指南](docs/main-build.md) · [旧版手册](docs/guide.md)
 
 **旧存档升级提醒**　启用产线的进料箱和出料箱默认可取可存。紧挨机器或管道的普通箱子也可能被用于归仓。仅供产线内部周转的箱子，请在 **工作区 → 产线 → 新建产线 → 单独保护缓冲箱** 中选中并保存。[查看箱子设置和漏斗收货示例](docs/workspace.md#给组装机接两个箱子)
 

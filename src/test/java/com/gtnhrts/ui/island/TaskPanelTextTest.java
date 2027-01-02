@@ -9,6 +9,17 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskPanelTextTest {
+    @Test void escapeHintKeepsTheCauseAndAddsOnlyDistinctAdvice() {
+        var working = new TaskReport(TaskReport.State.WORKING, "Titanium", "Cooling", "", "", "");
+        var waiting = new TaskReport(TaskReport.State.HELD, "Titanium", "Cooling", "Missing power", "Restore power", "");
+        var repeated = new TaskReport(TaskReport.State.PAUSED, "Titanium", "Cooling", "Paused", "Paused", "");
+        assertEquals("Cooling", working.subtitle());
+        assertEquals(44, TaskIslandPanel.hintHeight(working));
+        assertEquals("Missing power", waiting.subtitle());
+        assertEquals(61, TaskIslandPanel.hintHeight(waiting));
+        assertEquals(44, TaskIslandPanel.hintHeight(repeated));
+    }
+
     @Test void heldAndFailedHintsUseTheBoundRetryKeyOnlyWhenAvailable() {
         try {
             com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("zh_CN");

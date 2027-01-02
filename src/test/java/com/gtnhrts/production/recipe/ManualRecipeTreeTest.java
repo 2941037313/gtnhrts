@@ -486,6 +486,19 @@ class ManualRecipeTreeTest {
         assertEquals(3, order.getLastPlan().stages.get(0).batches);
     }
 
+    @Test void unavailableAutomaticBranchCanUseCurrentPatternButNotReplaceManualOrStartedWork() {
+        queue.addManualTreeEntry(MACHINE, null, 1, encodeIndexedChoice(ASSEMBLE));
+        var entry = queue.getSelectedEntry();
+        var key = PLATE.canonicalKey();
+        var gaps = java.util.Set.of(PLATE);
+        queue.pinRecipe(PLATE, encodeIndexedChoice(PRESS));
+        var prior = Map.of(key, "old-machine", MACHINE.canonicalKey(), encodeIndexedChoice(ASSEMBLE));
+        assertEquals(encodeIndexedChoice(PRESS), queue.retryMissingStations(entry, MACHINE, prior, Map.of(), gaps).get(key));
+        assertEquals(prior, queue.retryMissingStations(entry, MACHINE, prior, prior, gaps));
+        entry.setRoutePin(PLATE, "old-machine");
+        assertEquals(prior, queue.retryMissingStations(entry, MACHINE, prior, Map.of(), gaps));
+    }
+
     @Test
     void autoCompleteRetainsLocalChoicesAndCacheKeysSeparateModes() {
         queue.pinRecipe(MACHINE, encodeIndexedChoice(DIRECT));

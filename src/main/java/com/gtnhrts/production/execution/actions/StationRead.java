@@ -113,6 +113,10 @@ final class StationRead {
     }
 
     boolean port(Minecraft mc, WorldStation owner, BlockPos3 pos) {
+        return port(mc, owner, pos, false);
+    }
+
+    boolean port(Minecraft mc, WorldStation owner, BlockPos3 pos, boolean verifyEmpty) {
         begin(pos);
         if (owner == null) return false;
         var observations = WorkshopObservations.get();
@@ -120,9 +124,12 @@ final class StationRead {
         if (remote == null) {
             var stock = observations.contents(pos);
             if (stock != null && stock.observedMs() >= since - 500
-                    && (stock.complete() || !stock.entries().isEmpty())) return false;
-            if (ticks == 1) observations.approach(owner, pos);
-            if (ticks < 10 && !"no-usable-fields".equals(observations.response(pos, since))) return true;
+                    && (stock.complete() || !stock.entries().isEmpty())) {
+                if (!verifyEmpty || !stock.entries().isEmpty() || !"WAILA".equals(stock.source())) return false;
+            } else {
+                if (ticks == 1) observations.approach(owner, pos);
+                if (ticks < 10 && !"no-usable-fields".equals(observations.response(pos, since))) return true;
+            }
             remote = new RemoteMteGuiProbe.Read(pos);
         }
         return remote.pending(mc, null);

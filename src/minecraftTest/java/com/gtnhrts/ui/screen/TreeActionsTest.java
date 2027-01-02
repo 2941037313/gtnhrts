@@ -68,7 +68,7 @@ class TreeActionsTest {
             for (long elapsed : new long[]{0, 90, 180, 249, 250, 400}) {
                 boolean loading = RecipeWorkspace.showLoading(1, 1 + elapsed * 1_000_000L);
                 var view = new RecipeWorkspace.View(row, null, !stale, stale, false, false,
-                        false, false, true, 2, false, false, false, -1, -1, 0, 0, loading);
+                        false, false, true, 2, false, false, false, -1, -1, 0, 0, loading, 0, 0);
                 var click = workspace.guarded(view, start);
                 assertEquals(elapsed >= 250, click == null);
                 if (click != null) click.run();

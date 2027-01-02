@@ -55,19 +55,25 @@ final class BatchPickup {
         sampledAt = System.currentTimeMillis();
         cycleDue = -1;
         progress = -1;
-        capacity = waveCapacity(run.stage.recipe, Math.max(1, run.primaryPerBatch()));
+        capacity = waveCapacity(run.stage.recipe, Math.max(1, run.primaryPerBatch()), run.outputTankFree());
     }
 
     static int waveCapacity(RecipeStep recipe, int count) {
-        int batches = capacity(recipe.primaryOutput, count);
+        return waveCapacity(recipe, count, -1);
+    }
+
+    private static int waveCapacity(RecipeStep recipe, int count, int tankFree) {
+        int batches = capacity(recipe.primaryOutput, count, tankFree);
         for (var extra : recipe.extraOutputs)
-            if (extra.item != null && extra.count > 0) batches = Math.min(batches, capacity(extra.item, extra.count));
+            if (extra.item != null && extra.count > 0)
+                batches = Math.min(batches, capacity(extra.item, extra.count, tankFree));
         return Math.max(1, batches);
     }
 
-    private static int capacity(ItemKey key, int count) {
+    private static int capacity(ItemKey key, int count, int tankFree) {
         // 没有仓容信息时，以一个物品堆或常用的 16 桶作为一次搬运的上限。
-        return Math.max(1, (key.isFluid() ? 16000 : ProductionPlanner.estimateMaxStackSize(key)) / count);
+        int room = key.isFluid() ? (tankFree >= 0 ? tankFree : 16000) : ProductionPlanner.estimateMaxStackSize(key);
+        return Math.max(1, room / count);
     }
 
     /** 先用各台机器自己的读数校时，再由生产者查看下游还够做多久。 */
@@ -118,14 +124,22 @@ final class BatchPickup {
                 }
                 clock = true;
             }
-            for (var item : reading.outputs()) {
-                if (item.capacity() != null && item.amount() >= item.capacity()) target = 0;
-            }
         }
         boolean allTimed = run.parallel != null && parallelClocks(run, tick, now, per);
         // 仓口有实物时以它校时。读数缺失不等于空仓，也不因每帧重读而延后出发。
         long cycles = clock ? completedAtSample : Math.max(0L, tick - anchor) / period;
         done = visible > 0 ? visible / per : cycles * width;
+        if (sample != null) for (var item : sample.current().outputs()) {
+            if (item.capacity() == null) continue;
+            int room = item.capacity() - item.amount();
+            if (room <= 0) target = 0;
+            else if (item.key().isFluid() && !run.isMultiblock()) {
+                int unit = run.stage.recipe.primaryOutput.equals(item.key()) ? per : 0;
+                for (var extra : run.stage.recipe.extraOutputs)
+                    if (item.key().equals(extra.item)) unit = StageSupplies.add(unit, extra.count);
+                if (unit > 0) target = Math.min(target, done + room / unit);
+            }
+        }
         next = clock ? cycleDue : anchor + (1 + done / width) * period;
         if (!clocks.isEmpty()) {
             next = Long.MAX_VALUE;

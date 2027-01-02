@@ -52,11 +52,18 @@ public final class MineBlockAction implements IExecutionStep {
     private final boolean enforceExactToolAndNoAoE;
     private Phase phase = Phase.WALKING;
     private boolean pathStarted;
-    private boolean repositionExcludeCurrent;
     private int repositionAttempts;
-    private BlockPos3 walkVantage;
-    private java.util.List<BlockPos3> vantageCandidates = java.util.Collections.emptyList();
-    private int vantageIndex;
+    private final java.util.Set<BlockPos3> vantages = new java.util.LinkedHashSet<>();
+    private int missedStands;
+    private boolean routeBlocked;
+
+    public boolean routeBlocked() { return routeBlocked; }
+
+    private void approachVantages(Minecraft mc) {
+        var nav = NavigationEngine.get();
+        nav.approach(new Goals.VisibleStand(pos, vantages, false),
+                false, false, !nav.canUseFlightVantages(mc));
+    }
     private int vantageNudgeTicks;
     private int swapWaitTicks;
     private int mineTicks;
@@ -89,6 +96,7 @@ public final class MineBlockAction implements IExecutionStep {
     private DemolitionManager.DemolitionTarget original;
     private boolean queued;
     private net.minecraft.item.ItemStack selectedTool;
+    private boolean reselectedTool;
 
     public MineBlockAction(DemolitionManager.DemolitionTarget original, boolean queued, boolean avoidAoE) {
         this(original.pos, true, avoidAoE);
@@ -115,9 +123,24 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private Status unsafe(Minecraft mc) {
+        String reason;
+        if (original != null && original.dimensionId != DemolitionManager.dimensionOf(mc.theWorld))
+            reason = RtsI18n.zhEn("已离开拆除目标所在维度", "Left the demolition dimension");
+        else if (!mc.theWorld.blockExists(pos.x, pos.y, pos.z))
+            reason = RtsI18n.zhEn("拆除目标所在区块尚未加载", "Demolition chunk is not loaded");
+        else if (!targetStillValid(mc))
+            reason = RtsI18n.zhEn("拆除标记或目标方块已变化", "Demolition mark or target block changed");
+        else reason = RtsI18n.zhEn("没有可安全使用的单方块工具或空手槽", "No safe single-block tool or free hand");
         cancel(mc);
-        failureReason = RtsI18n.zhEn("拆除目标、保护或手持工具已变化，已停止 @", "Block, protection or tool changed. Stopped @") + pos;
+        failureReason = reason + " @" + pos;
         return Status.FAILED;
+    }
+
+    private Status reselectHand(Minecraft mc) {
+        if (requireMatchedTool || reselectedTool) return unsafe(mc);
+        stopBreaking(mc);
+        reselectedTool = true;
+        return prepareToolAndStartMining(mc);
     }
 
     /** 临时拆回带液体的储罐时，工具失效或切换失败都不能退回徒手挖掘。 */
@@ -188,14 +211,14 @@ public final class MineBlockAction implements IExecutionStep {
                 if (!pathStarted) {
                     pathStarted = true;
                     vantageNudgeTicks = 0;
-                    vantageCandidates = InputOverrideHandler.findLineOfSightStandCandidates(mc, pos, repositionExcludeCurrent);
-                    repositionExcludeCurrent = false;
-                    vantageIndex = 0;
-                    walkVantage = vantageCandidates.isEmpty() ? null : vantageCandidates.get(0);
-                    if (walkVantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(walkVantage));
+                    // 当前位置实测没有命中。让一次搜索比较所有能看见且够得到的落脚点和悬停点。
+                    missedStands = 0;
+                    vantages.clear();
+                    vantages.addAll(InputOverrideHandler.fullReachVantages(mc, pos, null));
+                    if (!vantages.isEmpty()) {
+                        approachVantages(mc);
                     } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                        NavigationEngine.get().approach(Goals.near(pos.x, pos.y, pos.z, 2), false, false);
                     }
                     return Status.RUNNING;
                 }
@@ -210,7 +233,9 @@ public final class MineBlockAction implements IExecutionStep {
                         }
                         return prep;
                     }
-                    if (walkVantage != null && vantageNudgeTicks < 20) {
+                    var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    if (!vantages.isEmpty() && pos.y < feet.y && mc.thePlayer.onGround
+                            && !NavigationEngine.get().isActuallyFlying(mc) && vantageNudgeTicks < 20) {
                         vantageNudgeTicks++;
                         double dx = (pos.x + 0.5D) - mc.thePlayer.posX;
                         double dz = (pos.z + 0.5D) - mc.thePlayer.posZ;
@@ -223,18 +248,19 @@ public final class MineBlockAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     NavigationEngine.get().input().clearAllKeys();
-                    if (vantageIndex + 1 < Math.min(3, vantageCandidates.size())) {
-                        vantageIndex++;
+                    if (vantages.remove(feet) && !vantages.isEmpty() && ++missedStands < 3) {
                         vantageNudgeTicks = 0;
-                        walkVantage = vantageCandidates.get(vantageIndex);
-                        NavigationEngine.get().setGoalAndPath(Goals.block(walkVantage));
+                        approachVantages(mc);
                         return Status.RUNNING;
                     }
-                    failureReason = "Arrived near " + pos + " but cannot aim at block";
+                    routeBlocked = true;
+                    failureReason = RtsI18n.zhEn("当前位置够不到拆除面或视线被挡", "Demolition face is out of reach or obstructed");
                     return Status.FAILED;
                 }
                 if (st == NavigationEngine.State.FAILED) {
-                    failureReason = "Cannot path to mine @" + pos;
+                    routeBlocked = true;
+                    failureReason = RtsI18n.zhEn("暂时找不到能触及拆除面的路线", "No reachable demolition stand")
+                            + " @" + pos + " (" + vantages.size() + ")";
                     return Status.FAILED;
                 }
                 return Status.RUNNING;
@@ -270,7 +296,8 @@ public final class MineBlockAction implements IExecutionStep {
                                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
                             }
-                            if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
+                            if (!targetStillValid(mc)) return unsafe(mc);
+                            if (!handStillSafe(mc)) return reselectHand(mc);
                             ((MixinPlayerControllerMP) mc.playerController).gtnhrts$syncCurrentPlayItem();
                             mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
                             mc.thePlayer.swingItem();
@@ -309,7 +336,7 @@ public final class MineBlockAction implements IExecutionStep {
                         for (net.minecraft.entity.item.EntityItem d : drops) {
                             int dy = (int) Math.floor(d.posY);
                             if (dy < feet.y - 1) continue;
-                            NavigationEngine.get().setGoalAndPath(Goals.near(
+                            NavigationEngine.get().approach(Goals.near(
                                     (int) Math.floor(d.posX), dy, (int) Math.floor(d.posZ), 1), false, false);
                             break;
                         }
@@ -369,7 +396,6 @@ public final class MineBlockAction implements IExecutionStep {
             repositionAttempts++;
             stopBreaking(mc);
             pathStarted = false;
-            repositionExcludeCurrent = true;
             phase = Phase.WALKING;
             return Status.RUNNING;
         }
@@ -384,7 +410,8 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
+        if (!targetStillValid(mc)) return unsafe(mc);
+        if (!handStillSafe(mc)) return reselectHand(mc);
         // 实时超速 / 秒破风险分级处理：
         // 1) 真正的 1-tick 瞬间秒破（liveRel >= 1.0F，例如金刚杵、效率 V + 急迫 II 挖软方块）：
         //    严禁按下 CLICK_LEFT！仅发送唯一一个锁定目标坐标的 clickBlock(pos) 并转入 WAIT_INSTANT_SETTLE，

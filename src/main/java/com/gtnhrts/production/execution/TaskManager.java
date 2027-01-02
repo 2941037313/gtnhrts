@@ -174,14 +174,13 @@ public final class TaskManager {
                     + RtsI18n.zhEn(" · 可做数量待核实", " · Available quantity unverified");
             var result = limits.get(plan);
             if (result == null || result.isCompletedExceptionally()) return plan.availabilitySummary();
-            return RtsI18n.zhEnf("当前最多可做 %d / %d · 整单还缺 %s",
-                    "Can make %d of %d · Full order needs %s", result.getNow(0),
-                    plan.targetCount, plan.routeMaterialShortfalls);
+            return plan.quantityShortage(result.getNow(0));
         }
         CompletableFuture<ProductionPlan> result;
         List<QueueWorkPlan.Order> scheduled = List.of();
         CompletableFuture<List<QueueWorkPlan.Work>> batch;
         boolean choosingTool, waitingForArea, reusedScan, recheckedStations;
+        final Set<ItemKey> missingStations = new java.util.HashSet<>();
         int count, retries, stationCount;
         List<WorldStation> plannedStations = List.of();
         String previousInputStall;
@@ -640,6 +639,10 @@ public final class TaskManager {
     // 合法生存模式 RTS 精准拆除队列状态
     private DemolitionManager.DemolitionTarget activeDemolition;
     private IExecutionStep activeDemolitionStep;
+    private BlockPos3 lastBlockedDemolition;
+    private long lastBlockedDemolitionMs;
+    private int lastBlockedDimension;
+    private boolean repeatedDemolitionRoute;
     private final Map<String, Long> recentToolFetchMissMs = new java.util.HashMap<>();
 
     private String lastNotice = "";
@@ -1844,10 +1847,10 @@ public final class TaskManager {
                     "Scheduled to craft · " + queued.target.displayName + " ×" + queued.getCount());
             setNotice(qmsg);
             MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("已加入队列", "Queued"),
+                    RtsI18n.zhEn("已加入任务列表", "Added to tasks"),
                     RtsI18n.zhEn(
-                            queued.target.displayName + " ×" + queued.getCount() + "（当前队列 " + ProductionQueue.get().size() + " 项）",
-                            queued.target.displayName + " ×" + queued.getCount() + " (" + ProductionQueue.get().size() + " in queue)"),
+                            queued.target.displayName + " ×" + queued.getCount() + "（任务列表共 " + ProductionQueue.get().size() + " 项）",
+                            queued.target.displayName + " ×" + queued.getCount() + " (" + ProductionQueue.get().size() + " tasks)"),
                     "ok");
             return true;
         }
@@ -2352,6 +2355,10 @@ public final class TaskManager {
                 ? queue.resolveRecoveryPins(request.entry, request.recovery.recipePins,
                         request.recovery.confirmedRecipes, request.recovery.committedRecipes)
                 : queue.getEffectivePinnedRecipes(request.entry);
+        if (!request.missingStations.isEmpty()) {
+            pins = queue.retryMissingStations(request.entry, request.target, pins,
+                    request.recovery.confirmedRecipes, request.missingStations);
+        }
         int needed;
         if (ToolReplacement.isReplacement(pins.get(request.target.canonicalKey()))) {
             needed = TinkersUpgrade.remaining(mc.thePlayer.inventory, stock, request.target, pins, request.recovery != null);
@@ -2401,6 +2408,7 @@ public final class TaskManager {
         }
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         if (request.origin == null) request.origin = feet;
+        CraftPlanning.sortStations(stations, request.origin);
         List<?> context = QueuePlanCache.context(request.generation, InGameRecipeSource.get().getIndexRevision(),
                 StorageAccessConfig.get().getRevision(), RtsI18n.activeLanguageCode(), request.origin, cell, stations);
         var recovered = request.recovery == null ? Map.<ItemKey, Integer>of()
@@ -2421,7 +2429,20 @@ public final class TaskManager {
                 || CraftPlanning.stale(request.count, needed, request.stock, stock, request.pins, pins, plan, cell))) {
             if (++request.retries > 3) {
                 pendingPlan = null;
-                planningFailed(request, RtsI18n.zhEn("库存或工作站持续变化，稳定后再试。", "Stock or stations keep changing. Retry when stable."), null, plan);
+                String change = request.count != needed ? RtsI18n.zhEn("需求数量", "Requested amount")
+                        : !request.pins.equals(pins) ? RtsI18n.zhEn("指定配方", "Selected recipe")
+                        : !candidates.equals(request.scheduled) ? RtsI18n.zhEn("合成队列", "Order queue")
+                        : !context.equals(request.context) ? RtsI18n.zhEn("工作站或配方设置", "Station or recipe settings")
+                        : RtsI18n.zhEn("所需材料库存", "Required stock");
+                String reason = change + RtsI18n.zhEn("在规划时发生变化", " changed during planning");
+                if (plan != null && !plan.success && !plan.missing.isEmpty()) {
+                    String gaps = plan.missing.stream().filter(gap -> gap.item != null)
+                            .map(gap -> TaskReport.join(gap.item.displayName, gap.reason))
+                            .distinct().limit(3).collect(java.util.stream.Collectors.joining(" / "));
+                    if (!gaps.isBlank()) reason = TaskReport.join(reason,
+                            RtsI18n.zhEn("上次方案缺少 ", "Missing in the last plan ") + gaps);
+                }
+                planningFailed(request, reason, null, plan);
                 return;
             }
             request.result = null;
@@ -2466,6 +2487,20 @@ public final class TaskManager {
                     + " 等待领地=" + request.waitingForArea);
             setNotice(RtsI18n.zhEn("正在核对原订单的设备 ", "Rechecking machines for ") + request.target.displayName);
             return;
+        }
+        if (!plan.success && request.recovery != null && request.recheckedStations
+                && request.missingStations.isEmpty() && !ServerUtilitiesClaims.checkingStations()
+                && ServerUtilitiesClaims.blockedReason().isEmpty()) {
+            for (var gap : plan.missing) {
+                if (gap.stationMissing && gap.item != null) request.missingStations.add(gap.item);
+            }
+            var retry = queue.retryMissingStations(request.entry, request.target, pins,
+                    request.recovery.confirmedRecipes, request.missingStations);
+            if (!retry.equals(pins)) {
+                FailureLog.event("续单重新选择缺设备的子配方 " + request.missingStations);
+                request.result = null;
+                return;
+            }
         }
         // 背包内能做的仍然可以做。领地或区块未到时，不把暂时看不见的设备记作缺失。
         if (!plan.success && !plan.hasUnavailableOutputRecipe()
@@ -2942,6 +2977,19 @@ public final class TaskManager {
         }
     }
 
+    private boolean repeatedDemolitionRoute(IExecutionStep step) {
+        if (step != activeDemolitionStep || activeDemolition == null
+                || !(step instanceof MineBlockAction mine) || !mine.routeBlocked()) return false;
+        long now = System.currentTimeMillis();
+        if (lastBlockedDemolition != null && lastBlockedDimension == activeDemolition.dimensionId
+                && lastBlockedDemolition.distSq(mine.getPos()) <= 16 * 16 && now - lastBlockedDemolitionMs < 30_000)
+            return true;
+        lastBlockedDemolition = mine.getPos();
+        lastBlockedDimension = activeDemolition.dimensionId;
+        lastBlockedDemolitionMs = now;
+        return false;
+    }
+
     private IExecutionStep.Status tickAction(Minecraft mc, IExecutionStep step, String type) {
         liveAction = step;
         liveActionName = type;
@@ -2957,7 +3005,9 @@ public final class TaskManager {
         }
         if (result != IExecutionStep.Status.RUNNING)
             FailureLog.event(type + " " + result + " " + FailureLog.describe(step::diagnosticDetail));
-        if (result == IExecutionStep.Status.FAILED) {
+        if (step == activeDemolitionStep)
+            repeatedDemolitionRoute = result == IExecutionStep.Status.FAILED && repeatedDemolitionRoute(step);
+        if (result == IExecutionStep.Status.FAILED && (step != activeDemolitionStep || !repeatedDemolitionRoute)) {
             BlockPos3 pos = step instanceof StorageFetchAction fetch ? fetch.getChestPos()
                     : step instanceof DirectFetchAction direct ? direct.getChestPos()
                     : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
@@ -2980,6 +3030,7 @@ public final class TaskManager {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
         HeadlessContainerHelper.tickPlayerHandoff(mc);
+        OrderStorageReturns.observeInventory(mc);
         if (mc.thePlayer == null || mc.theWorld == null) {
             HeadlessContainerHelper.tickInventoryRequest(null);
             ManualDelivery.live().reset();
@@ -3847,7 +3898,7 @@ public final class TaskManager {
                     DemolitionManager.get().setActiveTargetPos(null);
                 } else if (activeDemolition != null) {
                     activeDemolition.recordFailure(reason, 12000L);
-                    sendChat(EnumChatFormatting.RED + RtsI18n.zhEn("[GTNH-RTS] 拆除失败 @", "[GTNH-RTS] Demolition failed @")
+                    if (!repeatedDemolitionRoute) sendChat(EnumChatFormatting.RED + RtsI18n.zhEn("[GTNH-RTS] 拆除失败 @", "[GTNH-RTS] Demolition failed @")
                             + activeDemolition.pos + ": " + reason);
                     activeDemolition = null;
                     DemolitionManager.get().setActiveTargetPos(null);
@@ -4322,7 +4373,9 @@ public final class TaskManager {
         if (dm.isEmpty(activeDim)) return;
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        DemolitionManager.DemolitionTarget next = dm.pickNextTarget(mc.theWorld, feet);
+        double radius = (mc.playerController == null ? 4.5 : mc.playerController.getBlockReachDistance()) + 2.5;
+        DemolitionManager.DemolitionTarget next = dm.pickNextTarget(mc.theWorld, feet,
+                p -> p.distSq(feet) <= radius * radius && InputOverrideHandler.findReachableBlockHit(mc, p) != null);
         if (next == null) return;
 
         boolean avoidAoE = RtsConfig.avoidAoEToolsForDemolition;

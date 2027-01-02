@@ -489,7 +489,8 @@ final class MachineTransfer {
         boolean reclaimingRemainder;
         boolean displaced, restoring;
         int resultBefore;
-        final PourThenDrain refill;
+        PourThenDrain refill;
+        private int usedDuringRefill;
         private boolean drainSent;
         // 仅由已核实归属的高炉输入仓提供，其他机器和输出仓仍按原定量核对。
         FluidDelivery returnUsage;
@@ -542,6 +543,10 @@ final class MachineTransfer {
             var receipt = run.confirmFluidInput(port, input, amount, empty, keep,
                     keepSharedRemainder ? remainingUnreservedInventoryMb : -1L);
             int retained = finishCell && run.castingSwitch == null ? run.useLastCell() : receipt.retained();
+            if (amount > receipt.credited() && retained == 0) {
+                var after = amount == sourceMb ? result : carrierAfterPour(amount);
+                if (after != null) run.lastPourCarriers.put(name, after.copy());
+            }
             if (retained > 0) {
                 FluidStack rest = fluid.copy();
                 rest.amount = retained;
@@ -604,7 +609,7 @@ final class MachineTransfer {
                 wait = 0;
                 return 0;
             } else {
-                int middle = tankBefore + refill.poured();
+                int middle = tankBefore - usedDuringRefill + refill.poured();
                 int expected = drainSent ? tankBefore - refill.gain() : middle;
                 var next = drainSent ? result : refill.intermediate();
                 // 光标与液位分包同步。高炉第二拍以实际容器净增与仓内整批耗用合计核对。
@@ -622,9 +627,25 @@ final class MachineTransfer {
                         && (drainSent && returnUsage != null || ClickPrediction.same(held, next))) {
                     if (!drainSent && level > 0) {
                         if (!mayDrain.getAsBoolean() || read(mc).fluidMb() != before.fluidMb() - refill.poured()
-                                || !FluidGuiHelper.canDrainInto(tank, held)
                                 || !HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, result))
                             throw new ClickReceipts.Hold("存液后无法安全抽回，请核对液槽和背包 " + name);
+                        if (!FluidGuiHelper.canDrainInto(tank, held)) {
+                            // 大罐仍有液体时，高炉恰好开工会让下一击变成补满。按新缺口补一次，
+                            // 保留最初的背包基线，两次临时倒入都不算作产出。
+                            var extra = usedDuringRefill == 0 && returnUsage != null && level < middle
+                                    ? FluidGuiHelper.refillPlan(tank, held, level) : null;
+                            if (extra == null) {
+                                if (++wait < 60) return 0;
+                                throw new ClickReceipts.Hold("续装未确认，请核对液槽和背包 " + name);
+                            }
+                            usedDuringRefill = middle - level;
+                            refill = new PourThenDrain(refill.poured() + extra.poured(), refill.gain(),
+                                    extra.intermediate(), extra.result());
+                            if (!FluidGuiHelper.clickFluidSlot(tank, false))
+                                throw new ClickReceipts.Hold("未能补回加工时消耗的液量 " + name);
+                            wait = 0;
+                            return 0;
+                        }
                         drainSent = true;
                         if (!FluidGuiHelper.clickFluidSlot(tank, false)) throw new ClickReceipts.Hold("未能点击液槽抽回");
                         wait = 0;

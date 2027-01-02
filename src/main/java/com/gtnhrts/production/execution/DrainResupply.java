@@ -137,8 +137,8 @@ public final class DrainResupply {
         return sample.amount + " mB " + sample.getFluid().getName() + " @" + port
                 + (sample.amount % 1000 == 0
                 ? RtsI18n.zhEn("，未找到可用容器，请带上能装这种液体的空罐", ". Bring a compatible empty container")
-                : RtsI18n.zhEn("，未找到能装零头的容器，请带上空通用流体单元或空储罐",
-                        ". Bring an empty Universal Fluid Cell or tank that accepts partial fills"));
+                : RtsI18n.zhEn("，还差能装 " + sample.amount % 1000 + " mB 零头的容器。可用空通用流体单元或能继续装入这种液体的储罐",
+                ". Bring a Universal Fluid Cell or a compatible tank with room for the last " + sample.amount % 1000 + " mB"));
     }
 
     public String message() {

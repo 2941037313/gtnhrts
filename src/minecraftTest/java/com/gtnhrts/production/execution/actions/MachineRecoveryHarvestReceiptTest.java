@@ -142,6 +142,22 @@ class MachineRecoveryHarvestReceiptTest {
         assertEquals(0, transaction);
     }
 
+    @Test void closingWhileOnlyWaitingForWorkDoesNotReopenUntilTheMachineStops() {
+        gt.when(() -> GtMachineInspector.isMachineActive(tile)).thenReturn(true);
+        for (int i = 0; i < 25; i++) running();
+        player.openContainer = null;
+        for (int i = 0; i < 80; i++) running();
+        assertEquals(List.of(pos), visited);
+        gt.when(() -> GtMachineInspector.isMachineActive(tile)).thenReturn(false);
+        for (int i = 0; i < 15 && visited.size() < 2; i++) running();
+        assertEquals(List.of(pos, pos), visited);
+        open(58);
+        var status = RUNNING;
+        for (int i = 0; status == RUNNING && i < 40; i++) status = action.tick(mc);
+        assertEquals(DONE, status, action::getFailureReason);
+        assertEquals(0, transaction);
+    }
+
     @Test void busyMachineYieldsToAnotherMachineAndReturnsOnlyAfterShutdown() {
         player.openContainer = null;
         second = pos.offset(10, 0, 0);

@@ -27,11 +27,12 @@ class TerminalDividersTest {
 
     @Test void globalSearchSeparatesInventoryPatternsAndQueue() {
         var routes = List.of(LiquidCommanderScreen.Route.HOME, LiquidCommanderScreen.Route.INVENTORY,
-                LiquidCommanderScreen.Route.CRAFTING, LiquidCommanderScreen.Route.QUEUE);
+                LiquidCommanderScreen.Route.CRAFTING, LiquidCommanderScreen.Route.TASKS, LiquidCommanderScreen.Route.QUEUE);
         var terms = List.of(
-                List.of("总览", "合成队列", "队列", "overview", "orders", "queue", "Crafting queue", "QUEuE"),
+                List.of("总览", "overview"),
                 List.of("终端", "库存", "terminal", "inventory"),
                 List.of("样板", "配方", "合成", "我的配方", "patterns", "crafting"),
+                List.of("合成任务列表", "任务列表", "合成队列", "队列", "orders", "queue", "Crafting queue", "QUEuE", "tasks", "Crafting tasks"),
                 List.of("合成树", "tree", "craft tree"));
         for (int i = 0; i < routes.size(); i++) {
             for (String term : terms.get(i)) {

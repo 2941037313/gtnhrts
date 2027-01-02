@@ -156,6 +156,11 @@ public final class StorageDepositAction implements IExecutionStep {
     private BackpackOpener bag;
     private final Set<ItemKey> keepForNextStage;
     private java.util.function.Predicate<ItemStack> protectedLoan;
+    private java.util.function.ToIntFunction<ItemStack> offloadRank;
+
+    public void rankOffload(java.util.function.ToIntFunction<ItemStack> rank) {
+        offloadRank = rank;
+    }
     private java.util.function.Function<Minecraft, Set<Integer>> drainSlots;
 
     public void protectDrainSlots(java.util.function.Function<Minecraft, Set<Integer>> slots) {
@@ -762,6 +767,9 @@ public final class StorageDepositAction implements IExecutionStep {
                     }
                 }
                 if (score < Integer.MAX_VALUE && isOrderOutput(st)) score = -1;
+                // EvictionPolicy uses -1..305. Keep its slot preferences within each material priority.
+                if (score < Integer.MAX_VALUE && offloadRank != null && !waterFill)
+                    score += 512 * offloadRank.applyAsInt(st);
                 if (score < bestScore) {
                     bestScore = score;
                     bestSlot = ps;
@@ -919,6 +927,10 @@ public final class StorageDepositAction implements IExecutionStep {
     }
 
     private ItemStack barrelItem;
+
+    public boolean barrelProtected(java.util.function.Predicate<ItemStack> protectedItem) {
+        return barrelItem != null && protectedItem.test(barrelItem);
+    }
     private int barrelTicks;
     private boolean walkingToBarrel;
     private int barrelBefore;

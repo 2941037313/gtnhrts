@@ -191,6 +191,40 @@ public final class ProductionLineAction implements IExecutionStep {
     private Status afterDrawerRestore;
     private String failureReason = "";
     private AdjacentOutput adjacentOutput;
+    private StorageFetchAction takeBack;
+    private int takeBackLeft;
+    private boolean retryDirect;
+
+    public boolean retryDirect() { return retryDirect; }
+
+    private Status directInstead(String reason) {
+        com.gtnhrts.FailureLog.event("自动进料改为直投 " + run.autoFeed.feeder.pos() + " → "
+                + run.assignedStation.pos + " " + reason + " 剩余=" + run.getRemainingTopUpDeficits());
+        run.autoFeed = null;
+        run.boundLine = null;
+        retryDirect = run.hasRemainingInputsToLoad();
+        failureReason = "";
+        return Status.DONE;
+    }
+
+    private Status recoverFeed(Minecraft mc) {
+        var feed = run.autoFeed;
+        if (takeBack == null) {
+            takeBackLeft = feed.recover();
+            takeBack = new StorageFetchAction(feed.feeder.pos(), Map.of(feed.material, takeBackLeft),
+                    run.assignedStation.pos);
+        }
+        var status = takeBack.tick(mc);
+        int left = takeBack.remainingUnits(feed.material);
+        if (left < takeBackLeft) feed.restore(run, takeBackLeft - left);
+        takeBackLeft = left;
+        if (status == Status.RUNNING) return status;
+        if (takeBack.hasPendingTransfer()) {
+            failureReason = takeBack.getFailureReason();
+            return Status.FAILED;
+        }
+        return directInstead("进料箱余量未下降，按实际拿回数量续投");
+    }
 
     public ProductionLineAction(ActiveMachineRun run, ProductionLine line, Mode mode) {
         this.run = run;
@@ -221,7 +255,8 @@ public final class ProductionLineAction implements IExecutionStep {
     }
 
     public boolean hasPendingTransfer() {
-        return adjacentOutput != null && adjacentOutput.hasPendingTransfer()
+        return takeBack != null && takeBack.hasPendingTransfer()
+                || adjacentOutput != null && adjacentOutput.hasPendingTransfer()
                 || tankFeed != null && tankFeed.pendingLineClick() || tankHarvest != null && tankHarvest.hasPendingTransfer()
                 || pendingMove != null || drawerPickup != null || drawerHand != null || ae2LastInvCount >= 0
                 || activeAe2Pick != null && activeAe2Pick.pendingTransfer() || clicker.hasQueuedOps();
@@ -261,6 +296,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     public BlockPos3 getCurrentHighlightPos() {
         if (furnaceCheck != null) return run.assignedStation.pos;
+        if (run.autoFeed != null) return run.autoFeed.feeder.pos();
         if (activePortPos != null && !WorldStation.AE2_WIRELESS_POS.equals(activePortPos)) {
             return activePortPos;
         }
@@ -295,7 +331,15 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
             }
         }
+        if (run.autoFeed != null && (takeBack != null || phase == Phase.INIT && run.autoFeed.recover() > 0))
+            return recoverFeed(mc);
         var status = tickLine(mc);
+        if (status == Status.FAILED && run.autoFeed != null && furnaceCheck == null && adjacentOutput == null
+                && !hasPendingTransfer() && mc != null && mc.thePlayer != null && mc.theWorld != null
+                && mc.thePlayer.inventory.getItemStack() == null) {
+            cancel(mc);
+            return directInstead(failureReason);
+        }
         if (drawerHand != null && drawerPickup == null && (status != Status.RUNNING || phase != Phase.HARVEST_FROM_DRAWER)) {
             afterDrawerRestore = status;
             releaseDrawerHand = true;
@@ -449,6 +493,8 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 activePortPos = entry.getKey();
+                if (run.autoFeed != null && !run.autoFeed.connected(mc.theWorld))
+                    return directInstead("未再检测到进料连接");
                 activePortIsAe2 = ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
                 if (activePortIsAe2) {
                     failureReason = "INPUT_PORT cannot be virtual AE2 terminal on line '" + line.name + "'";
@@ -492,6 +538,8 @@ public final class ProductionLineAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, null, te);
                 List<Slot> dstSlots = !slots.storageSlots.isEmpty() ? slots.storageSlots : slots.machineInputSlots;
+                if (run.autoFeed != null && run.autoFeed.feeder.sourceSlot() >= 0)
+                    dstSlots = dstSlots.stream().filter(s -> s.getSlotIndex() == run.autoFeed.feeder.sourceSlot()).toList();
                 if (dstSlots.isEmpty()) {
                     failureReason = "Input port @" + activePortPos + " has no accessible inventory slots";
                     phase = Phase.FEED_CLOSE;
@@ -499,6 +547,14 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
 
                 Map<ItemKey, Integer> portNeeds = feedQueue.get(feedPortIdx).getValue();
+                if (run.autoFeed != null && run.autoFeed.firstDelivery()) {
+                    var key = run.autoFeed.material;
+                    int ready = Math.min(portNeeds.getOrDefault(key, 0), countInOutputSlots(dstSlots, key));
+                    if (ready > 0) {
+                        portNeeds.merge(key, -ready, Integer::sum);
+                        recordAvailable(key, ready);
+                    }
+                }
                 boolean movedAny = false;
                 Iterable<Map.Entry<ItemKey, Integer>> order = run.usesMachineIo()
                         ? ProductionLineRecipeBridge.LineExecutionPolicy.feedOrder(portNeeds, stage.consumedInputs)
@@ -1397,6 +1453,15 @@ public final class ProductionLineAction implements IExecutionStep {
         var current = reading.contents();
         int capacity = UnifiedStorageBridge.safeTankCapacity(tile);
         int space = capacity - (current == null ? 0 : current.amount);
+        if (run.autoFeed != null && run.autoFeed.firstDelivery() && current != null
+                && run.autoFeed.material.matches(ItemKeyAdapter.fromFluid(current))) {
+            var key = run.autoFeed.material;
+            int ready = Math.min(current.amount, needs.getOrDefault(key, 0));
+            if (ready > 0) {
+                needs.merge(key, -ready, Integer::sum);
+                recordAvailable(key, ready);
+            }
+        }
         for (var entry : needs.entrySet()) {
             int need = entry.getValue();
             if (need <= 0) continue;
@@ -1549,6 +1614,7 @@ public final class ProductionLineAction implements IExecutionStep {
             var needs = feedQueue.get(feedPortIdx).getValue();
             needs.put(tankItem, needs.get(tankItem) - amount);
             decrementRunRemaining(tankItem, amount);
+            if (run.autoFeed != null) run.autoFeed.delivered(amount, System.currentTimeMillis());
             unitsFedThisVisit = (int) Math.min(Integer.MAX_VALUE, (long) unitsFedThisVisit + amount);
             run.loadedOnce = true;
             if (run.usesMachineIo()) updateFedBatches();
@@ -1604,6 +1670,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Status onFeedComplete(Minecraft mc) {
         if (unitsFedThisVisit <= 0 && !feedQueue.isEmpty()) {
+            if (run.autoFeed != null) return directInstead("外接容器没有接收新原料");
             if (tankProblem != null && visitCollected == 0 && !sawFullInputPort && mode == Mode.LOAD_ONLY) {
                 failureReason = tankProblem;
                 return Status.FAILED;
@@ -1633,7 +1700,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
         if (run.usesMachineIo() && feedQueue.isEmpty()) updateFedBatches();
         // 黑箱和被动产线保留原来的探测策略。
-        if (firstLoad || line.mode == ProductionLine.Mode.BLACK_BOX && run.harvestTracker == null) {
+        if (run.autoFeed == null && (firstLoad || line.mode == ProductionLine.Mode.BLACK_BOX && run.harvestTracker == null)) {
             initHarvestTracker(mc);
         }
         return Status.DONE;
@@ -1649,6 +1716,7 @@ public final class ProductionLineAction implements IExecutionStep {
         int additional = fed - run.fedShadowBatches;
         if (additional <= 0) return;
         run.fedShadowBatches = fed;
+        if (run.autoFeed != null) return;
         VirtualMachineShadow shadow = VirtualMachineShadowManager.get().getOrCreate(line);
         if (shadow == null) return;
         int tier = run.assignedStation != null ? run.assignedStation.tier : stage.recipe.minTier;
@@ -1870,7 +1938,8 @@ public final class ProductionLineAction implements IExecutionStep {
     private boolean changedOutputHost(Minecraft mc) {
         if (activePortPos == null || WorldStation.isZeroWalkVirtualStorage(activePortPos)) return false;
         var host = run.baselineOutputHosts.get(activePortPos);
-        if (host != null && host.barrel() != null && phase == Phase.HARVEST_WALK_AND_OPEN)
+        if (host != null && host.barrel() != null
+                && (phase == Phase.HARVEST_WALK_AND_OPEN || phase == Phase.HARVEST_NEXT_PORT && portTile(mc) == null))
             return host.link() != mc.getNetHandler();
         return host == null || !host.matches(portTile(mc), mc.getNetHandler());
     }
@@ -2057,10 +2126,17 @@ public final class ProductionLineAction implements IExecutionStep {
                 : feeding ? slots.machineInputSlots : slots.machineOutputSlots;
         int moved = balance.moved(open, live, feeding ? slots.playerSlots : port,
                 feeding ? port : slots.playerSlots, false);
-        int units = pendingMove.confirmed(countPlayerUnits(mc, pendingMove.key()), moved, pendingUnit, feeding,
-                balance.verified());
+        int after = countPlayerUnits(mc, pendingMove.key());
+        int units = pendingMove.confirmed(after, moved, pendingUnit, feeding, balance.verified());
         if (units <= 0) {
             if (++settleWait < 40) return 0;
+            if (feeding && run.autoFeed != null && moved == 0 && after == pendingMove.before()
+                    && mc.thePlayer.inventory.getItemStack() == null) {
+                balance = null;
+                pendingMove = null;
+                phase = Phase.FEED_CLOSE;
+                return 0;
+            }
             throw new ClickReceipts.Hold("产线转移数量未能核对，已停止重试 @" + activePortPos);
         }
         balance = null;
@@ -2108,12 +2184,17 @@ public final class ProductionLineAction implements IExecutionStep {
         needs.put(move.key(), Math.max(0, needs.get(move.key()) - delivered));
         com.gtnhrts.production.execution.ItemMovements.confirmedAt(
                 com.gtnhrts.production.execution.ItemMovements.Action.LOAD, activePortPos, move.key(), delivered);
-        decrementRunRemaining(move.key(), delivered);
+        recordAvailable(move.key(), delivered);
+        GtnhRtsMod.LOG.info("[ProdLine] Fed {}x {} into '{}' INPUT_PORT@{}",
+                delivered, move.key().displayName, line.name, activePortPos);
+    }
+
+    private void recordAvailable(ItemKey key, int delivered) {
+        decrementRunRemaining(key, delivered);
+        if (run.autoFeed != null) run.autoFeed.delivered(delivered, System.currentTimeMillis());
         if (line.mode == ProductionLine.Mode.BLACK_BOX) run.loadedOnce = true;
         unitsFedThisVisit = (int) Math.min(Integer.MAX_VALUE, (long) unitsFedThisVisit + delivered);
         if (run.usesMachineIo()) updateFedBatches();
-        GtnhRtsMod.LOG.info("[ProdLine] Fed {}x {} into '{}' INPUT_PORT@{}",
-                delivered, move.key().displayName, line.name, activePortPos);
     }
 
     private void decrementRunRemaining(ItemKey key, int amount) {
@@ -2160,6 +2241,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (takeBack != null) takeBack.cancel(mc);
         if (adjacentOutput != null) adjacentOutput.cancel(mc);
         if (furnaceCheck != null) furnaceCheck.cancel(mc);
         if (tankFeed != null) tankFeed.cancel(mc);

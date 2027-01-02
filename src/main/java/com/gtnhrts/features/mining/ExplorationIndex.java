@@ -5,6 +5,7 @@ import com.gtnhrts.features.mining.seedcracker.LootGame;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.navigation.api.Goals;
 
 import java.util.*;
@@ -178,6 +179,10 @@ public final class ExplorationIndex {
 
     public record Approach(int x, int y, int z) implements Goal {
         public Approach(int x, int z) { this(x, -1, z); }
+
+        @Override public BlockPos3 approachFrom(BlockPos3 start) {
+            return new BlockPos3(x, y < 0 ? start.y : y, z);
+        }
 
         private int verticalGap(int py) { return y < 0 ? 0 : Math.max(0, Math.abs(y - py) - 2); }
 

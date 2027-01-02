@@ -249,14 +249,30 @@ public final class TinkersCraftAction implements IExecutionStep {
                     }
                 }
                 waitTicks++;
+                // PartBuilderLogic recalculates on setInventorySlotContents. Right-clicking
+                // more blocks into the same slot only increments the stack on some servers.
+                if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER && waitTicks == 6
+                        && outSlot != null && !outSlot.getHasStack()) {
+                    Slot material = getSlotSafe(open, 2);
+                    if (material != null && material.getHasStack() && material.canTakeStack(mc.thePlayer)
+                            && material.isItemValid(material.getStack()) && stage.recipe.inputs.stream().anyMatch(
+                            spec -> !spec.nonConsumed && material.getStack().stackSize >= spec.count
+                                    && matchesSpec(material.getStack(), spec))) {
+                        clicker.enqueueLeftClick(open, material.slotNumber);
+                        clicker.enqueueLeftClick(open, material.slotNumber);
+                        return Status.RUNNING;
+                    }
+                }
                 if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL && waitTicks == 8) {
                     // 若服务端在收到空白模具后延迟了一 tick，补发一次 PatternTablePacket 确保模具选型生效
                     ItemStack wantPat = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
                     TinkersRecipeBridge.sendStencilSelectionPacket(station.pos.x, station.pos.y, station.pos.z, wantPat);
                 }
                 if (waitTicks > 50) {
-                    failureReason = "Timed out waiting for Tinkers output " + stage.recipe.primaryOutput.displayName
-                            + " in slot " + outIdx;
+                    failureReason = RtsI18n.zhEn("匠魂工作站等待产物超时，预期 ", "Tinkers station timed out waiting for ")
+                            + stage.recipe.primaryOutput.displayName + RtsI18n.zhEn("，实际 ", ", found ")
+                            + (outSlot == null || !outSlot.getHasStack() ? RtsI18n.zhEn("空槽", "empty slot")
+                            : outSlot.getStack().getDisplayName());
                     phase = Phase.CLEANUP_AND_CLOSE;
                 }
                 return Status.RUNNING;
@@ -449,8 +465,9 @@ public final class TinkersCraftAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 1. 将可复用的木模具放入 0 号槽（若槽内放错了旧模具，直接退回玩家背包而非塞进模具箱！）
-        if (!patSlot.getHasStack() || !matchesSpec(patSlot.getStack(), patSpec)) {
+        // Fill the material first. Installing the pattern last recalculates with a complete batch.
+        int curMat = (matSlot.getHasStack() && matchesSpec(matSlot.getStack(), matSpec)) ? matSlot.getStack().stackSize : 0;
+        if (patSlot.getHasStack() ? !matchesSpec(patSlot.getStack(), patSpec) : curMat >= matSpec.count) {
             if (patSlot.getHasStack()) {
                 Slot directDst = findPlayerSlotForOutput(open, patSlot.getStack());
                 if (directDst != null) {
@@ -477,7 +494,6 @@ public final class TinkersCraftAction implements IExecutionStep {
 
         // 2. 向 2 号槽精确放入单批所需的材料数量，确保每次拾取严格对应 1:1 单批次
         int wantMat = Math.min(64, matSpec.count);
-        int curMat = (matSlot.getHasStack() && matchesSpec(matSlot.getStack(), matSpec)) ? matSlot.getStack().stackSize : 0;
         if (curMat < matSpec.count) {
             if (matSlot.getHasStack() && !matchesSpec(matSlot.getStack(), matSpec)) {
                 clicker.enqueueShiftClick(open, matSlot.slotNumber);
@@ -497,7 +513,7 @@ public final class TinkersCraftAction implements IExecutionStep {
             missingInputSyncTicks = 0;
             int move = Math.min(wantMat - curMat, src.getStack().stackSize);
             clicker.enqueueMoveExact(open, src, matSlot, move);
-            if (curMat + move >= matSpec.count) {
+            if (patSlot.getHasStack() && curMat + move >= matSpec.count) {
                 waitTicks = 0;
                 phase = Phase.WAIT_OUTPUT;
             }

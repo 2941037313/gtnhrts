@@ -1797,12 +1797,12 @@ public final class Builder3DHud {
                     }
                 });
                 ui.icon(x + 12 + rowW - 28, ry + 4, 24, RtsIcons.Icon.PLUS, "text",
-                        RtsI18n.zhEn("加入合成队列 ×4", "Queue crafting ×4"), mx, my, () -> {
+                        RtsI18n.zhEn("加入任务列表 ×4", "Add to tasks ×4"), mx, my, () -> {
                             if (it.key == null) return;
                             int qIdx = RtsUiApi.crafting().addToQueue(it.key, 4);
                             showToast(qIdx >= 0
-                                    ? RtsI18n.zhEn("已加入队列 ", "Queued ") + it.displayName + " ×4"
-                                    : RtsI18n.zhEn("无法加入队列 ", "Cannot queue ") + it.displayName);
+                                    ? RtsI18n.zhEn("已加入任务列表 ", "Added to tasks · ") + it.displayName + " ×4"
+                                    : RtsI18n.zhEn("无法加入任务列表 ", "Cannot queue ") + it.displayName);
                         });
                 ry += rowStep;
             }
@@ -1864,14 +1864,14 @@ public final class Builder3DHud {
                 }
                 ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, machines.size());
                 ui.drawIconTextButton(x + 12, y + h - 38, w - 24, 28, RtsIcons.Icon.PLUS,
-                        RtsI18n.zhEn("全部加入队列", "Queue all machines"), "primary", mx, my, new Runnable() {
+                        RtsI18n.zhEn("全部加入列表", "Queue all machines"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         int n = 0;
                         for (GtnhPlannerCompat.PlannedMachine pm : cachedPlannerSnap.aggregatedMachines) {
                             if (pm.itemKey != null) { RtsUiApi.crafting().addToQueue(pm.itemKey, pm.requiredCount); n++; }
                         }
-                        showToast(RtsI18n.zhEn("已加入队列 " + n + " 类 Planner 产线机器", "Queued " + n + " Planner machine types"));
+                        showToast(RtsI18n.zhEn("已加入任务列表 " + n + " 类 Planner 产线机器", "Queued " + n + " Planner machine types"));
                     }
                 }, null);
             }

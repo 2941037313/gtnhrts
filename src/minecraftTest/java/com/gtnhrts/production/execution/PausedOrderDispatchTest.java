@@ -42,6 +42,28 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class PausedOrderDispatchTest {
+    @Test void onlyTheCurrentMovingCycleCanExtendAnOccupiedMachineWait() throws Exception {
+        var machine = hammer(new BlockPos3(14, 76, 37));
+        var dispatch = new MachineDispatch(null, new boolean[0], Map.of());
+        set(dispatch, "blockedCandidate", machine);
+        var readings = mock(WorkshopObservations.class);
+        var sample = mock(MachineReading.Sample.class);
+        try (var observations = mockStatic(WorkshopObservations.class)) {
+            observations.when(WorkshopObservations::get).thenReturn(readings);
+            when(readings.sample(machine)).thenReturn(sample);
+            when(sample.remainingTicks(anyLong())).thenReturn(160L, 300L);
+            assertEquals(2400, dispatch.waitLimit(2399, 2400));
+            assertEquals(2580, dispatch.waitLimit(2400, 2400));
+            assertEquals(2580, dispatch.waitLimit(2580, 2400));
+            verify(readings, times(1)).sample(machine);
+            set(dispatch, "blockedByPort", true);
+            assertEquals(2400, dispatch.waitLimit(2400, 2400));
+            set(dispatch, "blockedByPort", false);
+            when(readings.sample(machine)).thenReturn(null);
+            assertEquals(2400, dispatch.waitLimit(2400, 2400));
+        }
+    }
+
     @Test void parkedAndPausedOrdersKeepTheirOwnTreeWhenTheNextOrderStarts() {
         var schedule = new QueueSchedule();
         var row = new ProductionQueue.QueueEntry(ItemKey.of("test:circuit"), null, 4, null);

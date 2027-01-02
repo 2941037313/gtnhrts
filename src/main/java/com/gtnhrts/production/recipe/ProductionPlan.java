@@ -113,6 +113,15 @@ public final class ProductionPlan {
                 && !gap.stationMissing && !gap.missingPattern() && !gap.unavailablePin());
     }
 
+    public String quantityShortage(int available) {
+        var tool = GtCraftTools.missingTool(rootTree);
+        if (tool != null && missing.size() == 1 && tool.item.equals(missing.get(0).item))
+            return com.gtnhrts.client.RtsI18n.zhEnf("当前最多可做 %d / %d · %s", "Can make %d of %d · %s",
+                    available, targetCount, availabilitySummary());
+        return com.gtnhrts.client.RtsI18n.zhEnf("当前最多可做 %d / %d · 整单还缺 %s",
+                "Can make %d of %d · Full order needs %s", available, targetCount, routeMaterialShortfalls);
+    }
+
     public String availabilitySummary() {
         for (var gap : missing) if (gap.missingPattern())
             return gap.item.displayName + " · " + gap.reason;

@@ -618,11 +618,12 @@ final class AdjacentOutput {
         boolean sampling = !run.loadedOnce && box != null && box.initialCount() < 0
                 && (hasDirectOutput(run.assignedStation.type)
                 || queue.peek().equals(collecting) && !queue.peek().equals(box.source()));
-        if (!hasPendingTransfer() && !sampling && queue.size() > 1 && box != null && !queue.peek().equals(box.source())) {
+        if (!hasPendingTransfer() && !sampling && box != null && !queue.peek().equals(box.source())) {
             com.gtnhrts.FailureLog.event("本次跳过暂不可用的支路 " + reason);
             cancel(mc);
             queue.remove();
-            return Status.RUNNING;
+            // 只结束这一趟。保留投料前的原库存，下次收货重新查连接，不把支路的货算成已收。
+            return queue.isEmpty() ? Status.DONE : Status.RUNNING;
         }
         if (hasPendingTransfer() || !sampling && !singleBlockCells(run)) return fail(mc, reason);
         com.gtnhrts.FailureLog.event("未取得输出箱库存，仅从原机收货 " + reason);
@@ -716,7 +717,9 @@ final class AdjacentOutput {
             if (received > 0) account.accept(storageCell == null ? received
                     : MachineProcessAction.receivedCellUnits(run, storageCell, received));
             if (status == Status.FAILED) {
-                boolean alternative = run.stage.recipe.primaryFluidInTank() ? !tanks.isEmpty() : queue.size() > 1;
+                boolean alternative = run.stage.recipe.primaryFluidInTank() ? !tanks.isEmpty()
+                        : queue.size() > 1 || run.outputBoxes.containsKey(queue.peek())
+                        && !queue.peek().equals(run.outputBoxes.get(queue.peek()).source());
                 if (!alternative || !storageFetch.canTryOtherStorage()) return fail(mc, storageFetch.getFailureReason());
                 com.gtnhrts.FailureLog.event("换到其他已连接出口 " + storageFetch.getFailureReason());
                 storageFetch.cancel(mc);
@@ -761,11 +764,20 @@ final class AdjacentOutput {
         var original = run.baselineOutputHosts.get(box);
         var live = original == null || !mc.theWorld.blockExists(box.x, box.y, box.z) ? null
                 : mc.theWorld.getTileEntity(box.x, box.y, box.z);
-        if (!bus && (!linked(mc.theWorld, info.source(), box)
-                || live != null && !original.matches(live, mc.getNetHandler())
-                || !Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
-                || !readable(mc, run, box, info.partner()))) {
-            return unavailable(mc, run, "输出面、箱子或仓储权限已变化 @" + box);
+        if (!bus) {
+            if (!linked(mc.theWorld, info.source(), box)) {
+                // 共用出料箱可能仍从另一条已登记总线接货，沿用同一个箱子的基线。
+                var sources = run.parallel == null ? run.assignedStation.outputBuses : run.parallel.outputBuses;
+                var other = sources.stream().filter(pos -> !run.otherRunPorts.contains(pos))
+                        .filter(pos -> !pos.equals(info.source()) && linked(mc.theWorld, pos, box)).findFirst();
+                if (other.isEmpty()) return unavailable(mc, run, "未找到原出料路径 " + info.source() + " → " + box);
+                run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(other.get(), info.partner(), info.initialCount()));
+            }
+            if (live != null && !original.matches(live, mc.getNetHandler()))
+                return unavailable(mc, run, "原出料箱已更换 @" + box);
+            if (!Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box)))
+                return unavailable(mc, run, "出料双箱组合已变化 @" + box);
+            if (!readable(mc, run, box, info.partner())) return unavailable(mc, run, denied(box));
         }
         if (window == null) {
             if (sampling && !box.equals(collecting)) return observeOutput(mc, run, box, owner, info, bus);
@@ -943,6 +955,7 @@ final class AdjacentOutput {
                     var item = cell == null ? run.stage.recipe.primaryOutput : ItemKeyAdapter.fromStack(stack);
                     if (!bus) StationRegistry.get().pendingStorageMove(box, stack);
                     pending = new Pickup(window, box, item, source, outputs, slots.playerSlots, take, mc.thePlayer.inventory);
+                    if (!bus) pending.balance.trackSplit(source, dest);
                     OutputPickup.enqueue(clicks, window, source, dest, take, bus && !box.equals(plainPrimary));
                     plainPrimary = null;
                     advancePickup(mc, clicks);
@@ -981,6 +994,44 @@ final class AdjacentOutput {
     private static boolean moreByproducts(ActiveMachineRun run) {
         return run.expectedSolidByproducts().entrySet().stream().anyMatch(
                 e -> run.receivedByproducts.getOrDefault(e.getKey(), 0) < e.getValue());
+    }
+
+    com.gtnhrts.interaction.click.CursorReturn recoverCursor(Minecraft mc, ActiveMachineRun run,
+                                                            java.util.function.IntConsumer account) {
+        var move = pending != null ? pending : pendingExtra;
+        if (move == null || move.window != window || !move.box.equals(queue.peek())) return null;
+        var box = move.box;
+        var info = run.outputBoxes.get(box);
+        var host = run.baselineOutputHosts.get(box);
+        if (host == null || info == null || box.equals(info.source())) return null;
+        boolean primary = move == pending;
+        var extras = run.priorByproducts.get(box);
+        int floor = primary ? info.initialCount() : extras == null ? -1 : extras.getOrDefault(move.key, -1);
+        int quota = primary ? singleBlockCells(run) ? move.requested : remainingProduct(run)
+                : run.expectedSolidByproducts().getOrDefault(move.key, 0) - run.receivedByproducts.getOrDefault(move.key, 0);
+        int keep = move.balance.resyncedQuota(window, box, mc.getNetHandler(), move.bag.getItemStack(), floor, quota);
+        if (keep < 0) return null;
+        var rules = StorageAccessConfig.get();
+        boolean returning = move.bag.getItemStack().stackSize > keep;
+        return move.balance.recoverOutput(mc, window, box, clicks, keep, floor, returning, () -> {
+            var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            return window == HeadlessContainerHelper.getOpenServerContainer(mc) && move.bag == mc.thePlayer.inventory
+                    && host.matches(mc.theWorld.getTileEntity(box.x, box.y, box.z), mc.getNetHandler())
+                    && linked(mc.theWorld, info.source(), box) && readable(rules, feet, move.key, box, info.partner())
+                    && Objects.equals(info.partner(), StationRegistry.findPairedDoubleChestPos(mc.theWorld, box))
+                    && (!returning || rules.isStorageWritable(box, feet)
+                        && (info.partner() == null || rules.isStorageWritable(info.partner(), feet)));
+        }, moved -> {
+            if (primary && moved > 0) creditPrimary(run, moved, account);
+            else if (primary) pending = null;
+            else {
+                pendingExtra = null;
+                if (moved > 0) {
+                    run.recordSolidByproduct(move.key, moved);
+                    ItemMovements.machine(ItemMovements.Action.RECEIVE, move.key, moved, false, box, -1, -1);
+                }
+            }
+        });
     }
 
     boolean settleClosedPickup(Minecraft mc, ActiveMachineRun run, java.util.function.IntConsumer account) {
@@ -1058,6 +1109,7 @@ final class AdjacentOutput {
             if (!bus) StationRegistry.get().pendingStorageMove(box, stack);
             pendingExtra = new Pickup(open, box, key, source, outputs, slots.playerSlots, requestedExtra, mc.thePlayer.inventory);
             extraWait = 0;
+            if (!bus) pendingExtra.balance.trackSplit(source, dest);
             if (box.equals(plainExtra)) {
                 plainExtra = null;
                 OutputPickup.enqueue(driver, open, source, dest, requestedExtra, false);

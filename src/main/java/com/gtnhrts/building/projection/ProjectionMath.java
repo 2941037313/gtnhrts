@@ -214,6 +214,14 @@ public final class ProjectionMath {
             boolean isFutureFloor(int x, int y, int z);
         }
 
+        /** 露天平台上方允许垂直飞出。将来要封顶的井和已经有顶的房间仍要找水平出口。 */
+        public static boolean openAbove(int x, int feet, int z, int top, FutureObstacleQuery world) {
+            if (top >= 254) return false;
+            int until = Math.max(feet + 2, top + 2);
+            for (int y = feet; y <= until; y++) if (world.isFutureSolid(x, y, z)) return false;
+            return true;
+        }
+
         /** 仅查询当前真实世界是否已存在实心不可替换方块。 */
         public interface CurrentSolidQuery {
             boolean isCurrentlySolid(int x, int y, int z);

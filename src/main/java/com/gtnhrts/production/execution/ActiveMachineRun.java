@@ -189,6 +189,20 @@ public final class ActiveMachineRun {
         lastPrimary.computeIfPresent(port, (key, old) -> old > amount ? old - amount : null);
     }
 
+    public boolean outstandingAt(BlockPos3 port) {
+        return lastPrimary.containsKey(port) && !isComplete();
+    }
+
+    /** 一次空提示不能抹掉窗口里还没领走的货。完整的槽位复读可以更新位置，但不能增加实收。 */
+    public boolean skipEmptyOutlet(BlockPos3 port, WorkshopObservations.Contents stock) {
+        if (stock == null || !stock.complete() || !stock.entries().isEmpty()) return false;
+        if (outstandingAt(port)) {
+            if (!"MTEGUI".equals(stock.source()) && !"LOCAL".equals(stock.source())) return false;
+            observePrimary(port, 0);
+        }
+        return true;
+    }
+
     public String pendingOutputHint() {
         int seen = visibleOutput(System.currentTimeMillis());
         if (seen == 0 && lastPrimary.isEmpty()) return "";
@@ -333,6 +347,14 @@ public final class ActiveMachineRun {
     private int activeControllers;
     final WorkshopTiming.Cycle cycle = new WorkshopTiming.Cycle();
     final BatchPickup pickup = new BatchPickup();
+    private int outputTankFree = -1;
+
+    /** 只用于安排下一趟。取走物品时，副产液体可能仍留在原槽里。 */
+    public void observeOutputTank(int capacity, int stored) {
+        outputTankFree = capacity > 0 && stored >= 0 && stored <= capacity ? capacity - stored : -1;
+    }
+
+    int outputTankFree() { return outputTankFree; }
     private long observedSince;
     private long visitFinishedMs;
     long observedSince() { return observedSince; }
@@ -391,7 +413,8 @@ public final class ActiveMachineRun {
     }
 
     boolean emptyOutlets(long now) {
-        return outletsEmpty && now - portsObservedAt < 500 && outputBoxes.isEmpty() && externalOutputPorts.isEmpty();
+        return outletsEmpty && lastPrimary.isEmpty() && now - portsObservedAt < 500
+                && outputBoxes.isEmpty() && externalOutputPorts.isEmpty();
     }
 
     OutputSpace outputSpace(long now) {
@@ -445,6 +468,16 @@ public final class ActiveMachineRun {
     /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
     public boolean lastFluidLoadStoppedByTankFull;
     public int emptyCollectVisits;
+    private final com.gtnhrts.world.PipeTransit transit = new com.gtnhrts.world.PipeTransit();
+    private boolean inTransit;
+
+    public boolean awaitingDelivery() {
+        return inTransit && !hasRemainingInputsToLoad() && !outputBlockedByInventory;
+    }
+
+    public String transitDetail() {
+        return transit.detail().isEmpty() ? "" : " 上次观测=" + transit.detail();
+    }
     private long activityTick, lastMultiblockVisit = -1, lastMultiblockActivity = -1;
 
     /** The run outlives individual bus windows. Only spaced, idle observations count toward a stall. */
@@ -488,6 +521,11 @@ public final class ActiveMachineRun {
     public int chancedLocalRetries;
     /** 可选绑定的 ProductionLine（SINGLE_MACHINE_PROXY、BLACK_BOX 或 PASSIVE），用于显式端口路由。 */
     public ProductionLine boundLine;
+    public AutomaticFeed autoFeed;
+
+    public boolean refillDue() {
+        return autoFeed == null || autoFeed.refill(System.currentTimeMillis());
+    }
     /** 在历次投料/补料访问中已排入 VirtualMachineShadow 的完整配方批次数。 */
     public int fedShadowBatches;
     /** 4 级自适应零手动定时器收获追踪器（供 BLACK_BOX 与 PASSIVE 产线使用）。 */
@@ -837,6 +875,15 @@ public final class ActiveMachineRun {
     public final FluidDelivery.Returns hatchReturns = new FluidDelivery.Returns();
     /** 记录本单投料或回收后半罐的实测装量及标签，只对仍欠退的输入仓有效。 */
     public final Map<BlockPos3, ItemStack> partialHatchCarriers = new LinkedHashMap<>();
+    /** 投料完成后的容器实物。连续用同一只大罐投多个仓时，早先的液量已失效。 */
+    public final Map<String, ItemStack> lastPourCarriers = new LinkedHashMap<>();
+
+    public boolean canCycleHatch(String name) {
+        return boundLine == null && hasSolidBatchLimit() && !stage.recipe.piped(name)
+                && stage.consumedInputs.containsKey(ItemKey.fluid(name))
+                && !stage.recipe.hasChancedInputs()
+                && stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).count() == 1;
+    }
     /** 本单用空罐实收的氧。装不下下一口时，可将它存回同液储罐再来。 */
     public ItemStack reclaimedOxygenTank;
     public String borrowedFluid;
@@ -958,7 +1005,13 @@ public final class ActiveMachineRun {
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
             throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("未找到对应的流体投料需求");
         String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        boolean coversGroup = parallel != null && parallel.finishesSharedFeed(input,
+                parallel.limit(port, input, need), amount, need);
         int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
+        // Only redistribute after the actual pour. No second trip or empty cell for a zero remainder.
+        if (coversGroup) for (var other : parallel.hatches) {
+            if (!other.equals(port)) credited += parallel.reassignToFedFurnaces(other, input, need - credited);
+        }
         if (credited <= 0) throw new com.gtnhrts.interaction.click.ClickReceipts.Hold("仓室配额已变化 @" + port);
         int remainingStageNeed = need - credited;
         remainingFluidsToLoad.put(input, remainingStageNeed);
@@ -1492,6 +1545,15 @@ public final class ActiveMachineRun {
                 ? countActiveControllers(mc) : (isWorkingInWorld(mc) ? 1 : 0);
         if (mc != null && mc.theWorld != null) observeWorkshop(System.currentTimeMillis());
         observeActivity(count, nowTick);
+        inTransit = false;
+        if (loadedOnce && !checkingOldOutputs && boundLine == null && !isComplete() && assignedStation != null
+                && mc != null && mc.theWorld != null && stage.recipe.kind == RecipeStep.Kind.GT_MACHINE) {
+            boolean fluid = stage.recipe.primaryFluidInTank();
+            Iterable<BlockPos3> sources = !isMultiblock() ? List.of(assignedStation.getTelemetryPos())
+                    : parallel == null ? (fluid ? assignedStation.outputHatches : assignedStation.outputBuses)
+                    : (fluid ? parallel.outputs : parallel.outputBuses);
+            inTransit = transit.observe(mc.theWorld, sources, stage.recipe.primaryOutput, collectedOutput);
+        }
     }
 
     // 暂停和执行时读相同的真实端口与机器样本。这里不推进调度、不点窗口、不改变订单实收。
@@ -1601,6 +1663,7 @@ public final class ActiveMachineRun {
         if (firstOutputDue > 0 && nowTick >= firstOutputDue) firstOutputDue = 0;
         boolean active = count > 0;
         if (usesMachineIo()) machineIo().observe(nowTick, advancingMember != null || active && !needsBlastCheck());
+        if (autoFeed != null) autoFeed.observe(active || advancingMember != null, collectedOutput, System.currentTimeMillis());
         if (active) {
             sawActive = true;
             everSawActivity = true;
@@ -1926,6 +1989,11 @@ public final class ActiveMachineRun {
         boolean paced = pickup.due() >= 0;
         if (sinceVisit >= 10 && reading() != null && !reading.conflict()
                 && Boolean.TRUE.equals(reading.current().work().outputBlocked())) return true;
+        // 与空访计数共用两秒间隔。新产物或补料仍可随时唤醒，不反复查同一次停机。
+        if (isMultiblock() && lastMultiblockVisit >= 0 && nowTick - lastMultiblockVisit < 40
+                && emptyCollectVisits > 0 && lastPrimary.isEmpty() && !hasRemainingInputsToLoad()
+                && visibleOutput(System.currentTimeMillis()) == 0 && !outputBlockedByInventory) return false;
+        if (awaitingDelivery() && visibleOutput(System.currentTimeMillis()) <= 0) return false;
         if (pickupStopPending(nowTick)) return false;
         if (checksMachineOutput() && nowTick >= outputCheckAt()) return true;
 
@@ -2056,6 +2124,12 @@ public final class ActiveMachineRun {
     private boolean isProductionLineReadyForVisit(Minecraft mc, long nowTick) {
         long sinceVisit = nowTick - lastVisitTick;
         if (usesMachineIo()) {
+            if (autoFeed != null) {
+                if (autoFeed.recover() > 0 || readyForDirectLoad()) return true;
+                if (pendingInput(false) && refillDue() && sinceVisit >= 20) return true;
+                if (pickup.due() >= 0) return nowTick >= pickup.due() && sinceVisit >= 20;
+                return machineIo().shouldVisit(sinceVisit, emptyCollectVisits, false, false);
+            }
             VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);
             boolean predictedReady = sh != null && sh.getPredictedOutputCount(stage.recipe.primaryOutput) >= neededRem;

@@ -2828,7 +2828,7 @@ final class LiquidCommanderPages {
         ui.icon(x + w - 32, y, 32, RtsIcons.Icon.PLAY, "primary",
                 upgrading ? RtsI18n.zhEn("立即升级", "Upgrade") : RtsI18n.zhEn("立即合成", "Craft now"),
                 mx, my, () -> toast.accept(ticOrder.submit(tic, activeMats, quantity, true)));
-        ui.icon(x + w - 72, y, 32, RtsIcons.Icon.LIST, "ghost", RtsI18n.zhEn("加入队列", "Add to queue"),
+        ui.icon(x + w - 72, y, 32, RtsIcons.Icon.LIST, "ghost", RtsI18n.zhEn("加入列表", "Add to tasks"),
                 mx, my, () -> toast.accept(ticOrder.submit(tic, activeMats, quantity, false)));
         if (!upgrading && !ticOrder.choosing()) {
             int ax = x + w - 178;

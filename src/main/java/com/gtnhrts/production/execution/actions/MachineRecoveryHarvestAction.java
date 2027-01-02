@@ -747,6 +747,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             return Status.FAILED;
         }
         recoveryTick++;
+        boolean waitingForWork = waitingHere;
         waitingHere = false;
         if (phase != Phase.NEXT_TARGET && phase != Phase.DONE && currentPos != null && !canVisit(currentPos)) {
             if (unsettledMove() || !clicker.isIdle() || mc.thePlayer.inventory.getItemStack() != null)
@@ -901,6 +902,18 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;
                 }
+                    com.gtnhrts.FailureLog.event("回收窗口中断 @" + currentPos + " window=" + recoveryWindowId
+                            + " ticks=" + openTicks + " waiting=" + waitingForWork + " collected=" + itemsExtracted
+                            + " sameTarget=" + sameTarget(mc) + " source=" + HeadlessContainerHelper.closeSource(recoveryWindow));
+                    // 已扫完可收槽、只是在等加工。界面关闭后由遥测唤醒，别为同一炉反复开窗。
+                    if (waitingForWork && !pending && harvestOutputsOnlyIfWorking && !findingMaterials()
+                            && mc.thePlayer.inventory.getItemStack() == null && sameTarget(mc)
+                            && (boundPort == null || boundPort.sameParts(mc)) && stillWorking(mc, currentPos)) {
+                        rounds.checkedOutput(currentPos, System.currentTimeMillis());
+                        rounds.busy(currentPos, recoveryTick);
+                        phase = Phase.NEXT_TARGET;
+                        return Status.RUNNING;
+                    }
                     boolean blastInput = boundPort != null && !sharedWithOtherOrder && owners.get(currentPos).isBlastFurnace()
                             && (boundPort.port() == MultiblockTransfers.Port.INPUT_BUS
                             || boundPort.port() == MultiblockTransfers.Port.INPUT_HATCH);
@@ -1086,14 +1099,13 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                                     ? FluidGuiHelper.materialContainer(mc, slots, cur, reserved, fh, DrainResupply.materialLimit(demand))
                                     : FluidGuiHelper.preferSafeContainer(mc, slots, cur, reserved,
                                             harvestOutputsOnlyIfWorking ? fh : null, balance != null, Integer.MAX_VALUE);
-                            if (fit == null && balance != null && !working && !findingMaterials()
+                        if (balance != null && !working && !findingMaterials()
                                     && harvestOutputsOnlyIfWorking && boundPort == null && !returnOnly
                                     && currentStation != null && currentStation.type == StationType.GT_SINGLEBLOCK
                                     && slots.machineInputSlots.stream().noneMatch(s -> s != slots.circuitSlot && s.getHasStack())) {
-                                // 没有空罐时，原单机已取走固体，可以把同液半罐先倒再抽，仅结算净增。
-                                fit = FluidGuiHelper.preferSafeContainer(mc, slots, cur, reserved, fh, true, cur.amount, true);
+                            fit = FluidGuiHelper.returnContainer(mc, slots, fh, reserved, true, null);
                             }
-                            if (tanks != null && (fit == null || (long) fit.unitMb() * fit.room() < cur.amount)) {
+                        if (tanks != null) {
                                 int keep = Math.max(tanks.keep(), otherOxygenMb);
                                 var original = MultiblockProcessAction.refillOriginalTank(mc, slots, fh, reserved,
                                         cur.amount, keep, tanks::matches);
@@ -1273,7 +1285,12 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 break;
             }
         }
-        if (!moveOn) return Status.RUNNING;
+        if (!moveOn) {
+            if (openTicks % 100 < 10)
+                com.gtnhrts.FailureLog.event("回收等待本炉 @" + currentPos + " window=" + recoveryWindowId
+                        + " ticks=" + openTicks + " 已收=" + itemsExtracted + " " + waitHint);
+            return Status.RUNNING;
+        }
         waitingHere = false;
         // 输出已收、光标已清。输入留在原机，先去处理其他可收的目标。
         rounds.busy(currentPos, recoveryTick);
@@ -1284,8 +1301,15 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
     private boolean blockedOutput(BlockPos3 pos) {
         var members = participants.get(pos);
-        if (members == null) return false;
         var observations = WorkshopObservations.get();
+        if (members == null) {
+            var station = owners.get(pos);
+            if (station == null) return false;
+            var sample = observations.sample(station);
+            return sample != null && !sample.conflict() && sample.current().recent(System.currentTimeMillis())
+                    && (Boolean.TRUE.equals(sample.current().work().outputBlocked())
+                        || !sample.current().outputs().isEmpty() && rounds.newOutput(pos, sample.current().observedMs()));
+        }
         var stock = observations.contents(pos);
         if (stock == null || stock.entries().stream().noneMatch(row -> order == null
                 || order.transfers().accepts(pos, row.key()) && order.transfers().remaining(pos, row.key()) > 0))

@@ -17,6 +17,13 @@ import java.util.concurrent.CompletableFuture;
 final class CraftPlanning {
     private CraftPlanning() {}
 
+    // 可用性仍按实时位置筛选，排序固定用下单时的位置，走动不能让同一批机器反复作废规划。
+    static void sortStations(List<WorldStation> stations, BlockPos3 origin) {
+        stations.sort(java.util.Comparator
+                .comparingDouble((WorldStation s) -> WorldStation.effectiveStorageDistSq(s.pos, origin))
+                .thenComparingInt(s -> s.pos.x).thenComparingInt(s -> s.pos.y).thenComparingInt(s -> s.pos.z));
+    }
+
     static int projectionBatch(int queued, int cap, boolean canFetchOrPlace) {
         return canFetchOrPlace ? 0 : Math.max(0, Math.min(queued, cap));
     }

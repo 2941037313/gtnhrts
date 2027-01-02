@@ -77,6 +77,19 @@ class SharedBlastFurnaceTest {
         return FluidGuiHelper.fitsHatchDemand(run, "oxygen", need, capacity, carried, carried);
     }
 
+    @Test void oneEightBucketCellCoversBothFourBucketHatchesEvenWithLaterOrders() {
+        for (var port : List.of(LEFT, RIGHT)) {
+            var run = run(8, 88000);
+            assertTrue(canPour(run, port, 8000));
+            assertTrue(canPour(run, port, 8001));
+            assertEquals(8000, run.confirmFluidInput(port, OXYGEN, 8000, null));
+            assertEquals(0, run.remainingFluidsToLoad.get(OXYGEN));
+            assertFalse(run.hasFluidReturns());
+            assertEquals(0, run.parallel.limit(LEFT, OXYGEN, 8000));
+            assertEquals(0, run.parallel.limit(RIGHT, OXYGEN, 8000));
+        }
+    }
+
     @Test void verifiedSurplusCanAvoidDecantWithoutSpendingTheNextStagesOxygen() {
         // 日志中的旧计划：32 + 16。水槽发出 64000，但服务端只收了 32000。
         var run = run(32, 16000);
@@ -86,6 +99,7 @@ class SharedBlastFurnaceTest {
         int credited = run.parallel.confirmPour(LEFT, OXYGEN, 32000, actual);
         assertEquals(16000, credited);
         run.remainingFluidsToLoad.put(OXYGEN, 32000 - credited);
+        run.committedFluidDemandMb.put("oxygen", 16000);
         assertFalse(canPour(run, RIGHT, 32000));
         assertEquals(16000, run.parallel.reassignToFedFurnaces(RIGHT, OXYGEN, 16000));
         assertEquals(0, run.parallel.reassignToFedFurnaces(RIGHT, OXYGEN, 16000));
@@ -98,7 +112,19 @@ class SharedBlastFurnaceTest {
         assertEquals(0, run.parallel.reassignToFedFurnaces(LEFT, OXYGEN, 8000));
         assertEquals(8000, run.parallel.confirmPour(RIGHT, OXYGEN, 16000, 32000));
         assertEquals(8000, run.parallel.reassignToFedFurnaces(LEFT, OXYGEN, 8000));
-        assertFalse(canPour(run(16, 16000), RIGHT, 32000));
+        assertTrue(canPour(run(16, 16000), RIGHT, 32000));
+    }
+
+    @Test void splitTheReturnBetweenActualReceiptAndOneMoreCycle() {
+        var run = run(16, 0);
+        run.confirmFluidInput(LEFT, OXYGEN, 32000, null);
+        run.confirmFluidInput(RIGHT, OXYGEN, 32000, null);
+        var batch = run.parallel;
+        batch.settleReturn(LEFT, 15000, 1000);
+        assertEquals(16000, batch.settledAt(LEFT));
+        assertEquals(32000, batch.sharedReturnMb());
+        batch.received(RIGHT, 32000);
+        assertFalse(run.hasFluidReturns());
     }
 
     @Test void sharedReturnsUseActualPoursMinusReassignedBatches() {
@@ -185,8 +211,22 @@ class SharedBlastFurnaceTest {
         }
     }
 
-    @Test void actualFreeSpaceAndFutureDemandAreBothRespected() {
+    @Test void futureDemandDoesNotPreventFillingBothHatchesAndNetConsumptionIsSixteenBuckets() {
+        var run = run(16, 88000);
+        for (var port : List.of(LEFT, RIGHT)) {
+            assertTrue(canPour(run, port, 32000));
+            assertEquals(8000, run.confirmFluidInput(port, OXYGEN, 32000, null));
+        }
+        assertEquals(48000, run.parallel.sharedReturnMb());
+        run.parallel.received(LEFT, 16000);
+        run.parallel.received(RIGHT, 32000);
+        assertFalse(run.hasFluidReturns());
+        assertEquals(0, run.remainingFluidsToLoad.get(OXYGEN));
+    }
+
+    @Test void actualFreeSpaceAndCommittedDemandAreBothRespected() {
         var run = run(16, 16000);
+        run.committedFluidDemandMb.put("oxygen", 16000);
         assertFalse(FluidGuiHelper.fitsHatchDemand(run, "oxygen", 8000, 32000, 32000, 32000));
         assertTrue(FluidGuiHelper.fitsHatchDemand(run, "oxygen", 8000, 16000, 32000, 32000));
         assertFalse(FluidGuiHelper.fitsHatchDemand(run, "oxygen", 8000, 16001, 32000, 32000));

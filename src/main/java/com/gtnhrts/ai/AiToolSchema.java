@@ -405,8 +405,8 @@ public final class AiToolSchema {
                 paramsObj(prop("lines", "integer", RtsI18n.zhEn("读取最近行数，默认 40", "Recent line count, default 40")))));
 
         tools.add(fnTool("get_craft_queue",
-                RtsI18n.zhEn("查看当前合成队列列表：每项的目标物品、数量、是否正在执行、钉选配方与最近一次规划结果。",
-                        "Inspect the current craft queue: target item, count, execution state, pinned recipe, and last plan summary per entry."),
+                RtsI18n.zhEn("查看合成任务列表，包含每项的目标物品、数量、是否正在执行、钉选配方与最近一次规划结果。",
+                        "Inspect crafting tasks including target item, count, execution state, pinned recipe, and last plan summary per entry."),
                 paramsObj(prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 30", "Maximum entries, default 30")))));
         tools.add(fnTool("get_task_info",
                 RtsI18n.zhEn("查看当前合成任务的详细信息：任务状态、暂停/等待原因、当前阶段、运行中机器与缺料。",

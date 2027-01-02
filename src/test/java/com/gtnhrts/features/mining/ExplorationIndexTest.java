@@ -95,6 +95,10 @@ class ExplorationIndexTest {
 
     @Test void navigationAcceptsNearbyTerrainAtAnyHeight() {
         var goal = new Approach(-125, 380);
+        var start = new com.gtnhrts.world.BlockPos3(337, 73, 2220);
+        assertEquals(new com.gtnhrts.world.BlockPos3(280, 73, 2008),
+                com.gtnhrts.navigation.api.Goals.approach(new Approach(280, 2008), start));
+        assertEquals(64, new Approach(280, 64, 2008).approachFrom(start).y);
         assertTrue(goal.isInGoal(-130, 110, 382));
         assertEquals(0, goal.heuristic(-130, 110, 382));
         assertFalse(goal.isInGoal(-131, 64, 380));

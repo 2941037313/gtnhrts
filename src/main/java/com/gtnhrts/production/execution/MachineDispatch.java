@@ -204,6 +204,25 @@ final class MachineDispatch {
     private ProductionPlan.PlannedStage blockedStage;
     private WorldStation blockedCandidate;
     private boolean blockedByPort;
+    private BlockPos3 waitingForCycle;
+    private int cycleDeadline;
+
+    // 等到常规上限时只给当前这炉一次收尾时间。重复的运行灯、共用口和下一炉都不能续期。
+    int waitLimit(int elapsed, int limit) {
+        if (elapsed <= limit) waitingForCycle = null;
+        if (blockedCandidate == null || blockedByPort || waitingForReading() != null) return limit;
+        var observations = com.gtnhrts.world.WorkshopObservations.get();
+        observations.watch(blockedCandidate);
+        if (elapsed == limit) {
+            var sample = observations.sample(blockedCandidate);
+            long left = sample == null ? -1 : sample.remainingTicks(System.currentTimeMillis());
+            if (left > 0) {
+                waitingForCycle = blockedCandidate.pos;
+                cycleDeadline = (int) Math.min(Integer.MAX_VALUE, limit + left + 20L);
+            }
+        }
+        return blockedCandidate.pos.equals(waitingForCycle) ? cycleDeadline : limit;
+    }
 
     String waitingForReading() {
         if (blockedCandidate == null || blockedStage == null) return null;

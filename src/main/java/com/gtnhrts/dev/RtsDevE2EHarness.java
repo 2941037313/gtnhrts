@@ -41,6 +41,7 @@ import com.cleanroommc.modularui.widgets.ButtonWidget;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.screen.QueuePanel;
 import com.gtnhrts.ui.screen.LiquidWidgets;
 import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
 import com.gtnhrts.world.BlockPos3;
@@ -2332,10 +2333,10 @@ public final class RtsDevE2EHarness {
                 }
 
                 // 校验 gtnhrts 与 rtsbuilding 两个资源域的 zh_CN 中文语言包均已正确加载
-                String gtnhTab = com.gtnhrts.client.RtsI18n.tr("gui.gtnhrts.tab.queue", "Queue");
+                String gtnhTab = com.gtnhrts.client.RtsI18n.tr("gui.gtnhrts.tab.queue", "Crafting tasks");
                 String rtsKey = com.gtnhrts.client.RtsI18n.tr("screen.rtsbuilding.topbar.storage", "UNTRANSLATED");
                 pass("Active locale check: gtnhrts.tab.queue='" + gtnhTab + "', rtsbuilding.topbar.storage='" + rtsKey + "'");
-                assertCheck("合成队列".equals(gtnhTab), "gtnhrts zh_CN.lang active ('合成队列')");
+                assertCheck("合成任务列表".equals(gtnhTab), "gtnhrts zh_CN.lang active ('合成任务列表')");
                 assertCheck("储存空间".equals(rtsKey), "rtsbuilding upstream zh_CN.lang active ('" + rtsKey + "')");
 
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING));
@@ -2890,7 +2891,7 @@ public final class RtsDevE2EHarness {
                 assertCheck(commanderWidgets().isPopupOpen("home_order_menu"), "Right-click on an overview order opens its menu");
                 return;
             }
-            case 44 -> { clickOrderCommand(0); return; } // Edit exact quantity
+            case 44 -> { clickOrderCommand(1); return; } // Movement log, then edit exact quantity
             case 45 -> {
                 assertCheck(probe.isModalOpen(), "Quantity editor is open on the first order");
                 probe.handleModalKeyTyped('5', org.lwjgl.input.Keyboard.KEY_5);
@@ -2900,23 +2901,23 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 46 -> {
-                clickHomeRow("home_orders", 0, -12, 0);
+                clickMoveArrow(0, false);
                 assertCheck(ProductionQueue.get().getEntries().get(1) == editedOrder, "Down arrow moves one place");
                 return;
             }
             case 47 -> {
-                clickHomeRow("home_orders", 1, -35, 0);
+                clickMoveArrow(1, true);
                 assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Up arrow restores the first row");
                 return;
             }
             case 49 -> {
-                clickOrderCommand(1);
+                clickOrderCommand(2);
                 assertCheck(ProductionQueue.get().getEntries().get(beforeTree - 1) == editedOrder, "Move to bottom preserves order identity");
                 return;
             }
             case 50 -> { clickHomeRow("home_orders", beforeTree - 1, 45, 1); return; }
             case 51 -> {
-                clickOrderCommand(1);
+                clickOrderCommand(2);
                 assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Move to top restores the first row");
                 return;
             }
@@ -3058,15 +3059,13 @@ public final class RtsDevE2EHarness {
             }
             case 71 -> {
                 checkRememberedTree("immediate close after increment", 3);
-                probe.openCraftingSubTab("queue");
+                probe.navigate(LiquidCommanderScreen.Route.HOME);
                 return;
             }
             case 72 -> {
                 assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
                         "Overview queue has no second pattern panel");
-                var tabs = commanderPanel().getChildren().stream().filter(w -> w.getArea().height == 30
-                        && w.getChildren().size() == 2 && w.getArea().width <= 288).findFirst().orElseThrow();
-                clickControl(tabs.getChildren().get(1), 0, 0);
+                clickOverviewTab(1);
                 return;
             }
             case 73 -> {
@@ -3093,7 +3092,7 @@ public final class RtsDevE2EHarness {
                 return;
             }
             case 76 -> {
-                clickOrderCommand(0);
+                clickOrderCommand(-1);
                 assertCheck(ProductionQueue.get().size() == beforeTree - 1
                                 && ProductionQueue.get().history().rows().stream().noneMatch(row -> row.entryId().equals(editedOrder.entryId)),
                         "Deleting a history entry cannot remove a queued order");
@@ -3102,7 +3101,7 @@ public final class RtsDevE2EHarness {
                         InGameRecipeSource.get().enabledProductionRecipes(item).stream()
                                 .filter(RecipeStep::isCraftingRecipe).findFirst().orElseThrow())));
                 q.finishEntry(q.getEntries().get(0).entryId, com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED);
-                probe.openCraftingSubTab("queue");
+                clickOverviewTab(0);
                 return;
             }
             case 77 -> {
@@ -3127,7 +3126,7 @@ public final class RtsDevE2EHarness {
                 var q = ProductionQueue.get();
                 var recent = q.history().completed().get(0);
                 int count = q.size();
-                clickOrderCommand(0);
+                clickOrderCommand(1);
                 assertCheck(q.size() == count + 1 && q.getEntries().stream().anyMatch(row -> row.displayTarget().equals(recent.target())
                                 && !row.entryId.equals(recent.entryId()) && row.getCount() == recent.count()),
                         "Reorder submits exactly one fresh order at the original quantity from the overview");
@@ -3170,10 +3169,28 @@ public final class RtsDevE2EHarness {
                 && commanderField(w, "position") == position).findFirst().orElseThrow();
     }
 
-    private void clickHomeRow(String id, int index, int offset, int button) {
+    private void clickOverviewTab(int index) {
+        var tabs = commanderPanel().getChildren().stream().filter(w -> w.getArea().height == 30
+                && w.getChildren().size() == 2 && w.getArea().width <= 288).findFirst().orElseThrow();
+        clickControl(tabs.getChildren().get(index), 0, 0);
+    }
+
+    private IWidget homeRow(String id, int index) {
         var list = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualRows")
                 && id.equals(commanderField(w, "id"))).findFirst().orElseThrow();
-        clickControl(list.getChildren().get(index), offset, button);
+        return list.getChildren().get(index);
+    }
+
+    private void clickHomeRow(String id, int index, int offset, int button) {
+        clickControl(homeRow(id, index), offset, button);
+    }
+
+    private void clickMoveArrow(int index, boolean up) {
+        var row = homeRow("home_orders", index);
+        int width = row.getArea().width;
+        int cell = QueuePanel.arrowWidth(width);
+        int offset = QueuePanel.startWidth(width) + (up ? 2 : 1) * cell + cell / 2;
+        clickControl(row, -offset, 0);
     }
 
     private void clickToolbarIcon(int width, int height, boolean right) {

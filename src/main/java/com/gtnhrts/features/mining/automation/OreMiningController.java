@@ -721,6 +721,15 @@ public final class OreMiningController {
 
         NavigationEngine engine = NavigationEngine.get();
         boolean noEmptySlot = isInventoryFull(player);
+        // The player may be making space manually. Resume with the live inventory when done.
+        if (noEmptySlot && !RtsConfig.continueMiningWhenFull
+                && (mc.currentScreen != null || player.inventory.getItemStack() != null)) {
+            engine.input().stopAll(mc);
+            triedFullPack = false;
+            statusText = RtsI18n.zhEn("背包已满，放下光标物品并关闭界面后自动装包",
+                    "Inventory full. Clear the cursor and close the screen to resume packing");
+            return;
+        }
         if (packCooldown > 0) packCooldown--;
         if (!noEmptySlot) {
             triedFullPack = false;

@@ -116,6 +116,12 @@ class MixedRouteTest {
         assertEquals(TAKE_OFF,toMachine.transition);
         var air = toMachine.afterTakeoff;
         assertNotNull(air);
+        var launch = new PathExecutor(toMachine);
+        var joined = launch.afterTakeoff(air.positions.get(2));
+        assertNotNull(joined);
+        assertEquals(2, joined.getIndex());
+        assertSame(air, joined.getPath());
+        assertNull(launch.afterTakeoff(air.start().offset(0, -1, 0)));
         assertEquals(air.moves.size()+1,air.positions.size());
         assertTrue(air.positions.stream().noneMatch(p -> p.x == 20 && p.y == 87));
     }

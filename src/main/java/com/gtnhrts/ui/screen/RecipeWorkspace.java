@@ -23,7 +23,8 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 final class RecipeWorkspace {
     record View(QueueEntry order, ProductionPlan plan, boolean pending, boolean stalePlan, boolean snapshot, boolean locked,
                 boolean diagnostic, boolean missingOnly, boolean draft, int count, boolean manual, boolean busy,
-                boolean showSteps, int active, int done, int smaller, int displayedSmaller, boolean showLoading) {
+                boolean showSteps, int active, int done, int smaller, int displayedSmaller, boolean showLoading,
+                int taskNumber, int taskCount) {
         boolean readOnly() { return pending || stalePlan || snapshot; }
         boolean dimActions() { return snapshot || readOnly() && showLoading; }
     }
@@ -316,11 +317,13 @@ final class RecipeWorkspace {
         if (!pending && !stalePlan) loadingSince = 0;
         else if (!sameOrder || loadingSince == 0) loadingSince = System.nanoTime();
         boolean loading = showLoading(loadingSince, System.nanoTime());
+        // Keep the position in the view key so reordering also refreshes the arrow buttons.
+        int number = row != null && formalOrder() ? q.indexOfEntryId(row.entryId) + 1 : 0;
         current = new View(row, plan, pending, stalePlan, snapshot, locked,
                 diagnostic, missingOnly, draft, row == null ? 0 : row.getCount(), q.requiresPatterns(),
                 draft ? TaskManager.get().willQueueEntryWait() : TaskManager.get().terminalBusy(),
                 showSteps, time == null ? -1 : time.activeCount(), time == null ? -1 : time.doneCount(),
-                Math.max(0, result), displayedSmaller(result, checking, previous), loading);
+                Math.max(0, result), displayedSmaller(result, checking, previous), loading, number, number > 0 ? q.size() : 0);
         return current;
     }
 
@@ -362,15 +365,41 @@ final class RecipeWorkspace {
         return true;
     }
 
-    private CommanderBounds orderArrows(CommanderWidgets k, CommanderBounds header) {
-        var queue = ProductionQueue.get();
-        if (!formalOrder() || queue.size() < 2) return header;
-        var arrows = header.right(50);
-        k.icon(arrows.left(24), Icon.CHEVRON_UP, zhEn("上一项 ↑", "Previous task ↑"),
-                selection.neighbour(queue, -1) == null ? null : () -> switchOrder(-1));
-        k.icon(arrows.right(24), Icon.CHEVRON_DOWN, zhEn("下一项 ↓", "Next task ↓"),
-                selection.neighbour(queue, 1) == null ? null : () -> switchOrder(1));
-        return header.before(54);
+    private void taskBadge(CommanderWidgets k, CommanderBounds box, View v) {
+        var p = k.colors;
+        if (v.taskNumber == 0) {
+            String label = v.diagnostic ? zhEn("检查结果", "Check") : zhEn("临时预览", "Preview");
+            k.paint(box, (w,h,over) -> {
+                rect(0, (h - 22) / 2, w, 22, 6, p.trmWarnSoft());
+                center(label, 2, 0, w - 4, h, 11, p.trmWarn());
+                if (over) k.tooltip(v.diagnostic ? zhEn("当前显示上次检查的结果", "Last check result")
+                        : zhEn("尚未加入任务列表 · 预览别的物品会替换此页\n点「开始」或「加入列表」保留这单",
+                        "Preview only. Opening another preview replaces this one.\nStart or add to tasks to keep it."));
+            });
+            return;
+        }
+        boolean single = v.taskCount == 1;
+        String help = single ? zhEn("目前只有一项任务，添加下一项后可用 ↑ ↓ 切换\n点击编号返回任务列表",
+                "Add another task to switch with ↑ ↓\nClick the number for the task list") : zhEn("按 ↑ ↓ 切换任务 · 点击返回任务列表",
+                "Press ↑ ↓ to switch tasks · Click for task list");
+        String number = v.taskNumber + "/" + v.taskCount;
+        int arrow = box.w() < 80 ? 17 : 24;
+        k.hit(box.inset(arrow, 0), (w,h,over) -> {
+            rect(0, (h - 22) / 2, w, 22, 6, over ? p.hover : p.accentSoft());
+            String name = zhEn("任务 ", "Task ") + number;
+            center(com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(11).width(name) <= w - 4 ? name : number,
+                    2, 0, w - 4, h, 11, p.trmAccentText());
+            if (over) k.tooltip(name + "\n" + help);
+        }, button -> {
+            if (button == 0) {
+                host.queueBoard().revealSelectedOrder();
+                host.focusQueue();
+            }
+        });
+        k.icon(box.left(arrow), Icon.CHEVRON_UP, single ? help : zhEn("上一项任务 ↑", "Previous task ↑"),
+                v.taskNumber > 1 ? () -> switchOrder(-1) : null);
+        k.icon(box.right(arrow), Icon.CHEVRON_DOWN, single ? help : zhEn("下一项任务 ↓", "Next task ↓"),
+                v.taskNumber < v.taskCount ? () -> switchOrder(1) : null);
     }
 
     void diagnose() {
@@ -488,7 +517,7 @@ final class RecipeWorkspace {
 
     void empty(CommanderWidgets k, View view) {
         var body = k.body;
-        orderArrows(k, body.top(33));
+        if (view.order != null) taskBadge(k, body.top(33).after(34).left(view.taskNumber > 0 ? 128 : 68), view);
         k.icon(body.top(33).left(30), Icon.CHEVRON_LEFT, host.backHint(), host::leaveTree);
         var center = body.below(24);
         String title = view.order == null ? zhEn("还没有打开合成树", "No crafting tree open")
@@ -520,20 +549,21 @@ final class RecipeWorkspace {
         var v = current;
         var p = k.colors;
         var b = k.body;
-        var layout = layout(b, !v.locked && !v.diagnostic, findMode);
+        var layout = layout(b, !v.locked && !v.diagnostic, findMode, v.taskNumber > 0);
+        taskBadge(k, layout.badge, v);
         boolean hasSteps = !v.plan.stages.isEmpty();
         k.icon(layout.back, Icon.CHEVRON_LEFT, host.backHint(), back);
-        k.icon(layout.icons.cell(0, 4, 2), Icon.EDIT, zhEn("编辑样板", "Edit pattern"),
+        k.icon(layout.action(0), Icon.EDIT, zhEn("编辑样板", "Edit pattern"),
                 savePattern == null ? null : guarded(v, () -> host.editTreePattern(v)));
         String saveHint = ProductionQueue.get().updatesTreePattern(v.order, v.order.target)
                 ? zhEn("手选做法会自动更新样板 · 点击保存整棵树的改动",
                         "Recipe selections update patterns automatically. Click to save tree edits.")
                 : zhEn("保存样板 · 根节点和改过的节点", "Save pattern · Root and modified nodes");
-        k.icon(layout.icons.cell(1, 4, 2), Icon.SAVE, saveHint, guarded(v, savePattern));
-        CommanderBars.queueAdd(k, layout.icons.cell(2, 4, 2), v.order.isToolUpgrade()
+        k.icon(layout.action(1), Icon.SAVE, saveHint, guarded(v, savePattern));
+        CommanderBars.queueAdd(k, layout.action(2), v.order.isToolUpgrade()
                 ? zhEn("工具升级不能重复下单", "Tool upgrades cannot be duplicated")
                 : OrderSheet.queueHint(), v.order.isToolUpgrade() ? null : () -> enqueue(v));
-        searchButton(k, layout.icons.cell(3, 4, 2), v);
+        searchButton(k, layout.action(3), v);
         String tip = v.diagnostic ? zhEn("重试", "Retry")
                 : v.locked ? zhEn("继续合成", "Resume crafting") : zhEn("开始合成", "Start crafting");
         if (v.displayedSmaller > 0) {
@@ -549,8 +579,7 @@ final class RecipeWorkspace {
         String label = v.diagnostic ? zhEn("重试", "Retry") : v.locked ? zhEn("继续", "Resume") : zhEn("开始", "Start");
         k.button(layout.start, label, Icon.PLAY, Style.PRIMARY, tip, guarded(v, start));
         k.icon(layout.more, Icon.MORE, zhEn("更多", "More"), more);
-        if (layout.amount.w() > 0)
-            quantityControls(k, layout.navigation.w() == 0 ? orderArrows(k, layout.amount) : layout.amount, v);
+        if (layout.amount.w() > 0) quantityControls(k, layout.amount, v);
         if (layout.toggle.w() > 0) k.icon(layout.toggle, findMode ? Icon.CHEVRON_LEFT : Icon.SEARCH,
                 findMode ? zhEn("返回数量", "Quantity") : zhEn("查找节点、展开与缩放", "Find, expand and zoom"), () -> {
                     blurBatches();
@@ -593,7 +622,7 @@ final class RecipeWorkspace {
         });
         k.content(layout.status, (x,y,w,h,mx,my) -> canvas.drawStatus(x, y, w, h, mx, my, collapsed));
         if (layout.navigation.w() > 0)
-            k.content(orderArrows(k, layout.navigation), (x,y,w,h,mx,my) -> canvas.drawToolbar(x, y, w, mx, my, collapsed));
+            k.content(layout.navigation, (x,y,w,h,mx,my) -> canvas.drawToolbar(x, y, w, mx, my, collapsed));
     }
 
     private static int stepHeight() {
@@ -689,21 +718,38 @@ final class RecipeWorkspace {
 
     private boolean findMode;
 
-    record Layout(CommanderBounds back, CommanderBounds title, CommanderBounds status, CommanderBounds icons,
+    record Layout(CommanderBounds back, CommanderBounds badge, CommanderBounds title, CommanderBounds status, CommanderBounds icons,
                   CommanderBounds start, CommanderBounds more, CommanderBounds amount, CommanderBounds navigation,
-                  CommanderBounds toggle, CommanderBounds graph) {}
+                  CommanderBounds toggle, CommanderBounds graph) {
+        CommanderBounds action(int index) {
+            if (icons.w() >= 80) return icons.cell(index, 4, 2);
+            var pair = index < 2 ? icons.top(18) : icons.bottom(18);
+            return pair.cell(index % 2, 2, 0);
+        }
+    }
 
-    static Layout layout(CommanderBounds body, boolean quantity, boolean findMode) {
+    static Layout layout(CommanderBounds body, boolean quantity, boolean findMode, boolean formal) {
         var header = body.top(36);
-        int pitch = Math.max(22, Math.min(35, (header.w() - 126) / 6));
+        // On tiny windows stack the four tools in two pairs so the presets and search still fit.
+        boolean tiny = body.w() < 346;
+        int pitch = tiny ? 18 : Math.max(22, Math.min(35, (header.w() - 126) / 6));
         var back = header.left(pitch);
         var more = header.right(pitch);
         var start = header.before(pitch + 2).right(header.w() >= 430 ? 96 : header.w() >= 320 ? 78 : 62);
-        var icons = header.before(pitch + start.w() + 6).right(4 * pitch);
+        var icons = header.before(pitch + start.w() + 6).right(tiny ? 36 : 4 * pitch);
         var info = header.after(pitch + 2).before(icons.w() + start.w() + pitch + 10);
+        var row = body.below(39).top(30);
+        int badgeWidth = tiny ? 64 : formal ? (body.w() >= 480 ? 128 : 88) : 68;
+        CommanderBounds badge;
+        if (tiny || info.w() >= badgeWidth + 94) {
+            badge = info.left(badgeWidth);
+            info = info.after(badgeWidth + 6);
+        } else {
+            badge = row.right(badgeWidth);
+            row = row.before(badgeWidth + 4);
+        }
         var title = info.w() >= 340 ? info.left(Math.min(340, info.w() / 2)) : info.top(18);
         var status = info.w() >= 340 ? info.after(title.w() + 4) : info.below(18);
-        var row = body.below(39).top(30);
         boolean compact = quantity && row.w() < 466;
         var toggle = row.right(compact ? 26 : 0);
         if (compact) row = row.before(29);
@@ -711,7 +757,7 @@ final class RecipeWorkspace {
                 : Math.min(520, Math.max(230, row.w() / 2));
         var amount = row.left(amountWidth);
         var navigation = amountWidth == 0 ? row : row.after(amountWidth + 6);
-        return new Layout(back, title, status, icons, start, more, amount, navigation, toggle, body.below(73));
+        return new Layout(back, badge, title, status, icons, start, more, amount, navigation, toggle, body.below(73));
     }
 
     private void enqueue(View v) {
@@ -723,7 +769,7 @@ final class RecipeWorkspace {
         var entry = v.draft ? v.order : v.order.previewWithCount(v.order.getCount());
         boolean first = GuiScreen.isShiftKeyDown();
         if (!CraftingUiApi.get().enqueueOnly(entry, v.draft || entry.isManualTree(), first)) {
-            host.showToast(zhEn("无法加入队列，请核对订单", "Could not queue this order"));
+            host.showToast(zhEn("无法加入任务列表，请核对订单", "Could not add this order to tasks"));
             return;
         }
         selectOrder(entry);

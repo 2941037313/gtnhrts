@@ -35,6 +35,18 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class CodePerfAndProjectionOptTest {
 
+    @Test void demolitionCanSkipAnObstructedTopAndRevisitItLater() {
+        var feet = new BlockPos3(-3569, 74, -2609);
+        var top = new DemolitionManager.DemolitionTarget(new BlockPos3(-3572, 78, -2611), "roof");
+        var low = new DemolitionManager.DemolitionTarget(new BlockPos3(-3572, 77, -2611), "support");
+        var exposed = new DemolitionManager.DemolitionTarget(new BlockPos3(-3571, 77, -2612), "wall");
+        var area = List.of(top, low, exposed);
+        assertSame(exposed, DemolitionManager.preferVisible(area, 0, feet, p -> !p.equals(top.pos)));
+        assertSame(top, DemolitionManager.preferVisible(area, 0, feet, p -> true));
+        top.recordFailure("obstructed", 12000);
+        assertSame(exposed, DemolitionManager.preferVisible(area, 0, feet, exposed.pos::equals));
+    }
+
     // =========================================================================
     //  1. 热路径零分配缓存（ItemKey、IngredientSpec、MatchLogic）
     // =========================================================================

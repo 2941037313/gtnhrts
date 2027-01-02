@@ -416,7 +416,7 @@ public final class LiquidWidgets {
 
         static MenuOption separateOrder(ItemKey item, int count, Runnable create) {
             return new MenuOption(OrderShortcuts.makeFirst(item, count),
-                    zhEn("将这项需求拆成独立订单并加入队列。", "Queue this requirement as a separate order."),
+                    zhEn("将这项需求作为独立订单加入任务列表。", "Add this requirement as a separate task."),
                     RtsIcons.Icon.QUEUE_ADD, false, false, false, create);
         }
 

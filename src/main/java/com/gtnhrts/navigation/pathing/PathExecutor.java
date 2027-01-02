@@ -190,12 +190,23 @@ public final class PathExecutor {
     public PathExecutor afterTakeoff(BlockPos3 feet) {
         PathResult air = path.afterTakeoff;
         if (air == null) return null;
-        if (!air.start().equals(feet)) {
-            int rise = feet.y - air.start().y;
-            if (air.cruise == null || rise <= 0 || rise > air.cruise.first()
-                    || !air.positions.get(rise).equals(feet)) return null;
+        // 起飞的惯性也可能带过前几个横向节点。只在确实位于已检查的路线时续接。
+        int limit = Math.min(air.length() - 1, air.cruise == null ? 4 : Math.max(4, air.cruise.first()));
+        for (int i = 0; i <= limit; i++) {
+            if (!feet.equals(air.positions.get(i))) continue;
+            var next = new PathExecutor(air, allowBreak, allowPlace, true, worldView, exactDestination);
+            next.index = i;
+            return next;
         }
-        return new PathExecutor(air, allowBreak, allowPlace, true, worldView, exactDestination);
+        return null;
+    }
+
+    /** 只沿起飞点上方已经算好的平飞方向带入横向速度；竖井里继续直升。 */
+    public BlockPos3 launchAim() {
+        var air = path.afterTakeoff;
+        if (air == null || air.length() < 2) return null;
+        var next = air.positions.get(1);
+        return next.y == air.start().y ? next : null;
     }
 
     public void prepareContinuation(PathResult next) {
@@ -287,7 +298,7 @@ public final class PathExecutor {
             input.clearLookTarget();
             return;
         }
-        boolean airborne = allowFlight && mob.canFlyOrJetpack && !grounded
+        boolean airborne = allowFlight && mob.canFlyOrJetpack && (!grounded || mob.isHoverMode && !player.onGround)
                 && !player.isInWater() && !player.isOnLadder();
         int flightEnd = index + 1;
         if (!allowFlight && path.cruise != null && grounded && !swimming) {

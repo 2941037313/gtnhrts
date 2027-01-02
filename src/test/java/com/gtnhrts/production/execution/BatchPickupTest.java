@@ -43,6 +43,33 @@ class BatchPickupTest {
         return source.pickup.due();
     }
 
+    @Test void magnesiumCollectionFollowsOxygenSpaceAndLastPartialLoad() {
+        String id = "gt.recipe.electrolyzer";
+        var station = WorldStation.gtMachine(HERE, id, "Electrolyzer", 2, 101, 3);
+        var recipe = new RecipeStep("magnesium", RecipeStep.Kind.GT_MACHINE, id, 2, -1, 180,
+                List.of(IngredientSpec.consumed(RAW, 10)), null, false, PART, 1,
+                List.of(new RecipeStep.ItemAmount(PRODUCT, 2), new RecipeStep.ItemAmount(ItemKey.fluid("oxygen"), 6000)));
+        var stage = new PlannedStage(0, recipe, station, 92, 92, Map.of(RAW, 920), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.observeActivity(1, 0);
+        run.observeOutputTank(32000, 0);
+        run.finishVisit(0);
+        run.pickup.sample(run, 360, System.currentTimeMillis());
+        assertEquals(900, run.pickup.due());
+        run.collectedOutput = 2;
+        run.observeOutputTank(32000, 12000);
+        run.finishVisit(360);
+        run.pickup.sample(run, 361, System.currentTimeMillis());
+        assertEquals(900, run.pickup.due());
+        run.collectedOutput = 90;
+        run.observeOutputTank(32000, 0);
+        run.finishVisit(16200);
+        run.pickup.sample(run, 16201, System.currentTimeMillis());
+        assertEquals(16560, run.pickup.due());
+    }
+
     @Test void waitsUntilTheLastOfTenLoadedRunsAndLeavesEarlierForLongTrips() {
         var source = machine(RAW, PART, 50, 64);
         var dest = machine(PART, PRODUCT, 200, 10);

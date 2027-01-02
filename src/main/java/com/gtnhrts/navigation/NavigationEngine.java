@@ -266,7 +266,7 @@ public final class NavigationEngine {
             confirmingTicks = 4;
             state = State.CALCULATING;
         } else {
-            startPathCalculation(mc, feet, goal);
+            startPathCalculation(mc, feet, goal, "首次规划");
         }
     }
 
@@ -315,7 +315,9 @@ public final class NavigationEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
-        input.stopAll(mc);
+        input.clearAllKeys();
+        input.clearLookTarget();
+        input.tick(mc, true);
         takeoffStartTick = player.ticksExisted;
         lastLaunch = InputOverrideHandler.getPlayerFeet(player);
         launchY = player.boundingBox.minY;
@@ -362,7 +364,10 @@ public final class NavigationEngine {
             flightTracker = new FlightStateTracker();
             inFlightJump = new TakeoffInput.InFlightJump();
         }
-        boolean grounded = InputOverrideHandler.grounded(player) || player.isInWater() || player.handleLavaMovement()
+        boolean hovering = flightRoute && !mustLand && !requestLanding && activeGoal != null
+                && !activeGoal.requiresGround() && !player.onGround && Math.abs(player.motionY) <= .10
+                && GtnhMobilityInspector.inspect(player).isHoverMode;
+        boolean grounded = (!hovering && InputOverrideHandler.grounded(player)) || player.isInWater() || player.handleLavaMovement()
                 || player.isOnLadder() || player.ridingEntity != null;
         GtnhMobilityInspector.MobilityProfile mobility = grounded ? null : GtnhMobilityInspector.inspect(player);
         boolean manualJump = !grounded && mc.inGameHasFocus && mc.currentScreen == null && mc.gameSettings != null
@@ -418,7 +423,7 @@ public final class NavigationEngine {
             flightRoute = flying;
             recovery.clear();
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "接回控制或确认飞行");
             return;
         }
         PathExecutor exec = currentExecutor;
@@ -432,7 +437,7 @@ public final class NavigationEngine {
             currentExecutor = null;
             input.stopAll(mc);
             recovery.clear();
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "移动设置或禁飞区变化");
             return;
         }
         if (takeoffTicks > 0) {
@@ -442,7 +447,16 @@ public final class NavigationEngine {
                     && player.ridingEntity == null && !player.isInWater() && !player.handleLavaMovement()
                     && !player.isOnLadder() && (player.capabilities.allowFlying || GtnhMobilityInspector.inspect(player).canJetpackFly)) {
                 int elapsed = player.ticksExisted - takeoffStartTick;
-                input.setInput(InputOverrideHandler.Input.JUMP, TakeoffInput.jumpDown(elapsed, player.capabilities.isFlying));
+                var aim = exec == null ? null : exec.launchAim();
+                // 开阔处起跳就带上水平方向。有墙或台阶时先爬高，不能用斜飞切过障碍。
+                if (aim != null && !player.isCollidedHorizontally && player.boundingBox != null
+                        && mc.theWorld.getCollidingBoundingBoxes(player, player.boundingBox.addCoord(
+                                aim.x + .5 - player.posX, Math.max(0, aim.y - player.boundingBox.minY),
+                                aim.z + .5 - player.posZ)).isEmpty())
+                    PathExecutor.steerHorizontal(player, input, aim.x + .5 - player.posX, aim.z + .5 - player.posZ, false);
+                else input.clearAllKeys();
+                input.setInput(InputOverrideHandler.Input.JUMP,
+                        inFlightJump.launch(player.ticksExisted, elapsed, player.capabilities.isFlying));
                 input.tick(mc, true);
                 return;
             }
@@ -456,7 +470,7 @@ public final class NavigationEngine {
             currentExecutor = exec;
             if (exec == null) {
                 input.stopAll(mc);
-                startPathCalculation(mc, feet, activeGoal);
+                startPathCalculation(mc, feet, activeGoal, flying ? "起飞偏离预定航线" : "未能起飞");
                 return;
             }
             state = State.PATHING;
@@ -482,7 +496,7 @@ public final class NavigationEngine {
             }
             currentExecutor = null;
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, flying ? "进入飞行" : "退出飞行");
             return;
         }
         boolean stableHeight = flightRoute || InputOverrideHandler.grounded(mc.thePlayer)
@@ -516,7 +530,7 @@ public final class NavigationEngine {
         if (exec == null && inProgress == null) {
             // 减速或落地期间被惯性带离停靠格，必须从实时位置重算，不能空等已经取消的搜索。
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "减速时离开停靠位置");
             return;
         }
 
@@ -533,10 +547,19 @@ public final class NavigationEngine {
                 input.clearAllKeys();
                 state = State.CALCULATING;
             } else if (exec.isFinished()) {
+                // 下台阶或跳下后，路径末端可能比落地早几刻。等落稳再判断，避免空中逐刻重算同一段。
+                if (!stableHeight && !flightRoute && feet.x == exec.getPath().dest().x
+                        && feet.z == exec.getPath().dest().z && mc.thePlayer.motionY < 0
+                        && feet.y >= exec.getPath().dest().y && ++settleTicks <= 10) {
+                    input.clearAllKeys();
+                    applyMotion(mc);
+                    return;
+                }
                 currentExecutor = null;
                 if (activeGoal != null && (transition || !stableHeight || !exec.hasReachedGoal(stops, feet))) {
                     // 到达路径段末尾仍要核对真实脚下位置，避免在楼板另一边或门洞内宣告到达。
-                    startPathCalculation(mc, feet, activeGoal);
+                    startPathCalculation(mc, feet, activeGoal, transition ? "起降点偏移"
+                            : !stableHeight ? "落地位置变化" : "本段结束，目标未到");
                 } else {
                     finishAtGoal(mc, feet);
                     return;
@@ -562,7 +585,7 @@ public final class NavigationEngine {
                     failSearch("Path execution stalled or deviated 3 times near " + feet);
                     return;
                 }
-                startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
+                startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal, "路线受阻或偏离");
             }
         }
 
@@ -584,7 +607,7 @@ public final class NavigationEngine {
             takeoffFailed = true;
             currentExecutor = null;
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "起飞条件变化");
             return;
         }
         EntityPlayerSP player = mc.thePlayer;
@@ -595,7 +618,7 @@ public final class NavigationEngine {
             }
             currentExecutor = null;
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "着陆点不再可用");
             return;
         }
         double dx = feet.x + .5 - player.posX, dz = feet.z + .5 - player.posZ;
@@ -619,7 +642,10 @@ public final class NavigationEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (inProgress != null) inProgress.cancel();
         inProgress = null;
-        if (!activeGoal.requiresGround() && !player.onGround && InputOverrideHandler.grounded(player)) {
+        boolean hoverHere = approach && activeGoal instanceof Goals.VisibleStand && !requestLanding
+                && !activeGoal.requiresGround() && !mustLand && flightRoute;
+        boolean inReach = hoverHere && FlightMotion.settled(Math.hypot(player.motionX, player.motionZ), player.motionY);
+        if (!inReach && !activeGoal.requiresGround() && !player.onGround && InputOverrideHandler.grounded(player)) {
             // 贴地悬停没有地面摩擦。先收掉横向惯性，不再发潜行或重复降落指令。
             double dx = feet.x + .5 - player.posX, dz = feet.z + .5 - player.posZ;
             if (!FlightMotion.centered(dx,dz,player.motionX,player.motionZ) && ++settleTicks <= 30) {
@@ -628,7 +654,7 @@ public final class NavigationEngine {
                 applyMotion(mc);
                 return;
             }
-        } else if (!player.onGround && (activeGoal.requiresGround() || flightRoute && !input.walkOnly())) {
+        } else if (!inReach && !player.onGround && (activeGoal.requiresGround() || flightRoute && !input.walkOnly())) {
             double speed = Math.hypot(player.motionX, player.motionZ);
             double dx = feet.x + 0.5 - player.posX, dz = feet.z + 0.5 - player.posZ;
             double dy = feet.y + FlightMotion.HEIGHT_OFFSET - player.boundingBox.minY;
@@ -643,9 +669,9 @@ public final class NavigationEngine {
                     return;
                 }
                 input.clearAllKeys();
-                PathExecutor.steerHorizontal(player, input, dx, dz, false);
+                PathExecutor.steerHorizontal(player, input, hoverHere ? 0 : dx, hoverHere ? 0 : dz, false);
                 PathExecutor.applyLift(player, input, GtnhMobilityInspector.inspect(player),
-                        landing && !centered ? 0 : dy, landing && centered);
+                        hoverHere || landing && !centered ? 0 : dy, landing && centered);
                 applyMotion(mc);
                 return;
             }
@@ -655,7 +681,7 @@ public final class NavigationEngine {
                 && !activeGoal.canFinishAt(MinecraftWorldView.liveStops(mc.theWorld), feet, player.onGround)) {
             currentExecutor = null;
             input.stopAll(mc);
-            startPathCalculation(mc, feet, activeGoal);
+            startPathCalculation(mc, feet, activeGoal, "尚未到达可落脚位置");
             return;
         }
         currentExecutor = null;
@@ -685,7 +711,7 @@ public final class NavigationEngine {
         nextLookAheadTick = 0;
     }
 
-    private void startPathCalculation(Minecraft mc, BlockPos3 start, Goal goal) {
+    private void startPathCalculation(Minecraft mc, BlockPos3 start, Goal goal, String reason) {
         discardContinuation();
         if (recovery.repeatedSearch(start)) {
             failSearch("Path search repeated without moving near " + start);
@@ -696,7 +722,9 @@ public final class NavigationEngine {
         routeSafety = RtsConfig.flightSafety;
         routeZones = StorageAccessConfig.get().flightZones();
         settleTicks = 0;
-        if (++searches > 1) FailureLog.event("重算路径 #" + searches + " from=" + start + " to=" + goal);
+        if (++searches > 1) FailureLog.event("重算路径 #" + searches + " " + reason + " from=" + start + " to=" + goal
+                + " 飞行路线=" + flightRoute + " 原版飞行=" + mc.thePlayer.capabilities.isFlying
+                + " 落地=" + mc.thePlayer.onGround + " 纵向速度=" + mc.thePlayer.motionY);
         AStarPathFinder prev = inProgress;
         if (prev != null) {
             prev.cancel();
@@ -784,7 +812,7 @@ public final class NavigationEngine {
                         walkFallback = true;
                         flightRoute = isActuallyFlying(mc);
                         input.stopAll(mc);
-                        startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), goal);
+                        startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), goal, "空中不可达，改走地面");
                         return;
                     }
                     noPath = true;

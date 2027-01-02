@@ -5,6 +5,17 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FlightStateTrackerTest {
+    @Test void firstAltitudeCorrectionRemembersTheLaunchDoubleTap() {
+        var jump = new TakeoffInput.InFlightJump();
+        assertTrue(jump.launch(31, 1, false));
+        assertFalse(jump.launch(32, 2, false));
+        assertTrue(jump.launch(33, 3, false));
+        assertTrue(jump.launch(34, 4, true));
+        assertTrue(jump.apply(35, true));
+        assertFalse(jump.apply(36, false));
+        assertFalse(jump.apply(37, true));
+        assertTrue(jump.apply(41, true));
+    }
     @Test void flightSearchHasOnlyOneGroundFallbackAndNeverRetriesFailedLandings() {
         assertTrue(NavigationEngine.retryOnFoot(true, false, false));
         assertFalse(NavigationEngine.retryOnFoot(true, false, true));

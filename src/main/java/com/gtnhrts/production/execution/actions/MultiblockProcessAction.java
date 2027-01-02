@@ -338,12 +338,50 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             return Status.RUNNING;
         }
         // 读控制器期间也可能刚出货。先让出并重新收一次，只有连续空访才报告。
-        if (run.controllerProbes++ == 0) return resumeCollection(mc);
+        if (run.controllerProbes++ == 0) {
+            traceOutlets(mc, true);
+            return resumeCollection(mc);
+        }
+        traceOutlets(mc, false);
         failureReason = firstProblem + "\n已收=" + run.collectedOutput + "/" + stage.expectedOutputCount
                 + " 空访=" + run.emptyCollectVisits + " 控制器复核=" + run.controllerProbes
-                + " 物品出口=" + station.outputBuses + " 外接箱=" + run.outputBoxes.keySet()
+                + " 物品出口=" + station.outputBuses + " 外接箱=" + run.outputBoxes.keySet() + run.transitDetail()
                 + "\n" + run.busDiagnostic();
         return Status.FAILED;
+    }
+
+    // 两次控制器核对之间，顺着当前输出面重新请求读数。没有投料前库存的新出口只报告，不领旧货。
+    private void traceOutlets(Minecraft mc, boolean refresh) {
+        var telemetry = com.gtnhrts.world.WorkshopObservations.get();
+        var product = stage.recipe.primaryOutput;
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var checked = new java.util.HashSet<BlockPos3>();
+        for (var member : members()) {
+            for (var port : product.isFluid() ? member.outputHatches : member.outputBuses) {
+                if (!checked.add(port)) continue;
+                if (refresh) telemetry.approach(member, port);
+                if (!mc.theWorld.blockExists(port.x, port.y, port.z)) continue;
+                var tile = mc.theWorld.getTileEntity(port.x, port.y, port.z);
+                if (!(tile instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt)) continue;
+                var face = gt.getFrontFacing();
+                if (face == null || face == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) continue;
+                var start = port.offset(face.offsetX, face.offsetY, face.offsetZ);
+                var ends = GtMachineInspector.outlets(mc.theWorld, start, face, product.isFluid());
+                com.gtnhrts.FailureLog.event("复查出料 @" + port + " " + face + " → " + start + " 可见终点=" + ends);
+                for (var pos : ends) {
+                    if (checked.contains(pos) || run.otherRunPorts.contains(pos)
+                            || !StorageAccessConfig.get().isStorageReadable(pos, feet, product)) continue;
+                    if (refresh) telemetry.requestStorage(pos);
+                    else {
+                        var stock = telemetry.contents(pos);
+                        if (stock == null) continue;
+                        long seen = stock.entries().stream().filter(e -> product.matches(e.key())).mapToLong(e -> e.amount()).sum();
+                        if (seen > 0) com.gtnhrts.FailureLog.event("出口可见 " + product.displayName + " ×" + seen
+                                + " @" + pos + " 时间=" + stock.observedMs() + " 投料前记录=" + run.outputBoxes.get(pos));
+                    }
+                }
+            }
+        }
     }
 
     private Status resumeCollection(Minecraft mc) {
@@ -615,6 +653,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         } else if (pendingFluid != null) {
             int amount = pendingFluid.afterClose(mc);
             if (amount == 0) return false;
+            pendingFluid.cancelRefresh();
             settleFluidClick(mc, amount);
             if (phase == Phase.CLOSE_SUB) {
                 clicker.clear();
@@ -762,6 +801,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         }
         if (window != null && !window.valid(mc)) {
             if (tryAcceptBeforeWindowLoss(mc) || reopenPort(mc)) return Status.RUNNING;
+            if (pendingFluid != null && (pendingFluid.refreshingAfterClose(mc)
+                    || tryAcceptBeforeWindowLoss(mc))) return Status.RUNNING;
             return invalidPort("多方块窗口、控制器或仓室已变化，请核对");
         }
         if (window == null && HeadlessContainerHelper.isServerContainerOpen(mc)
@@ -1567,13 +1608,15 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
             case READ_OUTPUTS: {
                 if (!outlets.isEmpty()) {
                     var pos = outlets.peek();
-                    if (outletRead.port(mc, portOwner(pos), pos)) return Status.RUNNING;
+                    if (outletRead.port(mc, portOwner(pos), pos, run.outstandingAt(pos))) return Status.RUNNING;
                     var stock = outletRead.stock();
                     outletRead.reset();
                     outlets.remove();
+                    boolean skip = run.skipEmptyOutlet(pos, stock);
                     com.gtnhrts.FailureLog.event("收货前遥测 @" + pos + " " + (stock == null ? "未返回库存"
-                            : stock.source() + (stock.complete() && stock.entries().isEmpty() ? " 确认空，跳过" : " 发现存货")));
-                    if (stock != null && stock.complete() && stock.entries().isEmpty()) {
+                            : stock.source() + (skip ? " 确认空，跳过" : stock.entries().isEmpty()
+                            ? " 未能确认空，核对实物" : " 发现存货")));
+                    if (skip) {
                         activeOutputBuses = activeOutputBuses.stream().filter(p -> !p.equals(pos)).toList();
                         activeOutputHatches = activeOutputHatches.stream().filter(p -> !p.equals(pos)).toList();
                     }
@@ -1652,7 +1695,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         run.emptyCollectVisits = 0;
                         return Status.DONE;
                     }
-                    if (!run.countEmptyMultiblockVisit()) return Status.DONE;
+                    if (run.awaitingDelivery() || !run.countEmptyMultiblockVisit()) return Status.DONE;
                     if (run.inaccessibleOutputBox != null && run.emptyCollectVisits >= 2) {
                         failureReason = AdjacentOutput.denied(run.inaccessibleOutputBox);
                         return Status.FAILED;
@@ -2040,7 +2083,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                         closeAndThen(Phase.DONE_OR_FAIL);
                         return Status.RUNNING;
                     }
-                    boolean matches = split ? window.ownedInput() && tank != null && !tank.isPhantom()
+                    boolean ownRemainder = split || run.isComplete() && run.canCycleHatch(due.getKey())
+                            && run.initialHatchFluids.getOrDefault(activeHatchPos, Map.of()).getOrDefault(due.getKey(), -1) == 0
+                            && window.ownedInput();
+                    boolean matches = ownRemainder ? window.ownedInput() && tank != null && !tank.isPhantom()
                             && tank.getFluidTank() != null && tank.getFluidTank().getFluidAmount() == live
                             && FluidDelivery.forInput(stage, due.getKey()).extraBatches(due.getValue(), live) >= 0
                             : !window.ownerActive(mc) && live == due.getValue();
@@ -2059,11 +2105,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     }
                     if (drainZeroAttempts >= 3) throw hold("无法确认输入仓退液 @" + activeHatchPos);
                     var reserved = buildLiveReservedSolidItems();
-                    var fit = FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), reserved, tank, true, Integer.MAX_VALUE);
-                    if (fit == null || (long) fit.unitMb() * fit.room() < live) {
-                        var original = refillOriginalTank(mc, slots, tank, reserved, live);
-                        if (original != null) fit = original;
-                    }
+                    var fit = returnFit(mc, slots, tank, reserved);
                     fit = run.drainSupply.usable(mc, fit);
                     if (fit == null) return requestDrainSupplies(tank.getValue(), false, 0);
                     beginFluidDrainClick(mc, open, fit, tank, tank.getValue(), live);
@@ -2078,14 +2120,18 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                     var tank = FluidGuiHelper.findInputTankFor(open, name);
                     int live = tank == null ? 0 : FluidGuiHelper.getFluidAmountInTank(tank, name);
                     // 共用总线允许跨仓代做整批，不能假定每台恰好消耗当初为它分配的量。
-                    if (window.ownerActive(mc) || initial != 0 || !batch.canReturn(activeHatchPos, poured, live)
+                    if (window.ownerActive(mc) && !(run.isComplete() && run.canCycleHatch(name) && window.ownedInput())) {
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return Status.RUNNING;
+                    }
+                    if (initial != 0 || !batch.canReturn(activeHatchPos, poured, live)
                             || live > 0 && !tank.canDrainSlot()) {
                         if (busSyncWait < 80) return Status.RUNNING;
                         throw hold("共用输入仓余液与实际投料不符 @" + activeHatchPos + " · " + name + " " + live + " L");
                     }
                     if (live > 0) {
                         if (drainZeroAttempts >= 3) throw hold("无法确认共用输入仓退液 @" + activeHatchPos);
-                        var fit = run.drainSupply.usable(mc, FluidGuiHelper.preferSafeContainer(mc, slots, tank.getValue(), buildLiveReservedSolidItems(), tank, true, Integer.MAX_VALUE));
+                        var fit = run.drainSupply.usable(mc, returnFit(mc, slots, tank, buildLiveReservedSolidItems()));
                         if (fit == null) return requestDrainSupplies(tank.getValue(), false, 0);
                         beginFluidDrainClick(mc, open, fit, tank, tank.getValue(), live);
                         busSyncWait = 0;
@@ -2425,6 +2471,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     @Override
     public CursorReturn recoverCursor(Minecraft mc) {
+        if (phase == Phase.IN_OUTPUT_CHEST) return adjacentOutput.recoverCursor(mc, run, this::recordOutput);
         var move = pendingBus;
         if (move == null || window == null || !window.valid(mc)) return null;
         var receipt = move.receipt();
@@ -2899,13 +2946,13 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
         phase = Phase.CLOSE_SUB;
     }
 
-    private FluidGuiHelper.DrainFit refillOriginalTank(Minecraft mc, ContainerSlotAdapter slots,
-            FluidSlotSyncHandler tank, Map<ItemKey, Integer> reserved, int live) {
-        if (!run.splitOxygenReturn(activeHatchPos, "oxygen") || !window.ownedInput()) return null;
-        var original = run.partialHatchCarriers.get(activeHatchPos);
-        int keep = run.committedFluidDemandMb.getOrDefault("oxygen", 0);
-        return refillOriginalTank(mc, slots, tank, reserved, live, keep, stack ->
-                ItemStack.areItemStacksEqual(stack, original) || ItemStack.areItemStacksEqual(stack, run.reclaimedOxygenTank));
+    private FluidGuiHelper.DrainFit returnFit(Minecraft mc, ContainerSlotAdapter slots,
+            FluidSlotSyncHandler tank, Map<ItemKey, Integer> reserved) {
+        String name = tank.getValue().getFluid().getName();
+        var original = run.lastPourCarriers.getOrDefault(name, run.partialHatchCarriers.get(activeHatchPos));
+        if (original == null && "oxygen".equals(name)) original = run.reclaimedOxygenTank;
+        return FluidGuiHelper.returnContainer(mc, slots, tank, reserved,
+                window.ownedInput() && run.canCycleHatch(name), original);
     }
 
     static FluidGuiHelper.DrainFit refillOriginalTank(Minecraft mc, ContainerSlotAdapter slots,
@@ -3003,8 +3050,10 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 run.reclaimedOxygenTank = run.hatchReturns.pending() ? pendingFluid.returnedOxygenTank(run) : null;
             } else if (phase == Phase.IN_RECLAIM_INPUT_HATCHES && run.parallel != null
                     && name.equalsIgnoreCase(run.parallel.sharedFluid())) {
-                run.parallel.received(activeHatchPos, amount);
+                run.parallel.settleReturn(activeHatchPos, amount, pendingFluid.consumed());
             }
+            if (phase == Phase.IN_RECLAIM_INPUT_HATCHES && pendingFluid.returnedCarrier() != null)
+                run.lastPourCarriers.put(name, pendingFluid.returnedCarrier().copy());
             run.drainSupply.resetAttempts();
             if (amount > 0) GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} drained at {}", amount, name, activeHatchPos);
         }
@@ -3012,7 +3061,8 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
                 || phase == Phase.IN_OUTPUT_HATCH && outputBatchSize(name) == 0);
         if (previous) run.confirmPreviousOutput(mc);
         if (!pendingFluid.pouring()) ProductionRecorder.transferStep("HATCH_DRAINED", activeHatchPos,
-                ItemKey.fluid(name), "phase=" + phase + " actual=" + amount + "L previous=" + previous);
+                ItemKey.fluid(name), "phase=" + phase + " actual=" + amount + "L consumed="
+                        + pendingFluid.consumed() + "L previous=" + previous);
         recordPortMove(pendingFluid.pouring() ? ItemMovements.Action.LOAD
                         : previous ? ItemMovements.Action.PREVIOUS : ItemMovements.Action.RECEIVE,
                 ItemKey.fluid(name), amount, pendingFluid.tankIndex(), pendingFluid.bagSlot(), null, null);
@@ -3252,6 +3302,7 @@ public final class MultiblockProcessAction implements IExecutionStep.FluidCollec
 
     @Override
     public void cancel(Minecraft mc) {
+        if (pendingFluid != null) pendingFluid.cancelRefresh();
         if (diagnosis != null) diagnosis.cancel(mc);
         if (preflight != null) preflight.cancel(mc);
         previousLiquid.reset();

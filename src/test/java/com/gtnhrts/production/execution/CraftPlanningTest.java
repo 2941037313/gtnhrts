@@ -6,6 +6,8 @@ import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.StationType;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +19,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class CraftPlanningTest {
     private static final ItemKey PIPE = ItemKey.of("test:aluminium_pipe");
     private static final ItemKey PLATE = ItemKey.of("test:aluminium_plate");
+
+    @Test void walkingPastAnotherMachineDoesNotInvalidateAnInFlightPlan() {
+        var start = new BlockPos3(0, 64, 0);
+        var a = new WorldStation(new BlockPos3(1, 64, 0), StationType.GT_SINGLEBLOCK, "press", "A", 1, 0, -1);
+        var b = new WorldStation(new BlockPos3(-1, 64, 0), StationType.GT_SINGLEBLOCK, "press", "B", 1, 0, -1);
+        var c = new WorldStation(new BlockPos3(10, 64, 0), StationType.GT_SINGLEBLOCK, "press", "C", 1, 0, -1);
+        var before = new java.util.ArrayList<>(List.of(b, a, c));
+        var after = new java.util.ArrayList<>(List.of(c, a, b));
+        CraftPlanning.sortStations(before, start);
+        CraftPlanning.sortStations(after, start);
+        assertEquals(before, after);
+        assertSame(c, after.get(2));
+    }
 
     @Test void projectionUsesAvailableInventoryAndNeverRequestsAnEmptyBatch() {
         assertEquals(0, CraftPlanning.projectionBatch(1, 128, true));

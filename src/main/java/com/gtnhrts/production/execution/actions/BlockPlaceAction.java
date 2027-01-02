@@ -139,7 +139,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                     if (firstElevatedVantage == null && clearVantage.y > feet.y) {
                         firstElevatedVantage = clearVantage;
                     }
-                    NavigationEngine.get().setGoalAndPath(Goals.block(clearVantage));
+                    approachVantage(mc, pos, clearVantage);
                     phase = Phase.WALKING;
                     return Status.RUNNING;
                 }
@@ -171,7 +171,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                             if (firstElevatedVantage == null && vantage.y > feet.y) {
                                 firstElevatedVantage = vantage;
                             }
-                            NavigationEngine.get().setGoalAndPath(Goals.block(vantage));
+                            approachVantage(mc, pos, vantage);
                             return Status.RUNNING;
                         }
                     }
@@ -209,7 +209,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                             if (firstElevatedVantage == null && nextVantage.y > feet.y) {
                                 firstElevatedVantage = nextVantage;
                             }
-                            NavigationEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                            approachVantage(mc, pos, nextVantage);
                             return Status.RUNNING;
                         }
                     }
@@ -622,6 +622,13 @@ public final class BlockPlaceAction implements IExecutionStep {
      * [FIX-006]：判断玩家当前所站位置在放上 {@code targetPos}（连同待建虚影簇）后是否会丧失通往结构外部的步行逃生路径，
      * 防止在建造 3x3x3 焦炉、砖高炉等空心多方块时将玩家自身封死在内部空腔中。
      */
+    private static void approachVantage(Minecraft mc, BlockPos3 target, BlockPos3 stand) {
+        var nav = NavigationEngine.get();
+        if (nav.canUseFlightVantages(mc) && nav.permitsFlight(stand.x, stand.y, stand.z))
+            nav.approach(new Goals.VisibleStand(target, java.util.Set.of(stand), false), false, false, false);
+        else nav.setGoalAndPath(Goals.block(stand));
+    }
+
     private static boolean isCurrentPositionEntombmentProne(Minecraft mc, BlockPos3 targetPos) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;
         ProjectionManager.PendingClusterSnapshot cluster =
@@ -641,6 +648,9 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
         ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery fq =
                 ProjectionManager.createFutureObstacleQuery(mc.theWorld, cluster, targetPos);
+        var nav = NavigationEngine.get();
+        if (nav.canUseFlightVantages(mc) && nav.permitsFlight(feet.x, feet.y, feet.z)
+                && ProjectionMath.EnclosureSafetyPolicy.openAbove(feet.x, feet.y, feet.z, cluster.maxY, fq)) return false;
         return !ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                 feet.x, feet.y, feet.z, minX, minZ, maxX, maxZ, fq);
     }
@@ -747,7 +757,10 @@ public final class BlockPlaceAction implements IExecutionStep {
                 || targetPos == null || allSupports == null || allSupports.isEmpty()) {
             return null;
         }
-        double reach = Math.max(3.45D, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D) - 0.50D);
+        double reach = Math.max(3.5D, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D) - 0.35D);
+        var nav = NavigationEngine.get();
+        boolean canFly = nav.canUseFlightVantages(mc);
+        boolean flying = canFly && nav.isActuallyFlying(mc);
         double reachSq = reach * reach;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         boolean mustExcludeFeet = excludeCurrentFeet || playerOverlapsTarget(mc, targetPos);
@@ -761,6 +774,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         int minProjX = cluster.isEmpty() ? targetPos.x : Math.min(cluster.minX, targetPos.x);
         int minProjZ = cluster.isEmpty() ? targetPos.z : Math.min(cluster.minZ, targetPos.z);
         int maxProjX = cluster.isEmpty() ? targetPos.x : Math.max(cluster.maxX, targetPos.x);
+        int maxProjY = cluster.isEmpty() ? targetPos.y : Math.max(cluster.maxY, targetPos.y);
         int maxProjZ = cluster.isEmpty() ? targetPos.z : Math.max(cluster.maxZ, targetPos.z);
         ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery futureQuery =
                 ProjectionManager.createFutureObstacleQuery(mc.theWorld, cluster, targetPos);
@@ -779,9 +793,12 @@ public final class BlockPlaceAction implements IExecutionStep {
                     BlockPos3 candPos = new BlockPos3(sx, sy, sz);
                     if (alreadyTried != null && alreadyTried.contains(candPos)) continue;
 
-                    // 站位点必须可落脚：sy-1 为实体非液体支撑方块，且 sy 与 sy+1 均可通行
+                    // 步行需要落脚面。可飞行时也检查悬停位置，仍按放置面计算触距和视线。
                     Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
-                    if (below == null || below.isAir(mc.theWorld, sx, sy - 1, sz) || below.getMaterial().isLiquid()) continue;
+                    boolean suspended = below == null || below.isAir(mc.theWorld, sx, sy - 1, sz)
+                            || below.getMaterial().isLiquid();
+                    boolean flyHere = canFly && nav.permitsFlight(sx, sy, sz);
+                    if (suspended && !flyHere) continue;
                     Block b0 = mc.theWorld.getBlock(sx, sy, sz);
                     Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
                     if (b0 != null && !b0.isAir(mc.theWorld, sx, sy, sz) && b0.getMaterial().blocksMovement()) continue;
@@ -811,7 +828,9 @@ public final class BlockPlaceAction implements IExecutionStep {
                     if (!anyReach || !anyClearLos) {
                         continue;
                     }
-                    boolean hasEscape = ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+                    boolean hasEscape = flyHere && ProjectionMath.EnclosureSafetyPolicy.openAbove(
+                            sx, sy, sz, maxProjY, futureQuery)
+                            || !suspended && ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                             sx, sy, sz, minProjX, minProjZ, maxProjX, maxProjZ, futureQuery);
                     if (!hasEscape) {
                         continue;
@@ -826,6 +845,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                             mustExcludeFeet, false, anyReach, anyClearLos,
                             hasEscape, overlapsPending, insideFootprint, blockedExits,
                             !anyNonInteractiveClearLos);
+                    if (suspended && !flying) score += 3.0D;
                     if (score < bestScore) {
                         bestScore = score;
                         best = candPos;

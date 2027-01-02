@@ -122,8 +122,20 @@ final class TripCapacity {
     Map<ItemKey, Integer> refill(ActiveMachineRun run, Map<ItemKey, Integer> bag,
                                  Map<ItemKey, Integer> request, int free) {
         var stage = run.stage;
-        if (request.isEmpty() || run.boundLine != null || !divisible(stage)
-                || !stage.consumedInputs.keySet().containsAll(request.keySet())) return request;
+        if (request.isEmpty() || (run.boundLine != null && run.autoFeed == null)) return request;
+        if (!divisible(stage) || !stage.consumedInputs.keySet().containsAll(request.keySet())) {
+            // 混合配方不能切整单，但可少带一些进料箱的主料，保留直投副料和容器。
+            var feeder = run.autoFeed;
+            if (feeder == null || feeder.material.isFluid() || !request.containsKey(feeder.material)) return request;
+            var capped = new LinkedHashMap<>(request);
+            int need = capped.remove(feeder.material);
+            var trial = copy();
+            capped.forEach(trial::add);
+            int room = free - trial.slots(null) - FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH;
+            int take = space.apply(feeder.material).fit(need, room);
+            capped.put(feeder.material, Math.min(need, Math.max(feeder.perBatch, take)));
+            return capped;
+        }
         int fed = fed(run);
         if (fed >= stage.batches) return request;
         int count = loadThrough(stage, run, bag, fed, free);
@@ -164,6 +176,22 @@ final class TripCapacity {
             return new LoadSpace(fresh == 0 ? 0 : 1 + (fresh - 1) / Math.max(1, stack),
                     fluid && stack > 1 && (items > 1 || merge > 0));
         }
+    }
+
+    /** 已开工的机器只补当前这批。未入机的余数也包括本批已经部分投过的材料。 */
+    static Map<ItemKey, Integer> refillGaps(ActiveMachineRun run, Map<ItemKey, Integer> deficits) {
+        var gaps = new LinkedHashMap<ItemKey, Integer>();
+        if (run.outputBlockedByInventory || run.drainSupply.pending() || run.boundLine != null) return gaps;
+        for (var entry : deficits.entrySet()) {
+            var key = entry.getKey();
+            int total = run.stage.consumedInputs.getOrDefault(key, 0);
+            int left = (key.isFluid() ? run.remainingFluidsToLoad : run.remainingItemsToLoad).getOrDefault(key, 0);
+            if (total <= 0 || left <= 0 || run.stage.batches <= 0 || total % run.stage.batches != 0) continue;
+            int batch = total / run.stage.batches;
+            int missing = 1 + (left - 1) % batch;
+            gaps.put(key, Math.min(entry.getValue(), missing));
+        }
+        return gaps;
     }
 
     /** 首批直接装机只需给旧产物、实际缺料和拆分后的容器留位。 */

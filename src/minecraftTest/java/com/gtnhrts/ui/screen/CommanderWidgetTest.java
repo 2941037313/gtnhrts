@@ -460,9 +460,10 @@ class CommanderWidgetTest {
             var window = new CommanderBounds(60, 24, 846, 660);
             var frame = CommanderFrame.fit(window, true);
             var layout = HomeLayout.fit(frame.body(), false);
-            for (int step = 0; step < 3; step++) {
+            for (int step = 0; step < 4; step++) {
+                boolean listOnly = step == 3;
                 var screen = CommanderWindow.mount(new GuiScreen(), fields, window, 1180, 720, "gtnhrts.light",
-                        k -> board.overview(k.inFrame(frame), false, "", () -> {}));
+                        k -> board.overview(k.inFrame(frame), listOnly, false, "", () -> {}));
                 try {
                     var widgets = screen.getMainPanel().getChildren();
                     var lists = widgets.stream().filter(CommanderWidgets.VirtualRows.class::isInstance)
@@ -478,6 +479,21 @@ class CommanderWidgetTest {
                         orders.onUpdate();
                     }
                     assertEquals(3, orders.index(0));
+                    if (listOnly) {
+                        assertEquals(frame.body().w() - 2 * HomeLayout.PAD, box.width);
+                        assertTrue(widgets.stream().noneMatch(VirtualGrid.class::isInstance));
+                        int play = box.x + box.width - CommanderWidgets.VIRTUAL_GUTTER - 42;
+                        Mockito.when(host.pointerX()).thenReturn(play);
+                        var row = orders.getChildren().get(0);
+                        try (var draw = Mockito.mockStatic(CommanderWidgets.class);
+                             var icons = Mockito.mockStatic(com.gtnhrts.ui.glass.RtsIcons.class)) {
+                            row.drawBackground(screen.getContext(), row.getWidgetTheme(screen.getCurrentTheme()));
+                        }
+                        click(screen, play, box.y + 12);
+                        Mockito.verify(host).startEntry(entries.get(3));
+                        Mockito.verify(host, Mockito.never()).cancelOrder(Mockito.any());
+                        continue;
+                    }
                     if (step == 1) {
                         var history = lists.get(1).getArea();
                         assertTrue(history.x > box.x + box.width);

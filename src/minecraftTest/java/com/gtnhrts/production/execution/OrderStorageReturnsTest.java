@@ -5,6 +5,8 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
@@ -25,6 +27,73 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class OrderStorageReturnsTest {
+    @Test void keepStartingAmountEvenWhenStacksMoveOrMerge() {
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        bag[9] = new ItemStack(new Item(), 10);
+        var returns = new OrderStorageReturns();
+        returns.start(mc);
+        bag[9].stackSize = 64;
+        assertTrue(returns.protects(bag[9]));
+        bag[12] = bag[9].copy();
+        bag[12].stackSize = 10;
+        var preview = returns.previewProtection();
+        assertFalse(preview.test(bag[9]));
+        assertTrue(preview.test(bag[12]));
+        var key = ItemKeyAdapter.fromStack(bag[9]);
+        var need = java.util.Map.of(key, 10);
+        assertEquals(-1, returns.offloadRank(bag[9], need, java.util.Set.of(key)));
+        assertFalse(returns.protects(bag[9]));
+        bag[9] = null;
+        assertTrue(returns.protects(bag[12]));
+        assertEquals(1, returns.offloadRank(bag[12], need, java.util.Set.of()));
+        assertEquals(2, returns.offloadRank(bag[12], need, java.util.Set.of(key)));
+    }
+
+    @Test void saltFromTwoOrdersCanBeStowedOnceAndManualRefillDoesNotCreateCredit() {
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        var bag = mc.thePlayer.inventory.mainInventory;
+        mc.theWorld = mock(WorldClient.class);
+        var salt = new ItemStack(new Item(), 64);
+        var key = ItemKeyAdapter.fromStack(salt);
+        var target = ItemKey.of("test:titanium");
+        var recipe = new RecipeStep("magnesium", RecipeStep.Kind.GT_MACHINE, "reactor", 1, -1, 20,
+                java.util.List.of(), null, false, ItemKey.of("test:magnesium"), 2,
+                java.util.List.of(new RecipeStep.ItemAmount(key, 8)));
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 64, 128, java.util.Map.of(), java.util.List.of());
+        var plan = ProductionPlan.ok(target, 192, java.util.List.of(stage), java.util.Map.of(), java.util.Map.of(), null);
+        try (var client = mockStatic(Minecraft.class)) {
+            client.when(Minecraft::getMinecraft).thenReturn(mc);
+            for (int start : new int[]{9, 17}) {
+                var order = new OrderStorageReturns();
+                var machine = mock(MachineProcessAction.class);
+                var run = new ActiveMachineRun(stage, 0);
+                when(machine.getRun()).thenReturn(run);
+                order.begin(machine, plan, 0);
+                for (int slot = start; slot < start + 8; ++slot) bag[slot] = salt.copy();
+                run.recordSolidByproduct(key, 512);
+                order.finish(mc, machine, target);
+                assertTrue(OrderStorageReturns.isSurplus(bag[start]));
+                assertEquals(-2, order.offloadRank(bag[start], java.util.Map.of(), java.util.Set.of()));
+                assertFalse(order.protects(bag[9]));
+            }
+            var next = new OrderStorageReturns();
+            next.start(mc);
+            for (int slot = 9; slot < 25; ++slot) {
+                assertFalse(next.protects(bag[slot]));
+                bag[slot] = null;
+                OrderStorageReturns.observeInventory(mc);
+            }
+            bag[9] = salt.copy();
+            assertFalse(OrderStorageReturns.isSurplus(bag[9]));
+            assertTrue(next.protects(bag[9]));
+        }
+    }
+
     @Test
     void startingStockCanBeStowedInACarriedBagWithoutReleasingItToPublicStorage() {
         var mc = mock(Minecraft.class);

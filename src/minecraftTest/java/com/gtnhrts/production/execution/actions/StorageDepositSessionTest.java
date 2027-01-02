@@ -116,6 +116,22 @@ class StorageDepositSessionTest {
         assertEquals(IExecutionStep.Status.DONE, finalStatus, "Expected DONE, failure=" + action.getFailureReason());
     }
 
+    @Test void stowSurplusBeforeOrdinaryStockOrNextIngredient() {
+        var rutile = new Item();
+        var spare = new Item();
+        var salt = new Item();
+        bag.setInventorySlotContents(9, new ItemStack(rutile, 64));
+        bag.setInventorySlotContents(10, new ItemStack(spare, 64));
+        bag.setInventorySlotContents(11, new ItemStack(salt, 64));
+        var action = new StorageDepositAction(CHEST_POS, Set.of(), 34, instantOpener(window), new TestRuntime());
+        action.rankOffload(s -> s.getItem() == salt ? -1 : s.getItem() == rutile ? 1 : 0);
+        finishDeposit(action);
+        assertNull(bag.getStackInSlot(11));
+        assertSame(salt, chestInv.getStackInSlot(0).getItem());
+        assertEquals(64, bag.getStackInSlot(9).stackSize);
+        assertEquals(64, bag.getStackInSlot(10).stackSize);
+    }
+
     @Test void aRefusedSourceClickDoesNotBlacklistTheOnlyFreeChestSlot() {
         // 先切到逐次确认，让拒绝发生在拿起物品之后、点击唯一空格之前。
         var previous = new Object();

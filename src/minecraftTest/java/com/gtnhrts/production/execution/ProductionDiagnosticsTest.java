@@ -81,6 +81,8 @@ class ProductionDiagnosticsTest {
             registry.when(StationRegistry::get).thenReturn(stations);
             config.when(StorageAccessConfig::get).thenReturn(rules);
             when(rules.isStorageReadable(box, null, input)).thenReturn(true);
+            when(stations.storageEvidence(box)).thenReturn(
+                    new StationRegistry.StorageEvidence(StationRegistry.Confidence.UNKNOWN, "", 0L, false));
             when(stations.findHolderSide(eq(box), any(), any())).thenReturn(-1);
             bridge.when(() -> StorageDrawerBridge.isDrawerTile(tile)).thenReturn(true);
             drawers.when(() -> FunctionalDrawer.isDrawer(tile)).thenReturn(true);

@@ -14,6 +14,13 @@ import static com.gtnhrts.production.recipe.GtCraftToolsTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolExhaustionTest {
+    @Test void aReplacementInTheBagMustFitTheSameRecipeSlotAndStillWork() {
+        var stage = plan(64, Map.of(HAMMER.withCraftUses(64), 1, BLANK, 64), Map.of()).stages.get(0);
+        assertTrue(StageSupplies.deficits(Map.of(JACK.withCraftUses(1), 1), Map.of(), stage).isEmpty());
+        assertEquals(Map.of(HAMMER, 1), StageSupplies.deficits(Map.of(JACK.withCraftUses(0), 1), Map.of(), stage));
+        assertEquals(Map.of(HAMMER, 1), StageSupplies.deficits(Map.of(GtCraftTools.Role.MORTAR.key(), 1), Map.of(), stage));
+    }
+
     @Test void finishOldHammerThenRecoverExactlyThirtyTwoAfterSelection(@TempDir Path dir) {
         var stock = Map.of(HAMMER.withCraftUses(32), 1, BLANK, 64, IRON, 6);
         var first = plan(64, stock, Map.of());

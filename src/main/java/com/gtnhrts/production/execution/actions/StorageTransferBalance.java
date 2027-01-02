@@ -124,12 +124,25 @@ final class StorageTransferBalance {
         return (int) gain;
     }
 
-    private boolean correctedSource(Container open, Object hostNow, Object link) {
+    private boolean replacedPickup(Container open, Object hostNow, Object link) {
         return split != null && acknowledgements && dispatches == 1 && link == connection
                 && matches(open, hostNow, false) && hostNow != null
                 && ClickReceipts.live().resyncedPickup(link, open, id, split.source.slotNumber, lastClick)
-                && open.getSlot(split.source.slotNumber) == split.source && open.getSlot(split.target.slotNumber) == split.target
+                && open.getSlot(split.source.slotNumber) == split.source && open.getSlot(split.target.slotNumber) == split.target;
+    }
+
+    private boolean correctedSource(Container open, Object hostNow, Object link) {
+        return replacedPickup(open, hostNow, link)
                 && count(toSlots) == destination && matchesStack(split.target.getStack(), split.targetBefore);
+    }
+
+    // 首次拿起被拒，服务端已替换整窗和光标。空手时按真实净增补账，来源被管道改过也可以重选。
+    int resyncedWithdrawal(Container open, Object hostNow, Object link, InventoryPlayer bag) {
+        if (depositing || bag.getItemStack() != null || !replacedPickup(open, hostNow, link)
+                || split.target.inventory != bag) return -1;
+        long gain = count(toSlots) - destination;
+        if (gain == 0) return 0;
+        return gain > 0 && gain <= requested && source - count(fromSlots) == gain ? (int) gain : -1;
     }
 
     boolean resyncedSourceClick(Container open, Object hostNow, Object link) {
@@ -329,6 +342,14 @@ final class StorageTransferBalance {
 
     boolean settled() {
         return acknowledgements && lastClick != null && lastClick.settled();
+    }
+
+    // 服务器已结算整组取料，但整理/转运后主背包没有得到这组。只允许重读换源，不记入实收。
+    boolean shiftedAway(Container open, Object liveHost, Object link) {
+        return !depositing && split == null && dispatches == 1 && connection == link && link != null
+                && matches(open, liveHost, false) && settled() && lastClick.accepted() && heldAfter == 0
+                && witnessed == requested && requested > 0 && source - count(fromSlots) == requested
+                && toSlots != null && count(toSlots) == destination;
     }
 
     boolean confirmedNoMove() { return resyncedShift() == 0; }

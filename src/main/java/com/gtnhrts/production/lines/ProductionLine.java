@@ -260,6 +260,19 @@ public final class ProductionLine {
                 : new Setup(setup.supplies, setup.outputs, setup.circuit, setup.waste, setup.peers, filters);
     }
 
+    // 仅供当前机器运行使用。它不拥有公共仓储的额外权限，也不写入玩家的产线配置。
+    private transient boolean discoveredInput;
+
+    public boolean discoveredInput() { return discoveredInput; }
+
+    public static ProductionLine feeder(BlockPos3 machine, String name, BlockPos3 source, ItemKey material) {
+        var port = new PortBinding(source, PortRole.INPUT_PORT, Set.of(material.canonicalKey()),
+                material.displayName, material.isFluid(), !material.isFluid());
+        var line = singleMachineProxy("feed@" + machine, name, machine, List.of(port), List.of(), null);
+        line.discoveredInput = true;
+        return line;
+    }
+
     /** 模式 1 工厂方法：单机显式 I/O 代理（继承机器原生配方 + VirtualMachineShadow 数字孪生）。 */
     public static ProductionLine singleMachineProxy(String id, String name, BlockPos3 machinePos,
                                                     List<PortBinding> inputPorts, List<PortBinding> outputPorts,

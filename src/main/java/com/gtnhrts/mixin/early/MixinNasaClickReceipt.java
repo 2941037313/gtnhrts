@@ -46,6 +46,13 @@ public abstract class MixinNasaClickReceipt {
         if (PortClickReceipt.active()) PortClickReceipt.sent(this, click.func_149548_c(), click.func_149547_f());
     }
 
+    @Inject(method = "handleCloseWindow", at = @At("HEAD"), require = 0)
+    private void gtnhrts$observeClose(net.minecraft.network.play.server.S2EPacketCloseWindow packet, CallbackInfo ci) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.thePlayer != null && mc.thePlayer.sendQueue == (Object) this)
+            HeadlessContainerHelper.serverClosing(mc.thePlayer.openContainer);
+    }
+
     @Inject(method = "handleWindowItems", at = @At("RETURN"), require = 0)
     private void gtnhrts$chestReceived(S30PacketWindowItems packet, CallbackInfo ci) {
         if (packet.func_148910_d() == null) return;

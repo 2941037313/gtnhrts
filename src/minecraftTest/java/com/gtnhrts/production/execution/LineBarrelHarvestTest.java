@@ -112,7 +112,8 @@ class LineBarrelHarvestTest {
         when(rules.isAvailableForPort(BOX, true)).thenReturn(true);
         var stations = mock(StationRegistry.class);
         registry.when(StationRegistry::get).thenReturn(stations);
-        when(stations.storageEvidence(BOX)).thenAnswer(c -> run.loadedOnce ? null :
+        when(stations.storageEvidence(BOX)).thenAnswer(c -> run.loadedOnce ?
+                new StationRegistry.StorageEvidence(StationRegistry.Confidence.UNKNOWN, "", 0L, false) :
                 new StationRegistry.StorageEvidence(StationRegistry.Confidence.CONFIRMED, "LOCAL",
                         System.currentTimeMillis(), true));
         when(stations.getEffectiveStoredCountInOrPairedChest(mc.theWorld, BOX, plate)).thenReturn(60);
@@ -177,7 +178,7 @@ class LineBarrelHarvestTest {
     }
 
     private void open(IExecutionStep action) {
-        for (int t = 0; t < 10 && player.openContainer == player.inventoryContainer; t++)
+        for (int t = 0; t < 40 && player.openContainer == player.inventoryContainer; t++)
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
         assertSame(window, player.openContainer);
     }
@@ -382,6 +383,9 @@ class LineBarrelHarvestTest {
         assertEquals(RUNNING, action.tick(mc));
         assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
         assertEquals(0, opens);
+        for (int t = 0; t < 30 && walks.constructed().isEmpty(); t++)
+            assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
+        assertEquals(0, opens);
         var walk = walks.constructed().get(walks.constructed().size() - 1);
         doReturn(RUNNING).when(walk).tick(mc);
         assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
@@ -495,7 +499,7 @@ class LineBarrelHarvestTest {
     void actualReplacementBetweenVisitsCannotSupplyTheLastTwo(boolean recovery) {
         rebuild(62, 1);
         IExecutionStep action = recovery ? MachineRecoveryHarvestAction.collectLine(run) : collect();
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 35; i++) {
             if (action.tick(mc) == FAILED) {
                 assertEquals(7, run.collectedOutput);
                 assertEquals(0, sent);

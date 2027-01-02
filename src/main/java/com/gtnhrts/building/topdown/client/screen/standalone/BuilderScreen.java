@@ -218,7 +218,7 @@ public void openModeWheelForPreview() {
     }
 
 public void onQueueMutatedFromNei() {
-        onQueueMutatedFromNei(RtsI18n.zhEn("已加入队列", "Added to queue"));
+        onQueueMutatedFromNei(RtsI18n.zhEn("已加入任务列表", "Added to tasks"));
     }
 
 public void onQueueMutatedFromNei(String message) {

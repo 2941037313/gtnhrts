@@ -13,6 +13,7 @@ import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiPlayerInfo;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.network.NetHandlerPlayClient;
@@ -262,14 +263,16 @@ public final class RtsDynamicIsland {
             }
             float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0;
             boolean taskCard = surface == IslandLayout.Surface.TASK;
-            double targetW = cachedSummary.production != null ? ProductionCard.WIDTH : taskCard ? (report.alert() ? 426 : 374)
+            boolean menuHint = taskCard && mc.currentScreen instanceof GuiIngameMenu;
+            double targetW = menuHint ? 296 : cachedSummary.production != null ? ProductionCard.WIDTH : taskCard ? (report.alert() ? 426 : 374)
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
             boolean production = cachedSummary.production != null;
-            boolean showInventory = taskCard && (production || style != STYLE_COMPACT
+            boolean showInventory = taskCard && !menuHint && (production || style != STYLE_COMPACT
                     && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
                     || TaskManager.get().hasActiveWorkspaceOperation()));
-            double minHeight = production ? cachedSummary.production.textHeight(style == STYLE_COMPACT, Math.min(targetW, sw / 2 - 36))
+            double minHeight = menuHint ? TaskIslandPanel.hintHeight(report) :
+                    production ? cachedSummary.production.textHeight(style == STYLE_COMPACT, Math.min(targetW, sw / 2 - 36))
                     : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
             if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + (production ? TaskInventory.KEYS : 17);
             // A narrower card can sit beside the crosshair instead of losing half the screen.
@@ -294,7 +297,10 @@ public final class RtsDynamicIsland {
             double drawW = curW;
             double drawH;
             double drawR;
-            if (taskCard) {
+            if (menuHint) {
+                drawH = Math.min(slot.availableHeight(), minHeight);
+                drawR = CARD_R;
+            } else if (taskCard) {
                 String chatKey = production ? "" : com.gtnhrts.client.RtsKeyHandler.keyLabel(mc.gameSettings.keyBindChat, "T");
                 drawH = taskPanel.prepare(cachedSummary, taskDetails, slot, hasNotice ? inlineNotice : "", noticeTone,
                         showInventory, chatKey);
@@ -341,7 +347,8 @@ public final class RtsDynamicIsland {
             if (taskCard) {
                 LiquidGlassRenderer.pushClip(mc, x, y, drawW, drawH);
                 try {
-                    taskPanel.draw(cachedSummary);
+                    if (menuHint) TaskIslandPanel.drawHint(report, x, y, drawW, drawH);
+                    else taskPanel.draw(cachedSummary);
                 } finally {
                     LiquidGlassRenderer.popClip();
                 }
@@ -924,6 +931,7 @@ public final class RtsDynamicIsland {
                 vx >= lastX && vx < lastX + lastW && vy >= lastY && vy < lastY + lastH))
             return true;
         if (button != 1 || !down) return false;
+        if (mc.currentScreen instanceof GuiIngameMenu && cachedSummary.report != null) return false;
         if (taskPanel.contains(vx, vy)) return taskPanel.click(vx, vy, button);
         if (vx < lastX || vx >= lastX + lastW || vy < lastY || vy >= lastY + lastH) return false;
         var locked = MuoniumIslandBridge.getLockedPage();

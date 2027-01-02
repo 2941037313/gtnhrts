@@ -227,7 +227,7 @@ final class OrderSheet {
             return;
         }
         String startTip = !ready ? (!issue.isEmpty() ? issue : outcome)
-                : data.busy ? zhEn("队列已有任务，将自动排到队尾", "Queue busy; appends to the end of the queue")
+                : data.busy ? zhEn("已有任务，将排在列表末尾", "New tasks go to the end of the list")
                 : zhEn("立即开始合成", "Start crafting now");
         var edit = stacked ? actions.top(28) : actions.cell(0, 2, 6);
         var order = stacked ? actions.bottom(30) : actions.cell(1, 2, 6);
@@ -242,16 +242,16 @@ final class OrderSheet {
     }
 
     static String queueHint() {
-        return zhEn("左键加入队尾 · Shift+左键置顶插队", "Left-click to append · Shift+left-click for first pending slot");
+        return zhEn("加入任务列表 · Shift+左键排在待办首位", "Add to tasks · Shift+click to put first among waiting tasks");
     }
 
     static String queued(boolean first) {
-        return first ? zhEn("已置顶到待办首位", "First in pending queue") : zhEn("已加入队列", "Added to queue");
+        return first ? zhEn("已置顶到待办首位", "First in pending queue") : zhEn("已加入任务列表", "Added to tasks");
     }
 
     static void queueButton(CommanderWidgets k, CommanderBounds area, Runnable enqueue, String hint) {
-        k.button(area, zhEn("加入队列", "Queue"), area.w() >= 94 ? RtsIcons.Icon.QUEUE_ADD : null, Style.OUTLINE,
-                hint == null ? zhEn("排到队尾，不启动队列", "Append without starting the queue") : hint, enqueue);
+        k.button(area, zhEn("加入列表", "Add to list"), area.w() >= 94 ? RtsIcons.Icon.QUEUE_ADD : null, Style.OUTLINE,
+                hint == null ? zhEn("加入任务列表，稍后开始", "Add to tasks without starting") : hint, enqueue);
     }
 
     private static void drawSignal(OrderMaterials.Status status, int x, int y, int color) {

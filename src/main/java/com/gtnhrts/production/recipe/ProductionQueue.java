@@ -1283,6 +1283,26 @@ public final class ProductionQueue {
         return entry == null ? pins : entry.withKit(pins);
     }
 
+    /** Retry only the unavailable, unstarted ingredient branches after refreshing the machines. */
+    public Map<String, String> retryMissingStations(QueueEntry entry, ItemKey target, Map<String, String> pins,
+                                                   Map<String, String> confirmed, java.util.Set<ItemKey> gaps) {
+        if (gaps.isEmpty()) return pins;
+        var retry = new LinkedHashMap<>(pins);
+        var current = planningPins(entry == null ? patterns() : manualPinsFor(entry));
+        for (ItemKey item : gaps) {
+            String key = item.canonicalKey();
+            if (target.matches(item) || !pins.containsKey(key) || stockOnly(pins, item)
+                    || stockOnly(current, item) || isPatternPaused(item)
+                    || lookupPinnedValue(confirmed, item) != null
+                    || entry != null && entry.hasRoutePin(item) && !entry.automatic.contains(key)) continue;
+            // A disabled or deleted pattern is not permission to invent a new one in pattern-only mode.
+            String replacement = lookupPinnedValue(current, item);
+            if (replacement != null && !replacement.equals(pins.get(key))) retry.put(key, replacement);
+            else if (!requirePatterns && patternFor(item) == null) retry.remove(key);
+        }
+        return retry;
+    }
+
     private static void overlayRecoveryBranchPins(Map<String, String> target, Map<String, String> branchPins) {
         if (branchPins == null || branchPins.isEmpty()) return;
         for (Map.Entry<String, String> e : branchPins.entrySet()) {

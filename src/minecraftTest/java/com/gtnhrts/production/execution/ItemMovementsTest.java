@@ -129,6 +129,15 @@ class ItemMovementsTest {
         assertTrue(run.pendingOutputHint().contains("×1"));
         run.collectedAt(pos, 1);
         assertEquals("", run.pendingOutputHint());
+        var empty = new com.gtnhrts.world.WorkshopObservations.Contents("WAILA", 1, List.of(), true, null);
+        assertTrue(run.skipEmptyOutlet(pos, empty));
+        run.observePrimary(pos, 24);
+        assertFalse(run.skipEmptyOutlet(pos, empty));
+        assertTrue(run.pendingOutputHint().contains("×24"));
+        assertTrue(run.skipEmptyOutlet(pos, new com.gtnhrts.world.WorkshopObservations.Contents(
+                "MTEGUI", 2, List.of(), true, null)));
+        assertFalse(run.outstandingAt(pos));
+        assertEquals(2, run.collectedOutput);
     }
 
     @Test void replanningOrWorldInterruptionCannotBeReportedAsACancellation() throws Exception {

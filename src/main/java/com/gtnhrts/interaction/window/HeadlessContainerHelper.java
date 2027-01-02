@@ -38,6 +38,20 @@ import java.util.WeakHashMap;
  * </ul>
  */
 public final class HeadlessContainerHelper {
+    // 只给回收诊断提供关窗来源。窗口号会复用，不能拿上一次同号窗口推断本次关窗。
+    private static java.lang.ref.WeakReference<Container> serverClose = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<Container> commanderClose = new java.lang.ref.WeakReference<>(null);
+
+    public static void serverClosing(Container open) {
+        if (open != null && open.windowId != 0) serverClose = new java.lang.ref.WeakReference<>(open);
+    }
+
+    public static String closeSource(Container open) {
+        if (open != null && serverClose.get() == open) return "服务器通知关闭";
+        if (open != null && commanderClose.get() == open) return "指挥官请求关闭";
+        return "未观察到关窗指令";
+    }
+
     private static final HeadlessContainerHelper INSTANCE = new HeadlessContainerHelper();
     private static final long AUTO_OPEN_CORRELATION_MS = 2500L;
     public static final int MACHINE_OPEN_TICKS = 100;
@@ -715,6 +729,7 @@ public final class HeadlessContainerHelper {
         }
 
         if (retainCursorWindow(open, mc.thePlayer.inventory)) return;
+        commanderClose = new java.lang.ref.WeakReference<>(open);
         InventoryReturnSync.closing(mc.thePlayer, open);
         if (isHeadlessHostScreen(mc) || (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == open)) {
             int wid = open.windowId;

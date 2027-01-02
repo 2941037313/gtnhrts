@@ -571,15 +571,25 @@ public final class FluidGuiHelper {
                 totalAvailableFluidMb, otherPendingNeedMb);
     }
 
-    /** 按已打开仓室的实际空余量，保护其余仓室和未投料工序的预留。 */
+    /** 共用固体总线的整批可以改派，暂存在仓内的可退液体不必提前备齐未来订单。 */
     public static boolean fitsHatchDemand(ActiveMachineRun run, String fluidName, int needMb,
                                           int roomMb, int carrierMb, long availableMb) {
         if (run == null || fluidName == null || needMb <= 0 || roomMb <= 0 || carrierMb <= 0) return false;
         int transfer = Math.min(roomMb, carrierMb);
+        if (run.parallel != null && run.parallel.canShareFeed(ItemKey.fluid(fluidName)) && run.boundLine == null) {
+            int committed = run.committedFluidDemandMb.getOrDefault(fluidName.toLowerCase(java.util.Locale.ROOT), 0);
+            return availableMb - transfer >= committed;
+        }
         boolean multiple = run.stage.consumedInputs.keySet().stream().filter(ItemKey::isFluid).limit(2).count() > 1;
         return fitsHatchReserve(carrierMb <= needMb, run.hasSolidBatchLimit(), multiple, needMb,
                 roomMb, carrierMb, availableMb, remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer)
                         + Math.max(0, run.sharedFluidDemandMb.getOrDefault(fluidName.toLowerCase(java.util.Locale.ROOT), 0)));
+    }
+
+    private static boolean finishesSharedFeed(ActiveMachineRun run, String name, int quota, int transfer) {
+        if (run.parallel == null || run.boundLine != null) return false;
+        var key = ItemKey.fluid(name);
+        return run.parallel.finishesSharedFeed(key, quota, transfer, run.remainingFluidsToLoad.getOrDefault(key, 0));
     }
 
     /** 只扣除本仓能代做的整批需求。其他工序的预留必须始终留在背包中。 */
@@ -708,7 +718,9 @@ public final class FluidGuiHelper {
         long totalPourableFluidMb = -1L;
         boolean splitOxygen = run != null && run.canTopUpSplitOxygen(fluidName);
         if (splitOxygen && (tank == null || tank.isPhantom())) return null;
-        int committed = splitOxygen ? run.committedFluidDemandMb.getOrDefault("oxygen", 0) : 0;
+        boolean sharedFeed = run != null && run.parallel != null && run.parallel.canShareFeed(ItemKey.fluid(fluidName));
+        int committed = splitOxygen || sharedFeed
+                ? run.committedFluidDemandMb.getOrDefault(fluidName.toLowerCase(java.util.Locale.ROOT), 0) : 0;
         if (committed > 0) totalPourableFluidMb = countUnreservedFluidMb(
                 slots.playerSlots.stream().map(Slot::getStack).toList(), fluidName, reservedSolidItems);
         for (Slot s : slots.playerSlots) {
@@ -746,7 +758,7 @@ public final class FluidGuiHelper {
                         if (free < transfer) continue;
                         maxPourable = (int) Math.min(maxPourable, free / transfer);
                     }
-                    if (transfer > needMb) {
+                    if (transfer > needMb && !finishesSharedFeed(run, fluidName, needMb, transfer)) {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
                         if (!splitOxygen && totalPourableFluidMb < 0 && (split || privateInput && !run.canKeepInput(fluidName))) {
                             totalPourableFluidMb = countUnreservedFluidMb(
@@ -775,7 +787,7 @@ public final class FluidGuiHelper {
                         // 本单两侧已分完粉。允许把当前罐倒空再去续取，另一口的退液不占用这次选槽。
                         boolean recoverable = !keepPrivate && initialAllowsReclaim
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank,
-                                        canStop || splitOxygen);
+                                    canStop || splitOxygen || run.isMultiblock() && run.canCycleHatch(fluidName));
                         keepShared = !keepPrivate && !recoverable && privateInput && !split && transfer == fs.amount
                                 && run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer,
                                         remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer));
@@ -1028,6 +1040,22 @@ public final class FluidGuiHelper {
     private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
             int quotaMb, Predicate<ItemStack> canCarry, boolean allowPour) {
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, oven, quotaMb,
+                canCarry, allowPour, null, false);
+    }
+
+    /** 退回余液时，优先续装原罐，其次续装其他同液罐，再按设置选空罐。 */
+    public static DrainFit returnContainer(Minecraft mc, ContainerSlotAdapter slots, FluidSlotSyncHandler tank,
+            Map<ItemKey, Integer> reserved, boolean allowPour, ItemStack original) {
+        var fluid = tank.getValue();
+        var best = findDrainContainer(slots, fluid, reserved, tank, true, false, fluid.amount,
+                filled -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, filled), allowPour, original, true);
+        return best != null ? best : preferSafeContainer(mc, slots, fluid, reserved, tank, true, fluid.amount);
+    }
+
+    private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
+            Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
+            int quotaMb, Predicate<ItemStack> canCarry, boolean allowPour, ItemStack original, boolean returning) {
         if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -1083,6 +1111,10 @@ public final class FluidGuiHelper {
             boolean covers = preferBulk && (long) fit.unitMb() * fit.room() >= Math.min(targetFluid.amount, quotaMb);
             if (coversBatch && !covers) continue;
             int priority = FluidCarrierChoice.priority(st);
+            if (returning) {
+                if (original != null && ItemStack.areItemStacksEqual(original, st)) priority = Integer.MAX_VALUE;
+                else if (!ItemKeyAdapter.isEmptyFluidContainer(st)) priority += 2_000_000;
+            }
             if (covers == coversBatch && priority < highestPriority) continue;
             if (covers != coversBatch || priority > highestPriority) {
                 coversBatch = covers;

@@ -23,6 +23,9 @@ final class MultiblockFluidClick {
     private final boolean shared;
     private boolean active;
     private int waited;
+    private int closedTicks;
+    private com.gtnhrts.world.RemoteMteGuiProbe.Read refresh;
+    private boolean unchangedAfterSync;
 
     MultiblockFluidClick(Minecraft mc, GuiClickDriver clicks, MultiblockWindow window,
                          FluidSlotSyncHandler tank, Slot slot, FluidStack fluid, ItemStack filled,
@@ -58,11 +61,10 @@ final class MultiblockFluidClick {
                 && reclaim.hatchReturns.at(window.pos()).getOrDefault(name(), 0) == receipt.tankBefore) {
             receipt.returnUsage = FluidDelivery.forInput(reclaim.stage, name());
         }
-        if (receipt.refill != null && window.port() != MultiblockTransfers.Port.OUTPUT_HATCH
-                && (receipt.returnUsage == null
-                || !ItemStack.areItemStacksEqual(stack, reclaim.partialHatchCarriers.get(window.pos()))
-                    && !ItemStack.areItemStacksEqual(stack, reclaim.reclaimedOxygenTank)))
-            throw hold("输入仓无法确认原罐和本单余液");
+        if (window.port() == MultiblockTransfers.Port.INPUT_HATCH && reclaim != null && reclaim.canCycleHatch(name())
+                && (receipt.refill != null || reclaim.isComplete() && window.ownedInput())) {
+            receipt.returnUsage = FluidDelivery.forInput(reclaim.stage, name());
+        }
         receipt.origin = slot;
         receipt.keepSharedRemainder = keepSharedRemainder;
         trace("HATCH_PLAN");
@@ -76,10 +78,35 @@ final class MultiblockFluidClick {
     }
 
     int afterClose(Minecraft mc) {
-        if (receipt.sent == 0) return -1;
+        if (receipt.sent == 0 || unchangedAfterSync) return -1;
         int amount = receipt.afterClose(mc);
         if (amount > 0 && !pouring()) receipt.confirmDrain(window.tile(), amount);
         return amount;
+    }
+
+    // 关窗和光标归包是两条消息。先等归包，仍不清楚才复读原仓，期间不发送物品或液体点击。
+    boolean refreshingAfterClose(Minecraft mc) {
+        if (receipt.sent == 0 || !window.sameParts(mc)) return false;
+        if (refresh == null) {
+            if (com.gtnhrts.interaction.window.HeadlessContainerHelper.isServerContainerOpen(mc)
+                    || com.gtnhrts.interaction.window.HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return false;
+            if (++closedTicks <= 6) return true;
+            if (mc.thePlayer.inventory.getItemStack() != null) return false;
+            refresh = new com.gtnhrts.world.RemoteMteGuiProbe.Read(window.pos());
+        }
+        if (refresh.pending(mc, (sync, open) -> {
+            var live = receipt.slotIn(open);
+            unchangedAfterSync = pouring() && live != null
+                    && com.gtnhrts.interaction.window.ChestWindowSync.received(open)
+                    && com.gtnhrts.world.RemoteMteGuiProbe.includesMainInventory(open)
+                    && receipt.unchangedClick(mc, live);
+        })) return true;
+        trace(unchangedAfterSync ? "HATCH_UNCHANGED" : "HATCH_RECHECK");
+        return false;
+    }
+
+    void cancelRefresh() {
+        if (refresh != null) refresh.cancel();
     }
 
     String name() { return receipt.name; }
@@ -87,6 +114,7 @@ final class MultiblockFluidClick {
     int bagSlot() { return receipt.origin.getSlotIndex(); }
     boolean pouring() { return receipt.input != null; }
     int consumed() { return receipt.consumed; }
+    ItemStack returnedCarrier() { return receipt.returnedCarrier; }
     ItemStack returnedOxygenTank(ActiveMachineRun run) {
         return receipt.sourceMb == 0 || ItemStack.areItemStacksEqual(receipt.source, run.reclaimedOxygenTank)
                 ? receipt.returnedCarrier : null;

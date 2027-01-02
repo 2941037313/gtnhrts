@@ -88,6 +88,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         INVENTORY(RtsIcons.Icon.STORAGE, "库存", "Inventory", false),
         AI(RtsIcons.Icon.AI_SPARK, "AI 助手", "AI Assistant", false),
         CRAFTING(RtsIcons.Icon.PATTERN, "样板", "Patterns", false),
+        TASKS(RtsIcons.Icon.LIST, "任务列表", "Tasks", false),
         QUEUE(RtsIcons.Icon.TREE, "合成树", "Craft tree", false),
         BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库", "Blueprints", false),
         STORAGE(RtsIcons.Icon.WORKAREA, "工作区", "Workspace", false),
@@ -98,7 +99,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         WORLD(RtsIcons.Icon.WORLD, "建造与拆除", "Build & Demolish", true),
         TOOLS(RtsIcons.Icon.TOOLBOX, "工具", "Tools", false);
 
-        static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, QUEUE, STORAGE, TOOLS);
+        static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, TASKS, QUEUE, STORAGE, TOOLS);
         public final RtsIcons.Icon icon;
         public final String label;
         public final String labelEn;
@@ -372,7 +373,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         lastSnapshotMs = now;
         cachedGlobalStatus = RtsUiApi.get().getGlobalStatus();
         cachedQueueEntries = RtsUiApi.crafting().getQueueEntries();
-        if (inTree() || route == Route.HOME && !cachedQueueEntries.isEmpty()) {
+        if (inTree() || onBoard() && !cachedQueueEntries.isEmpty()) {
             RtsUiApi.crafting().observeQueuePreview();
         }
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
@@ -891,7 +892,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     public void onQueueMutatedFromNei() {
-        onQueueMutatedFromNei(zhEn("已加入队列", "Added to queue"));
+        onQueueMutatedFromNei(zhEn("已加入任务列表", "Added to tasks"));
     }
 
     public void onQueueMutatedFromNei(String message) {
@@ -1219,6 +1220,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     int slotPitch() { return InventoryLayout.slotPitch(UiScaleFrame.widthInt(), width); }
 
     private boolean inTree() { return route == Route.QUEUE; }
+    private boolean onBoard() { return route == Route.HOME || route == Route.TASKS; }
 
     private boolean craftingDesk() {
         return route == Route.INVENTORY || route == Route.CRAFTING;
@@ -1230,8 +1232,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     void focusQueue() {
+        openBoard(Route.TASKS);
+    }
+
+    private void openBoard(Route destination) {
         board.clearIssueFilter();
-        navigate(Route.HOME);
+        navigate(destination);
         ui.setFocusedInputId(null);
         refreshView();
     }
@@ -1287,7 +1293,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             case INVENTORY, CRAFTING -> prepareCrafting(layout);
             case QUEUE -> recipes.page(treeMissingOnly, collapsedTreePaths);
             case STORAGE, LINES -> workAreaPage.prepare(mx, my, body.w(), dashboard);
-            case HOME -> List.of(board.layoutKey(), cachedGlobalStatus.hasRecoverableJob,
+            case HOME, TASKS -> List.of(board.layoutKey(), cachedGlobalStatus.hasRecoverableJob,
                     java.util.Objects.toString(cachedGlobalStatus.recoverableSummary, ""));
             default -> null;
         };
@@ -1296,7 +1302,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             var k = root.inFrame(frame);
             dividers.begin();
             buildNavigation(k, frame, view.task());
-            if (route == Route.HOME) board.overview(k, cachedGlobalStatus.hasRecoverableJob,
+            if (onBoard()) board.overview(k, route == Route.TASKS, cachedGlobalStatus.hasRecoverableJob,
                     cachedGlobalStatus.recoverableSummary, () -> homeQuickControls(pointerX, pointerY, true));
             else if (layout != null) buildCrafting(k, layout);
             else if (route == Route.STORAGE || route == Route.LINES)
@@ -1381,7 +1387,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 + RecipeLabels.name(frame.resolve(queue).displayTarget());
         if (previewReturn != null) return zhEn("返回合成预览", "Back to preview");
         if (returnToHistory || originHistory) return zhEn("返回合成记录", "Back to history");
-        if (recipes.taskPage()) return zhEn("返回合成任务列表", "Back to crafting tasks");
+        if (recipes.taskPage() || treeOrigin == Route.TASKS) return zhEn("返回合成任务列表", "Back to crafting tasks");
         if (treeOrigin == Route.INVENTORY) return zhEn("返回库存", "Back to inventory");
         return treeOrigin == Route.CRAFTING || treeOrigin == null && patternTree.entry() != null
                 ? zhEn("返回样板", "Back to patterns") : zhEn("返回总览", "Back to overview");
@@ -1409,7 +1415,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             restorePreview(frame.context().preview());
             refreshView();
         } else if (returnToHistory || originHistory) {
-            focusQueue();
+            openBoard(Route.HOME);
             board.openHistory();
         } else if (recipes.taskPage()) {
             board.revealSelectedOrder();
@@ -1671,7 +1677,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (over) CommanderWidgets.rect(0, 1, w, h - 2, 7, p.hover);
             RtsIcons.draw(Icon.LIST, 13, h / 2d, 17, p.muted);
             CommanderWidgets.center(Integer.toString(t.queue), 23, 0, w - 25, h, 12, p.ink);
-            if (over) k.tooltip(zhEn("左键展开队列 · 右键前往队列页", "Click to expand queue · Right-click for queue page"));
+            if (over) k.tooltip(zhEn("左键预览任务 · 右键打开任务列表", "Click to preview tasks · Right-click for the task list"));
         }, mouse -> {
             if (mouse == 0) {
                 ui.setFocusedInputId(null);
@@ -1709,7 +1715,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean busy = t.running || t.automation;
         String action = pause ? zhEn("暂停合成", "Pause order") : t.paused ? zhEn("继续合成", "Resume order")
                 : t.automation ? zhEn("停止自动化", "Stop automation") : t.queue == 0 ? zhEn("选择样板", "Choose pattern")
-                : zhEn("开始队列", "Start queue");
+                : zhEn("全部开始", "Start all");
         CommanderBars.button(k, stop.move(-pitch, 0), pause || t.automation && !t.running ? Icon.PAUSE : Icon.PLAY,
                 action, Tone.START, () -> {
                     if (busy) { showToast(TaskManager.get().togglePauseOrStopFromHotkey()); refreshView(); }
@@ -1746,10 +1752,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var entries = new ArrayList<LiquidWidgets.MenuOption>();
         var task = TaskManager.get();
         var job = cachedActiveJob;
-        if (route == Route.HOME && board.faultCount() > 0) entries.add(LiquidWidgets.MenuOption.action(
+        if (onBoard() && board.faultCount() > 0) entries.add(LiquidWidgets.MenuOption.action(
                 zhEn("查看异常任务", "Review issues"), RtsIcons.Icon.WARNING, false, board::openIssues));
         if (job != null && job.active) {
-            if (route == Route.HOME) entries.add(LiquidWidgets.MenuOption.action(
+            if (route != Route.TASKS) entries.add(LiquidWidgets.MenuOption.action(
                     zhEn("查看任务", "View orders"), RtsIcons.Icon.LIST, false, this::focusQueue));
             boolean pause = !job.isPausedOrSuspended();
             entries.add(LiquidWidgets.MenuOption.action(pause ? zhEn("暂停合成", "Pause") : zhEn("继续合成", "Resume"),
@@ -2007,7 +2013,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private void openPage(Route page) {
-        if (page == Route.HOME) focusQueue();
+        if (page == Route.HOME || page == Route.TASKS) openBoard(page);
         else if (page == Route.QUEUE && inTree()) return;
         else if (page == Route.CRAFTING) openCraftingSubTab("patterns");
         else if (page == Route.QUEUE) openCraftingSubTab("tree");
@@ -2027,7 +2033,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private static final Route[] NAVIGATION = {
-            Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.QUEUE, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
+            Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.TASKS, Route.QUEUE, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
             Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
     };
 
@@ -2065,7 +2071,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (saved != recovery.load(mc) || !TaskManager.get().hasRecoverableJob() || TaskManager.get().terminalBusy()) {
                 showToast(zhEn("合成状态已变，请重新确认", "Order changed. Review it again."));
             } else if (recovery.clearIfTargetMatches(mc, saved.target)) {
-                showToast(zhEn("已放弃进度，队列保持不变", "Progress discarded. Queue unchanged."));
+                showToast(zhEn("已放弃进度，任务列表保持不变", "Progress discarded. Task list unchanged."));
             }
             refreshView();
         }));
@@ -2099,7 +2105,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var queue = ProductionQueue.get();
         var row = queue.findByEntryId(item.entryId);
         int index = row == null ? -1 : queue.getEntries().indexOf(row);
-        if (index < 0) showToast(RtsI18n.zhEn("此任务已移出队列", "Job no longer queued"));
+        if (index < 0) showToast(RtsI18n.zhEn("此任务已移出列表", "Task no longer listed"));
         return index;
     }
 
@@ -2395,7 +2401,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         };
         final String[] quickPrompts = {
                 RtsI18n.zhEn("扫描基地设备与箱子", "Scan nearby base stations and storage chests"),
-                RtsI18n.zhEn("查看队列里缺什么材料", "Check missing materials in the production queue"),
+                RtsI18n.zhEn("查看任务列表里缺什么材料", "Check tasks for missing materials"),
                 RtsI18n.zhEn("查询附近 GTNH 矿脉", "Find nearby GTNH ore veins")
         };
         RtsIcons.Icon[] shortcutIcons = { RtsIcons.Icon.TARGET, RtsIcons.Icon.LIST, RtsIcons.Icon.ORESIM };
@@ -2531,7 +2537,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     void replanQueue() {
         RtsUiApi.crafting().requestQueuePreview(true);
         lastSnapshotMs = 0L;
-        showToast(RtsI18n.zhEn("正在原地查找设备，用已有库存记录重算队列", "Finding devices and replanning with recorded stock"));
+        showToast(RtsI18n.zhEn("正在原地查找设备，用已有库存记录重算任务", "Finding devices and replanning with recorded stock"));
     }
 
     private static String inputWarning() {
@@ -2886,7 +2892,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 });
                 ui.drawIconTextButton(addBtnX, by + 14, btnAddW, 30, RtsIcons.Icon.PLUS,
-                        RtsI18n.zhEn("全部加入队列", "Queue Machines"), "ghost", mx, my, new Runnable() {
+                        RtsI18n.zhEn("全部加入列表", "Queue Machines"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         int added = 0;
@@ -2899,7 +2905,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             }
                         }
                         lastSnapshotMs = 0L;
-                        showToast(RtsI18n.zhEn("已将 Planner 产线中的 " + added + " 种机器加入队列",
+                        showToast(RtsI18n.zhEn("已将 Planner 产线中的 " + added + " 种机器加入任务列表",
                                 "Queued " + added + " machine types from Planner line"));
                     }
                 }, null);
@@ -2939,13 +2945,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             textMaxW), x + 48, ry + 20, pal.muted);
                     ui.drawChip(this.fontRendererObj, chipX, ry + 7, needTxt, "accent");
                     ui.drawIconTextButton(btnX, ry + 5, 74, 26, RtsIcons.Icon.PLUS,
-                            RtsI18n.zhEn("加入队列", "Queue"), "ghost", mx, my, new Runnable() {
+                            RtsI18n.zhEn("加入列表", "Add to list"), "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             if (pm.itemKey != null) {
                                 RtsUiApi.crafting().addToQueue(pm.itemKey, pm.requiredCount);
                                 lastSnapshotMs = 0L;
-                                showToast(RtsI18n.zhEn("已加入队列 · " + pm.displayName + " ×" + pm.requiredCount,
+                                showToast(RtsI18n.zhEn("已加入任务列表 · " + pm.displayName + " ×" + pm.requiredCount,
                                         "Queued: " + pm.displayName + " ×" + pm.requiredCount));
                             }
                         }
@@ -3109,17 +3115,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (queryLower == null) return false;
             String q = queryLower.trim().toLowerCase(Locale.ROOT);
             if (q.isEmpty()) return false;
-            // QUEUE is the historical enum name of the tree. Only Overview owns the queue now.
+            // QUEUE is the historical enum name of the tree. Old queue searches open the task list.
             if ("合成".equals(q)) return "CRAFTING".equals(routeName);
             if (coordinates(q) || surfaceOil(q)) return "ORESIM".equals(routeName);
-            if ("crafting queue".equals(q)) return "HOME".equals(routeName);
+            if ("crafting queue".equals(q) || "crafting tasks".equals(q)) return "TASKS".equals(routeName);
             if (routeName != null && !"QUEUE".equals(routeName) && routeName.toLowerCase(Locale.ROOT).contains(q)) return true;
             if (routeLabel != null && (routeLabel.toLowerCase(Locale.ROOT).contains(q)
                     || RtsPinyinSearch.matchesPinyin(routeLabel, q))) return true;
             if (routeName == null) return false;
             switch (routeName) {
                 case "HOME":
-                    return "首页 主页 总览 合成任务列表 合成队列 队列 仪表盘 dashboard overview base workflow queue orders".contains(q);
+                    return "首页 主页 总览 仪表盘 dashboard overview base workflow".contains(q);
+                case "TASKS":
+                    return "合成任务列表 合成队列 队列 queue orders tasks".contains(q);
                 case "INVENTORY":
                     return INVENTORY_ALIASES.contains(q);
                 case "CRAFTING":
@@ -3363,7 +3371,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (route == Route.STORAGE && (keyCode == Keyboard.KEY_LEFT || keyCode == Keyboard.KEY_RIGHT)
                     && workAreaPage.stepSelection(keyCode == Keyboard.KEY_LEFT ? -1 : 1)) return;
             if (keyCode == Keyboard.KEY_ESCAPE && route == Route.STORAGE && workAreaPage.back()) return;
-            if (keyCode == Keyboard.KEY_ESCAPE && route == Route.HOME && board.back()) return;
+            if (keyCode == Keyboard.KEY_ESCAPE && onBoard() && board.back()) return;
             if (keyCode == Keyboard.KEY_ESCAPE && !ui.hasFocusedInput() && (hasParent() || inTree() && recipes.taskPage())) {
                 leaveTree();
                 return;

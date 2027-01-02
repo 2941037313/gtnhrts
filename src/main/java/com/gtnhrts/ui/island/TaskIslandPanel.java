@@ -58,6 +58,23 @@ final class TaskIslandPanel {
     void hide() { visible = false; }
     int pageIndex() { return page; }
 
+    // Esc only changes the presentation. Keep the live card, page and inventory state intact.
+    static int hintHeight(TaskReport task) {
+        return task.advice().isBlank() || task.advice().equals(task.subtitle()) ? 44 : 61;
+    }
+
+    static void drawHint(TaskReport task, double x, double y, double w, double h) {
+        var p = CommanderSkin.palette();
+        int ink = task.stopped() ? p.trmDanger() : task.alert() ? p.trmWarn() : p.trmAccentText();
+        var title = RtsTrueTypeFont.bold(12);
+        var body = RtsTrueTypeFont.regular(11);
+        float room = (float) w - 20;
+        drawRoundedRect(x, y, w, h, 7, p.plate());
+        title.draw(title.trimLabel(task.heading(), room), x + 10, y + 5, ink);
+        body.draw(body.trimLabel(task.subtitle(), room), x + 10, y + 21, p.ink);
+        if (h >= 61) body.draw(body.trimLabel(task.advice(), room), x + 10, y + 38, p.muted);
+    }
+
     double prepare(MuoniumIslandBridge.RtsSummarySnapshot summary, TaskHudDetails currentDetails,
                    IslandLayout.Slot slot, String message, String tone) {
         return prepare(summary, currentDetails, slot, message, tone, summary.production != null, "T");

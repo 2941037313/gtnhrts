@@ -10,23 +10,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommanderLayoutTest {
     @Test
-    void allSixPrimaryTabsFitAboveThePage() {
+    void taskListAndTreeHaveSeparateDestinationsOnTheRail() {
         var pages = LiquidCommanderScreen.Route.PRIMARY;
-        assertEquals(java.util.List.of("总览", "库存", "样板", "合成树", "工作区", "工具"),
+        assertEquals(java.util.List.of("总览", "库存", "样板", "任务列表", "合成树", "工作区", "工具"),
                 pages.stream().map(page -> page.label).toList());
-        assertEquals(java.util.List.of("Overview", "Inventory", "Patterns", "Craft tree", "Workspace", "Tools"),
+        assertEquals(java.util.List.of("Overview", "Inventory", "Patterns", "Tasks", "Craft tree", "Workspace", "Tools"),
                 pages.stream().map(page -> page.labelEn).toList());
         for (int width : new int[]{320, 560, 640, 735, 736, 868, 1140, 1180}) {
             for (int height : new int[]{240, 480, 654, 720}) {
                 var window = new CommanderBounds(0, 0, width, height);
-                var header = window.top(window.headerHeight()).inset(window.pad(), 0);
-                var content = window.below(window.headerHeight()).inset(window.pad());
-                assertTrue(header.bottom() <= content.y());
-                assertTrue(content.right() < width && content.bottom() < height);
-                var nav = header.before(6 * (Math.min(34, width / 14) + Math.max(1, window.pad() / 3)) + window.pad());
-                assertTrue(nav.w() / pages.size() >= 24);
-                for (int index = 1; index < pages.size(); index++)
-                    assertTrue(nav.cell(index - 1, pages.size(), 0).right() <= nav.cell(index, pages.size(), 0).x());
+                var frame = CommanderFrame.fit(window, true);
+                var nav = frame.rail();
+                var layout = ToolShelf.layout(nav.h(), 0);
+                assertTrue(layout.pitch() >= 24);
+                assertTrue(layout.pitch() * pages.size() <= nav.h());
+                assertTrue(nav.right() <= frame.body().x());
+                assertTrue(nav.bottom() <= frame.footer().y());
             }
         }
     }

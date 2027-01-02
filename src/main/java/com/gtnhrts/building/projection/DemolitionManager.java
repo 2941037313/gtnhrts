@@ -790,13 +790,35 @@ public final class DemolitionManager {
     }
 
     public synchronized DemolitionTarget pickNextTarget(World world, BlockPos3 playerFeet) {
+        return pickNextTarget(world, playerFeet, null);
+    }
+
+    public synchronized DemolitionTarget pickNextTarget(World world, BlockPos3 playerFeet,
+                                                        java.util.function.Predicate<BlockPos3> reachable) {
         if (world == null || !autoDemolishEnabled) return null;
         int dim = dimensionOf(world);
         var available = new ArrayList<DemolitionTarget>();
         for (var dt : targets.values()) {
             if (dt.dimensionId == dim && dt.validIn(world)) available.add(dt);
         }
-        return ReachPriorityPolicy.pickNextTargetFromCollection(available, dim, playerFeet);
+        return preferVisible(available, dim, playerFeet, reachable);
+    }
+
+    // 先拆同一列最上面能直接点到的方块。距离只用于排序，伸手是否够得着由玩家实际视线判断。
+    public static DemolitionTarget preferVisible(List<DemolitionTarget> available, int dim, BlockPos3 feet,
+                                                 java.util.function.Predicate<BlockPos3> reachable) {
+        var first = ReachPriorityPolicy.pickNextTargetFromCollection(available, dim, feet);
+        if (first == null || reachable == null || feet == null || reachable.test(first.pos)) return first;
+        var tops = new HashMap<Long, DemolitionTarget>();
+        for (var dt : available) {
+            if (dt.dimensionId != dim || dt.getStatus() != Status.PENDING) continue;
+            var p = dt.pos;
+            if (p.x == feet.x && p.z == feet.z && p.y < feet.y) continue;
+            tops.merge(ReachPriorityPolicy.packColumnKey(p.x, p.z), dt, (a,b) -> a.pos.y >= b.pos.y ? a : b);
+        }
+        return tops.values().stream().filter(dt -> dt != first && reachable.test(dt.pos))
+                .min(java.util.Comparator.comparingInt((DemolitionTarget dt) -> dt.pos.y).reversed()
+                        .thenComparingDouble(dt -> dt.pos.distSq(feet))).orElse(first);
     }
 
     public synchronized DemolitionTarget pickNextTarget(BlockPos3 playerFeet) {

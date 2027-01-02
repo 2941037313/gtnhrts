@@ -1009,9 +1009,13 @@ class BlastFeedDispatchTest {
             setLevel(left, 0);
             output.setInventorySlotContents(0, new ItemStack(metal, 26, 11306));
             ALL.forEach(member -> activity(member, false));
+            int carried = refund > 0 ? refill - 4284 - refund : 0;
+            if (carried > 0) afterDeposit = () ->
+                    assertEquals(refund + carried, right.getFluidTank().getFluidAmount());
             visit(run, 9000);
             assertEquals(refund > 0 ? List.of(OUT, RIGHT) : List.of(OUT), visits);
-            assertEquals(refund > 0 ? List.of(new Refund(RIGHT, refund)) : List.of(), refunds);
+            assertEquals(refund > 0 ? List.of(new Refund(RIGHT, refund + carried)) : List.of(), refunds);
+            if (carried > 0) assertEquals(List.of(11716, 16000, 4284 + refund, carried), pours);
             assertEquals(32000, run.getPouredInputFluidMb("oxygen") - refund);
             assertEquals(refill - 4284, FluidGuiHelper.countFluidInPlayerInventory(mc, "oxygen"));
             assertFalse(run.hasFluidReturns());
@@ -1432,9 +1436,13 @@ class BlastFeedDispatchTest {
             setLevel(left, left.getFluidTank().getFluidAmount() - 15000);
             output.setInventorySlotContents(0, new ItemStack(metal, 21, 11306));
             ALL.forEach(member -> activity(member, false));
+            int carried = 26716 - refund;
+            if (carried > 0) afterDeposit = () ->
+                    assertEquals(26716, right.getFluidTank().getFluidAmount());
             visit(run, 9000);
             assertEquals(List.of(OUT, RIGHT, LEFT), visits);
-            assertEquals(List.of(new Refund(RIGHT, refund), new Refund(LEFT, 17000)), refunds);
+            assertEquals(List.of(new Refund(RIGHT, refund + carried), new Refund(LEFT, 17000)), refunds);
+            if (carried > 0) assertEquals(List.of(10716, 5284 + refund, 32000, carried), pours);
             assertEquals(0, left.getFluidTank().getFluidAmount() + right.getFluidTank().getFluidAmount());
             assertEquals(31000, run.getPouredInputFluidMb("oxygen") - refund - 17000);
             assertEquals(31, ProductionInventory.countSolidIncludingCursor(mc, INGOT));

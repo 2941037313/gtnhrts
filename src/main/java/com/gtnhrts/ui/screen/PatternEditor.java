@@ -256,7 +256,7 @@ final class PatternEditor {
                 host.openPatternTree(order);
             } else if (CraftingUiApi.get().enqueueOnly(order, fromTree != null)) {
                 ui.setFocusedInputId(null);
-                toast.accept(zhEn("已加入队列 · ", "Added to queue · ") + RecipeLabels.name(draft.output())
+                toast.accept(zhEn("已加入任务列表 · ", "Added to tasks · ") + RecipeLabels.name(draft.output())
                         + " " + HomeStatus.count(order.target, order.getCount()));
                 host.refreshView();
             }

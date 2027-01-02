@@ -1204,6 +1204,7 @@ public final class StorageAccessConfig {
 
     public synchronized boolean isLinePortPermitted(ProductionLine line, BlockPos3 pos) {
         return line != null && isAvailableForPort(pos, line.isInputPort(pos))
+                && (!line.discoveredInput() || isStorageWritable(pos, null) && isStorageReadable(pos, null))
                 && ProductionLineStore.get().ownsUsablePort(line, pos, chestPartners.get(pos))
                 && (!WorldStation.AE2_WIRELESS_POS.equals(pos) || isStorageReadable(pos, null));
     }

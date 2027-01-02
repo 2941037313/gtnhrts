@@ -39,6 +39,8 @@ public final class DirectFetchAction implements IExecutionStep {
     private int visits, stalledTicks, inventoryBefore;
     private final SupplyVisits history = new SupplyVisits();
     private int scannedRemaining = -1;
+    private int refreshTicks;
+    private int refreshRevision;
     private String failure = "";
     private Status state = Status.RUNNING;
 
@@ -145,7 +147,26 @@ public final class DirectFetchAction implements IExecutionStep {
             registry.refreshNearbyClientSyncedStorages(mc.theWorld, feet);
             attempted.removeIf(pos -> history.refreshed(target, pos));
             next = select(registry.getFetchSnapshot(exhausted()), feet, readable);
+            // 缓存命中的箱子已空，附近其它箱子可能刚刚补过货。只发一轮只读请求，绝不逐箱开窗。
+            if (next == null && visit != null) {
+                int requestedReads = 0;
+                for (var station : registry.getStationsSortedByDistance(feet)) {
+                    var p = station.pos;
+                    if (station.type != com.gtnhrts.world.StationType.STORAGE || WorldStation.isZeroWalkVirtualStorage(p)
+                            || !mc.theWorld.blockExists(p.x, p.y, p.z) || !readable.test(p)) continue;
+                    com.gtnhrts.world.WorkshopObservations.get().requestStorage(p);
+                    if (++requestedReads == 8) break;
+                }
+                if (requestedReads > 0) {
+                    refreshTicks = 24;
+                    refreshRevision = registry.getStorageRevision();
+                    FailureLog.event("取物换源前复查附近库存 " + requestedReads + " 处 " + progress());
+                    return Status.RUNNING;
+                }
+            }
         }
+        if (next == null && refreshTicks > 0) return Status.RUNNING;
+        refreshTicks = 0;
         if (next == null) {
             String why = received() > 0
                     ? zhEn("已保留取到的部分，没有找到可补齐余量的库存", "Partial delivery retained. No source for the remainder")
@@ -172,6 +193,12 @@ public final class DirectFetchAction implements IExecutionStep {
         if (mc.theWorld != world || mc.thePlayer != player || visit == null)
             return fail(zhEn("世界或玩家已改变，停止取物", "World or player changed"));
         if (makeRoom != null) return tickMakeRoom(mc);
+        if (refreshTicks > 0) {
+            int revision = StationRegistry.get().getStorageRevision();
+            if (--refreshTicks > 0 && revision == refreshRevision) return Status.RUNNING;
+            refreshRevision = revision;
+            return advance(mc);
+        }
         if (++stalledTicks > MAX_STALLED_TICKS)
             throw new ClickReceipts.Hold(zhEn("取物长时间无进展，请核对背包和来源", "Withdrawal stalled. Check inventory and source"));
         int before = remaining();
@@ -261,6 +288,7 @@ public final class DirectFetchAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         if (makeRoom != null) return zhEn("正在用随身背包腾位置", "Making room in a backpack") + " · " + progress();
+        if (refreshTicks > 0) return zhEn("正在复查附近库存", "Refreshing nearby stock") + " · " + progress();
         return visit == null ? progress() : visit.getStatusText() + " · " + progress();
     }
 

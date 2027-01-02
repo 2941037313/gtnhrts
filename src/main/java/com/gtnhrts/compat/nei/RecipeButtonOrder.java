@@ -36,8 +36,8 @@ final class RecipeButtonOrder {
             var draft = new ProductionQueue.QueueEntry(key, stack, count, pin);
             boolean added = RtsUiApi.crafting().enqueueOnly(draft, false);
             String amount = count == 1000 ? " 1000 L" : " ×1";
-            MuoniumIslandBridge.publishNotice(added ? RtsI18n.zhEn("已加入队列", "Queued")
-                    : RtsI18n.zhEn("加入队列失败", "Could not queue"), key.displayName + amount, added ? "ok" : "warn");
+            MuoniumIslandBridge.publishNotice(added ? RtsI18n.zhEn("已加入任务列表", "Added to tasks")
+                    : RtsI18n.zhEn("未能加入任务列表", "Could not add to tasks"), key.displayName + amount, added ? "ok" : "warn");
             if (!added) return;
         }
         Minecraft mc = Minecraft.getMinecraft();
@@ -68,7 +68,7 @@ final class RecipeButtonOrder {
         boolean busy = tasks.willAppendOrder();
         boolean ok = tasks.enqueueOrStart(key, outStack, quickCount, pin);
         String status = !ok ? RtsI18n.zhEn("无法合成", "Could not start")
-                : busy ? RtsI18n.zhEn("已加入队列", "Queued") : RtsI18n.zhEn("已开始合成", "Crafting");
+                : busy ? RtsI18n.zhEn("已加入任务列表", "Added to tasks") : RtsI18n.zhEn("已开始合成", "Crafting");
         String name = outStack != null ? outStack.getDisplayName() : key.displayName;
         String quantity = key.isFluid() || key.isSmelteryFluid() ? " " + quickCount + " L" : " ×" + quickCount;
         String detail = ok ? name + quantity : tasks.getLastNotice();

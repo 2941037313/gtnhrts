@@ -25,6 +25,7 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
@@ -166,7 +167,7 @@ final class OrderStorageReturns {
     private static final class Receipt {
         Kind kind;
         Counts before;
-        boolean carrier, metered;
+        boolean carrier, metered, byproduct;
         final Source borrowedFrom;
         int sourceSlot = -1;
         final boolean reusable;
@@ -193,6 +194,7 @@ final class OrderStorageReturns {
     private String world;
     private Map<Kind, Counts> before;
     private Map<Kind, Counts> personal;
+    private WeakReference<EntityPlayer> player;
     private ItemKey intermediate;
     private int priorOutput;
     private Map<ItemKey, Integer> priorExtras;
@@ -214,8 +216,94 @@ final class OrderStorageReturns {
 
     void start(Minecraft mc) {
         if (personal != null) return;
+        observeInventory(mc);
+        player = new WeakReference<>(mc.thePlayer);
         world = StorageAccessConfig.get().worldId();
         personal = inventory(mc);
+    }
+
+    // A new order takes a new personal snapshot, but salt left by an earlier order is still
+    // surplus. Only confirmed side outputs create a balance. A later pickup never restores it.
+    private static WeakReference<EntityPlayer> owner = new WeakReference<>(null);
+    private static final Map<Kind, Surplus> extras = new LinkedHashMap<>();
+
+    private static final class Surplus {
+        final ItemStack sample;
+        int last, available;
+
+        Surplus(ItemStack stack) { sample = stack.copy(); }
+
+        void observe(int current) {
+            available = Math.max(0, available - Math.max(0, last - current));
+            last = current;
+        }
+    }
+
+    private static int matching(ItemStack[] bag, ItemStack sample) {
+        int count = 0;
+        for (int i = 0; i < ProductionInventory.limit(bag); i++) {
+            ItemStack stack = bag[i];
+            if (stack != null && stack.stackSize > 0 && stack.isItemEqual(sample)
+                    && ItemStack.areItemStackTagsEqual(stack, sample)) count += stack.stackSize;
+        }
+        return count;
+    }
+
+    static void observeInventory(Minecraft mc) {
+        if (owner.get() != mc.thePlayer || mc.thePlayer == null && !extras.isEmpty()) {
+            extras.clear();
+            owner = new WeakReference<>(mc.thePlayer);
+        }
+        if (extras.isEmpty()) return;
+        var inventory = mc.thePlayer.inventory;
+        // A stack on the cursor may just be moving to another slot.
+        if (inventory.getItemStack() != null) return;
+        extras.values().removeIf(item -> {
+            item.observe(matching(inventory.mainInventory, item.sample));
+            return item.available == 0;
+        });
+    }
+
+    private static void rememberExtra(Minecraft mc, Receipt receipt, Counts counts) {
+        for (int i = 0; i < counts.slots.length; i++) {
+            if (counts.slots[i] <= receipt.before.slots[i]) continue;
+            var stack = mc.thePlayer.inventory.mainInventory[i];
+            if (stack.getMaxStackSize() <= 1 || stack.isItemStackDamageable()) return;
+            var item = extras.computeIfAbsent(receipt.kind, k -> new Surplus(stack));
+            item.observe(counts.total);
+            item.available = Math.min(counts.total, item.available + receipt.remaining);
+            receipt.byproduct = true;
+            return;
+        }
+    }
+
+    private static int surplus(Kind kind) {
+        var extra = RtsConfig.storeByproducts ? extras.get(kind) : null;
+        return extra == null ? 0 : extra.available;
+    }
+
+    static boolean isSurplus(ItemStack stack) {
+        return !extras.isEmpty() && surplus(Kind.of(stack)) >= stack.stackSize;
+    }
+
+    /** Rank eligible stacks only. Recount after each deposit so the last required stack stays with us. */
+    int offloadRank(ItemStack stack, Map<ItemKey, Integer> upcoming, Set<ItemKey> soon) {
+        long needed = 0;
+        for (var entry : upcoming.entrySet()) {
+            if (ItemKeyAdapter.stackMatches(stack, entry.getKey())) needed += entry.getValue();
+        }
+        if (needed > 0) {
+            var current = player == null ? null : player.get();
+            if (current == null || matching(current.inventory.mainInventory, stack) - stack.stackSize < needed)
+                return soon.stream().anyMatch(key -> ItemKeyAdapter.stackMatches(stack, key)) ? 2 : 1;
+        }
+        if (isSurplus(stack)) return -2;
+        if (needed > 0) return -1;
+        var kind = Kind.of(stack);
+        for (var receipt : receipts) {
+            if (receipt.remaining > 0 && receipt.borrowedFrom == null && receipt.kind.equals(kind)) return -1;
+        }
+        return 0;
     }
 
     int personalCount(ItemKey key) {
@@ -367,8 +455,10 @@ final class OrderStorageReturns {
                 credit(intermediate, delivered - priorOutput, now, null, false);
             if (collecting != null) for (var extra : collecting.receivedByproducts.entrySet()) {
                 int delta = extra.getValue() - priorExtras.getOrDefault(extra.getKey(), 0);
-                if (delta > 0 && !extra.getKey().matches(target) && !craftedTools.contains(extra.getKey()))
-                    credit(extra.getKey(), delta, now, null, false);
+                if (delta > 0 && !extra.getKey().matches(target) && !craftedTools.contains(extra.getKey())) {
+                    var receipt = credit(extra.getKey(), delta, now, null, false);
+                    if (receipt != null) rememberExtra(mc, receipt, now.get(receipt.kind));
+                }
             }
         }
         collecting = null;
@@ -423,7 +513,29 @@ final class OrderStorageReturns {
     }
 
     boolean protects(ItemStack stack) {
-        return personal != null && personal.containsKey(Kind.of(stack)) || protectsLoan(stack);
+        return protects(stack, null);
+    }
+
+    /** Count a removable stack only once, even when many identical stacks share one allowance. */
+    java.util.function.Predicate<ItemStack> previewProtection() {
+        var remaining = new LinkedHashMap<Kind, Integer>();
+        return stack -> protects(stack, remaining);
+    }
+
+    private boolean protects(ItemStack stack, Map<Kind, Integer> preview) {
+        if (protectsLoan(stack)) return true;
+        Kind kind = Kind.of(stack);
+        Counts own = personal == null ? null : personal.get(kind);
+        if (own == null) return false;
+        if (stack.getMaxStackSize() <= 1 || stack.isItemStackDamageable()) return true;
+        var current = player.get();
+        if (current == null) return true;
+        // New receipts already appear in the inventory increase, so never add the two quantities.
+        int available = preview != null && preview.containsKey(kind) ? preview.get(kind)
+                : Math.max(surplus(kind), matching(current.inventory.mainInventory, stack) - own.total);
+        if (available < stack.stackSize) return true;
+        if (preview != null) preview.put(kind, available - stack.stackSize);
+        return false;
     }
 
     /** 自带的普通材料可在随身合成背包内周转。借件、工具和装液容器仍留在原处。 */
@@ -495,6 +607,10 @@ final class OrderStorageReturns {
         while (!receipts.isEmpty()) {
             // Newest first: each receipt protects the stock already in the bag at the time it arrived.
             Receipt item = receipts.get(receipts.size() - 1);
+            if (item.byproduct) {
+                var extra = extras.get(item.kind);
+                item.remaining = extra == null ? 0 : Math.min(item.remaining, extra.available);
+            }
             Counts counts = bag.get(item.kind);
             Counts own = personal.getOrDefault(item.kind, item.before);
             int keep = Math.max(item.before.total, own.total);

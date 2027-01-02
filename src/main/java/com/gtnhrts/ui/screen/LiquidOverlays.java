@@ -750,7 +750,7 @@ public final class LiquidOverlays {
             try {
                 MuoniumIslandBridge.publishNotice(
                         res != null && !res.ok ? RtsI18n.zhEn("无法合成", "Could not start")
-                                : wasBusy ? RtsI18n.zhEn("已加入队列", "Queued")
+                                : wasBusy ? RtsI18n.zhEn("已加入任务列表", "Added to tasks")
                                 : RtsI18n.zhEn("已开始合成", "Crafting"),
                         name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
             } catch (Throwable ignored) {}

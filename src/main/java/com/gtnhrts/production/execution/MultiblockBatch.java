@@ -29,7 +29,7 @@ public final class MultiblockBatch {
     private final int fluidPerBatch;
     private int spareFeedMb;
     private int sharedReturnMb;
-    private final Map<BlockPos3, Integer> sharedReceived = new LinkedHashMap<>();
+    private final Map<BlockPos3, Integer> sharedSettled = new LinkedHashMap<>();
 
     static boolean canSplitInputs(ProductionPlan.PlannedStage stage) {
         return stage.batches > 0 && !stage.recipe.hasChancedInputs() && stage.requiredTools.isEmpty() && stage.recipe.controllerItems().isEmpty()
@@ -243,23 +243,35 @@ public final class MultiblockBatch {
         return canShareFeed(key) && transfer > quota ? (transfer - quota) / fluidPerBatch * fluidPerBatch : 0;
     }
 
+    /** One physical hatch can finish the whole shared-bus order without leaving any excess. */
+    public boolean finishesSharedFeed(ItemKey key, int quota, int transfer, int outstanding) {
+        return quota > 0 && transfer > quota && transfer == outstanding && sharedReturnMb == 0
+                && shareableExtra(key, quota, transfer) == transfer - quota;
+    }
+
     /** 共用同一条固体总线时，每台高炉实际完成的批次数可以不同，按整组核对多倒量。 */
     public int sharedReturnMb() { return sharedReturnMb; }
     public int sharedBatchMb() { return fluidPerBatch; }
     public String sharedFluid() { return sharedFeedFluid == null ? null : sharedFeedFluid.getFluidName(); }
-    public int receivedAt(BlockPos3 hatch) { return sharedReceived.getOrDefault(hatch, 0); }
+    public int settledAt(BlockPos3 hatch) { return sharedSettled.getOrDefault(hatch, 0); }
 
     public boolean canReturn(BlockPos3 hatch, int poured, int live) {
-        int unclaimed = poured - receivedAt(hatch);
+        int unclaimed = poured - settledAt(hatch);
         return fluidPerBatch > 0 && hatches.contains(hatch) && live >= 0 && live <= sharedReturnMb
                 && live <= unclaimed && (unclaimed - live) % fluidPerBatch == 0;
     }
 
     public void received(BlockPos3 hatch, int amount) {
+        settleReturn(hatch, amount, 0);
+    }
+
+    /** 取回和机器新消耗的液体都会减少待退量，只有前者算作实收。 */
+    public void settleReturn(BlockPos3 hatch, int received, int consumed) {
+        int amount = Math.addExact(received, consumed);
         if (!hatches.contains(hatch) || amount <= 0 || amount > sharedReturnMb)
             throw new IllegalArgumentException("Unexpected shared return");
         sharedReturnMb -= amount;
-        sharedReceived.merge(hatch, amount, Math::addExact);
+        sharedSettled.merge(hatch, amount, Math::addExact);
     }
 
     /** 按背包实扣记账。先保留各仓配额，只有确实多注入的整批量可以改派。 */

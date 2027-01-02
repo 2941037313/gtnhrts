@@ -129,7 +129,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             ProductionQueue.get().addOrIncrement(key, draggedStack, count);
             liquidGui.onQueueMutatedFromNei();
             String qtyLbl = isFluid ? (" " + count + " L") : (" ×" + count);
-            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入队列", "Added to Queue"),
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入任务列表", "Added to tasks"),
                     draggedStack.getDisplayName() + qtyLbl, "ok");
             draggedStack.stackSize = 0;
             return true;

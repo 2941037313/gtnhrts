@@ -8,6 +8,18 @@ import static com.gtnhrts.ui.screen.QueuePanel.Command.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class QueuePanelTest {
+    @Test void widerStartNeverFallsInsideTheRemoveButton() {
+        for (int w : new int[]{188, 240, 285, 286, 363, 364, 402, 820}) {
+            int remove = QueuePanel.arrowWidth(w);
+            int play = w - QueuePanel.startWidth(w);
+            assertTrue(play - 3 * remove > 80);
+            assertTrue(w - play >= (w >= 286 ? 64 : 30));
+            assertTrue(OrderBoard.cancelAt(play - 1, play, remove, 0, () -> {}));
+            for (int x = play; x < w; x++)
+                assertFalse(OrderBoard.cancelAt(x, play, remove, 0, () -> fail("Clicked start")));
+        }
+    }
+
     @Test void repeatedPresetsUseLatestPendingAmountAndClampBothUnits() {
         var item = ItemKey.of("test:sand");
         for (int preset : new int[]{8, 16, 32, 64}) {
@@ -28,7 +40,7 @@ class QueuePanelTest {
     }
 
     @Test void panelFitsAboveFooterAndTwoRowsKeepControlsSeparate() {
-        for (int width : new int[]{300, 480, 850, 1280}) {
+        for (int width : new int[]{300, 350, 385, 386, 430, 480, 530, 610, 850, 1280}) {
             var window = new CommanderBounds(0, 0, width, 320);
             var frame = CommanderFrame.fit(window, false);
             var button = frame.queueButton();
@@ -36,17 +48,19 @@ class QueuePanelTest {
             assertTrue(panel.x() >= 0 && panel.y() >= 0);
             assertTrue(panel.bottom() < button.y());
             assertEquals(button.right(), panel.right());
-            for (boolean find : new boolean[]{true, false}) {
+            for (boolean formal : new boolean[]{true, false}) for (boolean find : new boolean[]{true, false}) {
                 var body = frame.body();
-                var bar = RecipeWorkspace.layout(body, true, find);
-                var boxes = java.util.List.of(bar.back(), bar.title(), bar.status(), bar.icons(), bar.start(),
+                var bar = RecipeWorkspace.layout(body, true, find, formal);
+                var boxes = java.util.List.of(bar.back(), bar.badge(), bar.title(), bar.status(),
+                        bar.action(0), bar.action(1), bar.action(2), bar.action(3), bar.start(),
                         bar.more(), bar.amount(), bar.navigation(), bar.toggle(), bar.graph());
                 assertEquals(body.y() + 73, bar.graph().y());
                 assertTrue(bar.start().w() >= 62);
-                assertTrue(bar.icons().cell(0, 4, 2).w() >= 20);
+                assertTrue(bar.badge().w() >= 64);
+                assertTrue(bar.action(0).w() >= (body.w() < 346 ? 18 : 20));
                 assertTrue(bar.title().w() > 40 && bar.status().w() > 40);
-                if (find) assertTrue(bar.navigation().w() >= 220);
-                else assertTrue(bar.amount().w() >= 224);
+                if (bar.navigation().w() > 0 || find) assertTrue(bar.navigation().w() >= 220);
+                if (bar.amount().w() > 0 || !find) assertTrue(bar.amount().w() >= 224);
                 for (var a : boxes) {
                     if (a.w() == 0) continue;
                     assertTrue(a.x() >= body.x() && a.right() <= body.right());

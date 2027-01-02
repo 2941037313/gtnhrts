@@ -5,6 +5,7 @@ import com.gtnhrts.production.execution.actions.CauldronWashAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -65,7 +66,8 @@ final class StageSupplies {
         var spent = new LinkedHashMap<ItemKey, Integer>();
         for (Need need : needs) {
             int left = need.amount;
-            int requiredUses = need.tool && stage != null && GtCraftTools.reusableSlot(stage.recipe, need.key) ? 1 : uses;
+            boolean reusable = need.tool && stage != null && GtCraftTools.reusableSlot(stage.recipe, need.key);
+            int requiredUses = reusable ? 1 : uses;
             for (var entry : inventory.entrySet()) {
                 ItemKey actual = entry.getKey();
                 if (actual == null || entry.getValue() == null || !actual.matches(need.key)) continue;
@@ -77,6 +79,20 @@ final class StageSupplies {
                 spent.put(actual, taken + amount);
                 left -= amount;
                 if (left == 0) break;
+            }
+            // 恢复时背包可能换过工具。和工作台使用同一个配方槽，不能仅凭用途相同替代。
+            if (left > 0 && reusable) {
+                for (var actual : inventory.keySet()) {
+                    if (actual == null || actual.remainingCraftUses == 0 || actual.matches(need.key)
+                            || inventory.getOrDefault(actual, 0) <= spent.getOrDefault(actual, 0)
+                            || requirements.containsKey(actual)) continue;
+                    if (stage.recipe.inputs.stream().anyMatch(slot -> GtCraftTools.roleOf(slot) != null
+                            && slot.accepts(need.key) && slot.accepts(actual))) {
+                        spent.merge(actual, 1, Integer::sum);
+                        left--;
+                        break;
+                    }
+                }
             }
             if (left > 0) missing.merge(need.key, left, StageSupplies::add);
         }
@@ -139,7 +155,15 @@ final class StageSupplies {
             ItemKey k = e.getKey();
             int rem = e.getValue() != null ? e.getValue() : 0;
             if (k == null || rem <= 0) continue;
-            if (k.isFluid() || k.isSmelteryFluid()) {
+            if (run.autoFeed != null && k.equals(run.autoFeed.material)) {
+                if (!run.refillDue()) continue;
+                int slots = com.gtnhrts.world.StationRegistry.get().getKnownFreeSlots(run.autoFeed.feeder.pos());
+                if (run.autoFeed.feeder.sourceSlot() >= 0) slots = 1;
+                var stack = k.isFluid() ? null : ItemKeyAdapter.toStack(k);
+                int capacity = stack == null || slots < 0 ? rem
+                        : (int) Math.min(rem, (long) Math.max(1, slots) * Math.max(1, stack.getMaxStackSize()));
+                out.put(k, capacity);
+            } else if (k.isFluid() || k.isSmelteryFluid()) {
                 out.put(k, rem);
             } else {
                 int totalForStage = (run.stage != null && run.stage.consumedInputs != null)
@@ -185,12 +209,26 @@ final class StageSupplies {
         return containers;
     }
 
+    /** 先用手边还装得下的同液罐，实际仓口不可续装时由收料动作按缺口补取。 */
+    static boolean canRefillCarriedTank(Minecraft mc, ActiveMachineRun run) {
+        if (mc == null || mc.thePlayer == null || !run.isMultiblock()) return false;
+        for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (stack == null || !ItemKeyAdapter.isBulkFluidCarrier(stack)
+                    || !FluidCarrierChoice.enabled(stack)) continue;
+            var held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held != null && held.getFluid() != null && held.amount < ItemKeyAdapter.getContainerCapacity(stack)
+                    && run.canCycleHatch(held.getFluid().getName())) return true;
+        }
+        return false;
+    }
+
     Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
         var pending = carriedTopUp(run);
         var deficits = topUpGaps(run, inventory, pending);
         // 余液按已经确认的实际多投量准备，恰好投了 18 L 的容器不需要再去找两只空单元。
         // 分仓补氧可重复使用同一只罐，回收时再按实际余量和容器补给。
-        boolean needsResidualReclaimCell = run.hasFluidReturns() && !run.canTopUpSplitOxygen("oxygen");
+        boolean needsResidualReclaimCell = run.hasFluidReturns() && !run.canTopUpSplitOxygen("oxygen")
+                && !canRefillCarriedTank(mc, run);
         boolean stalledMultiblockWithOutputHatches = !run.usesMachineIo() && run.isMultiblock()
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null

@@ -1024,6 +1024,35 @@ class MachineInputVisitTest {
         assertTrue(run.outputBoxes.isEmpty());
     }
 
+    @Test void stoppedCastingCanCollectFromBarrelButOnlyAfterTheLastCycle() throws Exception {
+        var run = org.mockito.Mockito.spy(run(1));
+        doReturn(true).when(run).watchingMold();
+        run.loadedOnce = true;
+        var box = pos.offset(0, -1, 0);
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(pos, null, 0));
+        gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, pos, false)).thenReturn(List.of(box));
+        var action = visit(run, Mode.FULL, "WAIT_AND_COLLECT");
+        var ctor = MachineProcessAction.CastingSwitch.class.getDeclaredConstructor(TileEntity.class, String.class, int.class);
+        ctor.setAccessible(true);
+        run.castingSwitch = ctor.newInstance(host, "molten.ptfe", 1000);
+        var stopped = MachineProcessAction.CastingSwitch.class.getDeclaredField("stopped");
+        stopped.setAccessible(true);
+        var collect = MachineProcessAction.class.getDeclaredMethod("tryBeginAdjacentAutoOutputHarvest",
+                Minecraft.class, boolean.class, ContainerSlotAdapter.class);
+        collect.setAccessible(true);
+        var toggle = mock(BooleanSyncValue.class);
+        try (var switches = mockStatic(MachineProcessAction.class, CALLS_REAL_METHODS)) {
+            switches.when(() -> MachineProcessAction.powerSwitch(window)).thenReturn(toggle);
+            assertEquals(false, collect.invoke(action, mc, false, null), "external stop");
+            stopped.setBoolean(run.castingSwitch, true);
+            assertEquals(false, collect.invoke(action, mc, true, null), "last batch still active");
+            assertEquals(true, collect.invoke(action, mc, false, null));
+            assertEquals(0, run.collectedOutput);
+            assertNotNull(run.castingSwitch, "must return to restore the switch");
+            verify(toggle, never()).setBoolValue(anyBoolean());
+        }
+    }
+
     private ActiveMachineRun run(int perBatch) {
         return run(IngredientSpec.consumed(key, perBatch), Map.of(key, 44), 44 / perBatch);
     }

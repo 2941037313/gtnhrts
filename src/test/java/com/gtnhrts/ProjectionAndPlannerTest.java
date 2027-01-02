@@ -30,6 +30,16 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ProjectionAndPlannerTest {
 
+    @Test void flightCanLeaveAnOpenPlatformButNotAFutureCeiling() {
+        var world = new ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
+            public boolean isFutureSolid(int x, int y, int z) { return y == 128 || x == 4 && y == 133; }
+            public boolean isFutureFloor(int x, int y, int z) { return y == 128; }
+        };
+        assertTrue(ProjectionMath.EnclosureSafetyPolicy.openAbove(2, 129, 11, 133, world));
+        assertFalse(ProjectionMath.EnclosureSafetyPolicy.openAbove(4, 129, 11, 133, world));
+        assertFalse(ProjectionMath.EnclosureSafetyPolicy.openAbove(2, 128, 11, 133, world));
+    }
+
     @Test
     void ctrlMouseRotationDeltaScalesSmoothlyAndInvertsVerticalAxis() {
         assertTrue(ProjectionMath.CTRL_MOUSE_RAW_SCALE <= 0.15F && ProjectionMath.CTRL_MOUSE_RAW_SCALE >= 0.05F,

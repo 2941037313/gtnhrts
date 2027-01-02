@@ -242,6 +242,178 @@ class ConcurrentStorageTransferTest {
         assertEquals(-1, pickup.receivedCells(12500, 2));
     }
 
+    @Test void acceptedShiftWithoutInventoryGainChangesSourceButCreditsNothing() {
+        var sample = new ItemStack(item, 6);
+        storage.get(0).putStack(sample);
+        var move = new StorageTransferBalance(window, chest, sample, 6, storage, players);
+        clicks.enqueueStorageShift(window, 0);
+        move.dispatch(mc, clicks, false);
+        assertFalse(move.shiftedAway(window, chest, link));
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        assertFalse(move.shiftedAway(window, chest, link));
+        bag.clearInventory(null, -1);
+        assertTrue(move.shiftedAway(window, chest, link));
+        assertFalse(move.shiftedAway(window, new Object(), link));
+        assertEquals(0, move.confirmedOutput(0));
+    }
+
+    @Test void losingTheOnlyExternalChestDoesNotLoseReceiptsOrTheOriginalFloor() {
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var box = new BlockPos3(12, 74, 37);
+        var machine = WorldStation.gtMachine(box.up(), "gt.recipe.ore", "Hammer", 3, 0, -1);
+        var recipe = new RecipeStep("ore", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(), List.of(), false, ItemKey.of("test:ore"), 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, machine, 481, 481,
+                Map.of(), List.of()), machine, 0);
+        run.loadedOnce = true;
+        run.collectedOutput = 32;
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(machine.pos, null, 13));
+        var adjacent = new AdjacentOutput();
+        adjacent.collect(run);
+        assertEquals(IExecutionStep.Status.DONE, adjacent.visit(mc, run, n -> fail("no new receipt")));
+        assertEquals(32, run.collectedOutput);
+        assertEquals(13, run.outputBoxes.get(box).initialCount());
+        assertFalse(run.isComplete());
+    }
+
+    @Test void adjacentChestGrewFromTenToElevenWhileNineteenWereDue() throws Exception {
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var box = new BlockPos3(7, 74, 39);
+        var machine = WorldStation.gtMachine(box.up(), "gt.recipe.ore", "Hammer", 3, 0, -1);
+        var key = ItemKey.of("test:dust");
+        var recipe = new RecipeStep("dust", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(), List.of(), false, key, 1, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, machine, 384, 384,
+                Map.of(), List.of()), machine, 0);
+        run.collectedOutput = 365;
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(machine.pos, null, 0));
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        when(mc.theWorld.getTileEntity(box.x, box.y, box.z)).thenReturn(tile);
+        run.baselineOutputHosts.put(box, new ActiveMachineRun.OutputHost(tile, link, null));
+        chest.setInventorySlotContents(0, new ItemStack(item, 10));
+        var src = storage.get(0);
+        var dst = players.get(0);
+        var pickup = new AdjacentOutput.Pickup(window, box, key, src, storage, players, 10, bag);
+        pickup.balance.trackSplit(src, dst);
+        OutputPickup.enqueue(clicks, window, src, dst, 10, false);
+        pickup.balance.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, false);
+        bag.setItemStack(new ItemStack(item, 11));
+        receipts.windowApplied(link, window, 7);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        var adjacent = new AdjacentOutput();
+        adjacent.collect(run);
+        for (var entry : Map.<String, Object>of("window", window, "windowId", 7, "pending", pickup).entrySet()) {
+            var field = AdjacentOutput.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(adjacent, entry.getValue());
+        }
+        checkAdjacentReceipt(adjacent, run, box, key, machine);
+    }
+
+    private void checkAdjacentReceipt(AdjacentOutput adjacent, ActiveMachineRun run, BlockPos3 box, ItemKey key,
+                                      WorldStation machine) {
+        var access = mock(StorageAccessConfig.class);
+        try (var gt = mockStatic(GtMachineInspector.class);
+             var windows = mockStatic(com.gtnhrts.interaction.window.HeadlessContainerHelper.class);
+             var rules = mockStatic(StorageAccessConfig.class)) {
+            windows.when(() -> com.gtnhrts.interaction.window.HeadlessContainerHelper.getOpenServerContainer(mc))
+                    .thenReturn(window);
+            rules.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(eq(box), any(), eq(key))).thenReturn(true);
+            gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, machine.pos, false)).thenReturn(List.of(box));
+            var repair = adjacent.recoverCursor(mc, run, n -> run.collectedOutput += n);
+            assertNotNull(repair);
+            receipts.reset();
+            assertFalse(repair.tick(mc));
+            assertEquals(365, run.collectedOutput);
+            receipts.confirmed(link, 7, id, true);
+            assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+            receipts.reset();
+            assertTrue(repair.tick(mc));
+            assertEquals(376, run.collectedOutput);
+            assertEquals(11, MachineTransfer.carried(bag, new ItemStack(item)));
+            assertFalse(adjacent.hasPendingTransfer());
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 8, 38})
+    void rejectedManualPickupCreditsOnlyTheResyncedBag(int received) {
+        var src = storage.get(0);
+        var dst = players.get(2);
+        src.putStack(new ItemStack(item, 43));
+        var move = new StorageTransferBalance(window, chest, src.getStack(), 38, storage, players);
+        move.trackSplit(src, dst);
+        clicks.enqueueLeftClick(window, 0);
+        move.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, false);
+        src.putStack(new ItemStack(item, 43 - received));
+        dst.putStack(received > 0 ? new ItemStack(item, received) : null);
+        bag.setItemStack(null);
+        receipts.windowApplied(link, window, 7);
+        assertEquals(-1, move.resyncedWithdrawal(window, chest, link, bag));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        assertEquals(received, move.resyncedWithdrawal(window, chest, link, bag));
+        dst.putStack(new ItemStack(item, received + 1));
+        assertEquals(-1, move.resyncedWithdrawal(window, chest, link, bag));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {12, 45})
+    void directBarrelOrderKeepsAtMost38AndReturnsTheRest(int corrected) throws Exception {
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        when(mc.theWorld.getTileEntity(12, 65, 18)).thenReturn(tile);
+        var key = ItemKey.of("test:diamond");
+        var fetch = StorageFetchAction.direct(new BlockPos3(12, 65, 18), key, 38);
+        fetch.bindFetchWindow(window);
+        var src = storage.get(0);
+        src.putStack(new ItemStack(item, 43));
+        var move = new StorageTransferBalance(window, tile, src.getStack(), 38, storage, players);
+        move.trackSplit(src, players.get(2));
+        var field = StorageFetchAction.class.getDeclaredField("pendingBalance");
+        field.setAccessible(true);
+        field.set(fetch, move);
+        fetch.beginStorageMove(key, 0, 38, 38);
+        clicks.enqueueLeftClick(window, 0);
+        move.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, false);
+        bag.setItemStack(new ItemStack(item, corrected));
+        receipts.windowApplied(link, window, 7);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        try (var config = mockStatic(StorageAccessConfig.class);
+             var adapter = mockStatic(ItemKeyAdapter.class);
+             var registry = mockStatic(StationRegistry.class)) {
+            var access = mock(StorageAccessConfig.class);
+            config.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(any(), isNull(), eq(key))).thenReturn(true);
+            when(access.isStorageWritable(any(), isNull())).thenReturn(true);
+            adapter.when(() -> ItemKeyAdapter.fromStack(any(ItemStack.class))).thenReturn(key);
+            registry.when(StationRegistry::get).thenReturn(mock(StationRegistry.class));
+            assertTrue(fetch.reconcileRejected(mc));
+            assertEquals(38, fetch.remainingUnits(key));
+            receipts.reset();
+            for (int i = 0; i < 300 && fetch.hasPendingTransfer(); i++) {
+                short before = id;
+                fetch.tick(mc);
+                if (before == id) continue;
+                receipts.confirmed(link, 7, id, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+                receipts.reset();
+            }
+            assertNull(bag.getItemStack());
+            assertFalse(fetch.hasPendingTransfer());
+            assertEquals(Math.min(38, corrected), MachineTransfer.carried(bag, new ItemStack(item)));
+            assertEquals(Math.max(0, 38 - corrected), fetch.remainingUnits(key));
+            assertEquals(Math.max(0, corrected - 38), src.getHasStack() ? src.getStack().stackSize : 0);
+        }
+    }
+
     @Test void barrelGrewBetweenDisplayAndPickup() {
         chest.setInventorySlotContents(0, new ItemStack(item, 2));
         var src = storage.get(0);
@@ -297,6 +469,18 @@ class ConcurrentStorageTransferTest {
         for (int i = 0; i < 8; ++i)
             assertEquals(StorageFetchAction.DrawerReceipt.WAIT, request.check(30, 0, 26));
         assertEquals(StorageFetchAction.DrawerReceipt.RECEIVED, request.check(30, 0, 65));
+    }
+
+    @Test void drawerLossIsNotAReceiptUnlessTheMissingStackActuallyArrivesInACarriedBag() throws Exception {
+        var key = ItemKey.of("minecraft:sand");
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var stack = new ItemStack(item);
+        var pending = StorageFetchAction.DrawerWithdrawal.begin(mc, tile, key, 19,
+                new StorageDrawerBridge.SlotMatch(2, stack, 7), 1, 1, true);
+        pending.check(mc, tile, 0, new StorageDrawerBridge.SlotMatch(2, stack, 6));
+        assertEquals(0, pending.packedGain(0, 19));
+        assertEquals(1, pending.packedGain(0, 20));
+        assertEquals(0, pending.packedGain(0, 21));
     }
 
     @Test void pauseAfterEightOfTenCreditsEightOnceAndLeavesTwo() throws Exception {
@@ -502,6 +686,7 @@ class ConcurrentStorageTransferTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void acceptedFifthStackWithConcurrentRefillSurvivesWindowCloseOnce(boolean extra) throws Exception {
+        mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
         cappedPickup(384, 64, 64);
         for (int i = 9; i < 13; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
         var key = ItemKey.of("test:ilmenite");

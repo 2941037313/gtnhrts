@@ -36,8 +36,8 @@ public final class RtsRecipeButtonHandler {
 
     /** 按钮点击范围与快捷合成数量。 */
     public static final class ButtonPolicy {
-        public static final String TOOLTIP_HINT_ZH = "左键加入队列 · 右键立即下单";
-        public static final String TOOLTIP_HINT_EN = "Left-click to queue · Right-click to start";
+        public static final String TOOLTIP_HINT_ZH = "左键加入任务列表 · 右键立即下单";
+        public static final String TOOLTIP_HINT_EN = "Left-click to add to tasks · Right-click to start";
         public static final String PREVIEW_HINT_EN =
                 "Left-click for preview · Right-click for crafting tree";
 

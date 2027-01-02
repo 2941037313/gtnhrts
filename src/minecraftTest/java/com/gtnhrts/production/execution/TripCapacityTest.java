@@ -25,6 +25,23 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TripCapacityTest {
+    @Test void refillUsesOnlyTheRemainingPartOfOneRecipe() {
+        var powder = ItemKey.of("test:powder");
+        var oxygen = ItemKey.fluid("oxygen");
+        var recipe = new RecipeStep("mix", RecipeStep.Kind.GT_MACHINE, "gt.recipe.mixer", 1, -1, 20,
+                List.of(IngredientSpec.consumed(powder, 10), IngredientSpec.consumed(oxygen, 1000)),
+                null, false, ItemKey.of("test:product"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, null, 10, 10,
+                Map.of(powder, 100, oxygen, 10000), List.of()), 0);
+        run.remainingItemsToLoad.put(powder, 73);
+        run.remainingFluidsToLoad.put(oxygen, 5000);
+        var gaps = TripCapacity.refillGaps(run, Map.of(powder, 73, oxygen, 5000));
+        assertEquals(Map.of(powder, 3, oxygen, 1000), gaps);
+        var capacity = new TripCapacity(key -> new BagSpace(64, 0));
+        assertEquals(2, capacity.directLoadSlots(run.stage, gaps,
+                Map.of(oxygen, TripCapacity.LoadSpace.of(1000, 1000, 1, 0, 0, true))));
+    }
+
     @Test void combiningLogsUsesActualBackpackSlotsAndLeavesNoCursorItem() {
         var mc = mock(Minecraft.class);
         var player = mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);

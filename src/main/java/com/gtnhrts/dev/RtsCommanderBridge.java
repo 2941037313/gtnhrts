@@ -2101,7 +2101,7 @@ public final class RtsCommanderBridge {
                 LiquidCommanderScreen.Route route = switch (targetUi) {
                     case "PATTERNS" -> LiquidCommanderScreen.Route.CRAFTING;
                     case "TREE" -> LiquidCommanderScreen.Route.QUEUE;
-                    case "ORDERS" -> LiquidCommanderScreen.Route.HOME;
+                    case "ORDERS" -> LiquidCommanderScreen.Route.TASKS;
                     default -> LiquidCommanderScreen.Route.valueOf(targetUi);
                 };
                 mc.displayGuiScreen(new LiquidCommanderScreen(route));

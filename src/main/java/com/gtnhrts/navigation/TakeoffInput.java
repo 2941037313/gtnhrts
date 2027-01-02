@@ -11,6 +11,17 @@ public final class TakeoffInput {
         private int heldTick;
         private boolean armed;
 
+        // 启动飞行的双击由起飞阶段控制。交给巡航时，第二次按下仍计入原版的双击窗口。
+        boolean launch(int tick, int elapsed, boolean alreadyFlying) {
+            boolean down = jumpDown(elapsed, alreadyFlying);
+            if (down) {
+                if (!armed || tick - heldTick > 1) pressTick = tick;
+                armed = true;
+                heldTick = tick;
+            }
+            return down;
+        }
+
         boolean apply(int tick, boolean requested) {
             if (!requested) return false;
             if (armed && tick - heldTick > 1 && tick - pressTick < 8) return false;

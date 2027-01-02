@@ -284,7 +284,7 @@ public final class JobRecoveryManager {
                         var shared = batch != null && batch.sharedReturnMb() > 0 && name.equalsIgnoreCase(batch.sharedFluid())
                                 ? new SharedReturn(run.stage.stageIndex, batch.sharedBatchMb(), batch.sharedReturnMb()) : null;
                         if ((run.isComplete() || !line.isEmpty()) && due == 0 && shared == null && blast == null) return;
-                        int limit = shared == null ? poured : poured - batch.receivedAt(pos);
+                        int limit = shared == null ? poured : poured - batch.settledAt(pos);
                         // 已收齐主产、只等共用总线的副产时，保留凭据不能重新取得已消耗的氧。
                         if (blast != null && run.isComplete() && due == 0) limit = 0;
                         int perBatch = run.isComplete() && run.splitOxygenReturn(pos, name)

@@ -48,6 +48,7 @@ public class GtCraftToolsTest {
         assertTrue(missing.missing.stream().noneMatch(ProductionPlan.MissingRequirement::missingPattern),
                 missing.summary);
         String text = missing.availabilitySummary();
+        assertTrue(missing.quantityShortage(0).contains(text));
         assertTrue(text.contains("工具箱") || text.contains("toolbox"), text);
         assertTrue(plan(1, Map.of(toolbox, 1, HAMMER.withCraftUses(8), 1, BLANK, 1), pins).success);
     }

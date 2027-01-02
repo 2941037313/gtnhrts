@@ -327,8 +327,10 @@ public final class ProductionLineStore {
 
     /** 不允许过期的产线任务继续操作已移除、改绑或被其他产线保护的实体端口。 */
     public synchronized boolean ownsUsablePort(ProductionLine line, BlockPos3 pos, BlockPos3 partner) {
-        if (line == null || !line.enabled || linesById.get(line.id) != line
-                || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
+        if (line == null || !line.enabled || (!line.isInputPort(pos) && !line.isOutputPort(pos))) return false;
+        if (line.discoveredInput()) {
+            if (findSingleMachineProxy(line.machinePos) != null) return false;
+        } else if (linesById.get(line.id) != line) return false;
         if (WorldStation.AE2_WIRELESS_POS.equals(pos)) return true;
         // 保存后拼成大箱时，同一条线也不能把两半当两个端口或既投又取。
         if (line.isBufferChest(pos) || line.isBufferChest(partner) || line.isInputPort(pos) && line.isOutputPort(pos)

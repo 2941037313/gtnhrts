@@ -8,11 +8,17 @@ import java.util.Map;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** Resolve commands against live IDs. An expired snapshot never acts on the next row. */
-final class QueuePanel {
+public final class QueuePanel {
     static final int PITCH = 44;
     static final String SCROLL = "queue_panel";
 
     enum Command { TOP, UP, DOWN, REMOVE }
+
+    public static int startWidth(int width) {
+        return width >= 364 ? 84 : width >= 286 ? 64 : Math.min(32, width / 6);
+    }
+
+    public static int arrowWidth(int width) { return width >= 240 ? 26 : 21; }
 
     static CommanderBounds bounds(CommanderBounds anchor, int width, int height, int rows) {
         int right = Math.min(width - 4, anchor.right());

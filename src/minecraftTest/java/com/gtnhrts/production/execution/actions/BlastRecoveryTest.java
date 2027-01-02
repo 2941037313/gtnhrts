@@ -59,6 +59,116 @@ class BlastRecoveryTest {
     private static final BlockPos3 OTHER_FEED = OUT.offset(-2, 0, 0);
     private static final BlockPos3 DRAIN = FEED.offset(0, 3, 0);
 
+    @Test void titaniumSharedBusUsesOneOfTwoEightBucketCellsWithoutNeedingAnEmptyCell() throws Exception {
+        var fluid = new Fluid("titaniumtetrachloride");
+        var key = ItemKey.fluid(fluid.getName());
+        var magnesium = ItemKey.of("test:magnesium");
+        var recipe = new RecipeStep("hot", RecipeStep.Kind.GT_MACHINE, "gt.recipe.blastfurnace", 3, 12,
+                800, List.of(IngredientSpec.consumed(magnesium, 2), IngredientSpec.circuit(12),
+                IngredientSpec.consumed(key, 1000)), null, false, ItemKey.of("test:hot_titanium"), 1, List.of());
+        var stage = new PlannedStage(0, recipe, a, 8, 8, Map.of(magnesium, 16, key, 8000), List.of());
+        var group = MultiblockBatch.class.getDeclaredConstructor(PlannedStage.class, List.class);
+        group.setAccessible(true);
+        var run = new ActiveMachineRun(stage, 0);
+        var machines = List.of(a, b, c, d).stream().map(m -> WorldStation.gtMultiblock(m.pos,
+                recipe.machineId, "EBF", 3, 1000, 2801, false, List.of(), a.inputBuses, m.outputBuses,
+                m.inputHatches, List.of())).toList();
+        run.parallel = group.newInstance(stage, machines);
+        run.sharedFluidDemandMb.put(key.getFluidName(), 88000);
+        var player = new InventoryPlayer(null);
+        var open = new ContainerChest(player, new InventoryBasic("hatch", false, 9));
+        var carrier = new GasCell() {
+            @Override public int getCapacity(ItemStack s) { return 8000; }
+            @Override public FluidStack getFluid(ItemStack s) {
+                return s.hasTagCompound() ? fluid(fluid, s.getTagCompound().getInteger("amount")) : null;
+            }
+        };
+        var cells = new ItemStack(carrier, 2, 32405);
+        carrier.fill(cells, fluid(fluid, 8000), true);
+        player.setInventorySlotContents(10, cells);
+        var slots = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(open, null, null);
+        var tank = new FluidSlotSyncHandler(new FluidTank(32000)).canDrainSlot(false).canFillSlot(true);
+        assertTrue(run.parallel.canShareFeed(key));
+        assertEquals(4000, run.parallel.limit(FEED, key, 8000));
+        try (var items = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            items.when(() -> ItemKeyAdapter.getCachedRegistryId(carrier)).thenReturn("gregtech:gt.metaitem.01");
+            var chosen = MultiblockProcessAction.selectHatchCell(run, slots, key, 4000, Map.of(), tank, false);
+            assertNotNull(chosen);
+            assertSame(cells, chosen.slot.getStack());
+            assertEquals(1, chosen.maxPourableCount);
+        }
+        assertEquals(8000, run.confirmFluidInput(FEED, key, 8000, null));
+        assertFalse(run.hasFluidReturns());
+        assertEquals(0, run.remainingFluidsToLoad.get(key));
+    }
+
+    @Test void sameQuantumTankCanFillBothHatchesWithSixteenDustAndNoSpareTank() throws Exception {
+        var powder = ItemKey.of("test:black_steel_dust");
+        var o2 = ItemKey.fluid("oxygen");
+        var recipe = new RecipeStep("steel", RecipeStep.Kind.GT_MACHINE, a.machineId, 3, -1, 1700, false, false, 1200,
+                List.of(IngredientSpec.consumed(powder, 1), IngredientSpec.consumed(o2, 1000)),
+                null, false, ItemKey.of("test:black_steel"), 1, List.of());
+        var stage = new PlannedStage(0, recipe, a, 16, 16, Map.of(powder, 16, o2, 16000), List.of());
+        var group = MultiblockBatch.class.getDeclaredConstructor(PlannedStage.class, List.class);
+        group.setAccessible(true);
+        var run = new ActiveMachineRun(stage, 0);
+        var machines = List.of(a, b, c, d).stream().map(m -> WorldStation.gtMultiblock(m.pos,
+                recipe.machineId, "EBF", 3, 1000, 2801, false, List.of(), a.inputBuses, m.outputBuses,
+                m.inputHatches, List.of())).toList();
+        run.parallel = group.newInstance(stage, machines);
+        run.remainingItemsToLoad.put(powder, 0);
+        run.sharedFluidDemandMb.put("oxygen", 4000000);
+        var player = new InventoryPlayer(null);
+        var open = new ContainerChest(player, new InventoryBasic("hatch", false, 9));
+        carrier = "quantum";
+        var held = new ItemStack(cell, 1, 32407);
+        cell.fill(held, fluid(OXYGEN, 3274364), true);
+        player.setInventorySlotContents(14, held);
+        var slots = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(open, null, null);
+        try (var items = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS)) {
+            items.when(() -> ItemKeyAdapter.getCachedRegistryId(cell)).thenReturn("gregtech:gt.metaitem.01");
+            var fetch = new StorageFetchAction(FEED, stage.consumedInputs);
+            fetch.planFluidPortions(stage, run.parallel);
+            assertTrue(fetch.fitsPortion(o2, held, 16000));
+            for (var port : List.of(FEED, OTHER_FEED)) {
+                int need = run.parallel.limit(port, o2, run.remainingFluidsToLoad.get(o2));
+                assertEquals(8000, need);
+                var tank = new FluidSlotSyncHandler(new FluidTank(32000)).canFillSlot(true).canDrainSlot(true);
+                var choice = MultiblockProcessAction.selectHatchCell(run, slots, o2, need, Map.of(), tank, false);
+                assertNotNull(choice);
+                assertSame(held, choice.slot.getStack());
+                int moved = cell.drain(held, 32000, true).amount;
+                assertEquals(8000, run.confirmFluidInput(port, o2, moved, null));
+            }
+            assertEquals(3210364, cell.getFluid(held).amount);
+            assertEquals(48000, run.parallel.sharedReturnMb());
+        }
+    }
+
+    @Test void halfFullInputRefillsTheSameQuantumTankBeforeUsingAnotherEmptyTank() {
+        withFurnaces(false, () -> {
+            var player = mc.thePlayer.inventory;
+            var open = new ContainerChest(player, new InventoryBasic("hatch", false, 9));
+            var quantum = new GasCell() {
+                @Override public int getCapacity(ItemStack s) { return 64000000; }
+            };
+            var held = new ItemStack(quantum, 1, 32407);
+            quantum.fill(held, fluid(OXYGEN, 3210364), true);
+            player.setInventorySlotContents(9, new ItemStack(cell, 3, 32407));
+            player.setInventorySlotContents(14, held);
+            var slots = com.gtnhrts.interaction.click.ContainerSlotAdapter.inspect(open, null, null);
+            for (int level : new int[]{16000, 32000}) {
+                setLevel(oxygen, fluid(OXYGEN, level));
+                var fit = FluidGuiHelper.returnContainer(mc, slots, oxygen, Map.of(), true, held.copy());
+                assertNotNull(fit);
+                assertSame(held, fit.source().getStack());
+                assertEquals(level, fit.unitMb());
+                assertEquals(3210364 + level, quantum.getFluid(fit.filled()).amount);
+                assertEquals(3210364, quantum.getFluid(held).amount);
+            }
+        });
+    }
+
     @Test void memberStartsDuringPourAndEmptyCarrierReturnsBeforeCredit() {
         var mc = mock(Minecraft.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
@@ -91,11 +201,13 @@ class BlastRecoveryTest {
             bag.setItemStack(cell);
             assertEquals(0, move.advance(mc, clicks, false));
             item.drain(cell, 10716, true);
+            assertEquals(0, move.afterClose(mc), "光标尚未归包时不补记也不重发");
             backing.setFluid(DirectFluidInputTest.fluid(7716));
             tank.setValue(backing.getFluid(), false, false);
             assertEquals(0, move.advance(mc, clicks, false));
             assertEquals(0, move.advance(mc, clicks, false));
             assertEquals(10716, move.advance(mc, clicks, false));
+            assertEquals(10716, move.afterClose(mc), "高炉已消耗的 3000 L 也属于这次实投");
             assertNull(bag.getItemStack());
             assertSame(cell, source.getStack());
             assertNull(item.getFluid(cell));
@@ -125,7 +237,11 @@ class BlastRecoveryTest {
     private String carrier = "original";
     private final FluidSlotSyncHandler gas = new FluidSlotSyncHandler(new FluidTank(32000))
             .canDrainSlot(true).canFillSlot(false);
-    private final GasCell cell = new GasCell();
+    private final GasCell cell = new GasCell() {
+        @Override public int getCapacity(ItemStack s) {
+            return carrier.equals("quantum") ? 64000000 : super.getCapacity(s);
+        }
+    };
     private final Item dust = new Item();
     private short transaction;
     private int shifts;
@@ -283,7 +399,7 @@ class BlastRecoveryTest {
         mc.thePlayer.posX = FEED.x;
         var tank = new ItemStack(cell, 1, 32407);
         if (otherDue == 0) {
-            cell.fill(tank, fluid(OXYGEN, 716), true);
+            cell.fill(tank, fluid(OXYGEN, carrier.equals("quantum") ? 3210364 : 716), true);
             if (carrier.equals("collected")) run.reclaimedOxygenTank = tank.copy();
             else if (!carrier.equals("missing")) run.partialHatchCarriers.put(FEED, tank.copy());
             if (carrier.equals("reserved")) run.committedFluidDemandMb.put("oxygen", 1);
@@ -327,6 +443,21 @@ class BlastRecoveryTest {
         return restored;
     }
 
+    @Test void furnaceStartsBetweenQuantumTankClicks(@TempDir Path dir) {
+        withFurnaces(false, () -> {
+            carrier = "quantum";
+            var file = dir.resolve("steel");
+            var saved = assertDoesNotThrow(() -> finishedSteel(16000, 0, false, file));
+            consumeAfterPour = 1000;
+            var end = recover(saved, file, DONE);
+            assertEquals(List.of(16000, 1000), pours);
+            assertNull(oxygen.getValue());
+            assertNull(mc.thePlayer.inventory.getItemStack());
+            assertEquals(3225364, JobRecoveryManager.countTargetInInventory(mc, ItemKey.fluid("oxygen")));
+            assertFalse(end.fluidBalances.get(0).pending());
+        });
+    }
+
     @ParameterizedTest @CsvSource({"26000,0,26716,true", "26000,1000,25716,false", "1000,1000,716,false",
             "500,1000,216,true", "284,1000,0,false"})
     void savedOriginalTankReclaimsOnlyTheNetOxygen(int due, int consumed, int left, boolean completed, @TempDir Path dir) {
@@ -359,7 +490,7 @@ class BlastRecoveryTest {
             if (mode.equals("empty") || mode.equals("collected") || mode.equals("delivery")) {
                 var end = recover(saved, file, DONE);
                 assertFalse(end.fluidBalances.get(0).pending());
-                assertEquals(mode.equals("empty") ? List.of() : List.of(716), pours);
+                assertEquals(List.of(716), pours);
                 assertEquals(26716, JobRecoveryManager.countTargetInInventory(mc, ItemKey.fluid("oxygen")));
             } else {
                 var action = new MachineRecoveryHarvestAction(saved);
@@ -741,10 +872,11 @@ class BlastRecoveryTest {
                 assertEquals(tank == gas ? DRAIN : tank == oxygen ? FEED : OTHER_FEED, visited.get(visited.size() - 1));
                 var held = player.inventory.getItemStack();
                 var item = (GasCell) held.getItem();
-                if (tank.canFillSlot() && item.getFluid(held) != null) {
+                if (tank.canFillSlot() && item.getFluid(held) != null && tank.getValue().amount < 32000) {
                     int poured = item.drain(held, 32000 - tank.getValue().amount, true).amount;
                     pours.add(poured);
                     int live = tank.getValue().amount + poured - consumeAfterPour;
+                    consumeAfterPour = 0;
                     setLevel(tank, live == 0 ? null : fluid(OXYGEN, live));
                     return true;
                 }
